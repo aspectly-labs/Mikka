@@ -227,7 +227,7 @@ test('MVP subscription boundary retains real service authorization, private work
    assert.equal(model, binding.modelId)
    assert.equal(route, binding.route)
   },
-  undefined, undefined, async (use, model, payload, signal) => {
+  undefined, async (use, model, payload, signal) => {
    const admitted = await service.openLiteLLMChat(use, model, JSON.parse(payload), signal)
    return new Response(admitted.start(), { headers: { 'content-type': 'text/event-stream' } })
   },

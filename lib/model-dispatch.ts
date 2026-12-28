@@ -249,11 +249,6 @@ export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: Or
       AND EXISTS (SELECT 1 FROM agents a WHERE a.id::text=$5 AND a."userId"=$2 AND a.harness=$6)`,
     [connectionId, scope.ownerId, scope.workspaceId, harness === 'codex' ? 'codex' : 'claude', agentId, harness])
   if (!connection) throw new (await import('./action-error')).ActionFailureError('executionAccountUnavailable')
-  if (connection.ownerId !== scope.ownerId) {
-    const { authorizeSubscriptionWorkspace } = await import('./subscription-runtime')
-    await authorizeSubscriptionWorkspace(scope.ownerId, scope.workspaceId)
-    await authorizeSubscriptionWorkspace(connection.ownerId, scope.workspaceId)
-  }
   const { rows: [latest] } = await pool.query<{ id: string; connectionId: string; modelId: string; connectionRevision: string; workspaceId: string }>(
     'SELECT id,"connectionId"::text AS "connectionId","modelId","connectionRevision"::text AS "connectionRevision","workspaceId" FROM byos_bindings WHERE "ownerId"=$1 AND "consumerId"=$2 AND route=$3 ORDER BY "createdAt" DESC,id DESC LIMIT 1',
     [connection.ownerId, agentId, route])

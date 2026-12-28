@@ -67,7 +67,6 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   t.mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: {
     ...subscriptionModule,
     subscriptionRuntime: () => useServiceUsage ? subscriptionModule.subscriptionRuntime() : ({
-      member: subscriptionModule.authorizeSubscriptionWorkspace,
       workspace: subscriptionModule.authorizeSubscriptionWorkspace,
       allowance: async (ownerId: string, connectionId: string, signal: AbortSignal) => {
         usageCalls.push({ ownerId, connectionId })

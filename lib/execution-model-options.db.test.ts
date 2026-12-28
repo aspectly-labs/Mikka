@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { executionModelOptions } from './execution-model-options'
 import { ExecutionSettings } from './execution-settings'
 
 const url = process.env.E2E_DATABASE_URL
@@ -50,7 +51,7 @@ test('catalogue reads deduplicate in PostgreSQL, page without losing microsecond
     assert.equal(reads.length, 2, 'invalid subscriptions do not truncate the second page')
     const fullBytes = reads.reduce((sum, read) => sum + read.bytes, 0)
     reads.length = 0
-    const candidates = await settings.modelCandidates(scope)
+    const candidates = await executionModelOptions(measured, scope, true)
     assert.deepEqual(candidates, expected.map(({ ownerId, modelId, connectionId, provider }) => ({ ownerId, modelId, connectionId, provider })))
     assert.ok(reads.every(read => read.rows <= 128))
     const catalogueBytes = reads.reduce((sum, read) => sum + read.bytes, 0)

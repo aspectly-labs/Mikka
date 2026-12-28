@@ -31,11 +31,6 @@ type DiscoverModels = (ownerId: string, connectionId: string, signal?: AbortSign
 
 export class ExecutionSettings {
   constructor(readonly pool: Pool) {}
-  /** Public model identities only: quota is read once per connection by credentialStates. */
-  async modelCandidates(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool) {
-    return executionModelOptions(query, scope, true);
-  }
-
   /** False once the owner left or was suspended and the bot was archived (§8.3), or when it is not theirs. */
   async botActive(scope: ExecutionSettingsScope, botId: string) {
     const [active] = await drizzle(this.pool).select({ id: bots.id }).from(bots).where(and(

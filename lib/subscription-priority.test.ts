@@ -34,7 +34,7 @@ function modelService(route: 'codex_cpa' | 'claude_cpa', catalog: unknown, polic
       } })
     },
   }
-  const service = new SubscriptionService(repository, () => worker as never, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => { counts.memberships++ }, async () => { counts.admissions++ }, undefined, policy, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker as never, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => { counts.memberships++ }, async () => { counts.admissions++ }, policy, fixtureSubscriptionChat(worker))
   return { service, use, row, counts, payloads }
 }
 async function request(f: ReturnType<typeof modelService>, providerOptions?: Record<string, Record<string, unknown>>) {

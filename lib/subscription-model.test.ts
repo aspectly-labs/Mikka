@@ -27,7 +27,7 @@ function fixture(route: 'codex_cpa' | 'claude_cpa' | 'openai_siwc') {
   } as unknown as SubscriptionService['repository']
   const worker = { forUse() { return this }, call: async () => ({ status: 200 }) }
   const service = new SubscriptionService(repository, () => worker as never, { ready: () => true, nativeIsolation: 'none' },
-    () => quota, async () => {}, async () => {}, undefined, undefined, async (scope, model) => {
+    () => quota, async () => {}, async () => {}, undefined, async (scope, model) => {
       assert.deepEqual(scope, use)
       assert.equal(model, modelId)
       streams++

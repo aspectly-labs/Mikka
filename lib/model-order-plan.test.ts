@@ -330,9 +330,7 @@ test('a place in the 运行位置 chain says why it cannot take a run: 参与调
 })
 
 test('order view serializes supplied heartbeat times without changing its display snapshot', async t => {
-  t.mock.module('./execution-settings.ts', { namedExports: { ExecutionSettings: class { async modelCandidates() { return [] } } } })
-  t.mock.module('./personal-policy.ts', { namedExports: { pooledOwners: async () => [] } })
-  t.mock.module('./subscription-runtime.ts', { namedExports: { authorizeSubscriptionWorkspace: async () => {} } })
+  t.mock.module('./execution-model-options.ts', { namedExports: { executionModelOptions: async () => [] } })
   t.mock.module('./model-api-keys.ts', { namedExports: { usableApiKeys: async () => [] } })
   t.mock.module('./model-provider-health.ts', { namedExports: { providerHealthStates: async () => new Map(), providerSourceKey: () => '' } })
   t.mock.module('./cloud-template-models.ts', { namedExports: { cloudModelSupport: () => 'unknown' } })

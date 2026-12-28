@@ -12,8 +12,10 @@ const quota = () => ({ vendor: 'claude_code', source: 'official', status: 'ok', 
   observedAt: new Date(Date.now() - (stale ? 61_000 : 0)).toISOString(),
   windows: [{ kind: 'five_hour', used: .2, resetsAt: '2030-01-01T00:00:00Z' }] })
 mock.module(new URL('./subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime: () => ({
-  member: async (owner: string, workspace: string) => { calls.push('member'); assert.deepEqual([owner, workspace], [scope.ownerId, scope.workspaceId]); if (!memberAllowed) throw new Error('fixture membership revoked') },
-  workspace: async (owner: string, workspace: string) => { calls.push('workspace'); assert.deepEqual([owner, workspace], [credentialOwner, scope.workspaceId]) },
+  workspace: async (...args: string[]) => {
+    calls.push('workspace'); assert.deepEqual(args, [scope.ownerId, scope.workspaceId])
+    if (!memberAllowed) throw new Error('fixture membership revoked')
+  },
   usage: async () => { calls.push('settings-usage'); stale = false },
   allowance: async (owner: string, connection: string, signal: AbortSignal) => {
     calls.push('allowance'); assert.deepEqual([owner, connection], [credentialOwner, 'connection'])
@@ -33,10 +35,10 @@ const read = () => credentialStates(query, scope, [entry],
   [{ ...entry, name: entry.model, provider: 'claude', credentialOwnerId: credentialOwner } as OrderCandidate & { provider: string; credentialOwnerId: string }], undefined, { probe: 'always' })
 beforeEach(() => { calls.length = 0; credentialOwner = scope.ownerId; memberAllowed = true; stale = true })
 
-test('forced startup refresh uses allowance after its original owner checks', async () => {
+test('forced startup refresh checks workspace membership once before reading allowance', async () => {
   const state = await read()
   assert.equal(state.get(entry.id)?.credential.usable, true)
-  assert.deepEqual([...calls], ['member', 'workspace', 'allowance'])
+  assert.deepEqual([...calls], ['workspace', 'allowance'])
 })
 
 test("a teammate's subscription is never read or refreshed for the requester", async () => {
@@ -50,7 +52,7 @@ test('membership denial cannot start either allowance or Settings usage', async 
   memberAllowed = false
   const state = await read()
   assert.equal(state.get(entry.id)?.credential.usable, false)
-  assert.deepEqual([...calls], ['member'])
+  assert.deepEqual([...calls], ['workspace'])
 })
 
 test('each completed forced refresh still performs a fresh allowance call', async () => {

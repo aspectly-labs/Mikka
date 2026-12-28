@@ -56,8 +56,6 @@ export class SubscriptionService {
       const { assertSubscriptionModelTransport } = await import('./model-admission/runtime')
       await assertSubscriptionModelTransport(...args)
     },
-    /** Active membership in the workspace database; a teammate's shared subscription needs it for both people. */
-    readonly member: (userId: string, workspaceId: string, borrowerId?: string) => Promise<void> = async () => { throw new SubscriptionRefusal('account_unavailable', { detail: 'membership_hook_absent' }) },
     modelRequestPolicy?: SubscriptionModelRequestPolicy,
     readonly chatTransport?: SubscriptionChatTransport) {
     this.modelRequestPolicy = modelRequestPolicy === undefined ? undefined : subscriptionModelRequestPolicySchema.parse(modelRequestPolicy)
@@ -244,28 +242,23 @@ export class SubscriptionService {
     }
   }
   async nativeRun(ownerId: string, deviceId: string, runId: string) {
-    const { rows } = await this.repository.pool.query(`select b.id,b."ownerId",b."workspaceId",b."consumerId",b.route,b."modelId",r."agentDefinition",a.harness from byos_native_runs n join agent_runs r on r.id=n."runId" join agents a on a.id=r."agentId" join devices d on d.id=r."deviceId" and d."ownerId"=r."userId" and d.enabled=true join byos_bindings b on b.id=n."bindingId" where r.id=$1 and r."userId"=$2 and r."deviceId"=$3 and a."userId"=$2 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')} and b."consumerId"=a.id::text and d.harnesses @> jsonb_build_array(jsonb_build_object('harness',coalesce(r."agentDefinition"->>'harness',a.harness),'installed',true,'subscriptionBroker',true))
+    const { rows } = await this.repository.pool.query(`select b.id,b."workspaceId",b."consumerId",b.route,b."modelId",r."agentDefinition",a.harness from byos_native_runs n join agent_runs r on r.id=n."runId" join agents a on a.id=r."agentId" join devices d on d.id=r."deviceId" and d."ownerId"=r."userId" and d.enabled=true join byos_bindings b on b.id=n."bindingId" where r.id=$1 and r."userId"=$2 and r."deviceId"=$3 and a."userId"=$2 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')} and b."consumerId"=a.id::text and d.harnesses @> jsonb_build_array(jsonb_build_object('harness',coalesce(r."agentDefinition"->>'harness',a.harness),'installed',true,'subscriptionBroker',true))
       and not exists (select 1 from jsonb_array_elements(d.harnesses) info where info->>'harness'=coalesce(r."agentDefinition"->>'harness',a.harness) and info ? 'subscriptionPreflight')
       and r.status in ('preparing','running','paused','waiting_input') and r."leaseExpiresAt">now() and r."stopRequestedAt" is null`, [runId,ownerId,deviceId])
     if (!rows[0]) throw new SubscriptionRefusal('account_unavailable', { detail: 'native_run_not_found' })
     const row=rows[0]
     if (!workerSubscriptionMatches(row.agentDefinition,row.harness,row)) throw new SubscriptionRefusal('binding_mismatch', { detail: 'harness_contract_mismatch' })
-    if (String(row.ownerId) !== ownerId) {
-      try { await this.member(ownerId, row.workspaceId); await this.member(String(row.ownerId), row.workspaceId, ownerId) }
-      catch (error) { throw new SubscriptionRefusal('account_unavailable', { detail: 'membership_check_failed', cause: error }) }
-    }
-    // The use belongs to the credential's owner, who is always the run owner (decision 2026-11-17-1400).
-    return {ownerId:String(row.ownerId),workspaceId:row.workspaceId,consumerId:row.consumerId,bindingId:row.id,execution:'native',runId} as const
+    return {ownerId,workspaceId:row.workspaceId,consumerId:row.consumerId,bindingId:row.id,execution:'native',runId} as const
   }
   async nativeContext(use: SubscriptionUse, signal?: AbortSignal, requireModelCatalogue = false) {
     return measureSubscriptionNative('context', use.runId, async timing => {
       const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
-      const selected = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
-      const scope = { ownerId: selected.executionOwnerId, workspaceId: binding.workspaceId, runId: use.runId }
+      const selectedModel = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
+      const scope = { ownerId: use.ownerId, workspaceId: binding.workspaceId, runId: use.runId }
       // Context probes enforce policy without recording a model generation.
-      await timing.measure('admit_before', () => this.admitModel(scope, selected.modelId ?? binding.modelId, binding.route, signal, false))
-      const authorized=await timing.measure('access', () => this.check(use,signal,selected.modelId ?? null))
-      await timing.measure('admit_after', () => this.admitModel(scope, selected.modelId ?? binding.modelId, binding.route, signal, false))
+      await timing.measure('admit_before', () => this.admitModel(scope, selectedModel ?? binding.modelId, binding.route, signal, false))
+      const authorized=await timing.measure('access', () => this.check(use,signal,selectedModel ?? null))
+      await timing.measure('admit_after', () => this.admitModel(scope, selectedModel ?? binding.modelId, binding.route, signal, false))
       const row=await timing.measure('connection', () => this.repository.connection(use.ownerId,binding.connectionId))
       // Requested only by a daemon that could not resolve a full ID through its
       // shortcut menu. The evidence belongs to this exact authorized binding and
@@ -281,17 +274,17 @@ export class SubscriptionService {
       const info=await timing.measure('context', () => client.call<{accountId:string;plan?:string;expiresAt:string}>('nativeContext',{revision:authorized.binding.connectionRevision},signal))
       return nativeBrokerContextSchema.parse({ accountId: info.accountId, ...(info.plan ? { plan: info.plan } : {}),
         expiresAt: typeof info.expiresAt === 'string' ? new Date(info.expiresAt).toISOString() : info.expiresAt,
-        route: binding.route, modelId: selected.modelId ?? binding.modelId, revision: authorized.binding.connectionRevision })
+        route: binding.route, modelId: selectedModel ?? binding.modelId, revision: authorized.binding.connectionRevision })
     })
   }
   async nativeRequest(use: SubscriptionUse, request: NativeBrokerRequest, signal?: AbortSignal) {
     return measureSubscriptionNative('request', use.runId, async timing => {
       const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
       if(!request.body || typeof request.body!=='object' || Array.isArray(request.body) || !('model' in request.body) || typeof request.body.model!=='string' || !subscriptionModelId.safeParse(request.body.model).success)throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_field_invalid' })
-      const selected = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
-      if (selected.modelId !== undefined && request.body.model!==selected.modelId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_not_selected' })
+      const selectedModel = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
+      if (selectedModel !== undefined && request.body.model!==selectedModel) throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_not_selected' })
       if(binding.route==='codex_cli'?request.path!=='/responses':binding.route!=='claude_code_cli'||!['/v1/messages','/v1/messages?beta=true','/v1/messages/count_tokens'].includes(request.path))throw new SubscriptionRefusal('backend_unavailable', { detail: 'route_not_allowed_for_binding' })
-      const scope = { ownerId: selected.executionOwnerId, workspaceId: binding.workspaceId, runId: use.runId }
+      const scope = { ownerId: use.ownerId, workspaceId: binding.workspaceId, runId: use.runId }
       const model = request.body.model
       await timing.measure('admit_before', () => this.admitModel(scope, model, binding.route, signal))
       const authorized=await timing.measure('access', () => this.check(use,signal,model))
@@ -311,20 +304,12 @@ export class SubscriptionService {
       return timing.measure('provider_headers', () => this.worker(this.repository.scope(row)).forUse(use).nativeRequest(authorized.binding.connectionRevision,forwardedRequest,signal))
     })
   }
-  /** Run policy belongs to the executor; credential custody stays with its
-   * lender. Both identities come from the authorized binding/run, never input. */
-  private async nativeRunSelection(use: SubscriptionUse, boundModel: string) {
-    let selectedModel: string | undefined = boundModel
-    let executionOwnerId = use.ownerId
-    if (use.runId) {
-      const row=(await this.repository.pool.query(`SELECT r."userId",r."agentDefinition" FROM agent_runs r JOIN byos_native_runs n ON n."runId"=r.id JOIN byos_bindings b ON b.id=n."bindingId" WHERE r.id=$1 AND b."ownerId"=$2 AND ${runMayUseCredentialSql('$2', 'r."userId"', 'b."workspaceId"')} AND r."agentId"::text=$3 AND n."bindingId"=$4 AND r.status IN ('preparing','running','paused','waiting_input') AND r."leaseExpiresAt">now() AND r."stopRequestedAt" IS NULL`,[use.runId,use.ownerId,use.consumerId,use.bindingId])).rows[0]
-      if (!row || typeof row.userId !== 'string' || !row.userId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'owner_id_invalid' })
-      executionOwnerId = row.userId
-      if (executionOwnerId !== use.ownerId) await this.member(use.ownerId, use.workspaceId, executionOwnerId)
-      if (row.agentDefinition?.cliModelSelection==='auto') selectedModel=undefined
-      if (row.agentDefinition?.cliModelSelection==='explicit') selectedModel=row.agentDefinition.model
-    }
-    return { modelId: selectedModel, executionOwnerId }
+  private async nativeRunSelection(use: SubscriptionUse, boundModel: string): Promise<string | undefined> {
+    if (!use.runId) return boundModel
+    const row=(await this.repository.pool.query(`SELECT r."userId",r."agentDefinition" FROM agent_runs r JOIN byos_native_runs n ON n."runId"=r.id JOIN byos_bindings b ON b.id=n."bindingId" WHERE r.id=$1 AND b."ownerId"=$2 AND ${runMayUseCredentialSql('$2', 'r."userId"', 'b."workspaceId"')} AND r."agentId"::text=$3 AND n."bindingId"=$4 AND r.status IN ('preparing','running','paused','waiting_input') AND r."leaseExpiresAt">now() AND r."stopRequestedAt" IS NULL`,[use.runId,use.ownerId,use.consumerId,use.bindingId])).rows[0]
+    if (!row || typeof row.userId !== 'string' || !row.userId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'owner_id_invalid' })
+    if (row.agentDefinition?.cliModelSelection === 'auto') return undefined
+    return row.agentDefinition?.cliModelSelection === 'explicit' ? row.agentDefinition.model : boundModel
   }
   private async notifyIfConnectionStateChanged(ownerId: string, id: string, previousState: string) {
     try {

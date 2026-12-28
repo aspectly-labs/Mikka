@@ -3,6 +3,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { z } from 'zod'
 import type { UsableApiKey } from './model-api-keys'
 import type { ExecutionSettings } from './execution-settings'
+import { executionModelOptions } from './execution-model-options'
 import { apiKeyCapabilities } from './model-capabilities-server'
 import { gatewayKeyHarnesses, liteLlmByokRoute } from './model-api-key-providers'
 import type { ModelCapabilities } from './model-capabilities'
@@ -78,10 +79,8 @@ export async function orderCandidates(
   scope: OrderScope,
   cached: ModelCandidateSnapshot = {},
 ): Promise<Candidate[]> {
-  const { ExecutionSettings } = await import('./execution-settings')
   const { usableApiKeys } = await import('./model-api-keys')
-  const settings = new ExecutionSettings(query as Pool)
-  const rows = cached.rows ?? await settings.modelCandidates(scope, query)
+  const rows = cached.rows ?? await executionModelOptions(query, scope, true)
   // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
   // Binding timestamps can interleave accounts. Keep account order and rank each account's models together.
   const accounts = Map.groupBy(rows, row => String(row.connectionId))
@@ -119,25 +118,7 @@ export async function selectedOrderCandidates(
       .filter(key => key.models.includes(entry.model) && gatewayKeyHarnesses(key).includes(entry.harness))
       .map(key => apiKeyCandidate(key, entry.model, entry.harness))
   }
-  const { runMayUseCredentialSql } = await import('./personal-policy')
-  // Derive the payor only from the exact source and its current workspace share.
-  // The source owner's active membership is still checked before its catalogue.
-  const { rows: [source] } = await query.query<{ ownerId: string }>(`SELECT c."ownerId"
-     FROM byos_connections c
-     WHERE c.id=$1 AND ${runMayUseCredentialSql('c."ownerId"', '$2', '$3')}`,
-  [entry.source.connectionId, scope.ownerId, scope.workspaceId])
-  if (!source) return []
-  if (source.ownerId !== scope.ownerId) {
-    const { authorizeSubscriptionWorkspace } = await import('./subscription-runtime')
-    try {
-      await authorizeSubscriptionWorkspace(source.ownerId, scope.workspaceId)
-    } catch {
-      // boundary-fallback: unauthorized shared-subscription workspace fails closed by returning no candidates
-      return []
-    }
-  }
-  const { executionModelOptions } = await import('./execution-model-options')
-  return (await executionModelOptions(query, { ...scope, ownerId: source.ownerId }, true,
+  return (await executionModelOptions(query, scope, true,
     { connectionId: entry.source.connectionId, model: entry.model }))
     .map(subscriptionCandidate)
     .filter(candidate => entryKey(candidate) === entryKey(entry))
