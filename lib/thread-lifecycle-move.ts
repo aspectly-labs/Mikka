@@ -8,36 +8,37 @@ import { agentRuns, agents, bots, deviceRepos, devices } from './db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { rebindExecutionDevice } from '@/lib/execution-identity'
+import { isReadOnlyForHuman } from './issue-threads'
+import { taskThreadRunPredicate } from './task-thread-run'
 
 type Move = { ownerId: string; latest: string; runIds: string[] }
 
-async function resolveMoveTarget(client: PoolClient, { ownerId, latest, runIds }: Move, target: string, queued: boolean) {
+type MoveRun = Pick<typeof agentRuns.$inferSelect,
+  'id' | 'userId' | 'workspaceId' | 'botId' | 'deviceId' | 'agentDefinition' | 'kind' | 'threadRelation' | 'status'> & {
+  harness: string; remoteUrl: string | null; taskThread: boolean; busy: boolean
+}
+
+async function resolveMoveTarget(client: PoolClient, source: MoveRun, runIds: string[], target: string, queued: boolean) {
   const tx = drizzle(client)
+  const { userId, botId, workspaceId, harness } = source
   if (target === 'cloud') {
     if (queued) return null
     const { rows: [runtime] } = await tx.execute<{ workspaceId: string; agentId: string; deviceId: string }>(sql`
-      SELECT b."workspaceId", r."agentId", d.id AS "deviceId" FROM ${agentRuns} s
-        JOIN ${agents} sa ON sa.id=s."agentId" AND sa."userId"=s."userId"
-        JOIN ${bots} b ON b.id=s."botId" AND b."ownerId"=s."userId" AND b."workspaceId"=s."workspaceId" AND b."archivedAt" IS NULL
-        JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
-          AND r.harness=coalesce(s."agentDefinition"->>'harness', sa."harness")
+      SELECT b."workspaceId", r."agentId", d.id AS "deviceId" FROM ${bots} b
+        JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId" AND r.harness=${harness}
         JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=b."ownerId" AND a.harness=r.harness
         JOIN ${devices} d ON d.id=a."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true AND d."removedAt" IS NULL
-      WHERE s.id=${latest} AND s."userId"=${ownerId}`)
+      WHERE b.id=${botId} AND b."ownerId"=${userId} AND b."workspaceId"=${workspaceId} AND b."archivedAt" IS NULL`)
     return runtime ?? null
   }
-  const { rows: [device] } = await tx.execute(sql`SELECT id FROM ${devices}
-    WHERE id=${target} AND "ownerId"=${ownerId} AND kind='local' AND enabled AND "removedAt" IS NULL`)
-  if (!device) return null
-  if (queued) return { deviceId: target, agentId: null, workspaceId: null }
-  const { rows: [agent] } = await tx.execute<{ id: string }>(sql`
-    SELECT a.id FROM ${agents} a
-    WHERE a."userId"=${ownerId} AND a."deviceId"=${target}
-      AND a.harness=(SELECT coalesce(s."agentDefinition"->>'harness', sa."harness")
-          FROM ${agentRuns} s JOIN ${agents} sa ON sa.id=s."agentId" WHERE s.id=${latest})
+  const { rows: [device] } = await tx.execute<{ deviceId: string; agentId: string | null }>(sql`
+    SELECT d.id AS "deviceId", a.id AS "agentId" FROM ${devices} d
+      LEFT JOIN ${agents} a ON NOT ${queued} AND a."deviceId"=d.id AND a."userId"=d."ownerId" AND a.harness=${harness}
+    WHERE d.id=${target} AND d."ownerId"=${userId} AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
+      AND (${queued} OR a.id IS NOT NULL)
     ORDER BY (SELECT MAX(r."createdAt") FROM ${agentRuns} r WHERE r."agentId"=a.id AND r.id=ANY(${sql.param(runIds)}::uuid[])) DESC NULLS LAST, a.id
     LIMIT 1`)
-  return agent ? { deviceId: target, agentId: agent.id, workspaceId: null } : null
+  return device ? { ...device, workspaceId: null } : null
 }
 
 /** The owner has fenced dispatch and locked every attempt against device claims.
@@ -46,27 +47,26 @@ export async function moveLockedThread(client: PoolClient, thread: Move, target:
   const { ownerId, latest, runIds } = thread
   const tx = drizzle(client)
   const ids = sql`${sql.param(runIds)}::uuid[]`
-  const { rows: [busy] } = await tx.execute(sql`
-    SELECT 1 FROM ${agentRuns} r LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId"
-    WHERE r.id=ANY(${ids}) AND r.status IN ('queued','preparing','running','waiting_input','finishing')
-      AND COALESCE(m.state,'running') IN ('online','running','starting','restore')
-      AND (m."runId" IS NOT NULL OR r.status <> 'queued') LIMIT 1`)
-  if (busy) return null
-  const { rows: [repo] } = await tx.execute<{ remoteUrl: string | null }>(sql`
-    SELECT repo."remoteUrl" FROM ${agentRuns} r JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId"
-    WHERE r.id=${latest} AND repo."userId"=${ownerId} AND repo."deviceId"=r."deviceId"`)
-  if (!repo?.remoteUrl) return null
-  const { rows: [queued] } = await tx.execute(sql`
-    SELECT bool_or(b."runId" IS NOT NULL) AS "cloudBound" FROM ${agentRuns} q
-    LEFT JOIN computer_run_bindings b ON b."runId"=q.id AND b."ownerId"=q."userId"
-    WHERE q.id=ANY(${ids}) AND q.status='queued' HAVING count(*)>0`)
-  if (queued?.cloudBound) return null
-  const resolved = await resolveMoveTarget(client, thread, target, Boolean(queued))
+  const { rows } = await tx.execute<MoveRun>(sql`
+    SELECT r.id,r."userId",r."workspaceId",r."botId",r."deviceId",r."agentDefinition",r.kind,r."threadRelation",r.status,
+      coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,repo."remoteUrl",
+      (${sql.raw(taskThreadRunPredicate('r'))}) AS "taskThread",
+      ((r.status='queued' AND b."runId" IS NOT NULL) OR
+        (r.status IN ('queued','preparing','running','waiting_input','finishing')
+          AND COALESCE(m.state,'running') IN ('online','running','starting','restore')
+          AND (m."runId" IS NOT NULL OR r.status <> 'queued'))) AS busy
+    FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
+      LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId"
+      LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+      LEFT JOIN ${deviceRepos} repo ON r.id=${latest} AND repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
+    WHERE r.id=ANY(${ids}) ORDER BY r.id`)
+  if (rows.length !== runIds.length || rows.some(row => row.busy || !row.taskThread || isReadOnlyForHuman(row))) return null
+  const source = rows.find(row => row.id === latest)
+  if (!source?.remoteUrl) return null
+  const resolved = await resolveMoveTarget(client, source, runIds, target, rows.some(row => row.status === 'queued'))
   if (!resolved) return null
   const { deviceId, agentId, workspaceId } = resolved
-  const targetRepo = await ensureDeviceRepository(ownerId, deviceId, repo.remoteUrl, client)
-  const { rows } = await tx.execute<Pick<typeof agentRuns.$inferSelect, 'id' | 'userId' | 'botId' | 'deviceId' | 'agentDefinition'>>(sql`
-    SELECT id,"userId","botId","deviceId","agentDefinition" FROM ${agentRuns} WHERE id=ANY(${ids}) ORDER BY id`)
+  const targetRepo = await ensureDeviceRepository(ownerId, deviceId, source.remoteUrl, client)
   for (const row of rows) {
     const rebound = await rebindExecutionDevice(client, row, deviceId)
     if (rebound) await withDatabaseClient(client, () => db.update(agentRuns).set({ agentDefinition: rebound }).where(eq(agentRuns.id, row.id)))
@@ -76,7 +76,7 @@ export async function moveLockedThread(client: PoolClient, thread: Move, target:
   if (agentId) await tx.execute(sql`UPDATE ${agentRuns} SET "agentId"=${agentId} WHERE id=${latest}`)
   if (workspaceId) {
     await tx.execute(sql`INSERT INTO computer_run_bindings ("runId","workspaceId","ownerId","botId")
-      SELECT id,${workspaceId},${ownerId},"botId" FROM ${agentRuns} WHERE id=${latest} AND "botId" IS NOT NULL
+      VALUES (${latest},${workspaceId},${ownerId},${source.botId})
       ON CONFLICT DO NOTHING`)
   } else {
     await tx.execute(sql`DELETE FROM computer_run_bindings WHERE "runId"=ANY(${ids}) AND "ownerId"=${ownerId}`)

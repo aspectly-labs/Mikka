@@ -389,7 +389,23 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   // provisioned thread machine.
   effects.length = 0
   assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
+  // A move rewrites the entire live chain. A protected attempt on either end vetoes it.
+  const attemptId = randomUUID()
+  await pool.query(`WITH task AS (
+      INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+      VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'{}','execute','running',$4,'placement') RETURNING id
+    ) INSERT INTO factory_attempts (id,"taskId","runId",stage,ordinal,position,status,reason)
+      SELECT $4,id,$5,'execute',1,1,'running','placement' FROM task`, [owner.id, workspace.id, issueId, attemptId, queuedId])
+  for (const stage of ['review', 'verify', 'monitor']) {
+    await pool.query('UPDATE factory_attempts SET stage=$2 WHERE id=$1', [attemptId, stage])
+    assert.equal(await moveThread(owner, rootId, { deviceId }), null, stage)
+  }
+  await pool.query("UPDATE factory_attempts SET stage='execute' WHERE id=$1", [attemptId])
+  await pool.query(`UPDATE agent_runs SET "threadRelation"='subagent' WHERE id=$1`, [rootId])
+  assert.equal(await moveThread(owner, queuedId, { deviceId }), null)
+  assert.equal((await pool.query('SELECT 1 FROM device_repos WHERE "deviceId"=$1', [deviceId])).rowCount, 0)
   assert.deepEqual(effects, [])
+  await pool.query('UPDATE agent_runs SET "threadRelation"=NULL WHERE id=$1', [rootId])
   assert.equal(await moveThread(owner, rootId, { deviceId }), true)
   assert.deepEqual(effects, ['device:' + deviceId, `list:${rootId}:${issueId}`, 'run:' + rootId])
   const { rows: [moved] } = await pool.query(
