@@ -8,12 +8,6 @@ import { projectEveTurn } from './projection'
 import { userMessageEvent } from '../coordinator-events'
 import { isE2eTarget, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 
-let decisions=0,choice:'finished'|'none'='finished'
-const decisionInputs:string[]=[]
-const pushes:Array<{owner:string;bot:string;text:string|null;reasons:unknown;task:unknown}>=[]
-mock.module(new URL('../coordinator/decide.ts',import.meta.url).href,{namedExports:{decide:async(_purpose:string,input:string)=>{decisions++;decisionInputs.push(input);return new Map([['push',{type:'choice',choice}]])}}})
-mock.module(new URL('../mobile-push.ts',import.meta.url).href,{namedExports:{pushReply:async(owner:string,bot:string,text:string|null,reasons:unknown,task:unknown)=>{pushes.push({owner,bot,text,reasons,task})}}})
-mock.module(new URL('../execution-settings.ts',import.meta.url).href,{namedExports:{executionWorkspace:async()=>null}})
 const messages=await import('../telegram/messages')
 const splits=mock.fn(messages.splitTelegramText)
 mock.module(new URL('../telegram/messages.ts',import.meta.url).href,{namedExports:{...messages,splitTelegramText:splits}})
@@ -22,7 +16,7 @@ const url=process.env.E2E_DATABASE_URL
 if(url)assert.ok(isE2eTarget(url),E2E_DB_RULE)
 else if(process.env.REQUIRE_DB==='1')throw Error('Native outcome delivery requires E2E_DATABASE_URL')
 
-test('committed native outcomes deliver Telegram and existing phone Decisions once with live source custody',{skip:!url},async t=>{
+test('committed native outcomes deliver Telegram once with live source custody',{skip:!url},async t=>{
  const schema='eve_delivery_'+randomUUID().replaceAll('-','')
  const admin=new Pool({connectionString:url}),app=new Pool({connectionString:url,options:`-c search_path=${schema}`})
  const telegram:Array<{thread:string;text:string}>=[]
@@ -43,7 +37,7 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
    CREATE TABLE issues(id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"ownershipState" text,content jsonb)`)
   await app.query(await readFile(new URL('../../drizzle/20261112030500_eve_outcome_deliveries.sql',import.meta.url),'utf8'))
   async function fixture(options:{text?:string;outcome?:TurnOutcome;error?:string;quiet?:boolean;commit?:boolean;telegram?:boolean;kind?:string;payload?:Record<string,unknown>}={}) {
-   decisions=0;choice='finished';decisionInputs.length=0;pushes.length=0;telegram.length=0
+   telegram.length=0
    const owner='owner-'+randomUUID(),bot=randomUUID(),workspace=randomUUID(),source=randomUUID(),session='wrun_'+randomUUID(),turn='turn_0',tg='tg-'+randomUUID(),thread='telegram:'+tg
    const scope={ownerId:owner,botId:bot,workspaceId:workspace,surface:'web' as const},input={sessionId:session,turnId:turn,outcome:options.outcome??'completed'}
    await app.query('INSERT INTO "user" VALUES($1)',[owner]);await app.query('INSERT INTO bots VALUES($1,$2,$3)',[bot,owner,workspace])
@@ -51,7 +45,7 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
    await app.query('INSERT INTO coordinator_bots VALUES($1,$2,$3)',[owner,workspace,bot]);await app.query("INSERT INTO eve_sessions VALUES($1,$2,$3,$4,'web')",[session,owner,bot,workspace])
    await app.query('INSERT INTO eve_turn_sources VALUES($1,$2,$3)',[session,turn,source])
    const event=userMessageEvent(owner,'Read the synthetic fixture.',{botId:bot,...options.telegram===false?{}:{telegram:{threadId:thread,telegramUserId:tg,messageId:1}}})
-   await app.query('INSERT INTO coordinator_events VALUES($1,$2,$3,$4,\'attention\',NULL,NULL,$5,now())',[source,owner,bot,options.kind??event.kind,options.payload??event.payload])
+   await app.query('INSERT INTO coordinator_events VALUES($1,$2,$3,$4,\'attention\',NULL,NULL,$5,now())',[source,owner,bot,options.kind??event.kind,{...event.payload,...options.payload}])
    await app.query('INSERT INTO telegram_links VALUES($1,$2)',[owner,tg]);await app.query('INSERT INTO telegram_conversations VALUES($1,$2)',[thread,owner])
    // Public Eve event folding and projection supply the committed message.
    // Provider diagnostics are intentionally private and never become reply text.
@@ -64,11 +58,11 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
    const deliver=createEveOutcomeDelivery(app,app,{safe:async()=>{},telegram:async(thread,text)=>{telegram.push({thread,text})}})
    return{scope,input,owner,bot,workspace,source,session,turn,tg,thread,deliver}
   }
-  await t.test('a real committed native reply and concurrent/repeated finish call post and judge once',async()=>{
+  await t.test('a real committed native reply and concurrent/repeated finish call post once',async()=>{
    const f=await fixture();await Promise.all([f.deliver(f.scope,f.input),f.deliver(f.scope,f.input)]);await f.deliver(f.scope,f.input)
-   assert.deepEqual(telegram,[{thread:f.thread,text:'The synthetic task finished.'}]);assert.equal(decisions,1);assert.equal(pushes.length,1);assert.deepEqual(pushes[0].reasons,['finished'])
+   assert.deepEqual(telegram,[{thread:f.thread,text:'The synthetic task finished.'}])
    const receipts=(await app.query('SELECT kind,status FROM eve_outcome_deliveries WHERE session_id=$1 ORDER BY kind',[f.session])).rows
-   assert.deepEqual(receipts,[{kind:'phone',status:'completed'},{kind:'telegram',status:'completed'}])
+   assert.deepEqual(receipts,[{kind:'telegram',status:'completed'}])
   })
   await t.test('each Unicode-safe Telegram chunk has its own durable claim and never repeats',async t=>{
    const text='😀'.repeat(4200),f=await fixture({text})
@@ -78,15 +72,15 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
    await f.deliver(f.scope,f.input)
    const reads = queries.mock.calls.filter(call => String(call.arguments[0]).includes('FROM eve_sessions s'))
    const eventPayloads = await Promise.all(reads.map(async call => {
-     const {rows} = await (call.result as unknown as Promise<{rows:{payload:unknown}[]}>)
-     return JSON.stringify(rows[0]!.payload)
+     const {rows} = await (call.result as unknown as Promise<{rows:{telegram:unknown}[]}>)
+     return JSON.stringify(rows[0]!.telegram)
    }))
    queries.mock.restore()
    assert.ok(reads.length > 1, 'refresh the current source before delivery')
    t.diagnostic(`Notification event payloads across ${reads.length} reads: ${eventPayloads.reduce((n, value) => n + Buffer.byteLength(value), 0)} JSON bytes`)
    assert.ok(eventPayloads.every(value => !value.includes(attachment)), 'never transfer the original attachment for notification routing')
    await f.deliver(f.scope,f.input)
-   assert.equal(telegram.length,3);assert.equal(telegram.map(c=>c.text).join(''),text);assert.ok(telegram.every(c=>c.text.length<=4096));assert.equal(decisions,1)
+   assert.equal(telegram.length,3);assert.equal(telegram.map(c=>c.text).join(''),text);assert.ok(telegram.every(c=>c.text.length<=4096))
    assert.equal((await app.query("SELECT 1 FROM eve_outcome_deliveries WHERE session_id=$1 AND kind='telegram' AND status='completed'",[f.session])).rowCount,3)
   })
   await t.test('the Telegram adapter posts each claimed Unicode chunk exactly once', async t => {
@@ -117,7 +111,7 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
   await t.test('an uncertain provider post is not retried and later chunks are not posted on replay',async()=>{
    const f=await fixture({text:'x'.repeat(9000)});let sends=0
    const deliver=createEveOutcomeDelivery(app,app,{safe:async()=>{},telegram:async()=>{sends++;throw Error('synthetic provider response lost')}})
-   await deliver(f.scope,f.input);await deliver(f.scope,f.input);assert.equal(sends,1);assert.equal(decisions,1)
+   await deliver(f.scope,f.input);await deliver(f.scope,f.input);assert.equal(sends,1)
    assert.deepEqual((await app.query("SELECT chunk_index,status FROM eve_outcome_deliveries WHERE session_id=$1 AND kind='telegram'",[f.session])).rows,[{chunk_index:0,status:'unknown'}])
   })
   await t.test('a failed receipt acknowledgement keeps an uncertain dispatch across a fresh delivery instance',async()=>{
@@ -126,11 +120,11 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
    const {NodeTracerProvider}=await import('@opentelemetry/sdk-trace-node')
    const {sanitizeSpan}=await import('../tracing/sanitize')
    const {withRunSpan}=await import('../tracing/context')
-   const f=await fixture({telegram:false}),canary='private_receipt_status',memory=new InMemorySpanExporter()
+   const f=await fixture(),canary='private_receipt_status',memory=new InMemorySpanExporter()
    const provider=new NodeTracerProvider({sampler:new AlwaysOnSampler(),spanProcessors:[new SimpleSpanProcessor(memory)]})
    provider.register()
    let sends=0
-   const services={safe:async()=>{},push:async()=>{sends++}}
+   const services={safe:async()=>{},telegram:async()=>{sends++}}
    await app.query(`CREATE FUNCTION receipt_ack_failure() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.session_id='${f.session}' AND NEW.status='completed' THEN NEW.status='${canary}'; END IF; RETURN NEW; END $$;
     CREATE TRIGGER receipt_ack_failure BEFORE UPDATE ON eve_outcome_deliveries FOR EACH ROW EXECUTE FUNCTION receipt_ack_failure()`)
@@ -167,7 +161,7 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
     if(mutation==='workspace')scope={...scope,workspaceId:randomUUID()}
     if(mutation==='source')await app.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1',[f.source,'foreign'])
     if(mutation==='membership')await app.query("UPDATE mikka_workspace_members SET status='inactive' WHERE \"workspaceId\"=$1",[f.workspace])
-    await f.deliver(scope,f.input);assert.equal(telegram.length,0,mutation);assert.equal(decisions,0,mutation)
+    await f.deliver(scope,f.input);assert.equal(telegram.length,0,mutation)
    }
   })
   await t.test('Telegram follows its real source Bot and personal workspace, with a live bound task',async()=>{
@@ -191,7 +185,7 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
      await app.query('UPDATE coordinator_events SET "issueId"=$2 WHERE id=$1',[f.source,issueId])
      const sent:string[] = []
      const deliver = createEveOutcomeDelivery(client,client,{
-      safe:async()=>{}, push:async()=>{},
+      safe:async()=>{},
       telegram:async(_thread,chunk)=>{
        sent.push(chunk)
        await app.query("UPDATE issues SET content=jsonb_set(content,$2::text[],to_jsonb($3::text)) WHERE id=$1",[issueId,['attrs',key,'deletedAt'],'2026-11-14T10:00:00Z'])
@@ -214,31 +208,31 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
     }
    } finally {client.release()}
   })
-  await t.test('no_reply suppresses partial text and all phone policy calls; quiet and cancellation do too',async()=>{
-   for(const options of [{quiet:true,text:'Earlier partial commentary'},{text:'[quiet]'},{outcome:'cancelled' as const}]){const f=await fixture(options);await f.deliver(f.scope,f.input);assert.equal(telegram.length,0);assert.equal(decisions,0)}
+  await t.test('quiet, cancelled and no_reply turns suppress partial text',async()=>{
+   for(const options of [{quiet:true,text:'Earlier partial commentary'},{text:'[quiet]'},{outcome:'cancelled' as const}]){const f=await fixture(options);await f.deliver(f.scope,f.input);assert.equal(telegram.length,0)}
   })
-  await t.test('web replies still call the existing push judge once without a Telegram destination',async()=>{
-   const f=await fixture({telegram:false});await f.deliver(f.scope,f.input);await f.deliver(f.scope,f.input);assert.equal(telegram.length,0);assert.equal(decisions,1);assert.equal(pushes.length,1)
-  })
-  await t.test('the existing no-notification judgment still suppresses phone dispatch and is not repeated',async()=>{
-   const f=await fixture({telegram:false});choice='none';await f.deliver(f.scope,f.input);await f.deliver(f.scope,f.input);assert.equal(decisions,1);assert.equal(pushes.length,0)
+  await t.test('a web reply without a Telegram destination claims no delivery',async()=>{
+   const f=await fixture({telegram:false})
+   await f.deliver(f.scope,f.input)
+   assert.equal(telegram.length,0)
+   assert.equal((await app.query('SELECT 1 FROM eve_outcome_deliveries WHERE session_id=$1',[f.session])).rowCount,0)
   })
   await t.test('an invented outcome cannot override the committed native outcome',async()=>{
-   const f=await fixture({outcome:'failed'});await f.deliver(f.scope,{...f.input,outcome:'completed'});assert.equal(telegram.length,0);assert.equal(decisions,0)
+   const f=await fixture({outcome:'failed'});await f.deliver(f.scope,{...f.input,outcome:'completed'});assert.equal(telegram.length,0)
   })
-  await t.test('verification codes stay off Telegram and the phone/judge text',async()=>{
-   const f=await fixture({kind:'matter_handoff',payload:{assessment:{verificationCode:true}},text:'Your synthetic code is 123456'});await f.deliver(f.scope,f.input);assert.equal(telegram.length,0);assert.equal(decisions,1);assert.equal(pushes[0].text,null);assert.ok(!decisionInputs[0].includes('123456'));assert.match(decisionInputs[0],/text withheld/)
+  await t.test('a handoff with a verification code cannot use a Telegram target',async()=>{
+   const f=await fixture({kind:'matter_handoff',payload:{assessment:{verificationCode:true}},text:'Your synthetic code is 123456'});await f.deliver(f.scope,f.input);assert.equal(telegram.length,0)
   })
   await t.test('actionable native failure uses existing refusal copy; raw diagnostics and generic failures never post',async()=>{
-   const f=await fixture({outcome:'failed',text:'Private partial answer'});await f.deliver(f.scope,f.input);assert.deepEqual(telegram,[{thread:f.thread,text:'Mikka 额度已用完'}]);assert.equal(pushes[0].text,'Mikka 额度已用完');assert.equal(decisions,1)
-   const unknown=await fixture({outcome:'failed',error:'turn_failed'});await unknown.deliver(unknown.scope,unknown.input);assert.equal(telegram.length,0);assert.equal(decisions,0)
+   const f=await fixture({outcome:'failed',text:'Private partial answer'});await f.deliver(f.scope,f.input);assert.deepEqual(telegram,[{thread:f.thread,text:'Mikka 额度已用完'}])
+   const unknown=await fixture({outcome:'failed',error:'turn_failed'});await unknown.deliver(unknown.scope,unknown.input);assert.equal(telegram.length,0)
   })
   await t.test('scheduled reads and blank native outcomes remain silent',async()=>{
-   const f=await fixture({payload:{source:'schedule_due'}});await f.deliver(f.scope,f.input);assert.equal(telegram.length,0);assert.equal(decisions,0)
-   for(const options of [{text:''},{text:' \n '},{text:'',outcome:'failed' as const,error:'turn_failed'}]){const blank=await fixture(options);await blank.deliver(blank.scope,blank.input);assert.equal(telegram.length,0);assert.equal(decisions,0)}
+   const f=await fixture({payload:{source:'schedule_due'}});await f.deliver(f.scope,f.input);assert.equal(telegram.length,0)
+   for(const options of [{text:''},{text:' \n '},{text:'',outcome:'failed' as const,error:'turn_failed'}]){const blank=await fixture(options);await blank.deliver(blank.scope,blank.input);assert.equal(telegram.length,0)}
   })
   await t.test('an actionable failure still delivers its valid refusal line when native text is blank',async()=>{
-   const f=await fixture({text:'',outcome:'failed',error:'points_exhausted'});await f.deliver(f.scope,f.input);assert.deepEqual(telegram,[{thread:f.thread,text:'Mikka 额度已用完'}]);assert.equal(decisions,1);assert.equal(pushes[0].text,'Mikka 额度已用完')
+   const f=await fixture({text:'',outcome:'failed',error:'points_exhausted'});await f.deliver(f.scope,f.input);assert.deepEqual(telegram,[{thread:f.thread,text:'Mikka 额度已用完'}])
   })
  }finally{await app.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end()}
 })

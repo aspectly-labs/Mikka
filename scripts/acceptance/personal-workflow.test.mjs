@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto'
 import pins from '@mikka/daemon/harness-pins' with { type: 'json' }
 import { createSessionClient, parseOptions, personalAcceptanceAccount, runCloudStartup, runSubscriptionCase, selectAcceptanceTeam, subscriptionProof } from './cloud-startup.mjs'
 import { createWorkspaceProbe, runCodingWorkspaceAcceptance } from './coding-workspace.mjs'
-import { PERSONAL_MODELS, personalReadiness, selectAcceptancePersonal } from './personal-workspace.mjs'
+import { personalReadiness, selectAcceptancePersonal } from './personal-workspace.mjs'
 import { parsePersonalOptions, runPersonalWorkflow } from './personal-workflow.mjs'
 
+const PERSONAL_MODELS = { claude_code: 'fixture-fir', codex: 'fixture-oak' }
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const ownerId = 'personal-acceptance-fixture', workspace = id(1), team = id(2), deviceId = id(3), agentId = id(4)
 const build = 'a'.repeat(40), env = { SMOKE_OWNER_EMAIL: 'personal+mikka-smoke@example.invalid', SMOKE_OWNER_PASSWORD: 'fixture-only' }
@@ -23,7 +24,6 @@ function fixture(change = {}) {
     assert.match(init.headers.cookie ?? '', /session=fixture-only/)
     if (path === '/api/auth/get-session') return json({ user: { id: change.sessionChanged ? 'other' : ownerId, email: env.SMOKE_OWNER_EMAIL } })
     if (path === '/api/auth/sign-out') return json({})
-    if (path === '/api/settings/api-keys') return json({ ...(change.unknownFallback ? {} : { apiKeyAfterQuota: change.paidFallback === true }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
     if (path === '/api/workspace') {
       const selected = url.searchParams.get('workspace') ?? (/mikka-workspace=([^;]+)/.exec(init.headers.cookie)?.[1] ?? (change.noTeam ? workspace : team))
       return json({ currentUserId: ownerId, workspace: { id: selected, kind: selected === workspace && !change.wrongKind ? 'personal' : 'team' }, role: 'admin',
@@ -39,15 +39,20 @@ function fixture(change = {}) {
     if (action === 'workspace.switchWorkspace') return Response.json({ version: 1, ok: true, result: { workspaceId: args[0] } }, {
       headers: change.dropCookie ? {} : { 'set-cookie': `mikka-workspace=${args[0]}; Path=/` },
     })
+    if (action === 'model-api-keys.getApiKeys') {
+      assert.deepEqual(args, [workspace])
+      return rpc({ ...(change.unknownFallback ? {} : { apiKeyAfterQuota: change.paidFallback === true }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
+    }
     if (action === 'agents.listDevices') return rpc(change.noDevice ? [] : [{ id: deviceId, online: !change.offline, enabled: !change.disabled,
       name: 'PRIVATE_DEVICE_METADATA', harnesses: Object.keys(PERSONAL_MODELS).map(harness => ({ harness, installed: true,
         version: change.oldCli ? '0.0.1' : pins.harnesses[harness].version, subscriptionBroker: !change.noBroker,
         ...(change.preflight ? { subscriptionPreflight: 'cli_missing' } : {}) })) }])
     if (action === 'agents.listAgents') return rpc([{ id: agentId, deviceId, harness: change.agentHarness ?? 'codex', instructions: 'PRIVATE_AGENT_METADATA' }])
     assert.equal(action, 'model-order.getModelOrder', 'unexpected mutation before readiness')
-    return rpc({ candidates: Object.entries(PERSONAL_MODELS).map(([harness, model], index) => ({ harness,
-      model: change.wrongModel ? 'another-model' : model, credentialOwnerId: change.foreignSource ? 'other' : ownerId,
-      source: { kind: 'subscription', connectionId: id(10 + index) } })) })
+    const candidates = Object.entries(PERSONAL_MODELS).map(([harness, model], index) => ({ harness,
+      model: change.wrongModel ? '' : model, credentialOwnerId: change.foreignSource ? 'other' : ownerId,
+      source: { kind: 'subscription', connectionId: id(10 + index) } }))
+    return rpc({ candidates, entries: change.noPreference ? [] : candidates })
   }
   return { fetchImpl, calls, async client() {
     const client = createSessionClient('http://127.0.0.1:3000', fetchImpl)
@@ -98,7 +103,7 @@ test('metadata readiness restores the original Workspace and never creates work 
   assert.equal(report.cleanup.workspaceRestored, true)
   assert.deepEqual(report.samples, [])
   assert.deepEqual([...new Set(io.calls.filter(call => call.method === 'POST').map(call => call.action ?? call.path))].sort(),
-    ['/api/auth/sign-in/email', '/api/auth/sign-out', 'agents.listAgents', 'agents.listDevices', 'model-order.getModelOrder', 'workspace.switchWorkspace'].sort())
+    ['/api/auth/sign-in/email', '/api/auth/sign-out', 'agents.listAgents', 'agents.listDevices', 'model-api-keys.getApiKeys', 'model-order.getModelOrder', 'workspace.switchWorkspace'].sort())
   for (const value of ['fixture-only', env.SMOKE_OWNER_EMAIL, 'PRIVATE_ACCOUNT_METADATA', 'PRIVATE_DEVICE_METADATA', 'PRIVATE_AGENT_METADATA', 'PRIVATE_KEY_METADATA']) {
     assert.equal(JSON.stringify(report).includes(value), false)
   }
@@ -107,6 +112,7 @@ test('metadata readiness restores the original Workspace and never creates work 
 test('missing runtime, own subscription, exact model, device and native capability have closed independent readiness errors', async () => {
   for (const [change, code] of [[{ runtime: false }, 'runtime_unavailable'], [{ missingSubscription: true }, 'subscription_missing'],
     [{ subscriptionState: 'publication_pending' }, 'subscription_not_ready'], [{ paused: true }, 'subscription_not_ready'],
+    [{ noPreference: true }, 'model_missing_or_ambiguous'],
     [{ foreignSource: true }, 'model_missing_or_ambiguous'], [{ wrongModel: true }, 'model_missing_or_ambiguous'],
     [{ noDevice: true }, 'device_unavailable'], [{ offline: true }, 'device_unavailable'], [{ disabled: true }, 'device_unavailable'],
     [{ noBroker: true }, 'native_runtime_unavailable'], [{ preflight: true }, 'native_runtime_unavailable'],
@@ -121,13 +127,13 @@ test('missing runtime, own subscription, exact model, device and native capabili
   }
 })
 
-test('a blocked personal execute stops before Bot/profile/run creation and keeps the native model fixed', async () => {
+test('a blocked personal execute stops before Bot/profile/run creation and does not invent a native model', async () => {
   const io = fixture({ missingSubscription: true })
   const report = await runCloudStartup(options(['--operation', 'execute', '--harness', 'codex', '--device-id', deviceId,
     '--agent-id', agentId, '--expected-build', build, '--revision', build]), { ...io, env })
   assert.equal(report.status, 'failed')
   assert.equal(report.error, 'startup_personal_readiness_blocked')
-  assert.equal(report.readiness.checks[0].model, 'gpt-6-luna')
+  assert.equal(report.readiness.checks[0].model, undefined)
   assert.deepEqual(report.samples, [])
   assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
 })
@@ -140,18 +146,18 @@ test('an API-key quota fallback setting stops personal execution before any Bot/
   assert.ok(report.readiness.checks[0].codes.includes('startup_personal_paid_fallback_enabled'))
   assert.deepEqual(report.samples, [])
   assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
-  assert.equal(io.calls.filter(call => call.path === '/api/settings/api-keys').every(call => call.method === 'GET'), true)
+  assert.ok(io.calls.some(call => call.action === 'model-api-keys.getApiKeys'))
 })
 
 test('personal subscription evidence requires requester ownership and owner access, preserving the shared proof fence', async () => {
   const botId = id(20), profileId = id(21), bindingId = id(22), runId = id(23), issueId = id(24)
   const io = fixture(), scope = { ...(await selectAcceptancePersonal(await io.client(), { ownerId, workspace })), botId }
-  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), model: { source: { connectionId: id(11) } } }
+  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), model: { model: PERSONAL_MODELS.codex, source: { connectionId: id(11) } } }
   const identity = { version: 1, requester: ownerId, executionPrincipal: ownerId, botId, botOwner: ownerId, outputOwner: ownerId,
     workspaceId: workspace, personalResourcePolicy: 'requester_only', resourceBindings: [
       { kind: 'device', id: deviceId, ownerId, access: 'owner' }, { kind: 'subscription', id: bindingId, ownerId, access: 'owner', revision: '1' }],
     billingAccount: { model: { kind: 'subscription', ownerId, resourceId: bindingId }, runtime: { kind: 'local_device', ownerId, resourceId: deviceId } } }
-  const run = { id: runId, issueId, harness: 'codex', model: 'gpt-6-luna', credentialType: 'subscription', subscriptionRoute: 'codex_cli',
+  const run = { id: runId, issueId, harness: 'codex', model: PERSONAL_MODELS.codex, credentialType: 'subscription', subscriptionRoute: 'codex_cli',
     agentProfile: { profileId, version: 1, digest: profile.digest, source: 'explicit' }, executionIdentity: identity }
   const record = { runId, issueId, harness: 'codex', profileId, placement: { kind: 'device', deviceId } }
   await subscriptionProof({ json: async () => ({ run }) }, record, scope, profile)
@@ -165,27 +171,28 @@ test('personal cases select the own subscription menu for each fixed harness bef
   for (const [harness, modelId] of Object.entries(PERSONAL_MODELS)) {
     const botId = id(70), profileId = id(71), ownOption = id(72), sharedOption = id(73)
     const provider = harness === 'codex' ? 'codex' : 'claude', chosen = []
+    const route = { source: 'subscription', connectionId: id(88) }
     let paidFallback = false
     const scope = { ownerId, adminId: ownerId, botId, workspaceId: workspace, workspaceKind: 'personal',
       acceptanceEmailHash: createHash('sha256').update(env.SMOKE_OWNER_EMAIL).digest('hex'), evidence: { personalWorkspaceConfirmed: true } }
     const client = { request() { throw Error('unexpected request') },
       json: async path => {
-        if (path.startsWith('/api/settings/api-keys?')) return { apiKeyAfterQuota: paidFallback }
         if (path === '/api/auth/get-session') return { user: { id: ownerId, email: env.SMOKE_OWNER_EMAIL } }
         if (path === '/api/workspace') return { currentUserId: ownerId, workspace: { id: workspace, kind: 'personal' }, role: 'admin' }
         assert.equal(path, '/api/bots/' + botId); return { id: botId, name: '测试1505 personal' }
       }, rpc: async (action, args) => {
+        if (action === 'model-api-keys.getApiKeys') return { apiKeyAfterQuota: paidFallback }
         if (action === 'execution-settings.getBotModelMenu') return { groups: [
-          { kind: 'subscription', provider, options: [{ id: ownOption, provider, modelId }] },
-          { kind: 'subscription', provider, owner: 'foreign member', options: [{ id: sharedOption, provider, modelId }] },
+          { kind: 'subscription', provider, options: [{ id: ownOption, provider, modelId, route }] },
+          { kind: 'subscription', provider, owner: 'foreign member', options: [{ id: sharedOption, provider, modelId, route }] },
         ] }
         if (action === 'execution-settings.chooseBotModel') {
-          chosen.push(args[1]); return { current: { kind: 'subscription', chosen: true, available: true, id: args[1], provider, modelId } }
+          chosen.push(args[1]); return { current: { kind: 'subscription', chosen: true, available: true, id: args[1], provider, modelId, route } }
         }
         assert.equal(action, 'issues.saveIssue')
         throw Error('startup_issue_create_failed')
       } }
-    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64) },
+    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64), subscription: { model: modelId, source: { kind: 'subscription', connectionId: route.connectionId } } },
       harness, deviceId, agentId, pinBuild: async () => {} }
     const record = await runSubscriptionCase(input)
     assert.deepEqual(chosen, [ownOption])

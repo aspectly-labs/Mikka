@@ -48,17 +48,12 @@ export interface FactoryDispatchAdapters {
   previousRunId?: string;
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;
   configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { preservePrompt?: true; reviewConfig?: CodeReviewConfiguration }>>>;
-  replay?: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>>>;
   freeze: (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>;
 }
 export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
   configure: {
     spec: async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]);},
     execute: factoryRepairBrief, review: configureFactoryCheck, verify: configureFactoryCheck,
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),false);},
-  },
-  replay: {
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),true);},
   },
   freeze: async(tx,task,id)=>{
     const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
@@ -108,6 +103,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       const task = await store.lockTask(tx, userId, binding.taskId);
       if (task.issueId !== binding.issueId) fail('factoryNotFound');
       if (['cancelled','revoked'].includes(task.status)) fail('factoryStopped');
+      if (task.stage === 'monitor') fail('factoryTransition');
       const eventId = factoryEventId('dispatch-v2', binding.attemptId);
       const { rows: [receipt] } = await tx.query<{ same: boolean; result: FactoryDispatchResult }>(
         'SELECT request=$3::jsonb AS same,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
@@ -115,16 +111,11 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       if (receipt) {
         if (!receipt.same) fail('factoryReplayMismatch');
         if (task.revision !== receipt.result.binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
-        // A monitor replay must retain its original, still-valid publication
-        // binding. This validates the frozen run without granting new authority.
-        const replay = adapters.replay?.[task.stage];
-        if (task.stage === 'monitor' && !replay) fail('factoryDispatchAdapterRequired');
-        await replay?.(tx,task,receipt.result.runId);
         if (!existing) await commitFactoryTransaction(tx);
         return { ...receipt.result, replayed: true };
       }
       if (task.revision !== binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
-      if (task.status !== 'pending' || !['spec','execute','review','verify','monitor'].includes(task.stage)) fail('factoryTransition');
+      if (task.status !== 'pending' || !['spec','execute','review','verify'].includes(task.stage)) fail('factoryTransition');
       const configure = adapters.configure[task.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);
