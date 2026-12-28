@@ -35,7 +35,8 @@ async function read(fetcher: typeof fetch) {
   if (!config) return
   try {
     const response = await fetcher(config.url + '/v1/mikka/catalog', {
-      signal: AbortSignal.timeout(5000),
+      // Paid quotes and the picker share this read. Allow the converter its 50-second cold start.
+      signal: AbortSignal.timeout(60_000),
       headers: { accept: 'application/json', authorization: 'Bearer ' + config.masterKey },
       redirect: 'error',
       cache: 'no-store',
