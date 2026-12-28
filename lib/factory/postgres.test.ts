@@ -17,6 +17,7 @@ import {
   FactoryError,
   factoryBinding as binding,
   type FactoryChange,
+  type FactoryEvidence,
 } from "./contract";
 import { handleFactory } from "./http";
 import { createFactoryDispatch } from "./dispatch";
@@ -703,29 +704,18 @@ test(
         environment: "ci-pg17",
         recordedAt: new Date().toISOString(),
       };
-      await rejects(
-        () =>
-          store.apply("owner", binding(state.task), randomUUID(), {
-            ...finish,
-            evidence: [{ ...evidence, sha: "b".repeat(40) }],
-          }),
-        "factoryEvidenceMismatch",
-      );
-      await rejects(
-        () =>
-          store.apply("owner", binding(state.task), randomUUID(), {
-            ...finish,
-            evidence: [
-              { ...evidence, artifact: "https://invented.invalid/log" },
-            ],
-          }),
-        "factoryArtifactMissing",
-      );
+      const finishWith = (refs: FactoryEvidence[]) =>
+        store.apply("owner", binding(state.task), randomUUID(), { ...finish, evidence: refs });
+      await rejects(() => finishWith([{ ...evidence, sha: "b".repeat(40) }]), "factoryEvidenceMismatch");
+      await rejects(() => finishWith([{ ...evidence, artifact: "https://invented.invalid/log" }]), "factoryArtifactMissing");
       const captureId = randomUUID();
       await addFactoryVisualEvidence(pool, runId, { captureId });
       const capture = { ...evidence, artifact: `run-capture:${captureId}`, kind: "screenshot" as const };
-      const rejectCapture = () => rejects(() => store.apply("owner", binding(state.task), randomUUID(), { ...finish, evidence: [capture] }), "factoryArtifactMissing");
-      await rejects(() => store.apply("owner", binding(state.task), randomUUID(), { ...finish, evidence: [{ ...capture, artifact: `run-capture:${randomUUID()}` }] }), "factoryArtifactMissing");
+      const missing = { ...capture, artifact: `run-capture:${randomUUID()}` };
+      const malformed = { ...evidence, kind: "log" as const, artifact: "run-chunk:bad" };
+      await rejects(() => finishWith([capture, missing, malformed]), "factoryArtifactMissing");
+      await rejects(() => finishWith([capture, malformed, missing]), "factoryInvalid");
+      const rejectCapture = () => rejects(() => finishWith([capture]), "factoryArtifactMissing");
       await pool.query(`UPDATE run_captures SET kind='video' WHERE id=$1`, [captureId]);
       await rejectCapture();
       await pool.query(`UPDATE run_captures SET kind='image',status='failed' WHERE id=$1`, [captureId]);
@@ -737,10 +727,10 @@ test(
       await pool.query(`UPDATE run_captures SET "userId"='owner',"runId"=$2 WHERE id=$1`, [captureId, otherRun.id]);
       await rejectCapture();
       await pool.query('UPDATE run_captures SET "runId"=$2 WHERE id=$1', [captureId, runId]);
-      state = await store.apply("owner", binding(state.task), randomUUID(), {
-        ...finish,
-        evidence: [evidence, capture],
-      });
+      const chunkId = randomUUID();
+      const log = { ...evidence, kind: "log" as const, artifact: `run-chunk:${chunkId.toUpperCase()}` };
+      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [chunkId, runId, {}]);
+      state = await finishWith([evidence, capture, log, capture]);
       assert.equal(state.task.status, "passed");
       state = await store.apply("owner", binding(state.task), randomUUID(), {
         action: "advance",
