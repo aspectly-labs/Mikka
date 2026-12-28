@@ -4,10 +4,8 @@
 // history, logins) are never read or written, and one run cannot plant
 // instructions for another. The agent can write its home, so the daemon
 // never follows a link it finds there. A run's credential comes only from
-// the model resolver (the bot owner's subscription or a member's share),
-// in memory or on a pipe; any credential file a CLI writes into its run
-// home is wiped when the run ends, and on the next daemon start after a
-// crash or kill.
+// the model resolver in memory or on a pipe. The daemon wipes credential
+// files from run homes when a run ends and on startup after a crash.
 import {
   cpSync,
   lstatSync,
