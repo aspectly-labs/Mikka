@@ -802,13 +802,24 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       }),
       { settled: false, refundedMicroUsd: 0 },
     )
-    // Matching error-state fence settles 400ms as 1 whole second (64 micro-USD), refunding 299s (19,136 micro-USD).
-    assert.deepEqual(
-      await settleE2BAwakeInterval(awakeOwnerId, errSb, new Date(errStart.getTime() + 400), undefined, {
-        runId: awakeRunId, expectedEpoch: 4, expectedStates: ['error'],
-      }),
-      { settled: true, refundedMicroUsd: 299 * 64 },
-    )
+    // Only the matching lifecycle claim may settle. The second observation
+    // keeps the first timestamp and cannot refund the unused 299 seconds twice.
+    const beforeMissing = (await hostedUsage.balance(awakeWorkspaceId)).purchased
+    const missingAt = errStart.getTime() + 400
+    const missing = (at: number) => reconcileThreadMachine(pool, { userId: awakeOwnerId, workspaceId: awakeWorkspaceId }, awakeRunId, {
+      now: () => at, provider: { info: async () => ({ state: 'missing', endAt: null }) },
+    })
+    const retryAt = await missing(missingAt)
+    assert.equal(retryAt, missingAt + 30_000)
+    assert.equal((await hostedUsage.balance(awakeWorkspaceId)).purchased, beforeMissing + 299 * 64)
+    assert.equal(await missing(retryAt), false)
+    assert.equal((await hostedUsage.balance(awakeWorkspaceId)).purchased, beforeMissing + 299 * 64)
+    const { state, sandboxId, lifecycle } = (await fixture.query('SELECT state,"sandboxId",lifecycle FROM thread_machines WHERE "runId"=$1', [awakeRunId])).rows[0]
+    assert.equal(state, 'error')
+    assert.equal(sandboxId, errSb)
+    assert.equal(lifecycle.phase, 'needs_reconciliation')
+    assert.equal(lifecycle.reason, 'provider_missing')
+    assert.equal(lifecycle.providerMissingAt, missingAt)
     assert.deepEqual(await usage(errOp, 0), { state: 'settled', cost: '64' })
     assert.deepEqual(await metered(`machine:e2b:${errOp}:0`), { activeSeconds: 1 })
   })
