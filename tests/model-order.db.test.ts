@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
+const creditsModel = 'deepseek/deepseek-v4-pro'
 
 /** 会先用 as the page shows it: the cloud, or a device's name. */
 const firstName = (view: { first: { kind: 'cloud' } | { kind: 'device'; name: string } | null }) => view.first?.kind === 'device' ? view.first.name : view.first?.kind ?? null
@@ -31,6 +32,10 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   const { workspacePool } = await import('../lib/workspace-db')
   const order = await import('../lib/model-order')
   const { resolveModelDispatch, bindAgentToConnection } = await import('../lib/model-dispatch')
+  const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+  const { freezeBotModel } = await import('../lib/bot-model-selection')
+  const { SubscriptionRepository } = await import('../lib/subscription-repository')
+  const dependencies = { service: () => ({ repository: new SubscriptionRepository(pool) }) as never, workspace: async () => {} }
   const keys = await import('../lib/model-api-keys')
   const users: string[] = []
   t.after(async () => {
@@ -322,17 +327,27 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(deepseekView.entries.map(entry => [entry.model, entry.source]), [['key-deepseek-first', { kind: 'api_key', keyId: key.id }]])
   })
 
-  await t.test('no points for Mikka 默认: the next allowed model a chat can run on, in the person\'s order', async () => {
+  await t.test('no points for Mikka 默认: the next allowed model a chat can run on, in the person\'s order', async t => {
     const { hostedPointsRefusal, pointsFallback, hostedPointsHere } = await import('../lib/points-fallback')
     const scope = await person('order-points')
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    gatewayCatalog(t, [creditsModel])
+    await new ExecutionSettings(pool).setBotModel(scope, botId, creditsOptionId(creditsModel))
+    const freeze = () => freezeBotModel({ ...scope, botId }, dependencies)
     // A new workspace with nothing bought: no trial (decision 2026-11-15-1900), refused for points at once.
     assert.equal(await hostedPointsRefusal(scope.workspaceId), 'points_exhausted')
     assert.deepEqual(await hostedPointsHere(scope.workspaceId), { points: 0 }, 'nothing to spend on Mikka 额度')
     assert.equal(await pointsFallback(pool, scope), null, 'nothing else to run on')
+    assert.deepEqual(await freeze(), { harness: 'ai_sdk', model: creditsModel }, 'the points refusal still belongs to the selected model')
     const claude = await subscribe(scope, 'claude', ['acct-opus-p'])
     const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'key-deepseek-p' }] })) as unknown as typeof fetch })
     const binding = (await pool.query('SELECT id FROM byos_bindings WHERE "connectionId"=$1 AND "modelId"=$2', [claude, 'acct-opus-p'])).rows[0].id
     assert.deepEqual(await pointsFallback(pool, scope), { kind: 'subscription', bindingId: binding, model: 'acct-opus-p' }, 'the first allowed model')
+    const subscription = (await freeze()).modelSelection
+    assert.ok(subscription?.type === 'subscription')
+    assert.deepEqual([subscription.consumerId, subscription.connectionId, subscription.modelId, subscription.afterPoints], [botId, claude, 'acct-opus-p', true])
     // The subscription is out of quota: the next one, the key.
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [claude, allowance('claude', 1)])
     // The subscription supplies this Agent's default. No key has been added to the list.
@@ -340,6 +355,9 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const candidate = (await order.orderView(pool, scope)).candidates.find(item => item.source.kind === 'api_key')!
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: candidate.harness, model: candidate.model, source: candidate.source }] })
     assert.deepEqual(await pointsFallback(pool, scope), { kind: 'api_key', keyId: key.id, model: 'key-deepseek-p' }, 'once added, the key is next')
+    const paid = (await freeze()).modelSelection
+    assert.ok(paid?.type === 'api_key')
+    assert.deepEqual([paid.consumerId, paid.keyId, paid.modelId, paid.afterPoints], [botId, key.id, candidate.model, true])
     const keyEntry = (await order.orderView(pool, scope)).entries.find(entry => entry.source.kind === 'api_key')!
     await order.changeOrder(pool, scope, { kind: 'remove', id: keyEntry.id })
     assert.equal(await pointsFallback(pool, scope), null)
@@ -347,6 +365,8 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId") VALUES ($1,$2,'purchased',100,'pack',$3)`, [randomUUID(), scope.workspaceId, `points-${randomUUID()}`])
     assert.equal(await hostedPointsRefusal(scope.workspaceId), null)
     assert.deepEqual(await hostedPointsHere(scope.workspaceId), { points: 100 }, 'the menu shows what this workspace can spend')
+    const restored = await freeze()
+    assert.deepEqual([restored.model, restored.modelSelection], [creditsModel, undefined], 'the durable choice survived both fallbacks')
   })
 
   await t.test('edits: the first change stores what was shown; adds must be candidates; reorder, remove and 运行位置 save', async () => {
@@ -695,7 +715,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal((await order.readOrder(pool, scope)).preferredHarness, 'codex')
   })
 
-  await t.test('a model the account no longer reports stays listed, marked modelGone; never deleted', async () => {
+  await t.test('a model the account no longer reports stays listed, marked modelGone; never deleted', async t => {
     const scope = await person('order-model-gone')
     const connection = await subscribe(scope, 'claude', ['claude-opus-gone', 'claude-sonnet-kept'])
     await order.changeOrder(pool, scope, { kind: 'add', entries: ['claude-opus-gone', 'claude-sonnet-kept'].map(model => ({ harness: 'claude_code' as const, model, source: { kind: 'subscription' as const, connectionId: connection } })) })
@@ -706,10 +726,23 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(gone?.block?.reason, 'modelGone')
     assert.notEqual(view.entries.find(entry => entry.model === 'claude-sonnet-kept')?.block?.reason, 'modelGone')
     // An API key too: its provider's /models no longer lists one (重新获取模型); a key listing nothing says nothing more.
-    const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'ds-gone' }, { id: 'ds-kept' }] })) as unknown as typeof fetch })
-    await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'ds-gone', source: { kind: 'api_key', keyId: key.id } }] })
+    const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'Proxy', baseUrl: 'https://proxy.example.com/v1',
+      protocol: 'openai', apiKey: randomBytes(16).toString('hex') }, { fetch: async () => Response.json({ data: [{ id: 'ds-gone' }, { id: 'ds-kept' }] }), resolve: async () => ['93.184.216.34'] })
+    await order.changeOrder(pool, scope, { kind: 'add', entries: ['ds-gone', 'ds-kept'].map(model => ({ harness: 'claude_code' as const, model, source: { kind: 'api_key' as const, keyId: key.id } })) })
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    await keys.setBotApiKeyChoice(pool, scope, botId, key.id, 'ds-gone')
+    const freeze = () => freezeBotModel({ ...scope, botId }, dependencies)
+    const original = await freeze()
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connection])
     await pool.query('UPDATE model_api_keys SET models=$2::jsonb WHERE id=$1', [key.id, JSON.stringify(['ds-kept'])])
     assert.equal((await order.orderView(pool, scope)).entries.find(entry => entry.model === 'ds-gone')?.block?.reason, 'modelGone')
+    assert.equal((await freeze()).model, 'ds-kept')
+    gatewayCatalog(t)
+    const { resolveFrozenHostedModel } = await import('../lib/subscription-model-snapshot')
+    const replay = await resolveFrozenHostedModel({ ...scope, botId }, original, dependencies)
+    assert.ok(typeof replay === 'object' && replay.modelId === 'ds-gone', 'the previous turn keeps its frozen model')
+    await pool.query("UPDATE model_api_keys SET protocol='anthropic' WHERE id=$1", [key.id])
+    await assert.rejects(freeze(), { code: 'executionModelUnknown' }, 'an incompatible custom route cannot answer a chat')
     await pool.query('UPDATE model_api_keys SET models=\'[]\'::jsonb WHERE id=$1', [key.id])
     assert.equal((await order.orderView(pool, scope)).entries.find(entry => entry.model === 'ds-gone')?.block?.reason, 'missing')
     // 移除 the subscription: 已移除, not 未连接或不可用.
@@ -764,7 +797,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   await t.test('native credits follow the current catalogue while a connected credential keeps its own offer', async t => {
     const scope = { ...await person('credits-dispatch'), botId: null }
     await device(scope.ownerId, [{ harness: 'claude_code', installed: true }, { harness: 'codex', installed: true }], true, { name: 'both' })
-    const asked = { harness: 'claude_code', model: 'deepseek/deepseek-v4-pro' } as const
+    const asked = { harness: 'claude_code', model: creditsModel } as const
     const data: string[] = [asked.model]
     const catalogue = gatewayCatalog(t, data)
     const { modelNotAllowed } = await import('../lib/model-dispatch')

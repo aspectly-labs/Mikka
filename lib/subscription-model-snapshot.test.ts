@@ -3,10 +3,10 @@ import { before,test,mock } from 'node:test'
 import { MockLanguageModelV4 } from 'ai/test'
 import type { SubscriptionService } from './subscription-service'
 import type { HostedRuntimeSnapshot } from './subscription-model-snapshot'
-const defaults:Array<{scope:unknown;model:string;pro?:true}>=[]
+const defaults:Array<{scope:unknown;model:string;pro?:true;effort?:unknown}>=[]
 let managedSubscriptionDenied = false
 mock.module(new URL('./model-admission/runtime.ts',import.meta.url).href,{namedExports:{assertSubscriptionModelTransport:async()=>{if(managedSubscriptionDenied)throw new Error('modelRouteDenied')}}})
-mock.module(new URL('./abuse/resolve.ts',import.meta.url).href,{namedExports:{resolveDefaultHostedModel:async(scope:unknown,model:string,_tier?:unknown,_effort?:unknown,pro?:true)=>{defaults.push({scope,model,pro});return {modelId:model}}}})
+mock.module(new URL('./abuse/resolve.ts',import.meta.url).href,{namedExports:{resolveDefaultHostedModel:async(scope:unknown,model:string,_tier?:unknown,effort?:unknown,pro?:true)=>{defaults.push({scope,model,pro,effort});return {modelId:model}}}})
 let freezeHostedModelSelection:typeof import('./subscription-model-snapshot')['freezeHostedModelSelection'],resolveFrozenHostedModel:typeof import('./subscription-model-snapshot')['resolveFrozenHostedModel']
 before(async()=>{({freezeHostedModelSelection,resolveFrozenHostedModel}=await import('./subscription-model-snapshot'))})
 
@@ -48,9 +48,9 @@ test('default stays frozen and never constructs a subscription backend', async (
   const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'original-default'},undefined,f.deps)
   await assert.rejects(resolveFrozenHostedModel(scope,{...frozen,pro:true,effort:'high'},f.deps),/model_pro_unavailable/)
   await resolveFrozenHostedModel(scope,{...frozen,model:'fixture/pro',pro:true},f.deps)
-  assert.deepEqual(defaults.at(-1),{scope,model:'fixture/pro',pro:true})
-  assert.equal((await resolveFrozenHostedModel(scope,frozen,f.deps) as {modelId:string}).modelId,'original-default')
-  assert.deepEqual(defaults.at(-1),{scope,model:'original-default',pro:undefined})
+  assert.deepEqual(defaults.at(-1),{scope,model:'fixture/pro',pro:true,effort:undefined})
+  assert.equal((await resolveFrozenHostedModel(scope,{...frozen,effort:'high'},f.deps) as {modelId:string}).modelId,'original-default')
+  assert.deepEqual(defaults.at(-1),{scope,model:'original-default',pro:undefined,effort:'high'})
 })
 test('internal coordinator key, foreign scope and native route cannot become a hosted subscription selection', async () => {
   for(const changed of [{...scope,botId:null,workspaceId:null},{...scope,botId:'coordinator'},{...scope,ownerId:'other'}]) {

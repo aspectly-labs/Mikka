@@ -5,7 +5,7 @@ import { ActionFailureError } from "./action-error";
 import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
+import { parseCreditsOption } from "./bot-model-menu-view";
 import { creditsModel } from "./credits-models";
 import { subscriptionRouteReady } from "./subscription-routes";
 import { subscriptionModelId } from "./hosted-model-selection";
@@ -33,8 +33,11 @@ export class ExecutionSettings {
   }
 
   /** False once the owner left or was suspended and the bot was archived (§8.3), or when it is not theirs. */
-  async botActive(ownerId: string, botId: string) {
-    return Boolean((await this.pool.query('SELECT 1 FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [botId, ownerId])).rowCount);
+  async botActive(scope: ExecutionSettingsScope, botId: string) {
+    return Boolean((await this.pool.query(
+      'SELECT 1 FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
+      [botId, scope.ownerId, scope.workspaceId],
+    )).rowCount);
   }
   /** Execution resolves its saved binding independently of the deduplicated catalogue. */
   async botBinding(scope: ExecutionSettingsScope, bindingId: string) {
@@ -193,19 +196,8 @@ export class ExecutionSettings {
     botId: string | null,
     bindingId: string | null,
   ) {
-    if (botId !== null) {
-      if (!z.uuid().safeParse(botId).success)
-        throw new ActionFailureError("botNotFound");
-      if (
-        !(
-          await this.pool.query(
-            'SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
-            [botId, scope.ownerId, scope.workspaceId],
-          )
-        ).rowCount
-      )
-        throw new ActionFailureError("botNotFound");
-    }
+    if (botId !== null && (!z.uuid().safeParse(botId).success || !await this.botActive(scope, botId)))
+      throw new ActionFailureError("botNotFound");
     const key = botId ?? "coordinator";
     // A model run on Mikka 额度 (decision 2026-11-15-1900): `credits:<vendor/model>`, no binding or key behind it.
     const credits = parseCreditsOption(bindingId ?? "");
@@ -273,33 +265,6 @@ export class ExecutionSettings {
     );
     if (!result.rows[0]) throw new ActionFailureError("executionModelUnknown");
     return result.rows[0].id;
-  }
-  async botModel(
-    scope: ExecutionSettingsScope,
-    botId: string | null,
-  ): Promise<string | undefined> {
-    const row = (
-      await this.pool.query(
-        'SELECT "bindingId","apiKeyId","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-        [scope.ownerId, scope.workspaceId, botId ?? "coordinator"],
-      )
-    ).rows[0];
-    if (row?.bindingId) return row.bindingId;
-    // Bot chat resolves a saved API key through the model menu.
-    if (row?.apiKeyId) return undefined;
-    if (row?.creditsModel) return creditsOptionId(row.creditsModel);
-    // A row with none of the three was 「Mikka 默认」 (gone, decision 2026-11-15-1900): no choice,
-    // so the usual order below fills it in when a subscription exists.
-    // Decision 2026-10-30 (#537): a Claude subscription first, otherwise ChatGPT/Codex, as `suggested` does.
-    const models = await this.chatModels(scope);
-    const first = models.find((m) => m.provider === "claude") ?? models[0];
-    if (!first) return undefined;
-    const bindingId = await this.bindingForBot(scope, botId, first.bindingId);
-    await this.pool.query(
-      'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=EXCLUDED."bindingId" WHERE bot_model_choices."bindingId" IS NULL AND bot_model_choices."apiKeyId" IS NULL AND bot_model_choices."creditsModel" IS NULL',
-      [scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId],
-    );
-    return this.botModel(scope, botId);
   }
 }
 

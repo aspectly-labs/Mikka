@@ -69,8 +69,8 @@ export async function botModelMenu(
   const ownerNamesRead = keysRead.then(async ({ keys }) => keys.some((key) => key.workspace)
     ? new Map([[scope.workspaceId, await workspaceName(scope.workspaceId)]])
     : new Map<string, string>());
-  const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys, keys }, preference]) =>
-    resolveBotModelChoice(pool, settings, scope, botId, preference, { rows, keys, now, hosted: catalogueRead, fallback: { rows: allRows, keys: allKeys } }));
+  const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys }, preference]) =>
+    resolveBotModelChoice(pool, settings, scope, botId, preference, { allRows, rows, keys: allKeys, now, hosted: catalogueRead }));
   const [{ rows }, { keys }, { points }, preference, catalogue, ownerNames, choice] = await Promise.all([
     subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
   ]);

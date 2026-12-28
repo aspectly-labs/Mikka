@@ -1,11 +1,10 @@
 import "server-only";
-import { z } from "zod";
 import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
 import { apiKeyCapabilities, creditsCapabilities, subscriptionCapabilityReader } from "./model-capabilities-server";
 import { cyberAccessProgram, type ModelCapabilities } from "./model-capabilities";
 import { ExecutionSettings, executionWorkspace } from "./execution-settings";
-import { botModelPreference, resolveBotModelChoice } from "./bot-model-choice";
+import { reserveBotModelChoice } from "./bot-model-choice";
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort } from "./model-routing";
 import {
   freezeHostedModelSelection,
@@ -53,27 +52,10 @@ export async function freezeBotModel(
 async function freezeBotModelChoice(
   scope: HostedModelScope & { botId: string; workspaceId: string },
   dependencies: HostedModelDependencies,
-): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; capabilities?: ModelCapabilities; chat: Awaited<ReturnType<typeof botModelPreference>>["chat"] }> {
+): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; capabilities?: ModelCapabilities; chat: Awaited<ReturnType<typeof reserveBotModelChoice>>["chat"] }> {
   const { workspaceId } = scope;
   const settings = new ExecutionSettings(pool);
-  // An archived bot (its owner left or was suspended) runs nothing until an admin takes it over (§8.3).
-  if (scope.botId && !(await settings.botActive(scope.ownerId, scope.botId)))
-    throw new ActionFailureError("botNotFound");
-  const settingsScope = { ownerId: scope.ownerId, workspaceId };
-  const { chat, key, selected: saved } = await botModelPreference(pool, settingsScope, scope.botId);
-  // Only an empty preference needs the first subscription binding created.
-  const selected = key ? undefined : saved ?? await settings.botModel(settingsScope, scope.botId);
-  // A member's saved choice can still name an owner's subscription binding
-  // (borrowed before owner-only, decision 2026-11-17): refuse the run as
-  // theirs-not-yours, not an unselected model — menus keep their fallback
-  // (issue #3057).
-  if (selected && z.uuid().safeParse(selected).success
-    && await settings.bindingHeldElsewhere(settingsScope, selected)) {
-    const { SubscriptionRefusal } = await import("@mikka/protocol/subscription");
-    throw new SubscriptionRefusal("account_unavailable");
-  }
-  const choice = await resolveBotModelChoice(pool, settings, settingsScope, scope.botId,
-    { selected, key, chat });
+  const { choice, chat } = await reserveBotModelChoice(settings, scope);
   const fellBack = Boolean(choice.fallback);
   if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model.id }, fellBack, chat, capabilities: creditsCapabilities(choice.model) };
   // Nothing chosen and nothing to fall back to: the chat asks for a model first (decision 2026-11-15-1900).
@@ -97,7 +79,7 @@ async function freezeBotModelChoice(
         }),
       },
     };
-  const bindingId = await settings.bindingForBot(settingsScope, scope.botId, choice.binding.bindingId);
+  const bindingId = await settings.bindingForBot(scope, scope.botId, choice.binding.bindingId);
   const frozen = await freezeHostedModelSelection(
     { ...scope, workspaceId },
     { harness: "ai_sdk", model: null },
