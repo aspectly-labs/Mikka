@@ -124,12 +124,12 @@ export async function resolveContinuationRunModel(
     }
   }
   if (!runModel) throw new ActionFailureError('threadModelUnavailable')
-  // A continuation frozen on another owner's binding would only refuse at
-  // turn.started (#3057): refuse the send up front with the account surface.
-  if (runModel.subscriptionBindingId
-    && await new (await import('@/lib/execution-settings')).ExecutionSettings(pool)
-      .bindingHeldElsewhere({ ownerId: userId, workspaceId: run.workspaceId ?? '' }, runModel.subscriptionBindingId)) {
-    throw new ActionFailureError('executionAccountUnavailable')
+  // An explicit pick was just bound for this Agent. Recheck the inherited account before queueing.
+  if (!modelChoice && runModel.subscriptionBindingId) {
+    const { nativeRunBinding } = await import('@/lib/computer/native-run-binding')
+    const binding = run.workspaceId && previous.harness
+      ? await nativeRunBinding(pool, run.userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId) : null
+    if (!binding || binding.modelId !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
   }
   return runModel
 }

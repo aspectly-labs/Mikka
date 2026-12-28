@@ -42,17 +42,6 @@ export class ExecutionSettings {
   async botBinding(scope: ExecutionSettingsScope, bindingId: string) {
     return executionBinding(this.pool, scope, bindingId);
   }
-  /** The binding exists but under another owner — a stored borrow, not a
-   * missing model. A gone binding answers false so callers keep their fallback. */
-  async bindingHeldElsewhere(
-    scope: ExecutionSettingsScope,
-    bindingId: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ): Promise<boolean> {
-    const { rows: [held] } = await query.query<{ ownerId: string }>(
-      'SELECT b."ownerId" FROM byos_bindings b WHERE b.id=$1', [bindingId]);
-    return Boolean(held && held.ownerId !== scope.ownerId);
-  }
   /** A bot chat's subscription options: `botModels` on a route that answers chats for its owner (`subscriptionRouteReady`). */
   async chatModels(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool, rows?: Awaited<ReturnType<ExecutionSettings["botModels"]>>) {
     return chatReady(rows ?? await this.botModels(scope, query));
@@ -216,10 +205,7 @@ export class ExecutionSettings {
       throw new ActionFailureError("executionAutoNotAllowed");
     if (!z.uuid().safeParse(bindingId).success)
       throw new ActionFailureError("executionModelUnknown");
-    const choice = await this.botBinding(scope, bindingId);
-    // A subscription serves its owner only (decision 2026-11-17): only this person's own binding is a choice.
-    if (!choice) throw new ActionFailureError("executionModelUnknown");
-    bindingId = await this.bindingForBot(scope, botId, bindingId);
+    bindingId = await this.bindingForBot(scope, botId, bindingId, "save");
     // A Bot binding can rotate without changing the account and model that own the opt-ins.
     await this.pool.query(
       `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)
@@ -238,17 +224,13 @@ export class ExecutionSettings {
     scope: ExecutionSettingsScope,
     botId: string | null,
     bindingId: string,
+    purpose: "save" | "run" = "run",
   ): Promise<string> {
     const source = await this.botBinding(scope, bindingId);
     if (!source) {
-      // A member re-sending an owner's subscription-bound run holds someone
-      // else's binding: refuse it as theirs-not-yours, not an unknown model
-      // (issue #3057 — turn.started must not report executionModelUnknown).
-      if (await this.bindingHeldElsewhere(scope, bindingId)) {
-        const { SubscriptionRefusal } = await import("@mikka/protocol/subscription");
-        throw new SubscriptionRefusal("account_unavailable");
-      }
-      throw new ActionFailureError("executionModelUnknown");
+      if (purpose === "save") throw new ActionFailureError("executionModelUnknown");
+      const { SubscriptionRefusal } = await import("@mikka/protocol/subscription");
+      throw new SubscriptionRefusal("account_unavailable");
     }
     if (source.workspaceId === scope.workspaceId && (botId === null || source.consumerId === botId)) return bindingId;
     const { id } = stableIdentity(

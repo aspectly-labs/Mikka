@@ -485,8 +485,8 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const { resolveFrozenHostedModel } = await import("./subscription-model-snapshot");
     for (const scope of [{ ...alice, botId: defaultBot, ownerId: "bob" }, { ...alice, botId: botA }])
       await assert.rejects(resolveFrozenHostedModel(scope, keyTurn, dependencies), { code: "binding_mismatch" });
-    await t.test("the first reservation uses the full preference saved concurrently by the picker", async st => {
-      for (const id of [keyOption, CREDITS]) {
+    await t.test("the first reservation checks the full preference saved concurrently", async st => {
+      for (const id of [keyOption, CREDITS, bobsModel]) {
         const botId = randomUUID();
         await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [botId, alice.ownerId, workspace]);
         // Commit the other device's pick between reading an empty preference and saving the default.
@@ -495,11 +495,21 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
           if (!/FROM bot_model_choices\b/.test(String(args[0]))) return result;
           read.mock.restore();
           return result.then(async (rows: unknown) => {
+            if (id === bobsModel) {
+              await pool.query('INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)', [alice.ownerId, workspace, botId, id]);
+              return rows;
+            }
             await chooseBotModel(pool, settings, alice, botId, id);
             await setChatModelSettings(pool, alice, botId, { serviceTier: "standard" });
             return rows;
           });
         } }));
+        if (id === bobsModel) {
+          await assert.rejects(freezeBotModel({ ...alice, botId }, dependencies), { code: "account_unavailable" });
+          assert.equal((await botModelMenu(pool, settings, alice, botId)).current.kind, "none");
+          assert.equal((await chooseBotModel(pool, settings, alice, botId, keyOption)).current.id, keyOption);
+          continue;
+        }
         const turn = await freezeBotModel({ ...alice, botId }, dependencies);
         assert.equal(turn.model, id === keyOption ? keyTurn.model : CREDITS_MODEL);
         assert.equal(turn.serviceTier, "standard");

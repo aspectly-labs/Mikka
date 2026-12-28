@@ -2,7 +2,7 @@ import { modesFromTier } from './model-capabilities'
 import { apiKeyCapabilities, creditsCapabilities } from './model-capabilities-server'
 import type { botModelChoices } from './db/schema'
 import 'server-only'
-import { z } from 'zod'
+import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { ActionFailureError } from './action-error'
 import { hostedModelEnabled } from './enabled-models'
 import type { CatalogModel } from './model-catalog'
@@ -48,22 +48,25 @@ function apiKeyServesBotModel(key: UsableApiKey, model: string) {
 
 type PreferenceRow = typeof botModelChoices.$inferSelect
 
-function preferenceFrom(row?: PreferenceRow) {
+function preferenceFrom(row?: PreferenceRow & { bindingOwned?: boolean }) {
   const chat = {
     modes: { ...modesFromTier(row?.serviceTier), pro: row?.pro === true, daybreak: row?.daybreak === true },
     effort: row?.effort ?? null,
     serviceTier: row?.serviceTier ?? null,
   }
+  if (row?.bindingOwned === false) return { chat, unavailable: true }
   if (row?.apiKeyId != null && row.apiKeyModel != null) return { chat, key: { keyId: row.apiKeyId, model: row.apiKeyModel } }
   if (row?.creditsModel) return { chat, selected: creditsOptionId(row.creditsModel) }
   // A row with none of the three was 「Mikka 默认」, now gone: it reads as no choice.
   return { chat, selected: row?.bindingId ?? undefined }
 }
 
-/** Reads the saved preference without creating a default or cloning a binding. */
+/** Check ownership independently of connection health so a disconnected account keeps its usual fallback. */
 export async function botModelPreference(pool: Pick<Pool, 'query'>, scope: ExecutionSettingsScope, botId: string | null) {
-  const { rows: [row] } = await pool.query<PreferenceRow>(
-    'SELECT * FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
+  const { rows: [row] } = await pool.query<PreferenceRow & { bindingOwned: boolean }>(
+    `SELECT c.*, c."bindingId" IS NULL OR b.id IS NOT NULL AS "bindingOwned" FROM bot_model_choices c
+     LEFT JOIN byos_bindings b ON b.id=c."bindingId" AND b."ownerId"=c."ownerId"
+     WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3`,
     [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'],
   )
   return preferenceFrom(row)
@@ -78,7 +81,7 @@ export async function reserveBotModelChoice(settings: ExecutionSettings, scope: 
   if (!await settings.botActive(scope, botId)) throw new ActionFailureError('botNotFound')
   let preference = await botModelPreference(pool, scope, botId)
   let rows: BotSubscriptionChoice[] | undefined
-  if (!preference.key && !preference.selected) {
+  if (!preference.unavailable && !preference.key && !preference.selected) {
     const first = firstSubscription(await settings.chatModels(scope))
     if (first) {
       const bindingId = await settings.bindingForBot(scope, botId, first.bindingId)
@@ -92,11 +95,7 @@ export async function reserveBotModelChoice(settings: ExecutionSettings, scope: 
       preference = saved ? preferenceFrom(saved) : await botModelPreference(pool, scope, botId)
     } else rows = []
   }
-  // A stored borrow predating owner-only subscriptions refuses the run (#3057). The picker can still show alternatives.
-  if (preference.selected && z.uuid().safeParse(preference.selected).success && await settings.bindingHeldElsewhere(scope, preference.selected)) {
-    const { SubscriptionRefusal } = await import('@mikka/protocol/subscription')
-    throw new SubscriptionRefusal('account_unavailable')
-  }
+  if (preference.unavailable) throw new SubscriptionRefusal('account_unavailable')
   return { chat: preference.chat, choice: await resolveBotModelChoice(pool, settings, scope, botId, preference, { rows }) }
 }
 
@@ -110,11 +109,12 @@ export async function resolveBotModelChoice(
   settings: Settings,
   scope: ExecutionSettingsScope,
   botId: string | null,
-  saved?: { chat?: { modes: { pro: boolean } }; selected?: string; key?: { keyId: string; model: string } },
+  saved?: ReturnType<typeof preferenceFrom>,
   cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; allRows?: ModelCandidateSnapshot['rows']; hosted?: Promise<CatalogModel[]> } = {},
 ): Promise<BotModelChoice> {
   const preference = saved ?? await botModelPreference(pool, scope, botId)
-  const pro = preference.chat?.modes.pro
+  if (preference.unavailable) return { kind: 'none', chosen: true }
+  const pro = preference.chat.modes.pro
   const now = cached.now ?? Date.now()
   let keys = cached.keys
   const readKeys = async () => keys ??= await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
