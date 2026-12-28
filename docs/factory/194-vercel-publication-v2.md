@@ -1,6 +1,6 @@
 # Vercel publication receipt V2
 
-Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service registers Skill activation. The [Factory ledger](1276-flow-v2.md#historical-monitor-attempts) retains historical Vercel publication receipts. The old write protocol is exercised only by a loopback test fixture.
+Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service [activates Skills](494-approve-and-publish.md). The [Factory ledger](1276-flow-v2.md#historical-monitor-attempts) retains historical Vercel publication receipts.
 
 This document records the historical publication format and its authorization conditions.
 
@@ -103,7 +103,7 @@ after the health probe.
 
 ## Historical protocol verification
 
-The loopback HTTP fixture in `tests/helpers/factory-vercel-publication.ts` exercises the old receipt format, reservation and recovery against disposable test data. It accepts an explicit loopback origin. The application’s current build, promotion and rollback owners are documented in the [build source of truth](../operations/build-source-of-truth.md).
+The historical ledger cases in `lib/factory/approval.db.test.ts` seed a deployment receipt directly and verify readback after the deployment writer was retired. The application’s current build, promotion and rollback owners are documented in the [build source of truth](../operations/build-source-of-truth.md).
 
 API references: [create deployment](https://vercel.com/docs/rest-api/deployments/create-a-new-deployment),
 [get deployment](https://vercel.com/docs/rest-api/deployments/get-a-deployment-by-id-or-url),

@@ -75,10 +75,10 @@ export function textComparisonFixture() {
 }
 
 export function activationInput(context: ReturnType<typeof registeredComparisonFixture>['context'],
-  environment: string, beforeCreate: () => Promise<void>): PublicationInput {
+  environment: string): PublicationInput {
   const { task, metadata } = context
   return {
-    idempotencyKey: randomUUID(), beforeCreate,
+    idempotencyKey: randomUUID(),
     candidate: { repository: metadata.repository, sha: metadata.commitSha, environment: 'device:fixture', scope: 'Skill' },
     authorization: {
       approvalId: randomUUID(), ownerId: task.userId, humanSessionId: 'human',

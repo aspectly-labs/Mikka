@@ -20,25 +20,19 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
 test("human reject sends the candidate back to execute", { skip: !db, timeout: 120000 }, async (t) => {
   const f = await factory194Fixture(db!);
   try {
-    const { actor, pool } = f;
-    const service = f.service([f.adapter]);
+    const { actor, pool, service } = f;
     await pool.query('INSERT INTO "user" (id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING', [actor.userId, "Alex"]);
 
     await t.test("reject revokes open grants, repairs to execute and is idempotent", async () => {
-      // Once a grant moved the task past approval, reject is no longer allowed.
-      const granted = await f.prepare();
-      const human = { ...granted.approval } as Record<string, unknown>;
-      const approved = await service.approve(actor, human);
-      await rejects(
-        () => service.reject(actor, { binding: approved.binding, eventId: randomUUID(), candidateId: granted.approval.binding.candidateId! }),
-        "factoryTransition",
-      );
       const x = await f.prepare();
       const binding = x.approval.binding;
-      // An open (not yet consumed) grant on the candidate must be revoked by reject.
+      // Revoke an unconsumed grant that predates atomic skill activation.
       await pool.query(
-        `INSERT INTO factory_approvals SELECT gen_random_uuid(),$1,$2,$4,"userId","principalId","humanSessionId","decisionCredentialId","decisionScope","decisionEvidence",gen_random_uuid(),request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision",$4,"publishRevision","expiresAt",NULL,"createdAt" FROM factory_approvals WHERE id=$3`,
-        [binding.taskId, binding.candidateId, approved.approvalId, binding.attemptId],
+        `INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId",
+          "eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+         VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,'deploy_preview',$10,'[]',$11,$3,$11,$12)`,
+        [binding.taskId, binding.candidateId, binding.attemptId, actor.userId, `session:${actor.sessionId}`, actor.sessionId,
+          x.approval.eventId, x.approval, x.candidate, x.approval.target, binding.revision, x.approval.expiresAt],
       );
       const req = {
         binding,
