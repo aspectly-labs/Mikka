@@ -301,10 +301,22 @@ test(
         `UPDATE device_repos SET "verifyCommand"='node acceptance.mjs' WHERE id=$1`,
         [repoId],
       );
-      await complete(review.runId, sha1);
+      const { sessionId } = await complete(review.runId, sha1);
+      const before = await store.read("owner", state.task.id);
+      await rejects(() => store.apply("owner", binding(before.task), randomUUID(), {
+        action: "finish", status: "passed", reason: "mismatched review session", output: {},
+        evidence: [{ kind: "report", artifact: `run-report:${review.runId}`, runId: review.runId,
+          sessionId: "other-session", candidateId: before.task.candidateId, sha: sha1,
+          environment: before.candidates[0].environment, recordedAt: new Date().toISOString() }],
+      }), "factoryConsumerGateRequired");
+      assert.deepEqual(await store.read("owner", state.task.id), before);
       await reconcile("owner");
       state = await store.read("owner", state.task.id);
       assert.equal(state.task.stage, "verify");
+      const passed = state.attempts.find(a => a.runId === review.runId)!;
+      assert.equal(passed.status, "passed");
+      assert.equal(passed.sessionId, sessionId);
+      assert.equal(passed.evidence[0].sessionId, sessionId);
       await rejects(
         () =>
           store.apply("owner", reviewBinding, randomUUID(), {

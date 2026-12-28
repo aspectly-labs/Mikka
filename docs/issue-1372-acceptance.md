@@ -20,7 +20,7 @@ The SWR provider remains the in-memory source used by components. Its IndexedDB 
 | Task list | `syncIssueList` / `pollIssues` | A known aggregate version can return unchanged. Otherwise, an authorized ordered manifest contains per-row fingerprints, and only changed or missing rows are returned. | At most the existing 100 candidates; the list reads metadata and checklist counts, not task bodies. |
 | Thread list | `syncThreadList` / `pollThreads` | The same manifest/delta protocol includes the visible device-waiting projection. Removed or expired rows leave the manifest. | The existing 200-row, 30-day window. Its existing presence fallback and age deadline are preserved. |
 | Task detail | `pollIssue` | Fresh access checks and a shared task lock precede a fingerprint of the visible summary and stored body. Matching `readVersion` returns no body. | A changed or absent fingerprint returns the current complete task body. |
-| Task activity | `pollIssueVersionSummaries` | The latest 50 history entries contain metadata, status, title and actor display data. Per-row proofs fetch only changed entries. | `listIssueVersions` loads complete historical bodies when the person opens description history. |
+| Task activity | `pollIssueActivityPage` / `loadEarlierIssueActivity` | A matching version returns an unchanged reply. A changed page carries up to 100 metadata rows and the adjacent predecessor for the oldest transition. Earlier pages use a revision and ID cursor. | `listIssueVersions` loads complete historical bodies when the person opens description history. |
 
 These fingerprints are read cursors, never permissions. No new database columns, polling interval, push-version counter or shared server result cache is introduced by this protocol.
 
@@ -66,7 +66,7 @@ The implementation adds or extends the following focused cases. Their presence i
 | `scripts/issue-readonly-dom.test.tsx` | Invalid stored documents retain the established read-only behavior. |
 | `tests/issue-list-egress.db.test.ts` | Real PostgreSQL list deltas, profile changes, cross-account proofs, task deletion and workspace revocation. Existing relation visibility and concurrent-link assertions remain. |
 | `tests/thread-list-egress.db.test.ts` | Real PostgreSQL single-row changes, device waiting state, malformed proofs, foreign owners, deletion and the 30-day expiry boundary. |
-| `tests/read-cache-detail-egress.db.test.ts` | Body changes without a timestamp/revision update, metadata-only activity, a 50-to-51 version window, actor profile changes, membership revocation, soft deletion, unchanged chat citation revocation and explicit auth/deleted-bot errors. |
+| `tests/read-cache-detail-egress.db.test.ts` | Body changes without a timestamp/revision update, metadata-only activity across page boundaries, actor profile changes, membership revocation, soft deletion, unchanged chat citation revocation and explicit auth/deleted-bot errors. |
 | `lib/coordinator/chat-version.db.test.ts` | Existing prefix correctness, tool grouping, older-message edits and long gaps, plus restored cursor and deletion measurements. |
 
 Minimal source/DOM invocation in the configured acceptance environment:

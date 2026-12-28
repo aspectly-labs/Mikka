@@ -10,7 +10,7 @@ import { webConnectionURL } from '../lib/web-connection/policy'
 import { withBasePath } from '../lib/base-path'
 import { createWebTransport } from '../lib/web-connection/transport'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
-import { safeDesktopSession, withDesktopSession } from '../lib/desktop-rpc/session'
+import { safeDesktopSession, withDesktopReadSession } from '../lib/desktop-rpc/session'
 
 const dbUrl = process.env.MIKKA_DATABASE_URL ?? process.env.DATABASE_URL
 mock.module(new URL('../lib/request-log.ts', import.meta.url).href, { namedExports: { noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler } } as never)
@@ -65,7 +65,7 @@ before(async () => {
   })
   const rpc = createDesktopRpc({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    scope: (session, work) => withDesktopSession(session, work),
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: { 'desktop.session': { args: z.tuple([]), invoke: async () => {
       const value = await auth.api.getSession({ headers: new Headers() })
       return value && safeDesktopSession(value)

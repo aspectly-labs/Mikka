@@ -14,14 +14,12 @@ import { FactoryError } from './contract';
 import { createFactoryStore, type FactoryLifecycle } from './store';
 import type { FactoryDispatchAdapters } from './dispatch';
 import { createFactoryMonitor, createFactoryMonitorRunConsumer } from './monitor';
-import { configuredMonitorProbes } from './monitor-probe';
 import { appendMonitorEvidence } from './monitor-evidence';
 import { dispatchCompletedFactoryTask, factoryDispatchForStore, factoryGates, factoryMonitorWorkspaceKey, questionHost } from './server';
 import { createFactoryQuestions } from './questions/store';
 import { factoryCheckAssignment } from './checks';
 import { factoryMonitorDispatchAssignment } from './monitor-dispatch';
 import { bindFactoryStoreWorkspace, bindFactoryQuestionsWorkspace, factoryBackgroundReference, factoryTaskWorkspaceBoundary, withFactoryBackgroundWorkspace } from './background-workspace';
-import { runtimeEnv } from '@/lib/env/server';
 
 export function factoryLifecycleEnabled() {
   return deploymentSwitch('factoryRouting') && deploymentSwitch('factoryLifecycle');
@@ -37,7 +35,7 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
   const dispatch = factoryDispatchForStore(store, botId, configure);
   const questions = bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool, store, dispatch, questionHost),botId);
   const workspace = factoryTaskWorkspaceBoundary(pool,botId);
-  const monitor = createFactoryMonitor(pool,store,factoryAuthorize,factoryMonitorWorkspaceKey,appendMonitorEvidence,configuredMonitorProbes(runtimeEnv()),botId,workspace);
+  const monitor = createFactoryMonitor(pool,store,factoryAuthorize,factoryMonitorWorkspaceKey,appendMonitorEvidence,[],botId,workspace);
   const observedDispatch = observeFactoryCheckDispatch(store,dispatch);
   const recoverCheck = createFactoryCheckRecovery(pool,store,recovery);
   const claim = createFactoryClaim(store, validateCheck ?? ((tx, task, id) =>
