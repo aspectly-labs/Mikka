@@ -11,10 +11,10 @@ const deviceId = randomUUID()
 const threadId = randomUUID()
 const workspaceId = randomUUID()
 const repoId = randomUUID()
-const input: StandaloneAdmission = {
+const input = {
   userId: 'owner', threadId, workspaceId, machine: { kind: 'device', deviceId },
   message: 'hello', environmentId: null,
-}
+} satisfies StandaloneAdmission
 const sourceRun = { id: randomUUID() } as NonNullable<StandaloneAdmission['sourceRun']>
 const definition = {
   pinnedDeviceId: deviceId, executionIdentity: { workspaceId },
