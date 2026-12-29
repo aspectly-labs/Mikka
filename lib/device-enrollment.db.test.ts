@@ -9,7 +9,6 @@ import { mintDeviceEnrollment, consumeDeviceEnrollment } from './device-enrollme
 import { authenticateDevice, hashDeviceToken, linkDeviceToken } from './device-link'
 import { enqueueDeviceCommand, pendingDeviceCommands } from './device-management'
 import { removeOwnedDevice, setOwnedDeviceEnabled } from './device-removal'
-import { checkOwnedEnrollment, enrollmentToken } from '../scripts/acceptance/self-hosted-daemon.mjs'
 
 const url = process.env.E2E_DATABASE_URL
 if (!url || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname) || !new URL(url).pathname.endsWith('_e2e')) throw new Error('An isolated loopback *_e2e database is required')
@@ -230,12 +229,14 @@ test('a failed credential insertion does not consume the enrollment grant', () =
   assert.deepEqual(rows, [{ userId: 'rollback-owner' }])
 }))
 
-test('daemon acceptance follows real local enrollment and owner routes without a cloud token binding', () => run(async () => {
+test('local enrollment links only the registering SSH token and keeps devices private to the owner', () => run(async () => {
   const { pool } = await import('./db')
   const { GET: readTokens } = await import('../app/api/device-tokens/route')
   const { GET: readEnrollment } = await import('../app/api/devices/enrollment/route')
-  const owner = `acceptance-${randomUUID()}`, deviceId = randomUUID()
+  const owner = `acceptance-${randomUUID()}`, foreign = `foreign-${owner}`, deviceId = randomUUID()
   const request = () => new Request('http://localhost/mikka/api/device-tokens')
+  const enrollmentUrl = 'http://localhost/mikka/api/devices/enrollment'
+  const registrationUrl = 'http://localhost/mikka/v1/devices/register'
   const previousOwner = browserOwner
   try {
     browserOwner = owner
@@ -243,29 +244,42 @@ test('daemon acceptance follows real local enrollment and owner routes without a
     const credential = await consumeDeviceEnrollment(await mintDeviceEnrollment(owner))
     assert.ok(credential)
     const { tokens } = await (await readTokens(request())).json()
-    const token = enrollmentToken(tokens)
-    assert.equal(token.boundDeviceId, null)
-    assert.deepEqual(token.deviceIds, [])
-    assert.equal(token.revokedAt, null)
-    const caller = await authenticateDevice(new Request('http://localhost/mikka/v1/devices/register', {
+    assert.equal(tokens.length, 1)
+    const localToken = { name: 'SSH', boundDeviceId: null, revokedAt: null }
+    assert.partialDeepStrictEqual(tokens[0], localToken)
+    assert.deepEqual(tokens[0].deviceIds, [])
+    const caller = await authenticateDevice(new Request(registrationUrl, {
       headers: { authorization: `Bearer ${credential}` },
     }))
-    assert.deepEqual(caller, { userId: owner, tokenId: token.id })
+    assert.ok(caller)
+    assert.deepEqual(caller, { userId: owner, tokenId: tokens[0].id })
     await pool.query('INSERT INTO devices(id,"ownerId") VALUES($1,$2)', [deviceId, owner])
-    assert.equal(await linkDeviceToken(caller!, deviceId), true)
-    const account = await (await readEnrollment(new Request('http://localhost/mikka/api/devices/enrollment'))).json()
-    checkOwnedEnrollment(account, owner, deviceId)
-    const registeredToken = enrollmentToken((await (await readTokens(request())).json()).tokens)
-    assert.equal(registeredToken.boundDeviceId, null,
-      'registering a local device links device_token_devices instead of assigning a cloud scope')
-    assert.deepEqual(registeredToken.deviceIds, [deviceId], 'the owner readback exposes the real enrollment association')
-    browserOwner = `foreign-${owner}`
+    assert.equal(await linkDeviceToken(caller, deviceId), true)
+    const account = await (await readEnrollment(new Request(enrollmentUrl))).json()
+    assert.deepEqual(account, { ownerId: owner, deviceIds: [deviceId] })
+    const { tokens: registered } = await (await readTokens(request())).json()
+    assert.equal(registered.length, 1)
+    assert.partialDeepStrictEqual(registered[0], { ...localToken, id: caller.tokenId })
+    assert.deepEqual(registered[0].deviceIds, [deviceId])
+
+    browserOwner = foreign
     assert.deepEqual(await (await readTokens(request())).json(), { tokens: [], nextCursor: null })
-    assert.throws(() => checkOwnedEnrollment(account, browserOwner!, deviceId), /OWNER_DEVICE/)
+    const foreignAccount = await (await readEnrollment(new Request(enrollmentUrl))).json()
+    assert.deepEqual(foreignAccount, { ownerId: foreign, deviceIds: [] })
+
     browserOwner = owner
-    await consumeDeviceEnrollment(await mintDeviceEnrollment(owner))
-    const ambiguous = await (await readTokens(request())).json()
-    assert.throws(() => enrollmentToken(ambiguous.tokens), /TOKEN_IDENTITY/)
+    const secondCredential = await consumeDeviceEnrollment(await mintDeviceEnrollment(owner))
+    assert.ok(secondCredential)
+    const second = await authenticateDevice(new Request(registrationUrl, {
+      headers: { authorization: `Bearer ${secondCredential}` },
+    }))
+    assert.ok(second)
+    assert.equal(second.userId, owner)
+    assert.notEqual(second.tokenId, caller.tokenId)
+    const { tokens: both } = await (await readTokens(request())).json()
+    assert.equal(both.length, 2)
+    const devicesByToken = new Map(both.map((token: { id: string; deviceIds: string[] }) => [token.id, token.deviceIds]))
+    assert.deepEqual(devicesByToken, new Map([[caller.tokenId, [deviceId]], [second.tokenId, []]]))
   } finally { browserOwner = previousOwner }
 }))
 
