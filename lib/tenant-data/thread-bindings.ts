@@ -45,15 +45,16 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
 
 // Public direct turns must still belong to the same accessible standalone
 // execution. Hidden/replaced roots stay hidden when a successor is retained.
-export function visibleDirectAttempt(ownerId: string, workspaceId: string, task: {
+export function visibleDirectAttempt(ownerId: string, workspaceId: string | SQLWrapper, task: {
   id: string | SQLWrapper; threadId: string | SQLWrapper; attemptId: string | SQLWrapper
 }) {
   return sql`EXISTS (
-    SELECT 1 FROM ${factoryAttempts} current JOIN ${agentRuns} x ON x.id=current."runId"
-    WHERE current.id=${task.attemptId} AND current."taskId"=${task.id} AND x.thread_id=${task.threadId}
-      AND x."threadReplacedBy" IS NULL AND EXISTS (${standaloneRunBinding(ownerId, workspaceId, sql`current."runId"`)})
-      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=x.thread_id
-        AND root."userId"=x."userId" AND root."workspaceId"=x."workspaceId" AND root."dispatchKey" LIKE 'standalone:%'
+    SELECT 1 FROM ${factoryAttempts} current JOIN ${agentRuns} target ON target.id=current."runId"
+    WHERE current.id=${task.attemptId} AND current."taskId"=${task.id} AND target.thread_id=${task.threadId}
+      AND target."workspaceId"=${workspaceId} AND target."threadReplacedBy" IS NULL
+      AND EXISTS (${standaloneRunBinding(ownerId, { workspaceFrom: 'target' }, sql`current."runId"`)})
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=target.thread_id
+        AND root."userId"=target."userId" AND root."workspaceId"=target."workspaceId" AND root."dispatchKey" LIKE 'standalone:%'
         AND (root."conversationArchivedAt" IS NOT NULL OR root."threadReplacedBy" IS NOT NULL))
   )`
 }

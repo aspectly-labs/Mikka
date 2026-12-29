@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import type { ReviewVerdict } from '@mikka/protocol/run';
 import { bots, threads } from '../db/schema';
 import type { FactoryTaskRecord } from './store';
+import { directTurnOffline } from './direct-turn-sql';
 import { factoryOutcome, type FactoryOutcome } from './contract';
 import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
@@ -152,7 +153,8 @@ export function publicFactoryState(
 /** One evidence read for an already-authorized issue list, never a detail read per task. */
 export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks: readonly (Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId?: string | null; route?: unknown })[]) {
   if (!tasks.length) return new Map<string, Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'>>();
-  const { rows } = await tx.query<FlowStateEvidence & { id: string; issueId: string | null; route?: unknown }>(`SELECT t.id,t."issueId",t.route,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
+  const { rows } = await tx.query<FlowStateEvidence & { id: string; issueId: string | null; route?: unknown; offline: boolean }>(`SELECT t.id,t."issueId",t.route,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
+    (${directTurnOffline}) AS offline,
     ${factoryMerged} AS merged,
     ${factoryAccepted} AS accepted
     FROM factory_tasks t LEFT JOIN factory_attempts current ON current.id=t."attemptId" AND current."taskId"=t.id
@@ -165,6 +167,7 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
     const row = evidence.get(task.id);
     const mergedTask = {
       ...task,
+      status: row?.offline ? 'blocked' as const : task.status,
       ...(task.route === undefined && row?.route !== undefined ? { route: row.route } : {}),
       ...(task.issueId === undefined && row !== undefined ? { issueId: row.issueId } : {}),
     };

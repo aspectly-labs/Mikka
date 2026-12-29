@@ -311,6 +311,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const { conversationDirectory } = await import('../lib/conversation-directory')
   const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
   const { InboxStore } = await import('../lib/inbox/store')
+  const { listNeedsYou } = await import('../lib/needs-you')
+  const { tokenWorkspace } = await import('../lib/tokens/principal')
   const inbox = new InboxStore(appPool, (_, __, work) => work({ personal: true }), async () => {}, async () => {})
   await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
     const { emptyRunReport } = await import('@mikka/protocol/run')
@@ -337,15 +339,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual((await tasks()).rows, [{ id: taskId, userId: id, botId, issueId: null, sourceEventId: null,
       candidateId: null, status: 'running', revision: 2, outcome: 'deliverable' }])
     const blueprint = (bot = botId) => readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId: bot })
-    const checkTurn = async (stage: 'triage' | 'implement', status: string) => {
+    const checkTurn = async (stage: 'triage' | 'implement', status: string, reason = 'blocked') => {
       const snapshot = await getFlow(id)
       assert.equal(snapshot.status, 200)
       const inline = await flow()
+      assert.equal(inline?.workStatus, status)
       assert.deepEqual(snapshot.body, { version: 2, id: taskId, threadId, issueId: null, botId,
         revision: (await tasks()).rows[0].revision, ...inline, review: null, acceptance: null, pullRequest: null })
       const { stageCounts, recentRuns, humanReviewCount } = await blueprint()
       assert.equal(stageCounts[stage].total, 1)
       assert.equal(stageCounts[stage].active, Number(status === 'working'))
+      assert.equal(stageCounts[stage].failed, Number(status === 'blocked'))
       assert.equal(humanReviewCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[taskId, threadId, null, stage, status, null]])
@@ -356,7 +360,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const expectedPending = status === 'blocked' ? 1 : 0
       assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, expectedPending)
       const pending = await inbox.list(id, ws.id, 'pending', 10, undefined, botId)
-      assert.deepEqual(pending.items.map(item => [item.threadId, item.reason]), expectedPending ? [[threadId, 'blocked']] : [])
+      assert.deepEqual(pending.items.map(item => [item.threadId, item.reason]), expectedPending ? [[threadId, reason]] : [])
+      assert.deepEqual((await listNeedsYou({ id })).map(item => [item.threadId, item.detail]), expectedPending ? [[threadId, 'blocked']] : [])
       assert.equal((await blueprint(a.botId)).recentRuns.length, 0)
     }
     const session = await threadActionSession(id, ws.id)
@@ -380,7 +385,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
     assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'waiting' })
     await checkTurn('triage', 'waiting')
+    const queued = (await tasks()).rows
+    const disconnect = () => pool.query('UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1', [deviceId])
+    const reconnect = () => pool.query('UPDATE devices SET "sessionOpenedAt"=now() WHERE id=$1', [deviceId])
+    await disconnect()
+    await checkTurn('triage', 'blocked', 'offline')
+    assert.deepEqual((await tasks()).rows, queued, 'device presence must not rewrite the queued turn')
+    await reconnect()
+    await checkTurn('triage', 'waiting')
     await start(next.runId)
+    await disconnect()
+    await checkTurn('triage', 'working')
+    await reconnect()
     await finish(next.runId)
     assert.deepEqual(await flow(), answered)
     const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
@@ -421,6 +437,51 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, 0)
   })
 
+  await t.test('a direct API key failure blocks attention and keeps the failed attempt after a new message', async () => {
+    const { captureRunFailure } = await import('@mikka/protocol/run-failure')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, ws, botId, run, threadId, deviceId, chain } = await standaloneQueue()
+    const failureDetails = captureRunFailure({ statusCode: 401, code: 'invalid_api_key' }, { runId: run, credential: 'api_key' })
+    await persistRunCompletion(id, run, { stopReason: 'error', failureDetails }, deviceId)
+    const history = await chain()
+    assert.equal(history.attempts[0].failureDetails?.category, 'api_key')
+    assert.equal(history.factoryFlow?.needsYou?.kind, 'blocked')
+    assert.deepEqual((await listNeedsYou({ id })).map(item => [item.threadId, item.detail]), [[threadId, 'blocked']])
+    const blueprint = await readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId })
+    assert.deepEqual(blueprint.recentRuns.map(item => [item.threadId, item.status, item.workStatus]), [[threadId, 'blocked', 'blocked']])
+    const directory = (await conversationDirectory(appPool, id, ws.id, { botId })).items.find(item => item.threadId === threadId)
+    assert.deepEqual([directory?.workStatus, directory?.attentionKind], ['blocked', 'blocked'])
+    const pending = (await inbox.list(id, ws.id, 'pending', 10, undefined, botId)).items
+    assert.deepEqual(pending.map(item => [item.threadId, item.reason, item.attentionKind]), [[threadId, 'api_key', 'blocked']])
+    const next = await sendThreadMessage(id, run, 'Try again', 'user', randomUUID())
+    assert.deepEqual((await chain()).attempts.map(item => [item.runId, item.status]), [[run, 'failed'], [next.runId, 'queued']])
+    assert.deepEqual((await pool.query('SELECT status FROM factory_attempts WHERE "runId"=$1', [run])).rows, [{ status: 'failed' }])
+    assert.deepEqual(await listNeedsYou({ id }), [])
+  })
+
+  await t.test('a direct question follows the visible root and the token workspace even on a successor', async () => {
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, ws, run, threadId, deviceId, start, finish } = await standaloneQueue()
+    await finish(run)
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    await start(next.runId)
+    await persistRunCompletion(id, next.runId, { stopReason: 'asked_human' }, deviceId)
+    const prompts = async (workspaceId?: string) =>
+      (await listNeedsYou({ id, [tokenWorkspace]: workspaceId })).map(item => [item.threadId, item.kind, item.detail])
+    const visible = [[threadId, 'question', 'question']]
+    assert.deepEqual(await prompts(), visible)
+    assert.deepEqual(await prompts(ws.id), visible)
+    assert.deepEqual(await prompts(a.ws.id), [])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=now() WHERE id=$1', [run])
+    assert.deepEqual(await prompts(), [])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=NULL, "threadReplacedBy"=$2 WHERE id=$1', [run, next.runId])
+    assert.deepEqual(await prompts(ws.id), [])
+    await pool.query('UPDATE agent_runs SET "threadReplacedBy"=NULL, "deletedAt"=now() WHERE id=$1', [run])
+    assert.deepEqual(await prompts(), [])
+    await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [run])
+    assert.deepEqual(await prompts(), visible)
+  })
+
   await t.test('a terminal lease loss and a late outcome update the current attempt, once', async () => {
     const { reclaimLostRuns } = await import('../lib/run-leases')
     const { MAX_RUN_ATTEMPTS } = await import('../lib/run-retry')
@@ -431,7 +492,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."threadId"=$1`, [key])).rows[0]
     await pool.query(`UPDATE agent_runs SET attempt=$2,"leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [run, MAX_RUN_ATTEMPTS])
     await reclaimLostRuns(id)
-    assert.deepEqual(await current(threadId), { status: 'failed', revision: 3, attempt: 'failed' })
+    assert.deepEqual(await current(threadId), { status: 'blocked', revision: 3, attempt: 'failed' })
     await afterRunEnded(id, run)
     assert.equal((await current(threadId)).revision, 3)
     const next = await standaloneQueue()
@@ -559,11 +620,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   await t.test('quota retry delivers the original standalone queue once and preserves its acknowledgement', async () => {
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { retryQuotaPausedRun } = await import('../lib/run-quota')
-    const { id, run, deviceId, start, finish, chain, enqueue, messages } = await standaloneQueue()
+    const { id, run, threadId, deviceId, start, finish, chain, enqueue, messages } = await standaloneQueue()
     const key = randomUUID()
     const receipt = await enqueue('After quota', key)
     await persistRunCompletion(id, run, { stopReason: 'quota_exhausted' }, deviceId)
+    const limits = async () => (await listNeedsYou({ id })).map(item => [item.threadId, item.kind, item.detail])
+    assert.deepEqual(await limits(), [[threadId, 'limit', 'quota_exhausted']])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=now() WHERE id=$1', [run])
+    assert.deepEqual(await limits(), [])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=NULL WHERE id=$1', [run])
     const retry = await retryQuotaPausedRun(id, run)
+    assert.deepEqual(await limits(), [])
+    assert.deepEqual((await pool.query('SELECT status FROM factory_attempts WHERE "runId"=$1', [run])).rows, [{ status: 'failed' }])
     await start(retry.runId)
     await finish(retry.runId)
     await finish(retry.runId)

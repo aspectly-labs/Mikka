@@ -18,6 +18,7 @@ import {
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
+import { directTurnOffline } from './direct-turn-sql'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
@@ -78,7 +79,8 @@ WITH latest_tasks AS (
 ),
 scoped_tasks AS (
   SELECT t.id, t."userId", t."workspaceId", t."botId", t."issueId", t."threadId", t."attemptId",
-    t.stage, t.status, t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
+    t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
+    t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
     (SELECT min(q."updatedAt") FROM factory_questions q
       WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q."issueId" = t."issueId"

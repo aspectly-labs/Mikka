@@ -358,7 +358,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
-        "agentDefinition" jsonb, "dispatchKey" text, "dispatchFingerprint" text, "stopReason" text, report jsonb,
+        "agentDefinition" jsonb, "deviceId" uuid, "dispatchKey" text, "dispatchFingerprint" text, "stopReason" text, report jsonb,
         thread_id uuid, kind text NOT NULL DEFAULT 'implement') ON COMMIT DROP`)
       await history.query(`INSERT INTO threads(id,workspace_id,owner_id)
         VALUES ($1,$5,$7),($2,$6,$7),($3,$6,$7),($4,$6,$7)`, [root, retry, continued, question, alpha, beta, ownerId])

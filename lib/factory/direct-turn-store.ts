@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
+import { mapColumnsInSQLToAlias, sql } from 'drizzle-orm'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { agentRuns, factoryAttempts, factoryTasks } from '../db/schema'
 import { directTaskChanged } from '../live/factory'
 import { jsonbText } from '../primitives/jsonb-predicates'
+import { readCompactRunFailure, runFailureBrief } from '../run-failure-projection'
+import type { TaskStateRun } from '../task-state'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { turnStatus } from './thread-turn'
 
@@ -61,9 +63,11 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
 export async function syncDirectTurn(tx: Transaction, runId: string, userId: string) {
   const db = writer(tx)
   const { rows: [row] } = await db.execute<{
-    id: string; attemptId: string; state: string; status: string; outcome: string | null; pauseReason: string | null
+    id: string; attemptId: string; state: string; attemptState: string; status: string; outcome: string | null
+    pauseReason: TaskStateRun['pauseReason']; failureDetails: unknown
     finished: boolean; stopRequested: boolean; result: string | null; stopReason: string | null; question: boolean | null
-  }>(sql`SELECT t.id, t."attemptId", t.status AS state, r.status, r.outcome, r."pauseReason",
+  }>(sql`SELECT t.id, t."attemptId", t.status AS state, a.status AS "attemptState", r.status, r.outcome, r."pauseReason",
+      ${mapColumnsInSQLToAlias(runFailureBrief, 'r')} AS "failureDetails",
       r."finishedAt" IS NOT NULL AS finished, r."stopRequestedAt" IS NOT NULL AS "stopRequested",
       ${jsonbText(sql`r.report`, 'factoryOutcome')} AS result, r."stopReason",
       r.report ? 'question' OR r.report->'openQuestions' <> '[]'::jsonb AS question
@@ -75,13 +79,18 @@ export async function syncDirectTurn(tx: Transaction, runId: string, userId: str
       AND t.route#>>'{factoryExecution,entrypoint}'='thread' AND t.status NOT IN ('revoked','cancelled')
       AND a.stage IN ('clarify','execute') AND t.stage=a.stage FOR UPDATE OF t,a`)
   if (!row) return
-  const status = turnStatus(row, { outcome: row.result, stopReason: row.stopReason, question: row.question })
-  if (status === row.state) return
+  const status = turnStatus({ ...row, runId, failureDetails: readCompactRunFailure(row.failureDetails) },
+    { outcome: row.result, stopReason: row.stopReason, question: row.question })
+  // A quota retry ends the paused execution as failed. Keep that fact even
+  // when the public task was already blocked before the retry.
+  const attemptStatus = status === 'blocked' && row.status === 'failed' ? 'failed' : status
+  if (status === row.state && attemptStatus === row.attemptState) return
   const stage = status === 'passed' ? 'execute' : 'clarify'
   const outcome = status === 'passed' ? row.result : 'deliverable'
-  await db.execute(sql`UPDATE ${factoryAttempts} SET stage=${stage}, status=${status},
+  await db.execute(sql`UPDATE ${factoryAttempts} SET stage=${stage}, status=${attemptStatus},
     "finishedAt"=(SELECT "finishedAt" FROM ${agentRuns} WHERE id=${runId}),
     output=jsonb_build_object('outcome',${outcome}::text) WHERE id=${row.attemptId} AND "taskId"=${row.id}`)
+  if (status === row.state) return
   await db.execute(sql`UPDATE ${factoryTasks} SET stage=${stage}, status=${status}, revision=revision+1,
     route=jsonb_set(route,'{outcome}',to_jsonb(${outcome}::text)), "updatedAt"=clock_timestamp()
     WHERE id=${row.id} AND "attemptId"=${row.attemptId}`)

@@ -2,6 +2,7 @@ import type { RunReport } from '@mikka/protocol/run'
 import { chatFailure, type ChatFailure } from '../chat-failure'
 import type { CoordinatorChatState } from '../coordinator/chat-state'
 import type { agentRuns } from '../db/schema'
+import { attemptBlockReason, type TaskStateRun } from '../task-state'
 import type { FactoryOutcome, FactoryStatus } from './contract'
 import { evaluateBlueprintNextStage } from './blueprint-engine'
 import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
@@ -42,18 +43,19 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
   if (matchedTransition?.to === 'completed') return outcome
 }
 
-type CurrentTurn = {
-  status: string; outcome?: string | null; pauseReason?: string | null; stopRequestedAt: Date | null
+type CurrentTurn = Pick<TaskStateRun, 'failureDetails' | 'deviceOffline' | 'pauseReason'> & {
+  runId?: string; status: string; outcome?: string | null; stopRequestedAt: Date | null
   createdAt: Date; finishedAt: Date | null
 }
 
-type TurnSignals = Pick<CurrentTurn, 'status' | 'outcome' | 'pauseReason'> & { finished: boolean; stopRequested: boolean }
+type TurnSignals = Omit<CurrentTurn, 'createdAt' | 'finishedAt' | 'stopRequestedAt'> & { finished: boolean; stopRequested: boolean }
 
 /** Directory counts and thread detail consume the same evidence. No prompt or reply text is needed. */
 export function turnStatus(run: TurnSignals, { stopReason, question, outcome }: ThreadTurnEvidence): FactoryStatus {
   if (run.status === 'cancelled' || (run.finished && run.stopRequested)) return 'cancelled'
+  if (attemptBlockReason({ ...run, runId: run.runId ?? '', outcome: run.outcome === 'blocked' ? 'blocked' : null, stopReason })) return 'blocked'
   if (run.status === 'failed' || run.outcome === 'failed') return 'failed'
-  if (stopReason === 'blocked' || run.outcome === 'blocked' || run.pauseReason === 'quota_exhausted') return 'blocked'
+  if (stopReason === 'blocked') return 'blocked'
   if (run.status === 'waiting_input' || run.pauseReason === 'human_control' || stopReason === 'asked_human' ||
     run.outcome === 'needs_input' || question) return 'waiting'
   if (run.status === 'stopped') return 'cancelled'

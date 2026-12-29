@@ -161,7 +161,9 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
   }
   if (!row.fork && !factoryFlow && row.directTurn && row.runStatus) {
     const status = turnStatus({
-      status: row.runStatus, outcome: row.runOutcome, pauseReason: row.pauseReason,
+      status: row.runStatus, outcome: row.runOutcome,
+      pauseReason: row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null,
+      failureDetails: row.failureDetails, deviceOffline: Boolean(row.offline),
       finished: row.directTurn.finished, stopRequested: row.directTurn.stopRequested,
     }, row.directTurn)
     if (status === 'cancelled') return { workStatus: 'done', attentionKind: null, factoryStage: 'cancelled' }

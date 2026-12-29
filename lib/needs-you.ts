@@ -8,6 +8,7 @@ import { namedOutsideToken } from './tokens/scope'
 import { tokenWorkspace } from './tokens/principal'
 import { factorySourceAllowed, readFactoryFlowStates } from './factory/public-flow'
 import { issueFactorySubject } from './factory/issue-subject-sql'
+import { visibleDirectAttempt } from './tenant-data/thread-bindings'
 
 /**
  * One needs-you projection over the live sources (issue #2935): questions from
@@ -39,6 +40,9 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
     ? sql`AND (${sql.identifier(column)}."workspaceId"=${workspace}
         OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
     : sql.empty()
+  const directVisible = visibleDirectAttempt(user.id, sql`th.workspace_id`, {
+    id: sql`t.id`, threadId: sql`t."threadId"`, attemptId: sql`t."attemptId"`,
+  })
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
     sql`SELECT t.id, t."issueId", t.stage, t.status, th.id AS "threadId"
      FROM factory_tasks t
@@ -47,26 +51,35 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
        AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
        AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
      WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')
-       AND ((t."issueId" IS NULL AND th.id IS NOT NULL) OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}
+       AND ((t."issueId" IS NULL AND th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible}))
+         OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}
          AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=t."issueId" AND i."workspaceId"=t."workspaceId"
            AND i."ownershipState"='bound' AND i.status NOT IN ('done','canceled','duplicate')
            AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
            AND mikka_resource_acl_allowed('account', t."userId", i."workspaceId", 'task', i.id, 'canReadContent'))))
        AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
          AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))`)
-  const states = await readFactoryFlowStates(pool, rows)
-  for (const row of rows) {
-    const need = states.get(row.id)?.needsYou
-    if (need) items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
-  }
-  const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date }>(
-    sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt"
+  const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(
+    sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt", t.id AS "directTaskId"
       FROM ${agentRuns} p JOIN ${threads} th ON th.id=p.thread_id
         AND th.workspace_id=p."workspaceId" AND th.owner_id=p."userId" AND th.kind='work'
         AND th.issue_id IS NOT DISTINCT FROM p."issueId" AND th.bot_id IS NOT DISTINCT FROM p."botId" AND th.archived_at IS NULL
+      LEFT JOIN factory_tasks t ON p."issueId" IS NULL AND t."threadId"=th.id AND t."issueId" IS NULL
+        AND t."userId"=p."userId" AND t."workspaceId"=p."workspaceId" AND t.reason='direct_turn'
       WHERE p."deletedAt" IS NULL AND p."userId"=${user.id} ${inScope('p')} AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
         AND p.status='paused' AND p."pauseReason"='quota_exhausted'
+        AND (t.id IS NULL OR (t.status NOT IN ('cancelled', 'revoked') AND ${directVisible}
+          AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a.id=t."attemptId" AND a."taskId"=t.id AND a."runId"=p.id)))
       ORDER BY p.thread_id, p."updatedAt" DESC, p.id`)
+  // A direct turn paused on quota has one action. Issue questions can be
+  // independent of a paused run and keep their own cards.
+  const limited = new Set(paused.map(row => row.directTaskId))
+  const questions = rows.filter(row => !limited.has(row.id))
+  const states = await readFactoryFlowStates(pool, questions)
+  for (const row of questions) {
+    const need = states.get(row.id)?.needsYou
+    if (need) items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
+  }
   for (const { issueId, threadId, updatedAt } of paused) {
     items.push({ kind: 'limit', issueId, threadId, createdAt: new Date(updatedAt).toISOString(), detail: 'quota_exhausted' })
   }
