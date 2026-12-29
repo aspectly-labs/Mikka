@@ -312,7 +312,7 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   const relinkAfterFactory = await patchThread(owner, rootId, { taskId: next })
   assert.ok(relinkAfterFactory && relinkAfterFactory !== 'forbidden')
   assert.equal(relinkAfterFactory.issueId, next)
-  await pool.query(`UPDATE factory_attempts SET stage='verify' WHERE id=$1`, [attemptId])
+  await pool.query(`UPDATE factory_attempts SET stage='review' WHERE id=$1`, [attemptId])
   assert.equal(await patchThread(owner, retryId, { taskId: null }), null)
   await pool.query(`DELETE FROM factory_tasks WHERE id=$1`, [factoryTaskId])
   // Subagent runs cannot be retargeted independently.
@@ -325,7 +325,7 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   const { rows: [task] } = await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [next])
   const page = await conversationDirectory(pool, owner, workspace.id, { search: task.issuedIdentifier.toLowerCase() })
   assert.deepEqual(page.items.map(item => item.id), [rootId])
-  await pool.query(`UPDATE agent_runs SET kind='factory_verify' WHERE id=$1`, [rootId])
+  await pool.query(`UPDATE agent_runs SET kind='factory_review' WHERE id=$1`, [rootId])
   assert.equal(await patchThread(owner, rootId, { taskId: null }), null)
   await pool.query(`UPDATE agent_runs SET kind='implement' WHERE id=$1`, [rootId])
   await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-10-01"}}}' WHERE id=$1`, [next])
@@ -396,7 +396,7 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
       VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'{}','execute','running',$4,'placement') RETURNING id
     ) INSERT INTO factory_attempts (id,"taskId","runId",stage,ordinal,position,status,reason)
       SELECT $4,id,$5,'execute',1,1,'running','placement' FROM task`, [owner.id, workspace.id, issueId, attemptId, queuedId])
-  for (const stage of ['review', 'verify', 'monitor']) {
+  for (const stage of ['review', 'monitor']) {
     await pool.query('UPDATE factory_attempts SET stage=$2 WHERE id=$1', [attemptId, stage])
     assert.equal(await moveThread(owner, rootId, { deviceId }), null, stage)
   }

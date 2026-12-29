@@ -26,7 +26,7 @@ test('Blueprint counts and recent work use the same public stage, status and hum
     row('execute', 'waiting'),
     { ...row('execute', 'running'), questionSince: now },
     row('execute', 'passed', 'deliverable'),
-    row('verify', 'running'),
+    row('review', 'running'),
     row('review', 'failed'),
     row('review', 'blocked'),
     row('approval', 'pending'),
@@ -36,12 +36,10 @@ test('Blueprint counts and recent work use the same public stage, status and hum
   const stageRows = recentRows.map(facts => ({ ...facts, cnt: 1 }))
   const pool = { query: async () => ({ rows: [{ stageRows, recentRows }] }) }
   const result = await readWorkspaceBlueprints(pool as never, scope)
-  assert.equal(result.version, 1)
-  assert.equal(result.specVersion, OPEN_FACTORY_SPEC_VERSION)
-  assert.equal(result.activeBlueprintId, 'core')
-  assert.equal(result.blueprints.length, 1)
-  assert.match(result.blueprints[0].digest, /^[a-f0-9]{64}$/)
-  assert.ok(result.blueprints[0].yaml.includes('id: core'))
+  assert.equal(result.blueprint.specVersion, OPEN_FACTORY_SPEC_VERSION)
+  assert.equal(result.blueprint.id, 'core')
+  assert.match(result.blueprint.digest, /^[a-f0-9]{64}$/)
+  assert.ok(result.blueprint.yaml.includes('id: core'))
 
   assert.deepEqual(result.stageCounts, {
     triage: { active: 1, waiting: 1, failed: 0, total: 3 },
@@ -50,7 +48,7 @@ test('Blueprint counts and recent work use the same public stage, status and hum
     review: { active: 1, waiting: 0, failed: 2, total: 3 },
     handoff: { active: 0, waiting: 1, failed: 0, total: 3 },
   })
-  assert.equal(result.humanReviewCount, 4)
+  assert.equal(result.needsYouCount, 4)
   assert.deepEqual(result.recentRuns.map(r => [r.stage, r.workStatus, r.workerId]), [
     ['triage', 'working', 'triager'],
     ['triage', 'done', null],
@@ -77,7 +75,7 @@ test('Thread deliverables complete only at the direct thread entrypoint, and cou
   const pool = { query: async () => ({ rows: [{ stageRows, recentRows: [direct, unknown] }] }) }
   const result = await readWorkspaceBlueprints(pool as never, scope)
   assert.deepEqual(result.stageCounts.implement, { active: 0, waiting: 1, failed: 0, total: 31 })
-  assert.equal(result.humanReviewCount, 0)
+  assert.equal(result.needsYouCount, 0)
   assert.deepEqual(result.recentRuns.map(r => [r.issueId, r.threadId, r.workStatus]), [
     [null, direct.threadId, 'done'], [null, unknown.threadId, 'waiting'],
   ])
@@ -86,8 +84,8 @@ test('Thread deliverables complete only at the direct thread entrypoint, and cou
 test('Blueprint validation identifies invalid workspace and Bot filters and leaves DB corruption as a server error', async () => {
   const emptyPool = { query: async () => ({ rows: [{ stageRows: [], recentRows: [] }] }) }
   const ok = await readWorkspaceBlueprints(emptyPool as never, scope)
-  assert.equal(ok.activeBlueprintId, 'core')
-  assert.equal(ok.humanReviewCount, 0)
+  assert.equal(ok.blueprint.id, 'core')
+  assert.equal(ok.needsYouCount, 0)
 
   for (const invalid of [{ workspaceId: 'not-a-uuid' }, { botId: '' }, { botId: 'not-a-uuid' }]) {
     const error = await readWorkspaceBlueprints(emptyPool as never, { ...scope, ...invalid }).catch(e => e)

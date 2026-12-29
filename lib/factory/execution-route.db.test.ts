@@ -116,7 +116,6 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     assert.equal(execution.attemptId, task.attemptId)
     assert.equal(execution.runId, result.runId)
     assert.equal(execution.threadId, null, 'an unbound run is not work')
-    assert.equal(execution.persistentThreadId, null)
     const workspaceId = (await pool.query('SELECT "workspaceId" FROM issues WHERE id=$1', [task.issueId])).rows[0].workspaceId
     const thread = await createThread(drizzle(pool), { workspaceId, ownerId: 'owner', issueId: task.issueId })
     await pool.query('UPDATE agent_runs SET "workspaceId"=$2,thread_id=$3 WHERE id=$1', [result.runId, workspaceId, thread.id])
@@ -127,9 +126,7 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     const [bound] = projection.value.executions
     assert.equal(projection.statements, 7, 'authorized snapshot with one attempt projection')
     assert.deepEqual(bound.artifacts, [{ kind: 'pull_request', ref: pullUrl }])
-    assert.equal(bound.threadId, result.runId)
-    assert.equal(bound.persistentThreadId, thread.id)
-    assert.equal(execution.routeSource, 'recorded')
+    assert.equal(bound.threadId, thread.id)
     assert.equal(execution.route?.routeId, 'device.codex')
     assert.equal(execution.executor, 'local_daemon')
     assert.equal(execution.place, 'device')

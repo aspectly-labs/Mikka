@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { FactoryError, type FactoryStage } from '../../factory/contract'
+import { FactoryError } from '../../factory/contract'
 
 /** #3082: Eve Software Factory adapter contract for `cloud.eve_factory`. */
 export const EVE_FACTORY_CONTRACT_VERSION = 1 as const
@@ -9,14 +9,6 @@ export const EVE_FACTORY_DISPATCH_ROLES = ['analyst', 'implementer', 'reviewer']
 export type EveFactoryDispatchRole = (typeof EVE_FACTORY_DISPATCH_ROLES)[number]
 
 const EVE_FACTORY_ROLES = ['classifier', ...EVE_FACTORY_DISPATCH_ROLES] as const
-type EveFactoryRole = (typeof EVE_FACTORY_ROLES)[number]
-
-const STAGE_ROLES: Partial<Record<FactoryStage, EveFactoryRole>> = {
-  clarify: 'classifier', spec: 'analyst', execute: 'implementer', review: 'reviewer',
-}
-export function eveFactoryRoleForStage(stage: FactoryStage): EveFactoryRole | null {
-  return STAGE_ROLES[stage] ?? null
-}
 
 type EveFactoryRefusal =
   | 'eveFactoryProviderUnavailable' | 'eveFactoryReviewerUnavailable' | 'eveFactoryRouteMismatch'

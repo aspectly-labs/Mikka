@@ -31,10 +31,10 @@ function inventory() {
 const existingProfile = { id: id(99), version: 3, digest: '3'.repeat(64), archivedAt: null, name: 'PRIVATE_PROFILE_NAME',
   description: 'PRIVATE_DESCRIPTION', enabled: true, harness: 'claude_code', model: { mode: 'inherit' }, effort: 'low', roles: [],
   skills: ['private-skill'], instructions: 'PRIVATE_INSTRUCTIONS' }
-function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = false, paidFallback = false, flowVersion = 2, teamDefault = false, workspaceView = value => value,
+function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = false, paidFallback = false, teamDefault = false, workspaceView = value => value,
   historicalTask = null, historicalDetail = value => value, bots = smokeBots, menuView = value => value, pollView = value => value, factoryGate } = {}) {
   const calls = [], profiles = new Map(), submissions = [], foreignMessages = [], cancelled = new Set(), accepted = new Set(), machineEnds = new Set()
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   const historical = historicalTask && { id: id(901), issueId: id(902), revision: 7, stage: 'execute', status: 'blocked',
     attemptId: id(903), candidateId: null, ...historicalTask }
   if (profileBusy) profiles.set(existingProfile.id, structuredClone(existingProfile))
@@ -247,7 +247,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
         status: 'passed', output: { requestEpoch: found.eventId, ...(failure === 'acceptance_receipt_missing' ? {} : { deliverableAcceptanceId: found.acceptanceId }) } })
       return response({ task: { id: found.taskId, issueId: found.issueId, userId: ownerId, botId, stage: 'approval',
         status: cancelled.has(found.taskId) ? 'cancelled' : complete ? 'passed' : 'pending', revision: complete ? 2 : 1,
-        attemptId: found.attemptId, candidateId: found.candidateId, sourceEventId: found.eventId, ...(flowVersion === 2 ? { route: { flowVersion: 2 } } : {}) },
+        attemptId: found.attemptId, candidateId: found.candidateId, sourceEventId: found.eventId },
         attempts, candidates: [{ id: found.candidateId, runId: found.runs[0], repository: failure === 'repository_candidate' ? 'owner/repo' : 'none',
           kind: failure === 'repository_candidate' ? 'repository' : 'deliverable', sha: failure === 'repository_candidate' ? revision : null }] })
     }
@@ -408,7 +408,7 @@ test('two executed cases retain exact native receipts, preserve Bot choices and 
   assert.deepEqual(data.state.current, original)
   assert.ok([...data.profiles.values()].every(value => value.archivedAt && !value.enabled))
   for (const value of report.cases) {
-    assert.equal(value.flowVersion, 2); assert.equal(value.runs.length, 2); assert.deepEqual(value.checks.map(check => check.stage), ['review'])
+    assert.equal(value.runs.length, 2); assert.deepEqual(value.checks.map(check => check.stage), ['review'])
     assert.equal(value.acceptance.status, 'accepted'); assert.equal(value.task.stage, 'approval'); assert.equal(value.task.status, 'passed')
     assert.equal(value.cleanup.evidence, 'retained'); assert.equal(value.cleanup.state, 'complete')
     assert.equal(value.artifact.bytes > 0, true)
@@ -462,16 +462,9 @@ test('machine failures never turn a completed task green and do not prevent clos
     assert.equal(report.sessionClosed, true); safe(report)
   }
 })
-test('legacy Factory tasks still require review and verify before the normal deliverable acceptance', async () => {
-  const data = fixture({ flowVersion: 1 }), report = await run(data, true)
-  assert.equal(report.status, 'runtime_verified', JSON.stringify(report))
-  assert.equal(report.cases[0].flowVersion, 1); assert.equal(report.cases[0].runs.length, 3)
-  assert.deepEqual(report.cases[0].checks.map(value => value.stage), ['review', 'verify'])
-  assert.equal(data.state.accepted.size, 1); assert.equal(data.state.cancelled.size, 0); safe(report)
-})
-test('missing, failed or stale Factory checks never reach approval, including legacy verify', async () => {
-  for (const [flowVersion, failure] of [[2, 'execute_missing'], [2, 'review_missing'], [2, 'review_failed'], [2, 'review_stale'], [1, 'verify_missing']]) {
-    const data = fixture({ flowVersion, failure }), report = await run(data, true)
+test('missing, failed or stale Factory checks never reach approval', async () => {
+  for (const failure of ['execute_missing', 'review_missing', 'review_failed', 'review_stale']) {
+    const data = fixture({ failure }), report = await run(data, true)
     assert.equal(report.cases[0].code, 'task_checks_missing', JSON.stringify(report))
     assert.equal(data.calls.filter(value => value.path.endsWith('/approval')).length, 0)
     assert.equal(data.state.accepted.size, 0); assert.equal(data.state.cancelled.size, 1)

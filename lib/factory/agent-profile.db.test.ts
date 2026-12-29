@@ -884,7 +884,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
 
   await t.test('without a named Profile no custom role is chosen, even with enabled Profiles', async () => {
     assert.ok((await store.list(scope)).some(row => row.enabled))
-    for (const stage of ['execute', 'review', 'verify'] as const) {
+    for (const stage of ['execute', 'review'] as const) {
       const result = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, stage, location: 'local' })
       assert.equal(result.agentProfile?.source, 'default', stage)
       assert.equal(result.agentProfile?.instructions, '', stage)

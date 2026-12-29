@@ -315,7 +315,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
             JSON.stringify(freezeWorkerDefinition({harness:'codex',instructions:'Isolated fixture',prompt:queued.prompt,
               parent:null,executionId:null,readOnly:task.stage==='review'}))])
         }})
-      const reconcile = createFactoryReconciler(pool,canonical,undefined,{review:reconcileFactoryCheck,verify:reconcileFactoryCheck},bot)
+      const reconcile = createFactoryReconciler(pool,canonical,undefined,{review:reconcileFactoryCheck},bot)
       const producer = await dispatch(owner,{binding:factoryBinding(f.task),agentId:localAgent,deviceRepoId:repo})
       const captureId = await capture(f.issueId,producer.runId)
       await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,
@@ -342,7 +342,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         "startedAt"=now()-interval '1 minute',"finishedAt"=clock_timestamp(),report=$3 WHERE id=$1`,
       [reviewer.runId,`publication-review-${reviewer.runId}`,JSON.stringify({summary:'Synthetic independent review observation',
         check:{sha,readOnly:true},filesChanged:[],criteria:[{text:'Fixture result',passed:true,evidence:'Checked the producer screenshot'}],
-        verify:{status:'passed',command:'node --version',exitCode:0,timedOut:false,signal:null}})])
+        verify:{status:'not_run'},reviewVerdict:'passed'})])
       await reconcile.run(owner,reviewer.runId)
       const ready = await canonical.read(owner,f.task.id)
       assert.equal(ready.task.stage,'approval',JSON.stringify(ready.task))
@@ -396,7 +396,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         [producer.runId,sessionId,JSON.stringify({sourceCommit:sha,summary:'Observed the local API response.',filesChanged:[],
           criteria:[{criterionId:'api',text:'API response',status:'passed',passed:true,evidence:'Local API returned the expected result.'}],verify:{status:'passed'}})])
       await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"stopReason"='submitted',report=$3 WHERE id=$1`,
-        [reviewer.runId,`activity-review-${reviewer.runId}`,JSON.stringify({summary:'Reviewed the API observations.',filesChanged:[],criteria:[],verify:{status:'passed'}})])
+        [reviewer.runId,`activity-review-${reviewer.runId}`,JSON.stringify({summary:'Reviewed the API observations.',filesChanged:[],criteria:[],verify:{status:'not_run'},reviewVerdict:'passed'})])
       await pool.query(`INSERT INTO factory_candidates(id,"taskId",kind,sha,repository,environment,scope,"runId")
         VALUES($1,$2,'report',$3,'','fixture',$4,$5)`,[candidateId,evidenceTask.task.id,sha,`issue:${evidenceTask.issueId}`,producer.runId])
       await pool.query(`UPDATE factory_attempts SET "candidateId"=$2,"sessionId"=$3 WHERE id=$1`,[producer.attemptId,candidateId,sessionId])

@@ -53,7 +53,7 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
   check({ ...base, factory: { stage: 'execute', status: 'blocked', createdAt: now } }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: 'implement' })
   check({ ...base, factory: { stage: 'execute', status: 'failed', createdAt: now } }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: 'implement' })
   check({ ...base, factory: { stage: 'publish', status: 'passed', merged: true, createdAt: now } }, { workStatus: 'done', attentionKind: null, factoryStage: 'completed' })
-  check({ ...base, factory: { stage: 'execute', status: 'passed', route: { flowVersion: 2, outcome: 'answer' }, createdAt: now } }, { workStatus: 'done', attentionKind: null, factoryStage: 'completed' })
+  check({ ...base, factory: { stage: 'execute', status: 'passed', route: { outcome: 'answer' }, createdAt: now } }, { workStatus: 'done', attentionKind: null, factoryStage: 'completed' })
 
   check({ ...base, hasOpenPull: true, issueStatus: 'review', factory: { stage: 'publish', status: 'pending', createdAt: now } },
     { workStatus: 'waiting', attentionKind: null, factoryStage: 'handoff' })

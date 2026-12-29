@@ -363,7 +363,7 @@ export function negativeProof(state, evidence, detail) {
     && attempt.output.requestEpoch === task.sourceEventId && gate?.code === 'factory_visual_evidence_required'
     && gate.candidateId === candidate.id && gate.sourceEventId === task.sourceEventId && UUID.test(gate.eventId ?? '')
     && evidence?.run?.id === candidate.runId && evidence.run.status === 'succeeded'
-    && !state.attempts.some(value => value.output?.requestEpoch === task.sourceEventId && ['review', 'verify', 'approval', 'publish'].includes(value.stage)),
+    && !state.attempts.some(value => value.output?.requestEpoch === task.sourceEventId && ['review', 'approval', 'publish'].includes(value.stage)),
   'negative_host_gate_missing')
   check(Array.isArray(evidence.captures) && evidence.captures.length === 0 && evidence.recording === false, 'negative_capture_present')
   const submit = submitProof(detail, candidate.runId)
@@ -385,7 +385,7 @@ export function positiveProof(state, negative, proofs) {
 
 function checkedCandidate(state, candidate, proofs) {
   const task = state.task
-  const stages = task.route?.flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   const attempts = state.attempts.filter(value => value.output?.requestEpoch === task.sourceEventId && stages.includes(value.stage))
   check(attempts.length === stages.length && stages.every(stage => attempts.filter(value => value.stage === stage).length === 1)
     && new Set(attempts.map(value => value.runId)).size === attempts.length
@@ -393,7 +393,7 @@ function checkedCandidate(state, candidate, proofs) {
       && proofs.get(value.runId)?.status === 'succeeded')
     && attempts.find(value => value.stage === 'execute').runId === candidate.runId, 'independent_checks')
   return { taskId: task.id, issueId: task.issueId, candidateId: candidate.id, runId: candidate.runId, sourceEventId: task.sourceEventId,
-    revision: task.revision, flowVersion: task.route?.flowVersion === 2 ? 2 : 1,
+    revision: task.revision,
     checks: attempts.map(value => ({ stage: value.stage, runId: value.runId, attemptId: value.id, status: value.status })) }
 }
 
@@ -897,7 +897,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       const negativeState = await waitFor(async observed => {
         const state = observed.find(value => value.task.stage === 'execute' && value.task.status === 'blocked')
         if (state) return state
-        check(!observed.some(value => ['review', 'verify', 'approval', 'publish'].includes(value.task.stage)), 'negative_host_gate_missing')
+        check(!observed.some(value => ['review', 'approval', 'publish'].includes(value.task.stage)), 'negative_host_gate_missing')
         return null
       }, deadline)
       const negativeCandidate = currentCandidate(negativeState)

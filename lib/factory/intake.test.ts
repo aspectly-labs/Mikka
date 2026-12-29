@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { intakeRequest, intakeSchema } from "./intake";
-import { routeStage } from "./contract";
+import { resolveBlueprintInitialStage } from "./blueprint-engine";
+import { CORE_FACTORY_BLUEPRINT } from "./blueprint-spec";
 const request = () => ({
   sourceEventId: randomUUID(),
   title: "Change parser",
@@ -14,11 +15,11 @@ const request = () => ({
 });
 test("clear requests execute; actual missing information/permission wins over optional spec", () => {
   const r = request();
-  assert.equal(routeStage(r), "execute");
-  assert.equal(routeStage({ ...r, needsSpec: true }), "spec");
+  assert.equal(resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, r), "execute");
+  assert.equal(resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { ...r, needsSpec: true }), "spec");
   for (const key of ["missingInformation", "missingPermissions"])
     assert.equal(
-      routeStage({ ...r, needsSpec: true, [key]: ["Which target?"] }),
+      resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { ...r, needsSpec: true, [key]: ["Which target?"] }),
       "clarify",
     );
   for (const field of ["ownerId", "botId", "approved", "questionId", "stage"])

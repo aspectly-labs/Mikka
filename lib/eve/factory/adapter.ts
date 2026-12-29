@@ -27,19 +27,11 @@ import {
 } from './contract'
 import { admitEveFactoryProvider, assertEveFactoryRoleCapability, resolveEveFactoryProvider } from './providers'
 import { eveFactoryRoleInstructions } from './session'
-import { eveFactoryReportFor, eveFactoryResultFromMessages, type EveFactoryReportHost } from './evidence'
+import { eveFactoryReportFor, eveFactoryResultFromMessages } from './evidence'
 import type { EveTurnSettlement } from '../settlement'
 import type { EveScope } from '../scope'
 
 const eveRoleKind: Record<EveFactoryDispatchRole, string> = { analyst: 'plan', implementer: 'implement', reviewer: 'acceptance' }
-/** Stage → dispatched role. `verify` reuses the read-only reviewer principal:
- * the role identity is the independent check executor; the stage and its
- * assignment stay distinct on the attempt. `clarify`/`approval`/`publish`/
- * `monitor` never dispatch an Eve role. */
-const stageRole: Partial<Record<FactoryStage, EveFactoryDispatchRole>> = {
-  spec: 'analyst', execute: 'implementer', review: 'reviewer', verify: 'reviewer',
-}
-
 /**
  * #3082: the FactoryQueue for `cloud.eve_factory`. Runs inside the dispatch
  * transaction after the attempt exists and before configure/freeze — so the
@@ -56,8 +48,9 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     [context.attemptId, userId],
   )
   const stage = context.stage ?? task?.stage
-  const role = stage ? stageRole[stage] : undefined
-  if (!task || !role) eveFactoryRefusal('eveFactoryRouteMismatch')
+  const stageWorker = stage && resolveWorkerForStage(stage)
+  const role = stageWorker?.capabilityRole
+  if (!task || !stageWorker || !role || role === 'classifier') eveFactoryRefusal('eveFactoryRouteMismatch')
   const eve = task.route && typeof task.route === 'object' ? (task.route as Record<string, unknown>).eveFactory : undefined
   const { descriptor, model, effort } = admitEveFactoryProvider(eve)
   const capabilityLimitations = assertEveFactoryRoleCapability(descriptor, role)
@@ -75,8 +68,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
   )
-  const stageWorker = resolveWorkerForStage(stage)
-  if (stageWorker && resolveWorkerExecutionRoute(stageWorker, { place: 'cloud', provider: descriptor.id }).routeId !== 'cloud.eve_factory') {
+  if (resolveWorkerExecutionRoute(stageWorker, { place: 'cloud', provider: descriptor.id }).routeId !== 'cloud.eve_factory') {
     eveFactoryRefusal('eveFactoryRouteMismatch')
   }
   // Eve Factory sandbox sessions pin a single runId (`sandbox.ts:53`); keep runtime
@@ -315,11 +307,9 @@ export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettle
     headSha: typeof bound.host.headSha === 'string' ? bound.host.headSha : null,
     branchRefSha: typeof bound.host.branchRefSha === 'string' ? bound.host.branchRefSha : null,
     filesChanged: Array.isArray(bound.host.filesChanged) ? bound.host.filesChanged.filter((f): f is string => typeof f === 'string').slice(0, 200) : [],
-    verify: bound.host.verify && typeof bound.host.verify === 'object' ? bound.host.verify as EveFactoryReportHost['verify'] : { status: 'not_run' as const },
+    clean: bound.host.clean === true,
     check: bound.check ? {
       sha: typeof bound.check.sha === 'string' ? bound.check.sha : null,
-      command: typeof bound.check.command === 'string' ? bound.check.command : null,
-      reportOnly: bound.check.reportOnly === true,
     } : null,
     publicationBranch: bound.publicationBranch,
   } : undefined

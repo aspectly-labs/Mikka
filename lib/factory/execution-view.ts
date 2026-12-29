@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '../db/schema'
 import { runChainSql } from '../threads/history-sql'
-import { executionRouteSchema, executionRouteForRun, type ExecutionRoute } from './execution-route'
+import { executionRouteSchema, type ExecutionRoute } from './execution-route'
 import type { FactoryStage } from './contract'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
@@ -38,15 +38,10 @@ interface FactoryStageExecution {
    * not the caller's (`runUnavailable` distinguishes the two). */
   runId: string | null
   runUnavailable: boolean
-  /** @deprecated Factory v1's chain root. Retire with v1 after clients
-   * migrate navigation to persistentThreadId (#4072). */
+  /** Only the persistent, owner-bound Thread is navigable. */
   threadId: string | null
-  /** The Thread addressed by replyToThread and stopThread, when bound. */
-  persistentThreadId: string | null
-  /** ExecutorKind/Place/Harness: from the attempt's frozen route receipt, or
-   * derived from the run's own device/harness for older rows. */
+  /** Only the host's immutable route receipt can identify an executor. */
   route: ExecutionRoute | null
-  routeSource: 'recorded' | 'derived' | null
   executor: ExecutionRoute['executor'] | null
   place: ExecutionRoute['place'] | null
   harness: string | null
@@ -86,7 +81,7 @@ export interface FactoryExecutionView {
 }
 
 interface ExecutionRow {
-  rootRunId: string | null; persistentThreadId: string | null
+  threadId: string | null
   attemptId: string; stage: FactoryStage; stageStatus: string; position: number
   attemptCreatedAt: Instant; attemptFinishedAt: Instant
   candidateId: string | null; boundRunId: string | null; recordedRoute: unknown; evidence: unknown
@@ -113,7 +108,7 @@ function evidenceArtifacts(evidence: unknown): FactoryExecutionArtifact[] {
 }
 
 const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(runChainSql('r."issueId"=$3 AND r."userId"=$2'))}
-    SELECT chain.root AS "rootRunId", chain.thread_id AS "persistentThreadId",
+    SELECT chain.thread_id AS "threadId",
       a.id AS "attemptId",a.stage,a.status AS "stageStatus",a.position,
       a."createdAt" AS "attemptCreatedAt",a."finishedAt" AS "attemptFinishedAt",
       a."candidateId",a."runId" AS "boundRunId",a.output->'executionRoute' AS "recordedRoute",a.evidence,
@@ -146,14 +141,7 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
   const executions: FactoryStageExecution[] = rows.map(row => {
     const runBound = row.boundRunId !== null && row.runId !== null && !hiddenRuns.has(row.boundRunId)
     const recorded = executionRouteSchema.safeParse(row.recordedRoute)
-    let route: ExecutionRoute | null = recorded.success ? recorded.data : null
-    let routeSource: FactoryStageExecution['routeSource'] = recorded.success ? 'recorded' : null
-    if (!route && runBound) {
-      try {
-        route = executionRouteForRun({ deviceKind: row.deviceKind, harness: row.harness })
-        routeSource = 'derived'
-      } catch { route = null }
-    }
+    const route = recorded.success ? recorded.data : null
     const artifacts = evidenceArtifacts(row.evidence)
     const pull = runBound ? githubPullRequest(row.pullUrl) : null
     if (pull) artifacts.push({ ref: pull, kind: 'pull_request' })
@@ -166,10 +154,8 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
       candidateId: row.candidateId,
       runId: runBound ? row.runId : null,
       runUnavailable: row.boundRunId !== null && !runBound,
-      threadId: runBound ? row.rootRunId : null,
-      persistentThreadId: runBound ? row.persistentThreadId : null,
+      threadId: runBound ? row.threadId : null,
       route,
-      routeSource,
       executor: route?.executor ?? null,
       place: route?.place ?? null,
       harness: route?.harness ?? (runBound ? text(row.harness) : null),

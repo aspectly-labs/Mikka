@@ -191,7 +191,7 @@ async function provisionRunMcp({ request, caller, run, harness, servers, factory
 }
 
 async function prepareAssignment(ctx: LeasedClaim) {
-  const { caller, device, deviceId, run, runId, repo, harness, leaseExpiresAt, policy, factoryClaim, publication,
+  const { caller, device, deviceId, run, runId, repo, harness, leaseExpiresAt, policy, factoryClaim,
     computer, localComputer, earlier, recovery, requireWorktreeContinuation, timings } = ctx
   const { cliPolicy } = policy
   timings.next('provenance')
@@ -225,7 +225,10 @@ async function prepareAssignment(ctx: LeasedClaim) {
     resumeSessionId: ctx.resumeSessionId,
   } : {}
   const settings = repo.remoteUrl ? await readRepositorySettings(caller.userId, repo.remoteUrl) : null
-  const verifyCommand = settings ? settings.verifyCommand : device.kind === 'cloud' ? repo.verifyCommand : null
+  // Independent review reads the pinned snapshot. Repository defaults apply
+  // to the producer and must never grant the reviewer a command or branch.
+  const publication = factoryClaim.factoryCheck ? undefined : ctx.publication
+  const verifyCommand = factoryClaim.factoryCheck ? null : settings ? settings.verifyCommand : device.kind === 'cloud' ? repo.verifyCommand : null
   const permissions = { ...cliPolicy.policy.permissions }
   permissions.git_push = publication && !cliPolicy.policy.readOnly && publication.policy.permissions.git_push === 'allow' ? 'allow' : 'deny'
   const computerPermission = device.computerUseEnabled === false ? 'deny' : computer?.permission ?? localComputer?.permission
@@ -245,7 +248,7 @@ async function prepareAssignment(ctx: LeasedClaim) {
   const connected = policy.receivesRunCredentials ? Boolean(creds.githubCredential) : repo.repoPath.startsWith('v2/github.com/') && await githubMachineConfigured(caller.userId)
   const repository = connected && githubRepository ? repo.repoPath.slice('v2/github.com/'.length) : undefined
   const followUpControl = ctx.claudeGoal || earlier && run.continuesRunId ? frozenControl : planControl
-  return { ...ctx, ...creds, skillAssignment, benchmarkAssignment, mcp, continuation, followUpControl,
+  return { ...ctx, ...creds, publication, skillAssignment, benchmarkAssignment, mcp, continuation, followUpControl,
     settings, verifyCommand, assignmentPolicy, repository }
 }
 

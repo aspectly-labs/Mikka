@@ -9,7 +9,7 @@
  * Optional: MIKKA_OBSERVABILITY_MODEL_CASE=all|claude|codex; timeout per model
  * MIKKA_OBSERVABILITY_TIMEOUT_MS (60_000..600_000, default 480_000).
  * Infisical credentials stay in the runner. Never enable fetch/HTTP debug output.
- * One execute/review (plus legacy verify) is allowed; observed excess stops.
+ * Allow one implementation and one independent review. Stop on excess attempts.
  * No endpoint provides a hard dollar cap or synchronous native-attempt fence.
  * PostHog/APM ingestion and real browser replay require independent verification.
  */
@@ -32,7 +32,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{40}$/
 const WORKFLOW = /^wrun_[A-Za-z0-9_-]{10,160}$/
 const nativeTerminal = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'verify', 'approval', 'publish', 'monitor'])
+const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish', 'monitor'])
 const taskStatuses = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
 const errorCodes = new Set([
   'configuration_required', 'origin_rejected', 'build_mismatch', 'account_required', 'sign_in_failed', 'session_identity',
@@ -155,7 +155,7 @@ export function fixtureTask(revision, item) {
   const content = 'mikka-observability:' + fixture.marker + '\nstatus=ready\n'
   const input = '请创建且只创建一个 Factory 任务，标题必须为 ' + fixture.marker + '。在所选云端和固定 Agent Profile 上完成一次很小的真实交付：创建名称为 ' + title
     + ' 的纯文本 Artifact，UTF-8 内容必须精确等于这个 JSON 字符串解码后的字节（包括末尾换行）：' + JSON.stringify(content)
-    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给当前 Factory 流程的独立 review；只有旧版流程需要独立 verify。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我当前选中的官方订阅'
+    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给独立审阅。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我当前选中的官方订阅'
     + '，失败就停止；不要切换账号、API Key、模型，或重试/修复/创建第二个任务。不要外部发消息、推送代码或改别的资源。完成后只回复此任务、线程和 Artifact 链接。'
   return { ...fixture, title, content, input }
 }
@@ -188,19 +188,18 @@ export function preflightCase(item, { ownerId, menu, order, connections, keys, p
   check(current.id === options[0].id && current.route?.connectionId === source.source.connectionId, 'model_selection')
   return { source }
 }
-export function assertAttemptBudget(attempts, flowVersion = 1) {
+export function assertAttemptBudget(attempts) {
   const runs = attempts.filter(attempt => uuid(attempt.runId))
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   check(runs.length <= stages.length && new Set(runs.map(attempt => attempt.runId)).size === runs.length
     && runs.every(attempt => stages.includes(attempt.stage))
     && new Set(runs.map(attempt => attempt.stage)).size === runs.length, 'budget_exceeded')
 }
-/** The host freezes flowVersion. v2 has one independent review; historical
- * tasks retain review + verify. Approval never substitutes for either check. */
+/** A handoff requires the producer and an independent review of the same candidate. */
 export function factoryReviewProof(state, proofs) {
-  const task = state.task, flowVersion = task.route?.flowVersion === 2 ? 2 : 1
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
-  assertAttemptBudget(state.attempts ?? [], flowVersion)
+  const task = state.task
+  const stages = ['execute', 'review']
+  assertAttemptBudget(state.attempts ?? [])
   check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(task.status), 'task_blocked')
   if (task.stage !== 'approval') return null
   const candidate = state.candidates?.find(value => value.id === task.candidateId)
@@ -210,7 +209,7 @@ export function factoryReviewProof(state, proofs) {
     && proofs.get(value.runId)?.status === 'succeeded') && attempts[0].runId === candidate.runId, 'task_checks_missing')
   // This acceptance is only for its tiny file, never a repository publication.
   check(candidate.kind === 'deliverable' && candidate.sha === null && candidate.repository === 'none', 'task_scope')
-  return { flowVersion, candidate, checks: attempts.slice(1) }
+  return { candidate, checks: attempts.slice(1) }
 }
 
 /** No business polling. One authenticated push socket; only post-commit keys
@@ -849,7 +848,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
           const reviewed = factoryReviewProof(task, proofs)
           if (reviewed && latest.chat.working === false && !latest.chat.streamRunId && workflowIds.size > 0
             && (!browserSubmit || result.submission?.observed === true)) {
-            const { candidate, checks, flowVersion } = reviewed
+            const { candidate, checks } = reviewed
             const produced = await read('/api/runs/' + candidate.runId + '/evidence')
             const files = (produced.artifacts ?? []).filter(value => value.title === title && uuid(value.id))
             check(files.length === 1, 'artifact_missing')
@@ -868,7 +867,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
             check(bytes.equals(Buffer.from(content, 'utf8')), 'artifact_content')
             result.artifact = { id: file.id, version: file.latestVersion, bytes: bytes.length, sha256: hash(bytes) }
             result.checks = checks.map(value => ({ stage: value.stage, runId: value.runId, status: 'passed' }))
-            result.flowVersion = flowVersion
             const current = task.task
             check(['pending', 'waiting'].includes(current.status) && uuid(current.attemptId)
               && Number.isSafeInteger(current.revision) && current.revision > 0, 'task_acceptance')

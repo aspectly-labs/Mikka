@@ -37,7 +37,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
   try {
     const dir = new URL('../../drizzle/', import.meta.url);
     for (const f of orderMigrations((await readdir(dir)).filter(f => f.endsWith('.sql')))) await pool.query(await readFile(new URL(f, dir), 'utf8'));
-    const [deviceId, agentId, issueId, taskId, implAttempt, reviewAttempt, verifyAttempt, implRun, reviewRun, candidateId, approvalId] = Array.from({ length: 11 }, () => randomUUID());
+    const [deviceId, agentId, issueId, taskId, implAttempt, reviewAttempt, publishAttempt, implRun, reviewRun, candidateId, approvalId] = Array.from({ length: 11 }, () => randomUUID());
     const sha = 'b'.repeat(40);
     await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','O','o@example.invalid',true,now(),now()),('other','X','x@example.invalid',true,now(),now())`);
     await pool.query(`INSERT INTO devices (id,"ownerId",name,harnesses,"lastSeenAt","sessionOpenedAt") VALUES ($1,'owner','Mac','[]',now(),now())`, [deviceId]);
@@ -54,8 +54,8 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,branch,"baseBranch","pullRequest") VALUES ($1,'owner',$2,'https://github.com/o/r','o/r','published','mik-7-fix','main','{"url":"https://github.com/o/r/pull/7","state":"open"}')`, [implRun, issueId]);
     const c = await pool.connect();
     await c.query('BEGIN');
-    await c.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','verify','running',$4,'fixture')`, [taskId, issueId, sourceEventId, verifyAttempt]);
-    await c.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$4,'execute',1,1,'passed',$5,'x'),($2,$4,'review',1,2,'passed',$6,'x'),($3,$4,'verify',1,3,'running',NULL,'x')`, [implAttempt, reviewAttempt, verifyAttempt, taskId, implRun, reviewRun]);
+    await c.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','publish','running',$4,'fixture')`, [taskId, issueId, sourceEventId, publishAttempt]);
+    await c.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$4,'execute',1,1,'passed',$5,'x'),($2,$4,'review',1,2,'passed',$6,'x'),($3,$4,'publish',1,3,'running',NULL,'x')`, [implAttempt, reviewAttempt, publishAttempt, taskId, implRun, reviewRun]);
     await c.query(`INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId","previewDatabaseBranch","machineName") VALUES ($1,$2,$3,'o/r','device:x','repo',$4,'preview/ac-7','Build server')`, [candidateId, taskId, sha, implRun]);
     await c.query(`UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1`, [taskId, candidateId]);
     await c.query(`UPDATE factory_attempts SET "candidateId"=$2 WHERE id=$1`, [reviewAttempt, candidateId]);
@@ -85,8 +85,8 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     });
     assert.deepEqual(await snapshot(), before, 'GET wrote nothing');
     assert.deepEqual(calls, [], 'detail reads do not recheck execution ancestry');
-    assert.deepEqual(detail.checks?.map(x => [x.attemptId, x.stage]), [[reviewAttempt, 'review'], [verifyAttempt, 'verify']]);
-    assert.deepEqual(detail.checks?.map(x => [x.status, x.candidateId, x.candidateSha]), [['passed', candidateId, sha], ['running', null, null]], 'each check names its candidate');
+    assert.deepEqual(detail.checks?.map(x => [x.attemptId, x.stage]), [[reviewAttempt, 'review']]);
+    assert.deepEqual(detail.checks?.map(x => [x.status, x.candidateId, x.candidateSha]), [['passed', candidateId, sha]], 'each check names its candidate');
     const [review] = detail.checks!;
     assert.equal(review.criteria.length, 2, 'malformed criterion dropped');
     assert.equal(review.criteria[0].passed, true);
@@ -100,25 +100,30 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     assert.deepEqual(review.verify, { status: 'passed', command: 'pnpm test', exitCode: 0 });
     assert.deepEqual(detail.delivery, { candidateSha: sha, previewDatabaseBranch: 'preview/ac-7', machineName: 'Build server', repository: 'o/r', environment: 'device:x', pullRequest: { url: 'https://github.com/o/r/pull/7', state: 'open' }, previewUrl: null, deploymentEnvironment: null, branch: { head: 'mik-7-fix', base: 'main' }, mergeAs: null, summary: null }, 'no receipt: deploymentEnvironment null');
 
-    await t.test('public task readers keep the v1 contract on a one-connection pool', async () => {
+    await t.test('public task readers share the same projection on a one-connection pool', async () => {
       const single = new Pool({ connectionString: target.toString(), max: 1 });
       try {
-        assert.deepEqual(await readFactoryTaskView(single, createFactoryStore(single, async () => true), 'owner', taskId), detail);
-        assert.deepEqual(await store.listPublicForIssue('owner', issueId), await store.listForIssue('owner', issueId));
+        const view = await readFactoryTaskView(single, createFactoryStore(single, async () => true), 'owner', taskId);
+        const [summary] = (await store.listPublicForIssue('owner', issueId)).tasks;
+        assert.equal(view.task.stage, 'handoff');
+        assert.equal(view.task.stage, summary.stage);
+        assert.ok('binding' in summary);
+        assert.deepEqual(view.binding, summary.binding);
+        assert.equal('route' in view.task, false);
       } finally { await single.end(); }
     });
 
-    await t.test('v2 tool detail and issue context share canonical flow, bindings, real history and current-candidate merge evidence', async () => {
+    await t.test('tool detail and issue context share canonical flow, bindings, real history and current-candidate merge evidence', async () => {
       const [triagePlaceholder, specPlaceholder, handoffAttempt, mergeId, acceptanceId, nextReport] = Array.from({ length: 6 }, () => randomUUID());
       await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason) VALUES
         ($1,$4,'clarify',1,4,'cancelled','unused'),($2,$4,'spec',1,5,'cancelled','unused'),($3,$4,'approval',1,6,'pending','handoff')`,
         [triagePlaceholder, specPlaceholder, handoffAttempt, taskId]);
-      await pool.query(`UPDATE factory_tasks SET route='{"flowVersion":2}',stage='publish',status='passed',"attemptId"=$2,reason='token=private-fixture' WHERE id=$1`, [taskId, handoffAttempt]);
+      await pool.query(`UPDATE factory_tasks SET route='{}',stage='publish',status='passed',"attemptId"=$2,reason='token=private-fixture' WHERE id=$1`, [taskId, handoffAttempt]);
       try {
         const stable = await snapshot();
         const view = await readFactoryTaskView(pool, store, 'owner', taskId);
         assert.equal(view.contractVersion, 2);
-        if (view.contractVersion !== 2) assert.fail('expected the v2 public reader');
+        if (view.contractVersion !== 2) assert.fail('expected the public reader');
         assert.equal(view.task.stage, 'handoff', 'raw publish/passed cannot claim completion');
         assert.equal(view.task.needsYou, undefined, 'publication cannot re-open a human approval');
         assert.deepEqual(view.task.stages, ['implement', 'review', 'handoff']);
@@ -137,7 +142,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         assert.equal(listed.stage, view.task.stage); assert.equal('status' in listed, false); assert.equal('route' in listed, false);
         assert.ok('binding' in listed); assert.deepEqual(listed.binding, view.binding);
         assert.deepEqual(listed.needsYou, view.task.needsYou);
-        assert.equal((await store.listForIssue('owner', issueId)).tasks[0].status, 'passed', 'legacy HTTP/internal list stays compatible');
+        assert.equal((await store.listForIssue('owner', issueId)).tasks[0].status, 'passed', 'internal list retains raw attempt status');
         assert.deepEqual(await snapshot(), stable, 'both public reads are read-only');
         await assert.rejects(readFactoryTaskView(pool, store, 'other', taskId), { code: 'factoryNotFound' });
         await assert.rejects(readFactoryTaskView(pool, createFactoryStore(pool, async () => true, randomUUID()), 'owner', taskId), { code: 'factoryNotFound' });
@@ -151,7 +156,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         // A concurrent confirmed merge cannot split the read's task state from its binding.
         const merged = () => pool.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"mergeCommitSha")
           VALUES ($1,$2,$3,'owner',$4,'https://github.com/o/r/pull/7',$5,'merged','github',$6)`, [mergeId, taskId, candidateId, randomUUID(), sha, 'd'.repeat(40)]);
-        const concurrent = await readFactoryTaskView(pool, { read: store.read, readTask: async (tx, user, id) => {
+        const concurrent = await readFactoryTaskView(pool, { readTask: async (tx, user, id) => {
           const frozen = await store.readTask(tx, user, id); await merged(); return frozen;
         } }, 'owner', taskId);
         assert.equal(concurrent.task.stage, 'handoff', 'one repeatable snapshot excludes a merge committed after authorization');
@@ -167,7 +172,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         await pool.query(`UPDATE factory_candidates SET kind='report' WHERE id=$1`, [candidateId]);
         const accepted = await readFactoryTaskView(pool, store, 'owner', taskId);
         assert.equal(accepted.contractVersion, 2);
-        if (accepted.contractVersion !== 2) assert.fail('expected v2 report');
+        if (accepted.contractVersion !== 2) assert.fail('expected public report');
         assert.equal(accepted.task.stage, 'completed'); assert.equal(accepted.task.completion, 'accepted');
         assert.equal(accepted.task.needsYou, undefined);
         assert.equal((await store.listPublicForIssue('owner', issueId)).tasks[0].stage, 'completed');
@@ -182,7 +187,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       } finally {
         await pool.query('DELETE FROM factory_merges WHERE id=$1', [mergeId]);
         await pool.query('DELETE FROM factory_deliverable_acceptances WHERE id=$1', [acceptanceId]);
-        await pool.query(`UPDATE factory_tasks SET route='{}',stage='verify',status='running',"attemptId"=$2,"candidateId"=$3,reason='fixture' WHERE id=$1`, [taskId, verifyAttempt, candidateId]);
+        await pool.query(`UPDATE factory_tasks SET route='{}',stage='verify',status='running',"attemptId"=$2,"candidateId"=$3,reason='fixture' WHERE id=$1`, [taskId, publishAttempt, candidateId]);
         await pool.query(`UPDATE factory_candidates SET kind='repository' WHERE id=$1`, [candidateId]);
         await pool.query('DELETE FROM factory_candidates WHERE id=$1', [nextReport]);
         await pool.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [reviewAttempt]);
@@ -190,7 +195,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       }
     });
 
-    await t.test('v2 clarification preserves its latest missing context without inventing an execution history', async () => {
+    await t.test('clarification preserves its latest missing context without inventing an execution history', async () => {
       const clarificationIssue = randomUUID(), requestId = randomUUID(), answerId = randomUUID();
       await pool.query(`INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Clarify fixture','{}','todo','normal',$2,'bound')`, [clarificationIssue, await seedFixtureWorkspace(pool, 'owner')]);
       await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"clarify"}')`, [requestId, requestId]);
@@ -198,14 +203,14 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       const read = () => readFactoryTaskView(pool, store, 'owner', routed.task.id);
       try {
         const first = await read(); assert.equal(first.contractVersion, 2);
-        if (first.contractVersion !== 2) assert.fail('expected v2 clarification');
+        if (first.contractVersion !== 2) assert.fail('expected clarification');
         assert.equal(first.task.stage, 'triage'); assert.equal(first.task.needsYou?.kind, 'question');
         assert.deepEqual(first.attempts, []);
         assert.deepEqual(first.clarification, { missingInformation: ['Which file?'], missingPermissions: ['Permission token=[REDACTED]'], needsSpec: true });
         await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"README; more context follows"}')`, [answerId, answerId]);
         await store.apply('owner', first.binding, randomUUID(), { action: 'resolve', sourceEventId: answerId, rationale: 'File identified', missingInformation: ['Which heading?'], missingPermissions: [], needsSpec: true });
         const next = await read(); assert.equal(next.contractVersion, 2);
-        if (next.contractVersion !== 2) assert.fail('expected v2 clarification');
+        if (next.contractVersion !== 2) assert.fail('expected clarification');
         assert.deepEqual(next.clarification, { missingInformation: ['Which heading?'], missingPermissions: [], needsSpec: true }, 'latest unresolved response supersedes the original route');
         assert.equal(next.binding.revision, first.binding.revision + 1); assert.equal('route' in next.task, false);
       } finally {
@@ -291,18 +296,18 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     await refreshPublishedPullRequest('pull_request', { repository: { full_name: 'foreign/r' }, pull_request: { number: 7, html_url: 'https://github.com/o/r/pull/7', title: 'Foreign title', state: 'open', draft: false, merged_at: null } }, pool);
     assert.equal((await store.read('owner', taskId)).delivery?.pullRequest?.title, 'Updated PR title');
 
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview','d','[]',1,$4,1,now()+interval '1 hour')`, [approvalId, taskId, candidateId, verifyAttempt, randomUUID()]);
+    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview','d','[]',1,$4,1,now()+interval '1 hour')`, [approvalId, taskId, candidateId, publishAttempt, randomUUID()]);
     await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,'{}','succeeded',$6,now())`, [randomUUID(), approvalId, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'https://mikka-git-x.vercel.app', provider: { name: 'vercel', environment: 'preview' } } })]);
     assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, 'https://mikka-git-x.vercel.app');
     assert.equal((await store.read('owner', taskId)).delivery?.deploymentEnvironment, 'preview', 'Vercel target preview');
     // A later, unconfirmed publication must not replace the verified preview.
     const approval2 = randomUUID();
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-2','d','[]',1,$4,1,now()+interval '1 hour')`, [approval2, taskId, candidateId, verifyAttempt, randomUUID()]);
+    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-2','d','[]',1,$4,1,now()+interval '1 hour')`, [approval2, taskId, candidateId, publishAttempt, randomUUID()]);
     await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview-2',$5,'{}','uncertain',$6,now()+interval '1 minute')`, [randomUUID(), approval2, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'https://unverified.vercel.app' } })]);
     assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, 'https://mikka-git-x.vercel.app', 'only succeeded publications count');
     // The newest succeeded preview is http: previewUrl is null, no fallback to the older https one.
     const approval3 = randomUUID();
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-3','d','[]',1,$4,1,now()+interval '1 hour')`, [approval3, taskId, candidateId, verifyAttempt, randomUUID()]);
+    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-3','d','[]',1,$4,1,now()+interval '1 hour')`, [approval3, taskId, candidateId, publishAttempt, randomUUID()]);
     await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview-3',$5,'{}','succeeded',$6,now()+interval '2 minutes')`, [randomUUID(), approval3, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'http://mikka-git-y.vercel.app' } })]);
     assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, null, 'latest preview is http: null, no fallback');
     assert.equal((await store.read('owner', taskId)).delivery?.deploymentEnvironment, null, 'receipt without Vercel target: null');
@@ -318,7 +323,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       [9, 'vercel', 'production', 'succeeded', Q, 'production', Q],
     ] as const) {
       const a = randomUUID();
-      await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview',$6,'d','[]',1,$4,1,now()+interval '1 hour')`, [a, taskId, candidateId, verifyAttempt, randomUUID(), `env-${i}`]);
+      await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview',$6,'d','[]',1,$4,1,now()+interval '1 hour')`, [a, taskId, candidateId, publishAttempt, randomUUID(), `env-${i}`]);
       await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview',$5,$6,'{}',$9,$7,now()+make_interval(mins => $8))`, [randomUUID(), a, taskId, candidateId, `env-${i}`, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: ref, provider: { name, environment: target } } }), i, status]);
       const { delivery } = await store.read('owner', taskId);
       assert.deepEqual([delivery?.previewUrl, delivery?.deploymentEnvironment], [wantUrl, want], `${status} ${name} target ${target}: same row, no stale preview link`);
@@ -337,8 +342,8 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     assert.equal((await store.read('owner', taskId)).checks?.[0].verify, null, 'unknown verify.status rejected');
     const { rows: checks } = await pool.query(`SELECT conname FROM pg_constraint WHERE conrelid='factory_attempts'::regclass AND contype='c' AND pg_get_constraintdef(oid) LIKE '%status%'`);
     for (const { conname } of checks) await pool.query(`ALTER TABLE factory_attempts DROP CONSTRAINT "${conname}"`);
-    await pool.query(`UPDATE factory_attempts SET status='bogus' WHERE id=$1`, [verifyAttempt]);
-    assert.deepEqual((await store.read('owner', taskId)).checks?.map(x => x.attemptId), [reviewAttempt], 'unknown attempt status rejected');
+    await pool.query(`UPDATE factory_attempts SET status='bogus' WHERE id=$1`, [reviewAttempt]);
+    assert.deepEqual((await store.read('owner', taskId)).checks?.map(x => x.attemptId), [], 'unknown attempt status rejected');
 
     await assert.rejects(store.read('other', taskId), (e: { code?: string }) => e.code === 'factoryNotFound');
   } finally {

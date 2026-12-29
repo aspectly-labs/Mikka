@@ -176,7 +176,9 @@ export function chatView(userId: string, limit = CHAT_WINDOW, botId: string, win
   return readChatWindow(userId, limit, botId, window)
 }
 
-async function readChatWindow(userId: string, limit: number, botId: string, window: ChatWindow, prior?: ChatView['continuation']) {
+type ChatUpdate = ChatView | (ChatView & { after: number; baseCursor: number })
+
+async function readChatWindow(userId: string, limit: number, botId: string, window: ChatWindow, prior?: ChatView['continuation']): Promise<ChatUpdate> {
   const replayAfter = prior?.after ?? window.after
   const reader = await chatReader(userId, botId)
   const enabled = window.enabled ?? true
@@ -285,7 +287,7 @@ export async function chatUpdate(
   botId: string,
   continuation?: ChatView['continuation'],
   options: { enabled?: boolean; versionLimit?: number } = {},
-) {
+): Promise<ChatUpdate> {
   if (continuation && continuation.after <= continuation.cursor) {
     return readChatWindow(userId, CHAT_WINDOW, botId, options, continuation)
   }

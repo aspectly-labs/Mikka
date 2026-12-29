@@ -100,7 +100,7 @@ export async function openEveFactoryMachine(
 
 /** Host-owned observations taken inside the still-open machine — never
  * agent-supplied. The worktree head, the pushed branch ref, the working-tree
- * status and the frozen verify command's actual exit result. A null field is
+ * status are captured separately. A null field is
  * an honest missing observation, never an invented pass. */
 interface EveFactoryHostEvidence {
   headSha: string | null
@@ -108,10 +108,7 @@ interface EveFactoryHostEvidence {
   branchRefSha: string | null
   /** `git status --porcelain` paths — for the reviewer this must stay empty. */
   filesChanged: string[]
-  verify: {
-    status: 'passed' | 'failed' | 'not_run'
-    command?: string; exitCode?: number | null; signal?: string | null; timedOut?: boolean; output?: string
-  }
+  clean: boolean
 }
 
 type CaptureResult =
@@ -144,27 +141,22 @@ async function spawnCapture(connection: SandboxConnection, command: string, work
  */
 export async function captureEveFactoryHostEvidence(
   connection: SandboxConnection,
-  input: { repoDir?: string; branch?: string | null; verifyCommand?: string | null; verifyTimeoutMs?: number },
+  input: { repoDir?: string; branch?: string | null },
 ): Promise<EveFactoryHostEvidence> {
   const dir = input.repoDir ?? '/workspace/repo'
-  const evidence: EveFactoryHostEvidence = { headSha: null, branchRefSha: null, filesChanged: [], verify: { status: 'not_run' } }
+  const evidence: EveFactoryHostEvidence = { headSha: null, branchRefSha: null, filesChanged: [], clean: false }
   const head = await spawnCapture(connection, 'git rev-parse HEAD', dir, 15_000)
-  if (head.ok) evidence.headSha = sha(head.output.trim().split('\n').at(-1))
+  if (head.ok && head.exitCode === 0) evidence.headSha = sha(head.output.trim().split('\n').at(-1))
   const status = await spawnCapture(connection, 'git status --porcelain', dir, 15_000)
-  if (status.ok) {
+  if (status.ok && status.exitCode === 0) {
+    evidence.clean = !status.output.trim()
     evidence.filesChanged = status.output.split('\n')
       .map(line => line.replace(/^[ MADRCU?!]{1,2}\s+/, '').trim())
-      .filter(line => line && !line.startsWith('.')).slice(0, 200)
+      .filter(Boolean).slice(0, 200)
   }
   if (input.branch) {
     const remote = await spawnCapture(connection, `git ls-remote origin "refs/heads/${input.branch.replace(/"/g, '')}"`, dir, 20_000)
     if (remote.ok) evidence.branchRefSha = sha(remote.output.trim().split(/\s+/)[0])
-  }
-  if (input.verifyCommand) {
-    const result = await spawnCapture(connection, input.verifyCommand, dir, input.verifyTimeoutMs ?? 120_000)
-    evidence.verify = result.ok
-      ? { status: result.exitCode === 0 ? 'passed' : 'failed', command: input.verifyCommand.slice(0, 2_000), exitCode: result.exitCode, signal: null, timedOut: false, output: result.output.slice(0, 10_000) }
-      : { status: 'failed', command: input.verifyCommand.slice(0, 2_000), exitCode: null, signal: null, timedOut: result.timedOut, output: result.output }
   }
   return evidence
 }

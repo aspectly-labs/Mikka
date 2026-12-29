@@ -11,7 +11,6 @@ import { initializeGroupDecisionTrace, recordGroupDecisionRoute, type GroupDecis
 import { groupTraceObservation } from './group-decision-eval'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { createFactoryStore } from '../factory/store'
-import { createLegacyFactoryStore } from '../../tests/helpers/factory-legacy'
 import { createFactoryApprovalGates } from '../factory/approval'
 import { createFactoryMerges } from '../factory/merge'
 import type { FactoryBinding, FactoryEvidence } from '../factory/contract'
@@ -210,7 +209,7 @@ test('localized task, producer thread and artifact links use the application nav
   }
 })
 
-for(const flowVersion of [2,1] as const)for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory flow ${flowVersion} ${kind} acceptance publishes one final report with current-epoch artifact and producer thread`, {skip:!url,timeout:120000},async()=>{
+for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory ${kind} acceptance publishes one final report with current-epoch artifact and producer thread`, {skip:!url,timeout:120000},async()=>{
   const outer=new Pool({connectionString:url})
   // pg_trgm is database-scoped; a fresh loopback *_e2e database keeps its
   // extension out of concurrently running schema fixtures.
@@ -236,13 +235,12 @@ for(const flowVersion of [2,1] as const)for(const kind of ['deliverable','reposi
     const gates=createFactoryApprovalGates()
     // Only upstream execution/check outputs are fixtures. The store,
     // owner/source checks, acceptance gate and final reconciliation are real.
-    const store=(flowVersion===2?createFactoryStore:createLegacyFactoryStore)(pool,authorize,botId,{independent:async()=>true,gates:{review:async()=>true,verify:async()=>true,approval:gates.approval,publish:gates.publish}})
+    const store=createFactoryStore(pool,authorize,botId,{independent:async()=>true,gates:{review:async()=>true,approval:gates.approval,publish:gates.publish}})
     const binding=(task:{id:string;issueId:string;attemptId:string;candidateId:string|null;revision:number}):FactoryBinding=>({taskId:task.id,issueId:task.issueId,attemptId:task.attemptId,candidateId:task.candidateId,revision:task.revision})
     let state=await store.route(userId,{issueId,sourceEventId,eventId:randomUUID(),rationale:'Synthetic upstream deliverable fixture',missingInformation:[],missingPermissions:[],needsSpec:false})
     let producerRun=''
     const sha=kind==='repository'?'a'.repeat(40):null
-    assert.equal(state.task.route.flowVersion,flowVersion===2?2:undefined)
-    const stages=flowVersion===2?['execute','review'] as const:['execute','review','verify'] as const
+    const stages=['execute','review'] as const
     for(const stage of stages) {
       const runId=randomUUID(),sessionId=`fixture-${stage}-${randomUUID()}`
       await pool.query(`INSERT INTO agent_runs(id,"userId","botId","issueId","agentId",kind,status,"sessionId","startedAt") VALUES($1,$2,$3,$4,$5,$6,'running',$7,clock_timestamp())`,[runId,userId,botId,issueId,agentId,stage==='execute'?'implement':'acceptance',sessionId])
@@ -257,10 +255,10 @@ for(const flowVersion of [2,1] as const)for(const kind of ['deliverable','reposi
       const evidence:FactoryEvidence={artifact:`run-report:${runId}`,kind:'report',runId,sessionId,candidateId:state.task.candidateId,sha,environment:'fixture-deliverable',recordedAt}
       state=await store.apply(userId,binding(state.task),randomUUID(),{action:'finish',status:'passed',reason:'Synthetic independent upstream evidence',evidence:[evidence],output:{}})
       if(stage==='execute'&&kind==='repository')await addFactoryPublicationEvidence(pool,state.task.id,{url:'https://github.com/fixture/repository/pull/1'})
-      state=await store.apply(userId,binding(state.task),randomUUID(),{action:'advance',stage:stage==='execute'?'review':stage==='review'&&flowVersion===1?'verify':'approval',reason:'Proceed through real store'})
+      state=await store.apply(userId,binding(state.task),randomUUID(),{action:'advance',stage:stage==='execute'?'review':'approval',reason:'Proceed through real store'})
     }
     assert.equal(state.attempts.filter(attempt=>attempt.stage==='review').length,1)
-    assert.equal(state.attempts.filter(attempt=>attempt.stage==='verify').length,flowVersion===2?0:1)
+    assert.deepEqual(state.attempts.map(attempt=>attempt.stage),['execute','review','approval'])
     const artifactId=randomUUID(),staleArtifactId=randomUUID(),oldRun=randomUUID(),conversationId=randomUUID(),messageId=randomUUID()
     await pool.query(`INSERT INTO agent_runs(id,"userId","botId","issueId","agentId",status) VALUES($1,$2,$3,$4,$5,'succeeded')`,[oldRun,userId,botId,issueId,agentId])
     // The continuation updates the same artifact created by an earlier run.

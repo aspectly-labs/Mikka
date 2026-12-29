@@ -6,9 +6,6 @@ import {
   factoryBinding,
   revisionBindingSchema,
   routeSchema,
-  routeStage,
-  nextStageForOutcome,
-  factoryFlowVersion,
   factoryOutcome,
   factoryOutcomeAllowsGitHubWrite,
   FACTORY_OUTCOMES,
@@ -37,28 +34,15 @@ test("mutation requests need only the owned task id and revision", () => {
     assert.equal(revisionBindingSchema.safeParse(input).success, false);
 });
 
-test("clear authorization routes directly; only missing items clarify, spec is optional", () => {
-  const base = routeSchema.parse({
-    issueId: randomUUID(),
-    eventId: randomUUID(),
-    sourceEventId: randomUUID(),
-    rationale: "Requested task",
+test("default routing requires no extra inputs and an explicit plan request", () => {
+  const route = routeSchema.parse({
+    issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: "Requested task",
   });
-  assert.equal(routeStage(base), "execute");
-  assert.equal(routeStage({ ...base, needsSpec: true }), "spec");
-  assert.equal(
-    routeStage({
-      ...base,
-      missingInformation: ["Target repository?"],
-      needsSpec: true,
-    }),
-    "clarify",
-  );
-  assert.equal(
-    routeStage({ ...base, missingPermissions: ["Target write grant"] }),
-    "clarify",
-  );
+  assert.deepEqual(route.missingInformation, []);
+  assert.deepEqual(route.missingPermissions, []);
+  assert.equal(route.needsSpec, false);
 });
+
 test("Factory authority follows its immutable task workspace across provider policy changes", () => {
   const task = { userId: "member", workspaceId: "shared", scopeVersion: 1 };
   const issue = { userId: "owner", workspaceId: "shared", ownershipState: "bound", scope: "workspace", scopeVersion: 1 };
@@ -171,18 +155,10 @@ test("API rejects missing session, invalid ids, cross origin, missing origin and
 });
 
 
-test("the host flow version keeps old Verify history while new tasks hand off after one review", () => {
-  assert.equal(factoryFlowVersion({}), 1);
-  assert.equal(factoryFlowVersion({ route: { flowVersion: 2 } }), 2);
-  assert.equal(nextStageForOutcome('review'), 'verify');
-  assert.equal(nextStageForOutcome('verify'), 'approval');
-  assert.equal(nextStageForOutcome('publish'), undefined);
-  assert.equal(nextStageForOutcome('publish', { flowVersion: 2 }), undefined);
-  assert.equal(nextStageForOutcome('review', { flowVersion: 2 }), 'approval');
-  assert.equal(nextStageForOutcome('execute', { flowVersion: 2, reviewed: false }), 'review');
-  assert.equal(nextStageForOutcome('execute', { flowVersion: 2, reviewed: true }), 'approval');
+test("a caller cannot select another workflow or an undeclared stage", () => {
   const input = { issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: 'Task requested' };
-  for (const flowVersion of [1, 2, 3]) assert.equal(routeSchema.safeParse({ ...input, flowVersion }).success, false);
+  assert.equal(routeSchema.safeParse({ ...input, blueprintId: 'other' }).success, false);
+  assert.equal(changeSchema.safeParse({ action: 'advance', stage: 'verify', reason: 'Bypass review' }).success, false);
 });
 
 test("Warp Factory unified outcomes: answer short-circuits execute -> terminal completion and fails closed on GitHub writes", () => {
@@ -193,24 +169,6 @@ test("Warp Factory unified outcomes: answer short-circuits execute -> terminal c
   assert.equal(factoryOutcome({ route: { outcome: "deliverable" } }), "deliverable");
   assert.equal(factoryOutcome({ route: { outcome: "unknown_outcome" } }), "detect");
 
-  // Answer short-circuits clarify -> execute and execute -> undefined (no forced spec, review, or approval).
-  assert.equal(nextStageForOutcome("clarify", { flowVersion: 2, outcome: "answer" }), "execute");
-  assert.equal(nextStageForOutcome("spec", { flowVersion: 2, outcome: "answer" }), "execute");
-  assert.equal(nextStageForOutcome("execute", { flowVersion: 1, outcome: "answer" }), undefined);
-  assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome: "answer", reviewed: false }), undefined);
-  assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome: "answer", reviewed: true }), undefined);
-  for (const postExecute of ["review", "verify", "approval", "publish", "monitor"] as const) {
-    assert.equal(nextStageForOutcome(postExecute, { flowVersion: 2, outcome: "answer" }), undefined);
-  }
-
-  // Pull request and detect preserve review -> approval -> publish progression.
-  for (const outcome of ["pull_request", "detect", "deliverable"] as const) {
-    assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome, reviewed: false }), "review");
-    assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome, reviewed: true }), "approval");
-    assert.equal(nextStageForOutcome("review", { flowVersion: 2, outcome }), "approval");
-    assert.equal(nextStageForOutcome("approval", { flowVersion: 2, outcome }), "publish");
-  }
-
   // GitHub write permission fails closed on answer, deliverable, and unknown runtime values.
   assert.equal(factoryOutcomeAllowsGitHubWrite("answer"), false);
   assert.equal(factoryOutcomeAllowsGitHubWrite("deliverable"), false);
@@ -218,12 +176,10 @@ test("Warp Factory unified outcomes: answer short-circuits execute -> terminal c
   assert.equal(factoryOutcomeAllowsGitHubWrite("detect"), true);
   assert.equal(factoryOutcomeAllowsGitHubWrite("forged" as FactoryOutcome), false);
 
-  // routeSchema accepts validated optional outcome and rejects unknown outcomes; routeStage skips spec for answer.
+  // routeSchema accepts validated optional outcome and rejects unknown outcomes.
   const baseRoute = { issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: 'Quick answer' };
   const parsedAnswer = routeSchema.parse({ ...baseRoute, outcome: "answer", needsSpec: true });
   assert.equal(parsedAnswer.outcome, "answer");
-  assert.equal(routeStage(parsedAnswer), "execute");
-  assert.equal(routeStage({ ...parsedAnswer, missingInformation: ["Need context"] }), "clarify");
   assert.equal(routeSchema.safeParse({ ...baseRoute, outcome: "forged" }).success, false);
 });
 
@@ -238,7 +194,7 @@ test("completeFactoryExecution completes repo-less/SHA-less answer runs without 
     workspaceId: randomUUID(),
     scopeVersion: 1,
     sourceEventId: randomUUID(),
-    route: { flowVersion: 2, outcome },
+    route: { outcome },
     stage: stage as "clarify" | "spec" | "execute" | "review" | "approval",
     status: "running" as "pending" | "running" | "passed" | "blocked",
     revision: 1,

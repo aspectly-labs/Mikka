@@ -75,7 +75,7 @@ test('Factory public capture receipts bind the current producer and the acknowle
         await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId",status,"stopReason","sessionId",prompt,report,"startedAt","finishedAt")
           VALUES($1,$2,$3,$4,$5,'succeeded','submitted','fixture-session','Verify backend',$6,now()-interval '1 minute',now())`, [f.runId,userId,f.issueId,agentId,deviceId,JSON.stringify(report)])
         await tx.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId","botId",route,stage,status,"attemptId",reason)
-          VALUES($1,$2,$3,$4,$5,'{"flowVersion":2}','execute','passed',$6,'Implementation completed')`, [f.taskId,userId,f.issueId,f.sourceEventId,botId,f.attemptId])
+          VALUES($1,$2,$3,$4,$5,'{}','execute','passed',$6,'Implementation completed')`, [f.taskId,userId,f.issueId,f.sourceEventId,botId,f.attemptId])
         await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,$3,'v2/github.com/owner/repo','fixture','fixture',$4)`, [f.candidateId,f.taskId,sha,f.runId])
         await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,"finishedAt")
           VALUES($1,$2,'execute',1,1,'passed',$3,$4,'fixture-session','Implementation completed',now())`, [f.attemptId,f.taskId,f.candidateId,f.runId])

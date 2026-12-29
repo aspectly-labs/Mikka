@@ -73,18 +73,16 @@ export function createEveFactorySandboxProvider() {
       const [{ pool }, { captureEveFactoryHostEvidence, releaseEveFactoryMachine }] = await Promise.all([import('../../db'), import('./machine')])
       try {
         if (held?.connection) {
-          // Host-owned run evidence while the machine is still open and its
-          // git credential is warm: the pushed-branch ref, the worktree head,
-          // the untouched working tree and the frozen verify command's real
-          // exit. The settlement later reads only these persisted facts.
-          const { rows: [evidenceInput] } = await pool.query<{ branch: string | null; verifyCommand: string | null; attemptId: string }>(
-            `SELECT p.branch, a.output#>>'{check,command}' AS "verifyCommand", a.id AS "attemptId"
+          // Record the worktree while the machine is still open. A reviewer
+          // observes the candidate but never inherits a repository command.
+          const { rows: [evidenceInput] } = await pool.query<{ branch: string | null; attemptId: string }>(
+            `SELECT p.branch, a.id AS "attemptId"
              FROM factory_attempts a LEFT JOIN run_publications p ON p."runId"=a."runId" WHERE a."runId"=$1 LIMIT 1`,
             [settled.runId],
           )
           if (evidenceInput) {
             const host = await captureEveFactoryHostEvidence(held.connection as never, {
-              branch: evidenceInput.branch, verifyCommand: evidenceInput.verifyCommand,
+              branch: evidenceInput.branch,
             })
             await pool.query(
               `UPDATE factory_attempts SET output = output || $3::jsonb WHERE id=$1 AND "runId"=$2`,

@@ -789,7 +789,7 @@ export function createFactoryStore(
   }
   type IssueList<T> = { contractVersion: 1; issueId: string; tasks: T[] };
   async function listIssueTasks(userId: string, issueId: string, anyBot: boolean, publicFlow: false): Promise<IssueList<FactoryTaskSummary>>;
-  async function listIssueTasks(userId: string, issueId: string, anyBot: boolean, publicFlow: true): Promise<IssueList<FactoryTaskSummary | FactoryPublicTaskSummary>>;
+  async function listIssueTasks(userId: string, issueId: string, anyBot: boolean, publicFlow: true): Promise<IssueList<FactoryPublicTaskSummary>>;
   async function listIssueTasks(userId: string, issueId: string, anyBot: boolean, publicFlow: boolean): Promise<IssueList<FactoryTaskSummary | FactoryPublicTaskSummary>> {
     uuid(issueId);
     return transaction(async (tx) => {
@@ -820,8 +820,7 @@ export function createFactoryStore(
       // One issue is one tenant, so the masker is resolved once for the whole
       // list. It runs on the connection this transaction already holds: the
       // masker reads through the global pool, and a second checkout while this
-      // transaction waits would starve a small pool. Both the v2 summary and
-      // the legacy `reason` use it, so neither path leaks a saved secret.
+      // transaction waits would starve a small pool.
       // The issue's own tenant, not the first task's: the list is scoped to it
       // by `inScope` below, and reading it from the row we already locked needs
       // no assumption about which task happens to be first.
@@ -830,8 +829,9 @@ export function createFactoryStore(
         : undefined;
       const tasks: (FactoryTaskSummary | FactoryPublicTaskSummary)[] = [];
       for (const row of authorized) {
-        const state = states.get(row.id);
-        if (state) {
+        if (publicFlow) {
+          const state = states.get(row.id);
+          if (!state) fail("factoryNotFound");
           tasks.push(publicFactoryTaskSummary(row, state, row, mask));
           continue;
         }
@@ -1023,7 +1023,7 @@ export function createFactoryStore(
     },
     /** `anyBot`: every Bot's tasks of the issue (and unscoped ones) in this one read, newest 50 first, as each Bot's store lists them. */
     listForIssue: (userId: string, issueId: string, options: { anyBot?: boolean } = {}) => listIssueTasks(userId, issueId, options.anyBot === true, false),
-    /** Coordinator issue context: same batched authorization, with canonical state only for v2 tasks. */
+    /** Coordinator context exposes only public state and authorized actions. */
     listPublicForIssue: (userId: string, issueId: string) => listIssueTasks(userId, issueId, false, true),
     /** Hold the task fence before #191 takes its dispatch-key then issue locks. */
     async lockForDispatch(

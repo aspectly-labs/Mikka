@@ -3,7 +3,6 @@ import test from 'node:test'
 import { load as loadYaml } from 'js-yaml'
 import {
   CORE_FACTORY_BLUEPRINT,
-  LEGACY_V1_FACTORY_BLUEPRINT,
   OPEN_FACTORY_SPEC_VERSION,
   blueprintDigest,
   blueprintIdentifierSchema,
@@ -12,18 +11,16 @@ import {
   flattenBlueprintStages,
 } from './blueprint-spec'
 
-test('Open Factory Spec v0.2.0 core and legacy blueprints validate, digest deterministically, and round-trip YAML', () => {
+test('Open Factory Spec v0.2.0 core blueprint validates, digests deterministically, and round-trips YAML', () => {
   assert.equal(OPEN_FACTORY_SPEC_VERSION, '0.2.0')
-  for (const bp of [CORE_FACTORY_BLUEPRINT, LEGACY_V1_FACTORY_BLUEPRINT]) {
-    const parsed = factoryBlueprintSchema.parse(bp)
-    const digest = blueprintDigest(parsed)
-    assert.match(digest, /^[a-f0-9]{64}$/)
-    assert.equal(blueprintDigest(factoryBlueprintSchema.parse(JSON.parse(JSON.stringify(parsed)))), digest)
+  const parsed = factoryBlueprintSchema.parse(CORE_FACTORY_BLUEPRINT)
+  const digest = blueprintDigest(parsed)
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  assert.equal(blueprintDigest(factoryBlueprintSchema.parse(JSON.parse(JSON.stringify(parsed)))), digest)
 
-    const yamlText = blueprintToYaml(parsed)
-    assert.ok(yamlText.includes("specVersion: 0.2.0") || yamlText.includes("specVersion: '0.2.0'"))
-    assert.deepEqual(factoryBlueprintSchema.parse(loadYaml(yamlText)), parsed)
-  }
+  const yamlText = blueprintToYaml(parsed)
+  assert.ok(yamlText.includes("specVersion: 0.2.0") || yamlText.includes("specVersion: '0.2.0'"))
+  assert.deepEqual(factoryBlueprintSchema.parse(loadYaml(yamlText)), parsed)
 
   assert.equal(CORE_FACTORY_BLUEPRINT.entry, 'work')
   const flattened = flattenBlueprintStages(CORE_FACTORY_BLUEPRINT)
@@ -57,7 +54,7 @@ test('Open Factory Spec v0.2.0 core and legacy blueprints validate, digest deter
 })
 
 test('blueprintIdentifierSchema accepts only lowercase spec identifiers', () => {
-  for (const valid of ['core', 'legacy-v1', 'spec_approval', 'stage2']) {
+  for (const valid of ['core', 'code-review', 'spec_approval', 'stage2']) {
     assert.equal(blueprintIdentifierSchema.safeParse(valid).success, true)
   }
   for (const invalid of ['', ' ', 'Core', '2stage', 'bad id', 'bad/id', 'a'.repeat(65)]) {

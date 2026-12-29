@@ -55,7 +55,7 @@ async function insertThreadTask(
   const attemptId = randomUUID()
   const stage = input.stage ?? 'execute'
   const status = input.status ?? 'running'
-  const route = input.route ?? { flowVersion: 2, outcome: 'answer', factoryExecution: { entrypoint: 'thread' } }
+  const route = input.route ?? { outcome: 'answer', factoryExecution: { entrypoint: 'thread' } }
   const { rows: [inserted] } = await tx.query<{ id: string; workspaceId: string | null; botId: string | null; attemptId: string }>(
     `INSERT INTO factory_tasks (id, "userId", "workspaceId", "botId", "issueId", "threadId", "sourceEventId", route, stage, status, "attemptId", reason)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, 'Thread-first factory fixture')
@@ -250,7 +250,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       botId: botA,
       stage: 'execute',
       status: 'passed',
-      route: { flowVersion: 2, outcome: 'answer', factoryExecution: { entrypoint: 'thread' } },
+      route: { outcome: 'answer', factoryExecution: { entrypoint: 'thread' } },
     }))
     const answerRes = await getFlow(ownerId, answerTask.id)
     assert.equal(answerRes.status, 200)
@@ -285,7 +285,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       botId: botA,
       stage: 'execute',
       status: 'passed',
-      route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
+      route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
     }))
     const deliverableRes = await getFlow(ownerId, deliverableTask.id)
     assert.equal(deliverableRes.status, 200)
@@ -309,7 +309,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       botId: botA,
       stage: 'execute',
       status: 'running',
-      route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
+      route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
     }))
     const workingRes = await getFlow(ownerId, workingTask.id)
     assert.equal(workingRes.status, 200)
@@ -665,7 +665,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     ])
     assert.deepEqual(selected.stageCounts.triage, { active: 0, waiting: 1, failed: 0, total: 2 })
     assert.deepEqual(selected.stageCounts.implement, { active: 0, waiting: 0, failed: 0, total: 1 })
-    assert.equal(selected.humanReviewCount, 1)
+    assert.equal(selected.needsYouCount, 1)
 
     const all = await get()
     assert.equal(all.recentRuns.length, 25)
@@ -700,7 +700,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Task"}')`, [sourceEventId, ownerId, botId, issueId, sourceEventId])
     await withPoolTransaction(pool, tx => insertThreadTask(tx, {
       userId: ownerId, botId, issueId, threadId: null, sourceEventId, stage: 'execute', status: 'passed', runId,
-      route: { flowVersion: 2, outcome: 'answer' },
+      route: { outcome: 'answer' },
     }))
     assert.deepEqual(await pending(), [0, []])
     await review()
@@ -763,13 +763,13 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       FROM factory_tasks WHERE id=$3`, [question, reviewer, task.id])
     const open = await read()
     assert.equal(open.recentRuns[0].workStatus, 'needs_you')
-    assert.equal(open.humanReviewCount, 1)
+    assert.equal(open.needsYouCount, 1)
     await pool.query('UPDATE factory_tasks SET "candidateId"=$1 WHERE id=$2', [candidate, task.id])
-    assert.equal((await read()).humanReviewCount, 0)
+    assert.equal((await read()).needsYouCount, 0)
     await pool.query(`UPDATE factory_questions SET "candidateId"=$2,status='waiting_user',"expiresAt"=now()-interval '1 hour' WHERE id=$1`, [question, candidate])
-    assert.equal((await read()).humanReviewCount, 0)
+    assert.equal((await read()).needsYouCount, 0)
     await pool.query(`UPDATE factory_questions SET "expiresAt"=null,"answerId"=$2 WHERE id=$1`, [question, randomUUID()])
-    assert.equal((await read()).humanReviewCount, 0)
+    assert.equal((await read()).needsYouCount, 0)
 
     await pool.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [reviewId])
     await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason)
@@ -777,7 +777,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     await pool.query(`UPDATE factory_tasks SET stage='approval',status='pending',"attemptId"=$1 WHERE id=$2`, [handoffId, task.id])
     const handoff = await read()
     assert.equal(handoff.recentRuns[0].threadId, thread.id)
-    assert.equal(handoff.humanReviewCount, 1)
+    assert.equal(handoff.needsYouCount, 1)
     // Approval has no run of its own. A later independent Thread on this Bot and issue cannot claim it.
     const sibling = await createThread(db, { ...scope, issueId, environmentId: envA, title: 'Separate work' })
     const siblingRun = await seedRun(pool, { ...run, threadId: sibling.id, status: 'succeeded', createdAt: new Date(Date.now() + 1000) })

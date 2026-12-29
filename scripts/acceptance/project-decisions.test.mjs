@@ -416,13 +416,13 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     options: [{ id: source.connectionId, provider, modelId: model, route: { source: 'subscription', connectionId: source.connectionId } }] }))
   const menu = bot => ({ groups, current: bot?.chosen ? { ...groups.find(group => group.provider === bot.item.provider).options[0],
     chosen: true, kind: 'subscription', available: true } : null })
-  const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId, bot.verifyId].includes(runId))
+  const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId].includes(runId))
   const task = bot => ({
     task: { id: bot.taskId, issueId: bot.issueId, userId: OWNER, botId: bot.id, revision: 1, sourceEventId: id(90),
       status: bot.cancelled ? 'cancelled' : bot.steered ? 'completed' : 'running', candidateId: bot.steered ? bot.candidateId : null },
     attempts: [
       { stage: 'execute', runId: bot.runId, status: bot.steered ? 'passed' : 'running' },
-      ...(bot.steered ? ['review', 'verify'].map(stage => ({ stage, runId: bot[stage + 'Id'], status: 'passed',
+      ...(bot.steered ? ['review'].map(stage => ({ stage, runId: bot[stage + 'Id'], status: 'passed',
         candidateId: bot.candidateId, output: { requestEpoch: id(90) } })) : []),
     ], candidates: bot.steered ? [{ id: bot.candidateId, runId: bot.runId }] : [],
   })
@@ -572,7 +572,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
-        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
+        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
     }
@@ -679,7 +679,7 @@ test('active subscriptions need working-time steering, same-run decisions, one B
     assert.equal(result.midRun.observedWorking, true)
     assert.deepEqual(result.decisions.map(decision => decision.kind), ['choose', 'redirect'])
     assert.equal(result.decisions[1].source.id, result.runId)
-    assert.equal(result.checks.length, 2)
+    assert.equal(result.checks.length, 1)
     assert.equal(result.cleanup.state, 'stopped_evidence_retained')
     assert.equal(result.cleanup.orderRestored, true)
   }
@@ -700,7 +700,7 @@ for (const [missing, status, code] of [
     if (!bot?.steered) return response
     if (!redirectReads && url.pathname.endsWith('/tasks/' + bot.taskId)) {
       const state = await response.json()
-      state.attempts.find(attempt => attempt.stage === 'verify').status = 'running'
+      state.attempts.find(attempt => attempt.stage === 'review').status = 'running'
       return Response.json(state)
     }
     if (!url.pathname.endsWith('/' + bot.projectId + '/decisions')) return response

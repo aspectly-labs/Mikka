@@ -182,7 +182,7 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
           flow.needsYou ? [[threadId, limit ? 'limit' : 'question', limit ? 'quota_exhausted' : flow.needsYou.kind, flow.needsYou.since]] : [])
         const graph = await readWorkspaceBlueprints(pool, { ownerId: owner, workspaceId: ws.id, botId: statusBot })
         assert.deepEqual(graph.recentRuns.map(item => [item.id, item.status, item.workStatus]), [[factoryTask, task.status, flow.workStatus]])
-        assert.equal(graph.humanReviewCount, Number(flow.workStatus === 'needs_you'))
+        assert.equal(graph.needsYouCount, Number(flow.workStatus === 'needs_you'))
         assert.equal(graph.stageCounts.implement.failed, Number(flow.workStatus === 'blocked'))
         assert.equal(graph.stageCounts.implement.waiting, Number(flow.workStatus === 'waiting' || flow.workStatus === 'needs_you'))
         assert.equal(graph.stageCounts.implement.active, Number(flow.workStatus === 'working'))

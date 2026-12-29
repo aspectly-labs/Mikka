@@ -202,8 +202,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const questions = await questionWaits(tx, task, endedAt, observedAt)
   const waits = [...transitionWaits(events, allAttempts, endedAt, observedAt), ...questions.waits]
     .filter(wait => (!wait.runId || !hiddenRuns.has(wait.runId)) && (!wait.attemptId || !hiddenAttempts.has(wait.attemptId)))
-  // Keep the existing current-attention contract even for legacy tasks whose
-  // early transition receipts predate this read model.
+  // Current attention may begin before an attempt finishes or writes a receipt.
   if (flow.needsYou && !hiddenAttempts.has(task.attemptId) && !(flow.needsYou.runId && hiddenRuns.has(flow.needsYou.runId))) {
     appendCurrentWait(waits, flow.needsYou, current, task.attemptId, questions.hasWaitingReceipt, observedAt)
   }

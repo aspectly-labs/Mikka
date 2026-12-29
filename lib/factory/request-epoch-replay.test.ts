@@ -9,7 +9,7 @@ const runId = '00000000-0000-4000-8000-000000000003'
 const workspaceId = '00000000-0000-4000-8000-000000000004'
 let status = 'running'
 const task = () => ({ id: taskId, userId: 'owner', botId: null, issueId: 'issue',
-  sourceEventId, stage: 'execute', status, route: { flowVersion: 2 } })
+  sourceEventId, stage: 'execute', status, route: {} })
 
 // Replay composition keeps the real background/Task Workspace guards. Only
 // their closed DB projections and unrelated session/notification IO are fixtures;

@@ -22,7 +22,6 @@ test('browser flow approval rejects delegated credentials, cross-origin writes a
 });
 
 test('public stages require merge evidence and keep cancellation distinct', () => {
-  assert.equal(publicFactoryStage('verify','running',false),'review');
   assert.equal(publicFactoryStage('approval','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',false),'handoff');
   assert.equal(publicFactoryStage('monitor','passed',false),'handoff');
@@ -42,9 +41,9 @@ test('review summary is a cache projection: no PR is empty and historical fields
   assert.equal(publicReviewSummary({ url, headSha: 'b'.repeat(40), reviewChecks }, null)?.checks, null);
 });
 
-test('v2 action receipts keep exact fences and replay metadata without a second task state or a post-commit read', () => {
-  const task = { id: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), revision: 7, route: { flowVersion: 2 }, stage: 'execute', status: 'running' };
-  const snapshot = { contractVersion: 1, task, attempts: [{ stage: 'verify', runId: null }], candidates: [{ id: task.candidateId }] };
+test('Public action receipts keep exact fences and replay metadata without a second task state or a post-commit read', () => {
+  const task = { id: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), revision: 7, route: {}, stage: 'execute', status: 'running' };
+  const snapshot = { contractVersion: 1, task, attempts: [{ stage: 'review', runId: null }], candidates: [{ id: task.candidateId }] };
   const receipt = publicFactoryReceipt(snapshot);
   assert.deepEqual(receipt, { contractVersion: 2, binding: { taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, candidateId: task.candidateId, revision: 7 },
     readTask: { tool: 'get_factory_task', input: { taskId: task.id } } });
@@ -55,8 +54,6 @@ test('v2 action receipts keep exact fences and replay metadata without a second 
     assert.deepEqual(dispatched, { ...receipt, runId, replayed });
     for (const key of ['task','attempts','candidates','status','route','stage']) assert.equal(key in dispatched, false);
   }
-  const legacy = { ...snapshot, task: { ...task, route: {} } };
-  assert.equal(publicFactoryReceipt(legacy), legacy, 'v1 remains the same object and contract');
   for (const result of [{ error: 'factoryReplayMismatch' }, { pending: true, reason: 'Evidence unavailable', binding: { taskId: task.id, revision: 7 } }, { proposalId: 'proposal', binding: { taskId: task.id, revision: 7 }, replayed: true, productionEligible: false }])
     assert.equal(publicFactoryReceipt(result), result, 'non-snapshot outcomes keep their original semantics');
 });
@@ -151,7 +148,7 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   const viaOutcome = publicFactoryState({ stage: 'execute', status: 'passed' }, { outcome: 'answer', finishedAt: now });
   assert.deepEqual(viaOutcome, { stage: 'completed', completion: 'answered', workStatus: 'done' });
 
-  const viaRoute = publicFactoryState({ stage: 'execute', status: 'passed', route: { flowVersion: 2, outcome: 'answer' } }, { finishedAt: now });
+  const viaRoute = publicFactoryState({ stage: 'execute', status: 'passed', route: { outcome: 'answer' } }, { finishedAt: now });
   assert.deepEqual(viaRoute, { stage: 'completed', completion: 'answered', workStatus: 'done' });
 
   // Invalid states: failed, blocked, running, or cancelled answer tasks must NEVER report completed/answered.
@@ -211,15 +208,15 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
 
   // Thread-only deliverable (factoryExecution.entrypoint === 'thread', issueId === null, passed) completes without Task acceptance.
   assert.deepEqual(
-    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
     { stage: 'completed', workStatus: 'done' },
   );
   // Missing canonical factoryExecution.entrypoint or non-null issueId does not auto-complete.
   assert.equal(
-    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, outcome: 'deliverable' } }, { finishedAt: now }).stage,
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { outcome: 'deliverable' } }, { finishedAt: now }).stage,
     'implement',
   );
-  const issueDeliverable = publicFactoryState({ stage: 'execute', status: 'passed', issueId: randomUUID(), route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now });
+  const issueDeliverable = publicFactoryState({ stage: 'execute', status: 'passed', issueId: randomUUID(), route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now });
   assert.equal(issueDeliverable.stage, 'implement');
 });
 
@@ -228,7 +225,7 @@ test('syncFactoryPresentation returns immediately for thread-only tasks without 
   const noDatabase = new Proxy({}, { get() { assert.fail('thread-only presentation sync must not touch SQL'); } }) as never;
   await syncFactoryPresentation(noDatabase, {
     id: randomUUID(), userId: 'owner', botId: null, issueId: null, threadId: randomUUID(),
-    scopeVersion: null, sourceEventId: null, route: { flowVersion: 2 },
+    scopeVersion: null, sourceEventId: null, route: {},
     stage: 'execute', status: 'running', revision: 1, attemptId: randomUUID(), candidateId: null, reason: 'Direct thread',
   });
 });

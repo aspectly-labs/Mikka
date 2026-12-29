@@ -20,9 +20,9 @@ type ReconcileItem = { id: string; attemptId?: string; completedRunId?: string }
 type ReconcileState = { pendingStart?: () => Promise<void>; recoveredItem: number; recovering: boolean };
 type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: Partial<Record<"review" | "monitor", StageConsumer>>; dispatchNext?: DispatchNext };
 
-/** A failed run or a failed verify gate is a visible failed attempt that
+/** A failed run or a failed review gate is a visible failed attempt that
  * re-enters the existing repair loop (retry at execute, repair from
- * review/verify/monitor) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
+ * review/monitor) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
  * the cap the task stays failed with reasonCode repair_budget_exhausted. */
 async function failIntoRepairLoop(
   tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask,

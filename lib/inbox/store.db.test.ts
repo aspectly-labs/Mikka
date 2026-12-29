@@ -534,10 +534,10 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal(listA.items[0].factoryStage, 'spec')
     assert.deepEqual(await store.pendingCounts(owner, workspace, botA), { count: 1, suggestionCount: 0 })
 
-    // A historical issue-only task can still open the owner's work, but a detached Thread cannot become its link.
+    // Even a single available Thread must have an explicit task or attempt association.
     await pool.query('UPDATE factory_attempts SET "runId"=NULL WHERE id=$1', [attemptA])
     const links = async () => (await store.list(owner, workspace, 'pending', 50, undefined, botA)).items.map(i => [i.threadId, i.runId])
-    assert.deepEqual(await links(), [[threadA, runA]])
+    assert.deepEqual(await links(), [[null, null]])
     // An issue-only gate cannot choose between two independent Threads on the same Bot.
     const sibling = randomUUID()
     await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$5)', [sibling, workspace, owner, botA, issueA])

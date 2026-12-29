@@ -353,11 +353,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(inline?.workStatus, status)
       assert.deepEqual(snapshot.body, { version: 2, id: taskId, threadId, issueId: null, botId,
         revision: (await tasks()).rows[0].revision, ...inline, review: null, acceptance: null, pullRequest: null })
-      const { stageCounts, recentRuns, humanReviewCount } = await blueprint()
+      const { stageCounts, recentRuns, needsYouCount } = await blueprint()
       assert.equal(stageCounts[stage].total, 1)
       assert.equal(stageCounts[stage].active, Number(status === 'working'))
       assert.equal(stageCounts[stage].failed, Number(status === 'blocked'))
-      assert.equal(humanReviewCount, 0)
+      assert.equal(needsYouCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[taskId, threadId, null, stage, status, null]])
       const directory = await conversationDirectory(appPool, id, ws.id, { botId })
@@ -571,7 +571,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { emptyRunReport } = await import('@mikka/protocol/run')
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { id, run, deviceId, chain } = await standaloneQueue()
-    const report = { ...emptyRunReport(summary), verificationCommand: { command: 'pnpm test', basis: 'package.json' } }
+    const report = { ...emptyRunReport(summary), verify: { status: 'not_run' as const, command: 'pnpm test' } }
     await persistRunCompletion(id, run, { stopReason: 'turn_ended', report }, deviceId)
     const flow = (await chain()).factoryFlow
     assert.deepEqual(flow?.stages, summary ? ['triage', 'completed'] : ['triage'])
@@ -625,7 +625,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(flow?.completion, undefined)
       const blueprint = await readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId })
       assert.deepEqual(blueprint.recentRuns.map(item => [item.threadId, item.workStatus]), [[threadId, expected]])
-      assert.equal(blueprint.humanReviewCount, Number(expected === 'needs_you'))
+      assert.equal(blueprint.needsYouCount, Number(expected === 'needs_you'))
       const entry = (await conversationDirectory(appPool, id, ws.id, { botId })).items.find(item => item.threadId === threadId)
       assert.deepEqual([entry?.workStatus, entry?.attentionKind], [expected, kind])
       const pending = (await inbox.list(id, ws.id, 'pending', 10, undefined, botId)).items
@@ -1898,31 +1898,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('generic thread dispatch cannot bypass the current Factory repair budget', async t => {
     const { queueTaskRun } = await import('../lib/factory/queue-local')
-    const { factoryRuntimeForBot, factoryAuthorize } = await import('../lib/factory/runtime')
-    const { createLegacyFactoryStore } = await import('./helpers/factory-legacy')
-    const { factoryBinding } = await import('../lib/factory/dispatch')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
     const { latestTaskRun } = await import('../lib/thread-dispatch')
-    const fixture = async (executeCount: number, atExecution = false, legacyReview = false) => {
+    const fixture = async (executeCount: number, atExecution = false, pendingReview = false) => {
       const b = await person()
       const initial = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: `budget:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
       assert.ok(initial.runId, JSON.stringify(initial))
       const task = (await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1', [initial.runId])).rows[0]
-      if (legacyReview) {
-        // Only the three old review-retry budget scenarios use pre-upgrade
-        // task semantics. Materialize them before any synthetic execution;
-        // the real queue and Owner/source authorization remain unchanged.
-        const queued = (await pool.query('SELECT status,"startedAt","sessionId" FROM agent_runs WHERE id=$1', [initial.runId])).rows[0]
-        assert.deepEqual(queued, { status: 'queued', startedAt: null, sessionId: null })
-        const route = { ...task.route }; delete route.flowVersion
-        const legacy = await createLegacyFactoryStore(pool, factoryAuthorize, b.botId).route(b.id, route)
-        assert.equal(legacy.task.id, task.id)
-        const dispatchReceipt = await pool.query(`SELECT result->>'runId' AS "runId" FROM factory_events
-          WHERE "taskId"=$1 AND request ? 'digest' AND request ? 'sourceEventId'`, [task.id])
-        assert.deepEqual(dispatchReceipt.rows, [{ runId: initial.runId }])
-        task.route = legacy.task.route
-      }
-      assert.equal(task.route.flowVersion, legacyReview ? undefined : 2)
-
       // These completed executions are synthetic history, not real model
       // turns. Give them a past chronology so a fast local DB cannot put
       // several executions in one JS millisecond and let random UUIDs choose
@@ -1932,12 +1914,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         "finishedAt"=now()-$2::int*interval '1 second'+interval '500 milliseconds' WHERE id=$1`, [initial.runId, executeCount])
       await pool.query(`UPDATE factory_attempts SET status='passed',output='{}' WHERE id=$1`, [task.attemptId])
       let producerRunId = initial.runId
-      // Synthetic legacy history: every execution counts even without requestEpoch
-      // and regardless of its old attempt status. No executor runs in this fixture.
+      // Each attempted execution belongs to this request, including those that stopped early.
       for (let ordinal = 2; ordinal <= executeCount; ordinal++) {
         const runId = randomUUID()
         await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition","continuesRunId","createdAt","finishedAt") SELECT $1,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'succeeded',prompt,"botId","agentDefinition",id,"createdAt"+interval '1 second',"createdAt"+interval '1500 milliseconds' FROM agent_runs WHERE id=$2`, [runId, producerRunId])
-        await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason,output) VALUES ($1,$2,'execute',$3,$3,$4,$5,'Synthetic legacy execution','{}')`, [randomUUID(), task.id, ordinal, ordinal === 2 ? 'waiting' : 'blocked', runId])
+        await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason,output) VALUES ($1,$2,'execute',$3,$3,$4,$5,'Synthetic execution',$6)`, [randomUUID(), task.id, ordinal, ordinal === 2 ? 'waiting' : 'blocked', runId, JSON.stringify({ requestEpoch: task.sourceEventId })])
         producerRunId = runId
       }
       const candidateId = randomUUID(), reviewId = randomUUID(), reviewAttemptId = randomUUID()
@@ -1947,9 +1928,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         await pool.query(`UPDATE factory_tasks SET stage='execute',status='failed',"attemptId"=(SELECT id FROM factory_attempts WHERE "taskId"=$1 AND stage='execute' ORDER BY position DESC LIMIT 1),"candidateId"=NULL,revision=revision+1 WHERE id=$1`, [task.id])
       } else {
       await pool.query(`INSERT INTO factory_candidates (id,"taskId",kind,sha,repository,environment,scope,"runId") VALUES ($1,$2,'deliverable',NULL,$3,$4,'fixture',$5)`, [candidateId, task.id, repo.remoteUrl, `device:${producer.deviceId}`, producerRunId])
-      await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",kind,status,prompt,"botId","agentDefinition","sessionId","stopReason","finishedAt") SELECT $1,$4,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'acceptance','succeeded',prompt,"botId","agentDefinition",$2,'submitted',now() FROM agent_runs WHERE id=$3`, [reviewId, `review:${reviewId}`, producerRunId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
-      await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId","sessionId","candidateId",reason,output) VALUES ($1,$2,'review',1,$3,'failed',$4,$5,$6,'Synthetic failed independent review',$7)`, [reviewAttemptId, task.id, executeCount + 1, reviewId, `review:${reviewId}`, candidateId, JSON.stringify({ requestEpoch: task.sourceEventId, completion: { runId: reviewId, trustedFailureProvenance: true } })])
-      await pool.query(`UPDATE factory_tasks SET stage='review',status='failed',"attemptId"=$2,"candidateId"=$3,revision=revision+1 WHERE id=$1`, [task.id, reviewAttemptId, candidateId])
+      if (pendingReview) {
+        await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
+          VALUES ($1,$2,'review',1,$3,'pending',$4,'Awaiting independent review',$5)`,
+        [reviewAttemptId, task.id, executeCount + 1, candidateId, JSON.stringify({ requestEpoch: task.sourceEventId })])
+      } else {
+        await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",kind,status,prompt,"botId","agentDefinition","sessionId","stopReason","finishedAt") SELECT $1,$4,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'acceptance','succeeded',prompt,"botId","agentDefinition",$2,'submitted',now() FROM agent_runs WHERE id=$3`, [reviewId, `review:${reviewId}`, producerRunId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
+        await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId","sessionId","candidateId",reason,output) VALUES ($1,$2,'review',1,$3,'failed',$4,$5,$6,'Synthetic failed independent review',$7)`, [reviewAttemptId, task.id, executeCount + 1, reviewId, `review:${reviewId}`, candidateId, JSON.stringify({ requestEpoch: task.sourceEventId, completion: { runId: reviewId, trustedFailureProvenance: true } })])
+      }
+      await pool.query(`UPDATE factory_tasks SET stage='review',status=$4,"attemptId"=$2,"candidateId"=$3,revision=revision+1 WHERE id=$1`, [task.id, reviewAttemptId, candidateId, pendingReview ? 'pending' : 'failed'])
       }
       assert.equal((await readRunChain(pool, b.id, producerRunId))?.latestRunId, producerRunId, 'synthetic history ends at its last producer')
       const previous = await latestTaskRun(pool, b.id, b.issueId)
@@ -1964,21 +1951,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         'runs',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM agent_runs r WHERE r."userId"=$2),
         'sources',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM coordinator_events e WHERE e."userId"=$2)
       ) AS value`, [task.id, b.id])).rows[0].value
-      const retryReview = async () => {
-        const current = (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [task.id])).rows[0]
-        const result = await factoryRuntimeForBot(b.botId).store.apply(b.id, factoryBinding(current), randomUUID(), { action: 'retry', reason: 'Repeat the independent review of the same candidate.' })
-        assert.equal(result.task.stage, 'review')
-        assert.equal(result.task.status, 'pending')
-        assert.equal(result.task.candidateId, candidateId)
-        assert.equal(result.task.sourceEventId, task.sourceEventId)
-        return result.task
-      }
-      return { b, task, candidateId, producerRunId, request, snapshot, retryReview }
+      return { b, task, candidateId, producerRunId, request, snapshot }
     }
 
     for (const status of ['failed', 'pending'] as const) await t.test(`exhausted ${status} review cannot be replaced by a generic thread continuation`, async () => {
       const f = await fixture(4, false, status === 'pending')
-      if (status === 'pending') await f.retryReview()
       const before = await f.snapshot()
       await assert.rejects(queueTaskRun(f.b.id, f.request, f.b.botId, undefined, status === 'pending' ? f.task.sourceEventId : undefined), { code: 'factoryRecoveryBudgetExceeded' })
       assert.deepEqual(await f.snapshot(), before, 'no dispatch source, task revision, candidate, attempt, receipt or run changes')
@@ -1994,10 +1971,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.deepEqual(await f.snapshot(), before, 'a retry cannot add a fifth execute attempt, source, receipt or run')
     })
 
-    await t.test('direct Owner repair cannot replace a legacy pending review after the same-epoch cap', async () => {
+    await t.test('direct Owner repair cannot replace a pending review after the same-epoch cap', async () => {
       const f = await fixture(4, false, true)
-      const current = await f.retryReview()
-      const before = await f.snapshot()
+      const before = await f.snapshot(), current = before.task
       const { handleFactory } = await import('../lib/factory/http')
       const response = await handleFactory(factoryRuntimeForBot(f.b.botId).store, {
         userId: f.b.id, method: 'POST', taskId: f.task.id, origin: 'http://127.0.0.1', url: 'http://127.0.0.1/mikka/api/factory',
@@ -2019,9 +1995,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.deepEqual(await f.snapshot(), before)
     })
 
-    await t.test('same-epoch legacy continuation within budget queues the fourth execution once', async () => {
+    await t.test('same-epoch continuation within budget queues the fourth execution once', async () => {
       const f = await fixture(3, false, true)
-      await f.retryReview()
       const before = await f.snapshot()
       const result = await queueTaskRun(f.b.id, f.request, f.b.botId)
       const replay = await queueTaskRun(f.b.id, f.request, f.b.botId)

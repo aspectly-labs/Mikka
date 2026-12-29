@@ -2,7 +2,7 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   EVE_FACTORY_CONTRACT_VERSION, EVE_FACTORY_MAX_SESSION_OPENS, eveFactoryPlanSchema,
-  eveFactoryRoleForStage, eveFactoryRouteReceipt, readEveFactoryPlan, readEveFactoryRoute,
+  eveFactoryRouteReceipt, readEveFactoryPlan, readEveFactoryRoute,
   isEveFactoryDefinition, EVE_FACTORY_EXECUTOR,
 } from './contract'
 import { admitEveFactoryProvider, assertEveFactoryRoleCapability } from './providers'
@@ -10,6 +10,7 @@ import { eveFactoryReportFor, eveFactoryResultFromMessages } from './evidence'
 import { EVE_FACTORY_ROLE_TOOLS, eveFactorySessionAuth, eveFactoryScopeAuth } from './session'
 import { cloudTaskIdentity } from '../../computer/cloud-task-target'
 import { FactoryError } from '../../factory/contract'
+import { resolveWorkerForStage } from '../../factory/worker-contract'
 
 const plan = (overrides: Record<string, unknown> = {}) => ({
   version: EVE_FACTORY_CONTRACT_VERSION, role: 'implementer', provider: 'openrouter',
@@ -26,15 +27,11 @@ test('Factory keeps the cloud queue run ID and full advisory lock digest', () =>
 
 describe('eve factory role/stage mapping', () => {
   test('maps the four template roles onto Mikka-owned stages only', () => {
-    assert.equal(eveFactoryRoleForStage('clarify'), 'classifier')
-    assert.equal(eveFactoryRoleForStage('spec'), 'analyst')
-    assert.equal(eveFactoryRoleForStage('execute'), 'implementer')
-    assert.equal(eveFactoryRoleForStage('review'), 'reviewer')
-    // verify/approval/publish/monitor remain host-owned, never an Eve role.
-    assert.equal(eveFactoryRoleForStage('verify'), null)
-    assert.equal(eveFactoryRoleForStage('approval'), null)
-    assert.equal(eveFactoryRoleForStage('publish'), null)
-    assert.equal(eveFactoryRoleForStage('monitor'), null)
+    assert.equal(resolveWorkerForStage('clarify')?.capabilityRole, 'classifier')
+    assert.equal(resolveWorkerForStage('spec')?.capabilityRole, 'analyst')
+    assert.equal(resolveWorkerForStage('execute')?.capabilityRole, 'implementer')
+    assert.equal(resolveWorkerForStage('review')?.capabilityRole, 'reviewer')
+    for (const stage of ['approval', 'publish', 'monitor']) assert.equal(resolveWorkerForStage(stage), null)
   })
 })
 
@@ -138,29 +135,32 @@ describe('role result → RunReport conversion', () => {
     const result = eveFactoryResultFromMessages(messages({ summary: 'done', filesChanged: ['a.ts'] }))!
     const report = eveFactoryReportFor('implementer', result, {
       headSha: 'a'.repeat(40), branchRefSha: 'a'.repeat(40), filesChanged: [],
-      verify: { status: 'not_run' }, publicationBranch: 'mikka/al-1',
+      clean: true, publicationBranch: 'mikka/al-1',
     })
     assert.deepEqual(report.publish, { branch: 'mikka/al-1', commit: 'a'.repeat(40), pushed: true, remote: 'origin' })
     const unPushed = eveFactoryReportFor('implementer', result, {
       headSha: 'a'.repeat(40), branchRefSha: 'b'.repeat(40), filesChanged: [],
-      verify: { status: 'not_run' }, publicationBranch: 'mikka/al-1',
+      clean: true, publicationBranch: 'mikka/al-1',
     })
     assert.equal(unPushed.publish?.pushed, false)
     assert.equal(unPushed.publish?.commit, null)
   })
-  test('reviewer report binds the frozen candidate sha and host verify result, never agent claims', () => {
+  test('reviewers can attest only the clean frozen candidate, without claiming a verification command', () => {
     const result = eveFactoryResultFromMessages(messages({
       summary: 'checked', reviewVerdict: 'passed', filesChanged: ['tampered.ts'],
+      verifyStatus: 'passed', verifyCommand: 'pnpm test',
       criteria: [{ text: 'criterion', status: 'passed' }],
     }))!
-    const report = eveFactoryReportFor('reviewer', result, {
-      headSha: 'c'.repeat(40), branchRefSha: null, filesChanged: [],
-      verify: { status: 'passed', command: 'pnpm test', exitCode: 0, signal: null, timedOut: false, output: 'ok' },
-      check: { sha: 'c'.repeat(40), command: 'pnpm test', reportOnly: false },
-    })
+    const host = {
+      headSha: 'c'.repeat(40), branchRefSha: null, filesChanged: [], clean: true,
+      check: { sha: 'c'.repeat(40) },
+    }
+    const report = eveFactoryReportFor('reviewer', result, host)
     assert.deepEqual(report.check, { sha: 'c'.repeat(40), readOnly: true })
-    assert.equal(report.verify.status, 'passed')
-    assert.equal(report.verify.exitCode, 0)
+    assert.deepEqual(report.verify, { status: 'not_run' })
+    for (const mismatch of [{ headSha: 'd'.repeat(40) }, { clean: false }, { filesChanged: ['.gitignore'] }]) {
+      assert.equal(eveFactoryReportFor('reviewer', result, { ...host, ...mismatch }).check, undefined)
+    }
     // Host-computed working tree wins over the agent-supplied list.
     assert.deepEqual(report.filesChanged, [])
     assert.equal(report.reviewVerdict, 'passed')

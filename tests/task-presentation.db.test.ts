@@ -122,7 +122,7 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       try {
         await client.query('BEGIN')
         await client.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason,"updatedAt")
-          VALUES($1,$2,$3,$4,$5,$6,'{"flowVersion":2}',$7,$8,$9,'private reason must stay in APP',$10)`,
+          VALUES($1,$2,$3,$4,$5,$6,'{}',$7,$8,$9,'private reason must stay in APP',$10)`,
         [id, userId, options.workspaceId ?? shared, botId, issueId, source, options.stage ?? 'clarify', options.status ?? 'waiting', attempt, options.updatedAt ?? '2026-11-08T00:00:00Z'])
         await client.query('INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason) VALUES($1,$2,$3,1,1,$4,\'Synthetic\')',
           [attempt, id, options.stage ?? 'clarify', options.status ?? 'waiting'])

@@ -20,11 +20,11 @@ test('attempt titles prefer the first nonempty completion line and mask before t
 test('one canonical stage projection keeps spec and real review roles distinct', () => {
   const views = projectFactoryAttempts([
     attempt('planner', 1, 'spec'), attempt('implementation', 2), attempt('reviewer', 3, 'review'),
-    attempt('verifier', 4, 'verify'), attempt('handoff', 5, 'approval', { runId: null }),
+    attempt('handoff', 4, 'approval', { runId: null }),
   ]);
   assert.deepEqual([...views].map(([id, view]) => [id, view.stage, view.role]), [
     ['planner', 'spec', 'plan'], ['implementation', 'implement', 'implement'], ['reviewer', 'review', 'review'],
-    ['verifier', 'review', 'review'], ['handoff', 'handoff', null],
+    ['handoff', 'handoff', null],
   ]);
 });
 

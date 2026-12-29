@@ -191,9 +191,9 @@ test(
         (await owner(path(deleted), "POST", control(deleted))).status,
         404,
       );
-      const passedVerify = await fixture("verify");
+      const passedReview = await fixture("review");
       assert.equal(
-        (await owner(path(passedVerify), "POST", control(passedVerify))).status,
+        (await owner(path(passedReview), "POST", control(passedReview))).status,
         409,
       );
       assert.equal((await owner(path(task))).status, 200);

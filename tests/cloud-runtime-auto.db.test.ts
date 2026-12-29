@@ -1465,7 +1465,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       }
       assert.ok(result.runId, JSON.stringify(result))
       const planned = await specState(who)
-      assert.deepEqual([planned.task.stage, planned.task.status, planned.task.route.flowVersion, planned.task.route.needsSpec], ['spec', 'running', 2, true])
+      assert.deepEqual([planned.task.stage, planned.task.status, planned.task.route.needsSpec], ['spec', 'running', true])
       if (sourceEventId) assert.equal(planned.task.sourceEventId, sourceEventId)
       assert.deepEqual(planned.counts, { tasks: 1, attempts: 1, executions: 0, runs: 1, publications: 0, approvals: 0 })
       assert.deepEqual([planned.run.id, planned.run.kind, planned.run.deviceKind, planned.run.machineState], [result.runId, 'plan', 'cloud', 'running'])

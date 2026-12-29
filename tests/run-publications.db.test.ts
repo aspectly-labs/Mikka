@@ -273,7 +273,7 @@ test('run result publication commits one owner-scoped result through retries and
       const tx = await pool.connect()
       try {
         await tx.query('BEGIN')
-        await tx.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES($1,$2,$3,$4,$5,'{"flowVersion":2}','review','pending',$6,'Synthetic gate fixture')`, [taskId, f.userId, f.workspaceId, f.issueId, randomUUID(), reviewId])
+        await tx.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES($1,$2,$3,$4,$5,'{}','review','pending',$6,'Synthetic gate fixture')`, [taskId, f.userId, f.workspaceId, f.issueId, randomUUID(), reviewId])
         await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,$3,$4,'fixture','fixture',$5)`, [candidateId, taskId, input.commit, f.remoteKey, f.runId])
         await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId",reason) VALUES($1,$2,'execute',1,1,'passed',$3,$4,'Synthetic execute')`, [executeId, taskId, candidateId, f.runId])
         await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason) VALUES($1,$2,'review',1,2,'pending',$3,'Synthetic review')`, [reviewId, taskId, candidateId])
@@ -687,7 +687,7 @@ test('run result publication commits one owner-scoped result through retries and
         await tx.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
           VALUES($1::uuid,$2,$3,'user_message',$1::text,'{"text":"Synthetic recording-order task"}')`, [sourceEventId, f.userId, f.issueId])
         await tx.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-          VALUES($1,$2,$3,$4,$5,'{"flowVersion":2}','execute','running',$6,'Recording-order fixture')`,
+          VALUES($1,$2,$3,$4,$5,'{}','execute','running',$6,'Recording-order fixture')`,
           [taskId, f.userId, f.workspaceId, f.issueId, sourceEventId, attemptId])
         await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
           VALUES($1,$2,$3,$4,$5,$6,$7)`, [candidateId, taskId, 'a'.repeat(40), f.remoteKey, environment, `issue:${f.issueId}`, f.runId])
@@ -789,7 +789,7 @@ test('run result publication commits one owner-scoped result through retries and
           const tx=await pool.connect()
           try {
             await tx.query('BEGIN')
-            await tx.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES($1,$2,$3,$4,'{"flowVersion":2}','execute','passed',$5,'Completed execution')`,[taskId,f.userId,f.issueId,randomUUID(),attemptId])
+            await tx.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES($1,$2,$3,$4,'{}','execute','passed',$5,'Completed execution')`,[taskId,f.userId,f.issueId,randomUUID(),attemptId])
             await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,$3,$4,'fixture','fixture',$5)`,[candidateId,taskId,'a'.repeat(40),f.remoteKey,f.runId])
             await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId",reason) VALUES($1,$2,'execute',1,1,'passed',$3,$4,'Completed execution')`,[attemptId,taskId,candidateId,f.runId])
             await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',[taskId,candidateId])

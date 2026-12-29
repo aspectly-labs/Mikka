@@ -273,10 +273,10 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     for (const flag of flags) overrideDeploymentSwitch(flag, true)
     try {
       assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null })
-      const task = await bindStage(issueId, runId, 'verify')
+      const task = await bindStage(issueId, runId, 'review')
       await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId",
         "originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId")
-        VALUES ($1,$2,$3,$4,$5,'verify',$6,'original',1,'{}','decision','Private choice?','{}','waiting_user','Waiting',$7)`,
+        VALUES ($1,$2,$3,$4,$5,'review',$6,'original',1,'{}','decision','Private choice?','{}','waiting_user','Waiting',$7)`,
       [randomUUID(), owner, issueId, task.id, task.attemptId, runId, task.sourceEventId])
       // An independent verifier still has its question badge but cannot host the primary Thread's decisions.
       assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null, replyAvailable: false, retryAvailable: false })
@@ -308,6 +308,8 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
         VALUES ($1,$2,$3,'execute',1,1,'passed','Primary work')`, [randomUUID(), task.id, work])
       assert.equal((await primary()).thread.factoryTaskId, task.id)
       const newer = await bindStage(issueId, null, 'execute')
+      assert.equal((await primary()).thread.factoryTaskId, null, 'an unbound task cannot borrow another task’s primary thread')
+      await pool.query('UPDATE factory_tasks SET "threadId"=(SELECT thread_id FROM agent_runs WHERE id=$2) WHERE id=$1', [newer.id, work])
       assert.equal((await primary()).thread.factoryTaskId, newer.id)
       assert.equal((await detail()).thread.factoryTaskId, null)
       await pool.query('UPDATE factory_tasks SET "botId"=NULL WHERE id=$1', [newer.id])
@@ -357,7 +359,7 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     const child = await seedRun(pool, { ...input, threadId, continuesRunId: target.runId, status: 'failed', error: 'Latest failure' })
     await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
       VALUES ($1,$2,$3,'review',2,2,'failed','Check')`, [randomUUID(), task.id, child])
-    for (const stage of ['review', 'verify', 'monitor']) {
+    for (const stage of ['review', 'monitor']) {
       await pool.query('UPDATE factory_attempts SET stage=$2 WHERE "runId"=$1', [child, stage])
       await controls(false, false)
     }

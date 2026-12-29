@@ -527,7 +527,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)`, [f.prior.runId, bindingId]);
       await pool.query(`UPDATE agent_runs SET thread_id=$3,kind='plan',"agentDefinition"=$2,status='failed',"stopReason"='blocked',
         "finishedAt"=now(),error='Synthetic Profile refusal before claim' WHERE id=$1`, [f.next, definition, threadId]);
-      await pool.query(`UPDATE factory_tasks SET status='blocked',revision=3,route='{"flowVersion":2}' WHERE id=$1`, [f.taskId]);
+      await pool.query(`UPDATE factory_tasks SET status='blocked',revision=3,route='{}' WHERE id=$1`, [f.taskId]);
       await pool.query(`UPDATE factory_attempts SET status='blocked',"finishedAt"=now() WHERE id=$1`, [f.attemptId]);
       await pool.query(`UPDATE factory_attempts SET output=output || jsonb_build_object('requestEpoch',t."sourceEventId")
         FROM factory_tasks t WHERE "taskId"=t.id AND t.id=$1`, [f.taskId]);

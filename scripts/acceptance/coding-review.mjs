@@ -20,7 +20,7 @@ import { attestCodingWorkspace, readWorkspaceReviewOptions } from './coding-revi
 const ORIGIN = 'https://app.aspectlylabs.com', REPOSITORY = 'alexj11324/Mikka-handoff'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, SHA = /^[a-f0-9]{40}$/
 const ENDED = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'verify', 'approval', 'publish', 'monitor'])
+const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish', 'monitor'])
 const FACTORY_STATUSES = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
 const CODES = new Set(['guard', 'version', 'identity', 'workspace', 'owner_busy', 'profiles_busy', 'model', 'github', 'response',
   'profile', 'bot', 'issue', 'dispatch', 'dispatch_uncertain', 'coordinator_ended', 'factory', 'attempt_budget', 'run', 'candidate',
@@ -95,20 +95,19 @@ export async function waitForWorkspaceChange(channels, read, ready, deadline, { 
 export function assertReviewCandidate(state, record) {
   check(state?.task?.id === record.factoryTaskId && state.task.issueId === record.issueId && state.task.botId === record.botId
     && state.liveWorkspaceId === record.workspaceId && UUID.test(state.task.sourceEventId ?? ''), 'factory')
-  const flowVersion = state.task.route?.flowVersion === 2 ? 2 : 1
-  try { assertAttemptBudget(state.attempts ?? [], flowVersion) } catch (cause) { fail('attempt_budget', cause) }
+  try { assertAttemptBudget(state.attempts ?? []) } catch (cause) { fail('attempt_budget', cause) }
   check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(state.task.status), 'factory')
   if (state.task.stage !== 'approval' || !['pending', 'waiting'].includes(state.task.status)) return null
   const candidate = state.candidates?.find(item => item.id === state.task.candidateId)
   check(candidate && UUID.test(candidate.id ?? '') && UUID.test(candidate.runId ?? '') && SHA.test(candidate.sha ?? ''), 'candidate')
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   const attempts = stages.map(stage => state.attempts.find(item => item.stage === stage && item.candidateId === candidate.id))
   check(attempts.every(item => item && UUID.test(item.runId ?? '') && item.status === 'passed'
     && item.output?.requestEpoch === state.task.sourceEventId) && attempts[0].runId === candidate.runId, 'candidate')
   check(state.delivery?.pullRequest?.state === 'open', 'publication')
   const number = /^https:\/\/github\.com\/alexj11324\/Mikka-handoff\/pull\/([1-9][0-9]*)$/.exec(state.delivery.pullRequest.url ?? '')?.[1]
   check(number && Number.isSafeInteger(Number(number)), 'publication')
-  return { candidate, attempts, flowVersion, prNumber: Number(number) }
+  return { candidate, attempts, prNumber: Number(number) }
 }
 
 async function quietAccount(client, workspaceId) {
@@ -252,7 +251,7 @@ async function executeCase(client, record, scope, profile, options, { checkpoint
     }, value => assertReviewCandidate(value, record) !== null, deadline, { now, signal })
     const verified = assertReviewCandidate(state, record), candidate = verified.candidate
     record.runId = candidate.runId; record.candidateSha = candidate.sha; record.prNumber = verified.prNumber
-    record.flowVersion = verified.flowVersion; await checkpoint()
+    await checkpoint()
     await phase('provenance')
     record.runs = []
     for (const attempt of verified.attempts) {
@@ -358,7 +357,7 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
         const profileResponse = await journalMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({
           workspaceId: scope.workspaceId, requestId: randomUUID(), profile: { name: profileName(record), description: 'Temporary Coding Workspace product acceptance',
             enabled: true, harness: record.harness, model: { mode: 'fixed', harness: record.harness, model: record.model, source: candidate.source },
-            effort: 'low', roles: ['execute', 'review', 'verify'], skills: [], instructions: specification.profileInstructions } })), value => {
+            effort: 'low', roles: ['execute', 'review'], skills: [], instructions: specification.profileInstructions } })), value => {
           check(UUID.test(value?.profile?.id ?? ''), 'profile'); record.profileId = value.profile.id
           if (Number.isSafeInteger(value?.profile?.version)) record.profileVersion = value.profile.version
           check(record.profileVersion > 0, 'profile')

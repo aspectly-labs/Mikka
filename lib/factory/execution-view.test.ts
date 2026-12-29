@@ -11,13 +11,13 @@ const task: FactoryTask = {
   route: { issueId: 'x' } as never, stage: 'execute', status: 'running', revision: 3, attemptId: randomUUID(), candidateId: null, reason: 'test', scopeVersion: null,
 }
 
-const runId = randomUUID(), attemptId = randomUUID(), deviceId = randomUUID(), agentId = randomUUID(), rootRunId = randomUUID()
+const runId = randomUUID(), attemptId = randomUUID(), deviceId = randomUUID(), agentId = randomUUID()
 
 const baseRow = {
   attemptId, stage: 'execute', stageStatus: 'running', position: 1,
   attemptCreatedAt: new Date('2026-11-21T00:00:00Z'), attemptFinishedAt: null,
   candidateId: null, boundRunId: runId, recordedRoute: null, evidence: [],
-  rootRunId: null, persistentThreadId: null,
+  threadId: null,
   runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), runStartedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
   agentId, agentName: 'Codex agent', harness: 'codex', model: 'gpt-5.6',
   deviceId, deviceName: 'Build server', deviceKind: 'local',
@@ -40,8 +40,8 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
-  const persistentThreadId = randomUUID()
-  const { tx, calls } = fakeTx([{ ...row, rootRunId, persistentThreadId, pullUrl: 'https://github.com/o/r/pull/7' }])
+  const threadId = randomUUID()
+  const { tx, calls } = fakeTx([{ ...row, threadId, pullUrl: 'https://github.com/o/r/pull/7' }])
   const view = await projectFactoryExecution(tx, task)
   assert.equal(calls.length, 1)
   assert.equal(view.version, FACTORY_EXECUTION_VIEW_VERSION)
@@ -51,9 +51,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const execution = view.executions[0]
   assert.equal(execution.attemptId, attemptId)
   assert.equal(execution.runId, runId)
-  assert.equal(execution.threadId, rootRunId)
-  assert.equal(execution.persistentThreadId, persistentThreadId)
-  assert.equal(execution.routeSource, 'recorded')
+  assert.equal(execution.threadId, threadId)
   assert.deepEqual(execution.route, recorded)
   assert.equal(execution.executor, 'local_daemon')
   assert.equal(execution.place, 'device')
@@ -68,20 +66,18 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   assert.equal(execution.timers.runStartedAt, '2026-11-21T00:02:00.000Z')
 })
 
-test('older attempts derive their route from the persisted run when no receipt exists', async () => {
+test('a known device and harness do not imply an execution route without a receipt', async () => {
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
-  assert.equal(execution.routeSource, 'derived')
-  assert.equal(execution.route?.routeId, 'cloud.claude_code')
-  assert.equal(execution.route?.declared, true)
-  assert.equal(execution.executor, 'cf_task_machine')
+  assert.equal(execution.route, null)
+  assert.equal(execution.harness, 'claude_code')
+  assert.equal(execution.executor, null)
 })
 
 test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
-  assert.equal(execution.routeSource, null)
   assert.equal(execution.executor, null)
   assert.equal(execution.place, null)
   // The persisted harness is still reported as data — it is not rewritten.
@@ -109,6 +105,5 @@ test('a run without an assigned thread keeps its execution ID without guessing a
   const { tx } = fakeTx([baseRow])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.threadId, null)
-  assert.equal(execution.persistentThreadId, null)
   assert.equal(execution.runId, runId)
 })

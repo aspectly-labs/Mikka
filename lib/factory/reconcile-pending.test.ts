@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 import { factoryReconcilePendingSql, pendingFactoryReconciliation } from './reconcile-pending'
 
 test('Factory eligibility uses the unchanged scoped reconciliation sweep and bound parameters', async () => {
-  const expected = `t.stage IN ('spec','execute','review','verify','monitor') AND (t.status='running' OR
+  const expected = `t.stage IN ('spec','execute','review','monitor') AND (t.status='running' OR
     (t.status='pending' AND EXISTS(SELECT 1 FROM factory_events f WHERE f."taskId"=t.id AND f.request->>'kind'='request_epoch' AND f.request->>'sourceEventId'=t."sourceEventId"::text)) OR
     (t.status='failed' AND EXISTS (SELECT 1 FROM factory_attempts a JOIN agent_runs r ON r."retryOf"=a."runId" WHERE a.id=t."attemptId")))`
   assert.equal(factoryReconcilePendingSql, expected)

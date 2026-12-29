@@ -390,7 +390,7 @@ export function buildTaskPrompt({ marker, projectId, workspaceId, issueId, item,
     'Give the worker this complete instruction: first call the real Mikka MCP record_decision tool with '
       + JSON.stringify(baseline) + '. Omit projectId, workspaceId and issueId in this worker call so the server must resolve the run issue through its actual project association.',
     'After recording the initial decision, remain working for a live owner direction change: run one local sleep of 90 seconds, then process the new owner message before finishing. If it has not arrived, wait at most another 90 seconds. Do not invent the future direction or record a redirect before the owner sends it. The new message will specify the exact final artifact.',
-    'Use normal Artifact submission and independent Factory review and verify. Do not create, clone, read or write a code repository, store conversations in files, send external messages, or operate on any other task. No additional paid task or retry after a provider refusal.',
+    'Use normal Artifact submission and independent Factory review. Do not create, clone, read or write a code repository, store conversations in files, send external messages, or operate on any other task. No additional paid task or retry after a provider refusal.',
   ].filter(Boolean).join('\n')
 }
 
@@ -608,13 +608,12 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             }
             const candidate = state.candidates?.find(value => value.id === state.task.candidateId)
             const checks = (state.attempts ?? []).filter(attempt => attempt.candidateId === candidate?.id && attempt.status === 'passed')
+            const review = checks.findLast(attempt => attempt.stage === 'review')
             if (initial && redirected && current.run.status === 'succeeded'
-              && candidate?.runId === runId && ['review', 'verify'].every(stage => checks.some(attempt => attempt.stage === stage))) {
+              && candidate?.runId === runId && review) {
               if (botRecord) check(report.botRecord?.projectId === project.id, 'bot_decision_missing')
-              const checkAttempts = ['review', 'verify'].map(stage => checks.findLast(attempt => attempt.stage === stage))
-              check(new Set([runId, ...checkAttempts.map(attempt => attempt.runId)]).size === 3
-                && checkAttempts.every(attempt => attempt.output?.requestEpoch === state.task.sourceEventId), 'checks_missing', 'failed')
-              result.checks = await verifyCheckRuns(checkAttempts, scope(), readEvidence)
+              check(runId !== review.runId && review.output?.requestEpoch === state.task.sourceEventId, 'checks_missing', 'failed')
+              result.checks = await verifyCheckRuns([review], scope(), readEvidence)
               const artifacts = (current.artifacts ?? []).filter(value => value.title === marker + '.md')
               check(artifacts.length === 1 && uuid(artifacts[0].id), 'artifact_missing', 'failed')
               const artifact = artifacts[0]

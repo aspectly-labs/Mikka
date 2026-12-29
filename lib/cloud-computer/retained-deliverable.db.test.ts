@@ -14,7 +14,7 @@ const privateText = 'PRIVATE-CREDENTIAL'
 
 test('retained delivery observes only the authorized VM and records confirmed maintenance intervals', { skip: !url }, t => retainedDeliverySuite(t, async ({ pool, fixture }) => {
   async function admitted(sub: TestContext) {
-    const f = await fixture(sub, 'single-review')
+    const f = await fixture(sub)
     const eligible = await retainedDeliverableForRecovery(pool, f.task)
     assert.ok(eligible)
     const machine = async () => (await pool.query(`SELECT state,"sandboxId","operationId","workerLeaseId","workerLeaseUntil","runningSince"

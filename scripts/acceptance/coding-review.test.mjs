@@ -38,7 +38,7 @@ function factoryFixture() {
   const record = { factoryTaskId: id(3), issueId: id(4), botId: id(5), workspaceId }
   const candidate = { id: id(6), runId: id(7), sha: 'c'.repeat(40), repository: 'alexj11324/Mikka-handoff' }
   const state = { liveWorkspaceId: workspaceId, task: { id: record.factoryTaskId, issueId: record.issueId, botId: record.botId,
-    sourceEventId: id(8), candidateId: candidate.id, stage: 'approval', status: 'pending', route: { flowVersion: 2 } },
+    sourceEventId: id(8), candidateId: candidate.id, stage: 'approval', status: 'pending', route: {} },
     candidates: [candidate], attempts: ['execute', 'review'].map((stage, index) => ({ id: id(30 + index), stage,
       runId: index ? id(9) : candidate.runId, candidateId: candidate.id, status: 'passed', output: { requestEpoch: id(8) } })),
     delivery: { pullRequest: { state: 'open', url: 'https://github.com/alexj11324/Mikka-handoff/pull/31' } } }

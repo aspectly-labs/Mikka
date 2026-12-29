@@ -59,16 +59,14 @@ export function eveFactoryResultFromMessages(messages: unknown[] | undefined): E
   return null
 }
 
-/** Daemon-owned fields the adapter captures host-side; when absent the
- * report stays honest (`not_run`, no publish claim) rather than adopting
- * model-supplied claims. */
+/** Observations from the role's machine at settlement. */
 export interface EveFactoryReportHost {
   headSha: string | null
   branchRefSha: string | null
   filesChanged: string[]
-  verify: { status: 'passed' | 'failed' | 'not_run'; command?: string; exitCode?: number | null; signal?: string | null; timedOut?: boolean; output?: string }
+  clean: boolean
   /** The attempt's frozen independent-check assignment. */
-  check?: { sha?: string | null; command?: string | null; reportOnly?: boolean } | null
+  check?: { sha: string | null } | null
   /** The admitted publication branch for the implementer role. */
   publicationBranch?: string | null
 }
@@ -79,12 +77,8 @@ export function eveFactoryReportFor(role: EveFactoryDispatchRole, result: EveFac
     // Host-computed working-tree state beats the agent's file list for the
     // reviewer (must be empty) and corroborates it for the implementer.
     filesChanged: host ? host.filesChanged : result.filesChanged,
-    verify: role === 'implementer' || (role === 'reviewer' && host?.verify.status !== 'not_run')
-      ? (host?.verify.status && host.verify.status !== 'not_run'
-          ? { status: host.verify.status, command: host.verify.command ?? result.verifyCommand,
-              exitCode: host.verify.exitCode ?? null, signal: host.verify.signal ?? null,
-              timedOut: host.verify.timedOut, output: host.verify.output }
-          : { status: result.verifyStatus, ...(result.verifyCommand ? { command: result.verifyCommand } : {}), ...(result.verifyOutput ? { output: result.verifyOutput } : {}) })
+    verify: role === 'implementer'
+      ? { status: result.verifyStatus, ...(result.verifyCommand ? { command: result.verifyCommand } : {}), ...(result.verifyOutput ? { output: result.verifyOutput } : {}) }
       : { status: 'not_run' },
     openQuestions: result.openQuestions,
     nextStep: result.nextStep,
@@ -102,7 +96,7 @@ export function eveFactoryReportFor(role: EveFactoryDispatchRole, result: EveFac
       ...(pushed ? {} : { note: 'The task branch ref does not match the worktree head; the push did not complete as required.' }),
     }
   }
-  if (role === 'reviewer' && host?.check?.sha) {
+  if (role === 'reviewer' && host?.clean && host.check?.sha && host.check.sha === host.headSha && !host.filesChanged.length) {
     // The frozen candidate sha from the check assignment — the reviewer's
     // read-only binding to the exact candidate, like the daemon's receipt.
     report.check = { sha: host.check.sha, readOnly: true }

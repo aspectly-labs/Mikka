@@ -93,7 +93,7 @@ test('resolveFactoryOutcome fails closed when hasRepository is omitted (undefine
 })
 
 test('buildFactoryExecutionEnvelope rejects contradictory review/approval/spec stages for answer outcomes', () => {
-  for (const stage of ['spec', 'review', 'verify', 'approval', 'publish', 'monitor'] as const) {
+  for (const stage of ['spec', 'review', 'approval', 'publish', 'monitor'] as const) {
     assert.throws(
       () => buildFactoryExecutionEnvelope({
         entrypoint: 'side_thread',
@@ -503,13 +503,14 @@ test('Local Factory dispatch suppresses run_publications and preserves replay pa
 })
 
 test('Clarify-stage resolve preserves sealed answer outcome and skips spec even when needsSpec is true', async () => {
-  const { routeStage } = await import('./contract')
+  const { resolveBlueprintInitialStage } = await import('./blueprint-engine')
+  const { CORE_FACTORY_BLUEPRINT } = await import('./blueprint-spec')
   assert.equal(
-    routeStage({ missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'answer' }),
+    resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'answer' }),
     'execute',
   )
   assert.equal(
-    routeStage({ missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'pull_request' }),
+    resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'pull_request' }),
     'spec',
   )
 })

@@ -1,7 +1,7 @@
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
-import { claimFixtureFactoryCheck } from '../../tests/helpers/factory-legacy';
+import { claimFixtureFactoryCheck } from '../../tests/helpers/factory-check';
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
 import { codexWithModel } from '../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';

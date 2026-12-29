@@ -11,7 +11,6 @@ import { currentTaskThreadRunSql } from '@/lib/task-thread-run'
 import type { UserWorkStatus } from '@/lib/user-work-status'
 import {
   CORE_FACTORY_BLUEPRINT,
-  OPEN_FACTORY_SPEC_VERSION,
   blueprintDigest,
   blueprintToYaml,
   type factoryBlueprintSchema,
@@ -32,9 +31,8 @@ interface BlueprintStageRun {
 }
 type BlueprintDocumentView = z.infer<typeof factoryBlueprintSchema> & { digest: string; yaml: string }
 interface WorkspaceBlueprintsResponse {
-  version: 1; specVersion: typeof OPEN_FACTORY_SPEC_VERSION; activeBlueprintId: string
-  blueprints: BlueprintDocumentView[]; stageCounts: Record<CoreBlueprintStageId, StageCountBucket>
-  recentRuns: BlueprintStageRun[]; humanReviewCount: number
+  blueprint: BlueprintDocumentView; stageCounts: Record<CoreBlueprintStageId, StageCountBucket>
+  recentRuns: BlueprintStageRun[]; needsYouCount: number
 }
 
 class BlueprintScopeError extends Error {
@@ -186,7 +184,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
   const recentRows = z.array(recentRunRowSchema).max(MAX_RECENT_RUNS).parse(result.recentRows)
 
   const stageCounts = emptyStageCounts()
-  let humanReviewCount = 0
+  let needsYouCount = 0
   for (const row of stageRows) {
     const { stage, workStatus } = projectStage(row)
     const bucket = stageCounts[stage]
@@ -194,7 +192,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
     if (workStatus === 'working') bucket.active += row.cnt
     if (workStatus === 'blocked') bucket.failed += row.cnt
     if (workStatus === 'waiting' || workStatus === 'needs_you') bucket.waiting += row.cnt
-    if (workStatus === 'needs_you') humanReviewCount += row.cnt
+    if (workStatus === 'needs_you') needsYouCount += row.cnt
   }
 
   const recentRuns: BlueprintStageRun[] = recentRows.map(row => {
@@ -208,8 +206,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
   })
 
   return {
-    version: 1, specVersion: OPEN_FACTORY_SPEC_VERSION, activeBlueprintId: CORE_FACTORY_BLUEPRINT.id,
-    blueprints: [CORE_BLUEPRINT_VIEW], stageCounts, recentRuns, humanReviewCount,
+    blueprint: CORE_BLUEPRINT_VIEW, stageCounts, recentRuns, needsYouCount,
   }
 }
 
