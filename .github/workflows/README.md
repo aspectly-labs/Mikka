@@ -173,6 +173,9 @@ product regression. Main pushes and merge groups continue normal full coverage.
   and desktop releases wait for that exact commit
   (`scripts/release/ci-gate.mjs`). Production acceptance workflows have their
   own successful-Web triggers and account queues.
+- Every push to `main` runs `cloudflare-source.yml`. It shares the source
+  checks used by `cloudflare-api-image.yml` for PRs and rebuilds. Its separate
+  workflow name keeps push completions from triggering deployment workflows.
 - The special suites (`analytics-ssr`, `cloud-computer`, `desktop`,
   `e2b-byos`, `site-search`, `ssh-device-backend`, `unattended-sandbox`) run on
   pull requests only, selected by trusted dependencies or their existing path filters; each can still be run
