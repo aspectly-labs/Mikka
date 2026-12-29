@@ -233,6 +233,43 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     })
   }
 
+  await t.test('a direct thread keeps the selected model and exposes a terminal provider failure without a phantom fallback', async () => {
+    const { p, entries } = await twoModels('standalone-pinned-provider', true)
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const { threadId } = await startStandaloneThread({ id: p.id }, p.workspaceId, {
+      expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
+      message: 'Explain the last edit', machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents.claude_code },
+      model: { id: entries[0].model },
+    })
+    const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
+    await claim(p, root.id, { standalone: true })
+    const failed = () => persistRunCompletion(p.id, root.id, {
+      stopReason: 'provider_failure',
+      report: { ...emptyRunReport('Model unavailable'), providerFailure: { kind: 'unavailable', retryable: true, status: 503, code: 'server_error' } },
+    }, p.deviceId)
+    await failed()
+    await failed()
+    const original = await row(root.id)
+    assert.equal(original.status, 'failed')
+    assert.equal(original.report.providerFailure.status, 503)
+    assert.equal(original.report.modelFallback, undefined)
+    assert.equal(await recoverProviderFailure(pool, p.id, root.id), null)
+    assert.deepEqual(await children(root.id), [])
+    const turns = async () => (await pool.query(`SELECT t.id, t.status, a."runId"
+      FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id AND a.id=t."attemptId"
+      WHERE t."threadId"=$1 AND t."userId"=$2 AND t."issueId" IS NULL`, [threadId, p.id])).rows
+    const [before] = await turns()
+    assert.ok(['blocked', 'failed'].includes(before.status))
+    assert.equal(before.runId, root.id)
+    const next = await sendThreadMessage(p.id, root.id, 'Try the same request again', 'user', randomUUID())
+    assert.notEqual(next.runId, root.id)
+    assert.deepEqual(await turns(), [{ id: before.id, status: 'pending', runId: next.runId }])
+    assert.equal((await row(next.runId)).agentDefinition.model, original.agentDefinition.model)
+    await failed()
+    assert.deepEqual(await turns(), [{ id: before.id, status: 'pending', runId: next.runId }])
+  })
+
   await t.test('provider failure cannot restart a historical Factory monitor on the next preferred model', async () => {
     const { p } = await twoModels('provider-retired-monitor', true)
     const runId = await running(p)

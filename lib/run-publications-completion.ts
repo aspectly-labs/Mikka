@@ -193,7 +193,9 @@ async function applyFirstRunCompletion(
   // Both receipts are host-owned even if an internal caller bypassed runReport parsing.
   const persistedReport = report && {
     ...report,
-    modelFallback: report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
+    // Only issue-backed dispatch can choose the next provider. A direct Thread
+    // pins its model and machine and can continue on the user's next message.
+    modelFallback: args.run.issueId && report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
       ? pendingProviderFallback(args.run, report.providerFailure) : undefined,
     factoryOutcome: args.standalone && status === 'succeeded'
       ? settleThreadTurn(args.run, report, args.standalone.hasArtifact) : undefined,
@@ -315,7 +317,7 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     // A replay can only finish the already committed cloud child's startup.
     quotaCloud = { run, plan: null, resetsAt: null }
   }
-  const providerRunId = run.stopReason === 'provider_failure' ? run.id : undefined
+  const providerRunId = run.issueId && run.stopReason === 'provider_failure' ? run.id : undefined
   // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
   if (!publication) {
     const review = firstCompletion ? await finishResult(tx, run, issue) : null

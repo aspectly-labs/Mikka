@@ -285,7 +285,7 @@ async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbac
  * constraints. Attempted entries cannot re-enter the same recovery chain. */
 export async function recoverProviderFailure(pool: Pool, userId: string, runId: string): Promise<Continuation | null> {
   const [source] = await ownedRun(pool, userId, runId)
-  if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed' || hasNativeThreadGoal(source.agentDefinition)) return null
+  if (!source?.issueId || source.stopReason !== 'provider_failure' || source.status !== 'failed' || hasNativeThreadGoal(source.agentDefinition)) return null
   const initial = record(source)
   if (!initial) return null
   if (source.stopRequestedAt) return initial.state === 'pending' ? settle(pool, source, initial) : null
