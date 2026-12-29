@@ -320,7 +320,7 @@ describe("HttpServerLink", () => {
     ])
   })
 
-  it("asks the commands poll for releases and device commands, and passes on what the server names", async () => {
+  it("reads valid releases and device commands alongside run commands", async () => {
     const command = { id: "6f1c2b8e-2a8e-4c39-9d1a-3b5d7c9e1f20", kind: "update" }
     const answers = [
       { commands: [], daemonVersions: { min: "0.0.299", latest: "0.0.401" }, deviceCommands: [command] },
@@ -329,14 +329,12 @@ describe("HttpServerLink", () => {
     ]
     const { fetch, calls } = scripted(() => json(answers[calls.length - 1]))
     const link = new HttpServerLink("http://server.test", fetch)
-    const updates = vi.fn()
-    await link.fetchCommands("d", 25, { updates: { daemonLatest: "0.0.400", skipDeviceCommands: ["c1"] }, onUpdates: updates })
-    expect(calls[0]!.path).toBe("/v1/devices/d/commands?wait=25&daemonLatest=0.0.400&skipDeviceCommands=c1")
-    expect(updates).toHaveBeenCalledExactlyOnceWith({ daemonVersions: { min: "0.0.299", latest: "0.0.401" }, deviceCommands: [command] })
-    await expect(link.fetchCommands("d", 25, { updates: { daemonLatest: "0.0.400" }, onUpdates: updates })).resolves.toEqual([])
-    expect(calls[1]!.path).toBe("/v1/devices/d/commands?wait=25&daemonLatest=0.0.400")
-    await expect(link.fetchCommands("d", 25, { onUpdates: updates })).resolves.toEqual([])
-    expect(updates).toHaveBeenCalledOnce() // nothing named, or nothing valid: no call, no failure
+    const result = await link.fetchCommands("d", { updates: { daemonLatest: "0.0.400", skipDeviceCommands: ["c1"] } })
+    expect(calls[0]!.path).toBe("/v1/devices/d/commands?wait=0&daemonLatest=0.0.400&skipDeviceCommands=c1")
+    expect(result).toEqual(answers[0])
+    await expect(link.fetchCommands("d", { updates: { daemonLatest: "0.0.400" } })).resolves.toEqual({ commands: [] })
+    expect(calls[1]!.path).toBe("/v1/devices/d/commands?wait=0&daemonLatest=0.0.400")
+    await expect(link.fetchCommands("d")).resolves.toEqual({ commands: [] })
   })
 
   it("426 from a claim is the update-required refusal, with the release the server names", async () => {
@@ -368,15 +366,11 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get(MCP_CHECK_HEADER)).toBe('1')
       return json(response)
     }) as typeof fetch)
-    const checks = vi.fn()
-    expect(await link.fetchCommands('device', 0, { onMcpChecks: checks })).toEqual([])
-    expect(checks).toHaveBeenCalledExactlyOnceWith([command])
+    expect(await link.fetchCommands('device')).toEqual({ commands: [], mcpChecks: [command] })
     response = { commands: [] }
-    expect(await link.fetchCommands('device', 0, { onMcpChecks: checks })).toEqual([])
-    expect(checks).toHaveBeenCalledOnce()
+    expect(await link.fetchCommands('device')).toEqual({ commands: [] })
     response = { commands: [], mcpChecks: [{ ...command, server: { ...command.server, command: 'bad\u0000command' } }] }
-    await expect(link.fetchCommands('device', 0, { onMcpChecks: checks })).rejects.toThrow()
-    expect(checks).toHaveBeenCalledOnce()
+    await expect(link.fetchCommands('device')).rejects.toThrow()
   })
 
   it("409 on a claim: no open session means redial; anything else is another device's run", async () => {

@@ -62,8 +62,7 @@ describe('workspace receipt HTTP delivery', () => {
     ]
     const commands = [{ kind: 'stop', runId }]
     const { link, calls } = await transport(() => Response.json({ commands, workspaceRequests }))
-    const onWorkspaceRequests = vi.fn()
-    expect(await link.fetchCommands(deviceId, 0, { onWorkspaceRequests, workspaceSkip: [requestId] })).toEqual(commands)
+    expect(await link.fetchCommands(deviceId, { workspaceSkip: [requestId] })).toEqual({ commands, workspaceRequests })
     expect(calls).toHaveLength(1)
     const [call] = calls
     expect(call).toMatchObject({ method: 'GET', path: `/v1/devices/${deviceId}/commands?wait=0&skipWorkspaceRequests=${requestId}` })
@@ -72,7 +71,6 @@ describe('workspace receipt HTTP delivery', () => {
     expect(call.headers.get(WORKSPACE_REQUEST_HEADER)).toBe('1')
     expect(call.headers.get(WORKSPACE_DIFF_REQUEST_HEADER)).toBe('1')
     expect(call.headers.get('authorization')).toBe('Bearer fixture-device-credential')
-    expect(onWorkspaceRequests).toHaveBeenCalledExactlyOnceWith(workspaceRequests)
   })
 
   it('recovers from one 503 with the same request, device credential and private receipt', async () => {

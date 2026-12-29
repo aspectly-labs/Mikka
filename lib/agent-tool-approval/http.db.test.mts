@@ -197,7 +197,7 @@ test('a policy stop persists a stop command; operations check locally and legacy
     // The real authenticated commands route delivers the committed stop.
     // The supervisor consumes this command by aborting the held local run;
     // its process termination is covered in the full daemon liveness suite.
-    assert.deepEqual(await link.fetchCommands(deviceId, 0), [{ kind: 'stop', runId }])
+    assert.deepEqual((await link.fetchCommands(deviceId)).commands, [{ kind: 'stop', runId }])
     assert.deepEqual(sends, [`/v1/devices/${deviceId}/commands`])
     stop.abort()
     assert.equal(gate.revoked, true)

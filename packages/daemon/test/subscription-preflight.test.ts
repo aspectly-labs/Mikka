@@ -148,10 +148,7 @@ describe("daemon subscription capability", () => {
     await daemon.start()
     const redetect = async () => {
       const id = randomUUID()
-      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
-        options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
-        return []
-      })
+      vi.spyOn(link, "fetchCommands").mockResolvedValueOnce({ commands: [], deviceCommands: [{ id, kind: "redetect" }] })
       await daemon.syncWithServer()
       const receipt = server.reports.find(report => report.completedDeviceCommands?.includes(id))
       expect(receipt?.harnesses).toEqual(daemon.status().harnesses)
@@ -228,10 +225,9 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     try {
       await waitFor(() => existsSync(started) && server.reports.length)
       rmSync(harnessBinaryPath({ root: daemon.paths.harness }, "codex"))
-      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
-        options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
+      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async () => {
         setImmediate(() => writeFileSync(release, ""))
-        return []
+        return { commands: [], deviceCommands: [{ id, kind: "redetect" }] }
       })
       await daemon.syncWithServer()
     } finally {
