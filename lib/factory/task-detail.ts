@@ -6,7 +6,7 @@ import { redactFactoryCheckText } from "./checks";
 import { FACTORY_STATUSES, type FactoryStatus } from "./contract";
 import { citedQuestionCommandSources, type QuestionCommandOrigin } from "./question-command-sources";
 
-/** B8/B9 (Figma 357:4750): one row per review/verify/monitor attempt. Read-only. */
+/** B8/B9 (Figma 357:4750): one row per review attempt. Read-only. */
 interface FactoryCheckCriterion {
   criterionId: string | null;
   text: string | null;
@@ -19,7 +19,7 @@ interface FactoryCheckCriterion {
 }
 interface FactoryCheckResult {
   attemptId: string;
-  stage: "review" | "monitor";
+  stage: "review";
   /** Closed union, same values as the factory_attempts CHECK constraint. Rows with any other value are dropped. */
   status: FactoryStatus;
   /** The candidate this check ran against (factory_attempts.candidateId); null = not bound to a candidate. */

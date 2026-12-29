@@ -97,12 +97,12 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} live ON live.id=a."runId"
     LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
-      WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','monitor')
+      WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage='review'
         AND source.report->'modelFallback'->>'retryRunId'=live.id::text LIMIT 1) provider_check ON live."retryOf" IS NULL
     LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     WHERE t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
-      AND t.stage IN ('spec','execute','review','monitor')
+      AND t.stage IN ('spec','execute','review')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
       AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'

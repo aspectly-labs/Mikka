@@ -31,7 +31,7 @@ describe('eve factory role/stage mapping', () => {
     assert.equal(resolveWorkerForStage('spec')?.capabilityRole, 'analyst')
     assert.equal(resolveWorkerForStage('execute')?.capabilityRole, 'implementer')
     assert.equal(resolveWorkerForStage('review')?.capabilityRole, 'reviewer')
-    for (const stage of ['approval', 'publish', 'monitor']) assert.equal(resolveWorkerForStage(stage), null)
+    for (const stage of ['approval', 'publish']) assert.equal(resolveWorkerForStage(stage), null)
   })
 })
 

@@ -18,7 +18,7 @@ test('Factory eligibility uses the unchanged scoped reconciliation sweep and bou
   assert.match(sweep.sql, /t\."userId"=\$1 AND t\."botId" IS NOT DISTINCT FROM \$2::uuid AND t\."issueId" IS NOT NULL/)
   assert.match(sweep.sql, /ORDER BY t\."updatedAt" LIMIT 50$/)
   for (const call of [sweep,run]) {
-    assert.match(call.sql, /t.stage IN \('spec','execute','review','monitor'\)/)
+    assert.match(call.sql, /t.stage IN \('spec','execute','review'\)/)
     assert.match(call.sql, /r\."userId"=t\."userId" AND r\."issueId"=t\."issueId"/)
     assert.match(call.sql, /'request_epoch'/)
     assert.doesNotMatch(call.sql, /target-run|owner/)

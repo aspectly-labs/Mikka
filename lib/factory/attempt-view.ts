@@ -48,7 +48,7 @@ export function factoryAttemptTitle(...sources: readonly (string | null | undefi
 }
 
 const roleForStage = (stage: FactoryStage): FactoryAttemptRole => stage === 'spec' ? 'plan'
-  : stage === 'execute' ? 'implement' : ['review', 'monitor'].includes(stage) ? 'review' : null;
+  : stage === 'execute' ? 'implement' : stage === 'review' ? 'review' : null;
 const CREATES_ATTEMPT = new Set(['repair', 'retry', 'adopt_retry', 'advance', 'resolve']);
 const REPAIR_FAILURES = new Set(['run_failed', 'factoryEvidenceMismatch']);
 

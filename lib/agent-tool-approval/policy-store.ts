@@ -244,9 +244,9 @@ export async function providerContinuationPolicy(tx: PoolClient, userId: string,
   if (source.computerUse) policy.permissions.computer_use = source.computerUse
   else delete policy.permissions.computer_use
   if (source.readOnly || policy.readOnly) policy = readOnlyRunPolicy(policy)
-  const { rows: assignments } = await tx.query<{ stage: string; policy: unknown }>(...reviewPolicyForRun(userId, sourceRunId))
+  const { rows: assignments } = await tx.query<{ policy: unknown }>(...reviewPolicyForRun(userId, sourceRunId))
   for (const assignment of assignments) {
-    if (assignment.stage !== 'monitor') policy = intersectRunPolicy(policy, runPolicySchema.parse(assignment.policy))
+    policy = intersectRunPolicy(policy, runPolicySchema.parse(assignment.policy))
     policy = readOnlyRunPolicy(policy)
   }
   return policy

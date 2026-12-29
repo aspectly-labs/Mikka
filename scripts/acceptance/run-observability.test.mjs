@@ -322,7 +322,7 @@ test('preflight does not convert current-workspace failed or blocked Factory tas
 })
 test('preflight does not request scope details for already settled Factory tasks', async () => {
   for (const historicalTask of [{ status: 'cancelled' }, { status: 'revoked' }, { status: 'completed' }, { status: 'succeeded' },
-    { status: 'passed', stage: 'monitor' }, { status: 'passed', stage: 'approval', candidateId: id(904), candidateSha: null }]) {
+    { status: 'passed', stage: 'approval', candidateId: id(904), candidateSha: null }]) {
     const data = fixture({ historicalTask }), report = await run(data)
     assert.equal(report.status, 'ready', JSON.stringify(report))
     assert.equal(data.calls.some(call => call.path === '/mikka/api/factory/tasks/' + id(901)), false)

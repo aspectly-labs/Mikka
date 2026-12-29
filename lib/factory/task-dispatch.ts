@@ -3,7 +3,7 @@ import 'server-only'
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from 'pg'
-import { FactoryError } from './contract'
+import { FactoryError, isFactoryStage } from './contract'
 import { withPoolTransaction } from '../db/pool-transaction'
 import type { TaskDispatchCommand } from './profile-request'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
@@ -96,6 +96,7 @@ async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTa
       AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$5))
     ORDER BY EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4::uuid) DESC,t."createdAt" DESC,t.id DESC
     LIMIT 1 FOR UPDATE OF t`, [userId, input.issueId, input.botId, input.previousRunId ?? null, input.replacement?.runId ?? null])).rows[0]
+  if (task && !isFactoryStage(task.stage)) throw new FactoryError('factoryNotFound')
   const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
     (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))
   const initializeDelegate = firstOwnerRequest
@@ -242,7 +243,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
       }
       if (task.stage === 'execute' && ['failed','blocked','waiting'].includes(task.status))
         task = (await runtime.store.apply(userId, factoryBinding(task), factoryEventId('continue-retry', key), { action: 'retry', reason: input.note?.slice(0, 4000) || 'Continue the task.' }, tx)).task
-      else if (['review','monitor','approval'].includes(task.stage) && ['failed','blocked','waiting','pending'].includes(task.status)) {
+      else if (['review','approval'].includes(task.stage) && ['failed','blocked','waiting','pending'].includes(task.status)) {
         // Generic thread dispatch shares the host lifecycle's repair budget.
         // An authenticated new owner epoch already advanced to execute above.
         task = await runtime.store.lockTask(tx, userId, task.id)

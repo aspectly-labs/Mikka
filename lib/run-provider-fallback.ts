@@ -369,9 +369,9 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
   if (!origin) return blocked()
   const location = origin.kind === 'cloud' && !source.agentDefinition.allowLocalRecovery ? 'cloud' : source.agentDefinition.modelDispatch.location
-  const monitor = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
-    WHERE t."userId"=$1 AND a."runId"=$2 AND t.stage='monitor'`, [userId, source.id])).rowCount !== 0
-  if (monitor) return blocked()
+  const unsupportedStage = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
+    WHERE t."userId"=$1 AND a."runId"=$2 AND (t.stage NOT IN ('spec','execute','review') OR a.stage<>t.stage)`, [userId, source.id])).rowCount !== 0
+  if (unsupportedStage) return blocked()
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),

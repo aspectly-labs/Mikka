@@ -24,7 +24,6 @@ test('browser flow approval rejects delegated credentials, cross-origin writes a
 test('public stages require merge evidence and keep cancellation distinct', () => {
   assert.equal(publicFactoryStage('approval','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',false),'handoff');
-  assert.equal(publicFactoryStage('monitor','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',true),'completed');
   assert.equal(publicFactoryStage('execute','cancelled',false),'cancelled');
 });
@@ -182,13 +181,13 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(prHandoff.needsYou?.kind, 'pr_review');
   assert.equal(prHandoff.workStatus, 'needs_you');
 
-  for (const stage of ['approval', 'publish', 'monitor'] as const) {
+  for (const stage of ['approval', 'publish'] as const) {
     const postDecision = publicFactoryState({ stage, status: 'passed' }, { outcome: 'pull_request', createdAt: now });
     assert.deepEqual(postDecision, { stage: 'handoff', workStatus: 'waiting' }, 'a decision is no longer possible, but completion still requires a receipt');
   }
   assert.equal(publicFactoryState({ stage: 'approval', status: 'waiting' }).needsYou?.kind, 'pr_review');
   assert.deepEqual(publicFactoryState({ stage: 'publish', status: 'running' }), { stage: 'handoff', workStatus: 'working' });
-  assert.equal(publicFactoryState({ stage: 'monitor', status: 'failed' }).needsYou?.kind, 'failed');
+  assert.equal(publicFactoryState({ stage: 'publish', status: 'failed' }).needsYou?.kind, 'failed');
   const prMerged = publicFactoryState({ stage: 'publish', status: 'passed' }, { outcome: 'pull_request', merged: true, finishedAt: now });
   assert.deepEqual(prMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
 

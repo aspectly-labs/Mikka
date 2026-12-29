@@ -106,7 +106,7 @@ export function evaluateBlueprintNextStage(
   const matched = firstMatch(current.stage.to, ctx)
 
   // A handoff needs the owner's decision before publication. A change request
-  // leaves it immediately. Monitoring is entered only by publication events.
+  // leaves it immediately.
   if (input.currentInternalStage === 'approval' && !ctx.repair && current.ownedInternalStages.includes('publish')) {
     return { nextInternalStage: 'publish', matchedTransition: matched, transitionIds: [] }
   }

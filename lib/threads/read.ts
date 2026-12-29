@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
-import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
+import { isFactoryStage, type FactoryStage } from '../factory/contract'
 import { publicThreadTurn, type ThreadFactoryFlow, type ThreadTurnEvidence } from '../factory/thread-turn'
 import { directEvidenceSql } from '../factory/direct-turn-sql'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
@@ -133,7 +133,7 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     } else chain.latestRunId = runId
     const failureDetails = readRunFailure(row.failureDetails) ?? readCompactRunFailure(row.failureDetails)
     const pauseReason = row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null
-    const stage = typeof row.factoryStage === 'string' && (FACTORY_STAGES as readonly string[]).includes(row.factoryStage) ? row.factoryStage as FactoryStage : null
+    const stage = isFactoryStage(row.factoryStage) ? row.factoryStage : null
     const nativeGoal = hasNativeThreadGoal(row.goalDefinition as ThreadGoalDefinition | undefined)
     chain.attempts.push({ attempt: chain.attempts.length + 1, ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}), ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}), runId, status: String(row.status), outcome: (row.outcome as string | null) ?? null, stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null })
   }

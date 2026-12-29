@@ -61,7 +61,7 @@ for (const purpose of ['repository', 'report', 'deliverable'] as const) test(`Fa
 })
 
 test('non-execute Factory claims retain the original authorization projection', async () => {
-  for (const stage of ['spec', 'review', 'monitor'] as const) {
+  for (const stage of ['spec', 'review'] as const) {
     let authorizedReads = 0, checks = 0
     const task = { id: 'task', userId: 'owner', botId: null, status: 'running', stage, attemptId: 'attempt', issueId: 'issue', candidateId: null }
     const tx = { query: async (sql: string) => {

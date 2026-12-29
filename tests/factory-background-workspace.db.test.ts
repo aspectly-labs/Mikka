@@ -359,7 +359,7 @@ test('background Factory transactions use persisted tenants before the APP pool 
     const retained: Array<{ taskId: string; runId: string }> = []
     for (const status of ['passed', 'blocked'] as const) {
       const issueId = randomUUID(), sourceEventId = randomUUID(), runId = randomUUID(), candidateId = randomUUID()
-      const stage = status === 'passed' ? 'monitor' : 'execute'
+      const stage = status === 'passed' ? 'review' : 'execute'
       await controls.query('INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,title,content,status,priority) VALUES($1,$2,$3,\'bound\',\'workspace\',\'Retained Factory fixture\',\'{"type":"doc"}\',\'todo\',\'normal\')',
         [issueId, retired, shared])
       await controls.query('INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload) VALUES($1::uuid,$2,$3,\'user_message\',$1::text,\'{"text":"Retained source"}\')',
@@ -371,7 +371,7 @@ test('background Factory transactions use persisted tenants before the APP pool 
         [candidateId, task.id, 'd'.repeat(40), runId])
       await controls.query('UPDATE factory_attempts SET stage=$2,status=$3,"runId"=$4,"candidateId"=$5,output=$6::jsonb,"finishedAt"=now() WHERE id=$1',
         [task.attemptId, stage, status, runId, candidateId, JSON.stringify(status === 'blocked'
-          ? { watchdog: { reasonCode: 'task_stalled', requestEpoch: sourceEventId } } : { monitorOutcome: 'healthy' })])
+          ? { watchdog: { reasonCode: 'task_stalled', requestEpoch: sourceEventId } } : { requestEpoch: sourceEventId })])
       await controls.query('UPDATE factory_tasks SET stage=$2,status=$3,"candidateId"=$4,"updatedAt"=now()-interval \'2 minutes\' WHERE id=$1',
         [task.id, stage, status, candidateId])
       if (status === 'passed') await controls.query('INSERT INTO coordinator_events(id,"userId","issueId","runId",kind,"dedupeKey",payload) VALUES($1::uuid,$2,$3,$4,\'run_finished\',$1::text,\'{}\')',

@@ -1184,14 +1184,14 @@ test("run completion enters review without the Coordinator; replays do not advan
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/other-provider-fixture','https://github.com/acme/other-provider-fixture.git')`, [otherRepoId, deviceId]);
       for (const fault of ['scope', 'permissions', 'repository', 'epoch', 'monitor']) {
         const f = await providerSource();
-        if (fault === 'monitor') {
-          await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [f.task.id]);
-          await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [f.task.attemptId]);
-        }
         const tx = await pool.connect();
         let childId: string | undefined;
         try {
           await tx.query('BEGIN');
+          if (fault === 'monitor') {
+            await tx.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [f.task.id]);
+            await tx.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [f.task.attemptId]);
+          }
           childId = await providerChild(tx, f.runId);
           if (fault === 'scope') {
             await assert.rejects(tx.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) WHERE id=$1`, [childId, randomUUID()]),
@@ -1201,7 +1201,7 @@ test("run completion enters review without the Coordinator; replays do not advan
           if (fault === 'repository') await tx.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [childId, otherRepoId]);
           if (fault === 'epoch') await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [f.task.attemptId, randomUUID()]);
           if (fault !== 'scope') {
-            const expected = fault === 'monitor' ? 'factoryTransition' : fault === 'epoch' ? 'factoryStale' : 'factoryRunMismatch';
+            const expected = fault === 'monitor' ? 'factoryNotFound' : fault === 'epoch' ? 'factoryStale' : 'factoryRunMismatch';
             await assert.rejects(adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store),
               error => error instanceof FactoryError && error.code === expected, fault);
           }
@@ -1236,7 +1236,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       finally { tx.release(); }
     });
 
-    for (const state of ['blocked', 'picked'] as const) for (const stage of ['spec', 'execute', 'review', 'monitor'] as const)
+    for (const state of ['blocked', 'picked'] as const) for (const stage of ['spec', 'execute', 'review'] as const)
       await t.test(`${stage} provider ${state} blocks without entering a check consumer or repair loop`, async () => {
         const f = await providerSource();
         await pool.query('UPDATE factory_tasks SET stage=$2 WHERE id=$1', [f.task.id, stage]);
@@ -1244,7 +1244,7 @@ test("run completion enters review without the Coordinator; replays do not advan
         const fallback = { state, fallback: 'balance', from: { harness: 'codex', model: 'fixture-model', source: 'api_key' } };
         await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [f.runId, JSON.stringify({ modelFallback: fallback })]);
         const forbidden = async () => { throw new Error('Provider failures cannot enter check or repair dispatch'); };
-        const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden, monitor: forbidden }, null, forbidden);
+        const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden }, null, forbidden);
         await guarded.run('owner', f.runId);
         const snapshot = await store.read('owner', f.task.id);
         assert.equal(snapshot.task.status, 'blocked');
@@ -1260,7 +1260,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       const fallback = { state: 'stopped', fallback: 'balance', from: { harness: 'codex', model: 'fixture-model', source: 'api_key' } };
       await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [f.runId, JSON.stringify({ modelFallback: fallback })]);
       const forbidden = async () => { throw new Error('An ended request cannot enter a check or repair'); };
-      const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden, monitor: forbidden }, null, forbidden);
+      const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden }, null, forbidden);
       await guarded.run('owner', f.runId);
       const snapshot = await store.read('owner', f.task.id);
       assert.equal(snapshot.task.status, 'cancelled');

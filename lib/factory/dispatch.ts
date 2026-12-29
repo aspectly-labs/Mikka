@@ -103,7 +103,6 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       const task = await store.lockTask(tx, userId, binding.taskId);
       if (task.issueId !== binding.issueId) fail('factoryNotFound');
       if (['cancelled','revoked'].includes(task.status)) fail('factoryStopped');
-      if (task.stage === 'monitor') fail('factoryTransition');
       const eventId = factoryEventId('dispatch-v2', binding.attemptId);
       const { rows: [receipt] } = await tx.query<{ same: boolean; result: FactoryDispatchResult }>(
         'SELECT request=$3::jsonb AS same,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',

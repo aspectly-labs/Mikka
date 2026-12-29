@@ -397,8 +397,7 @@ async function observeCase(client, record, shared, options, profile, deps) {
       record.runs = [...receipts.values()]
       record.factory = snapshots.map(({ task }) => ({ id: task.id, stage: task.stage, status: task.status }))
       for (const snapshot of snapshots) check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(snapshot.task.status), 'factory_blocked')
-      const settled = snapshots.every(({ task }) => task.stage === 'approval' && ['pending', 'waiting', 'passed'].includes(task.status)
-        || task.stage === 'monitor' && task.status === 'passed')
+      const settled = snapshots.every(({ task }) => task.stage === 'approval' && ['pending', 'waiting', 'passed'].includes(task.status))
       if (!SUCCESS.has(record.lastStatus) || !settled || !record.runs.every(run => SUCCESS.has(run.status))) return false
       check(record.toolObserved && record.repositoryObserved && record.reportObserved, 'report_missing')
       await subscriptionProof(client, record, shared, profile)

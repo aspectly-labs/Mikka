@@ -124,7 +124,7 @@ export function createFactoryClaim(store: ReturnType<typeof createFactoryStore>,
       else await recheck()
       continuation = await questionAssignment(tx, task, run, device)
     }
-    const checking = run.questionContinuation ? run.kind === 'acceptance' : ['review', 'monitor'].includes(task.stage)
+    const checking = run.questionContinuation ? run.kind === 'acceptance' : task.stage === 'review'
     let assignment = {}
     if (checking) {
       if (!validateCheck) throw new FactoryError('factoryDispatchAdapterRequired')

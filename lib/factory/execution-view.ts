@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '../db/schema'
 import { runChainSql } from '../threads/history-sql'
 import { executionRouteSchema, type ExecutionRoute } from './execution-route'
+import { factoryStagesSql } from './public-flow'
 import type { FactoryStage } from './contract'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
@@ -128,7 +129,7 @@ const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(run
     LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
     LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=$2
-    WHERE a."taskId"=$1 ORDER BY a.position,a.id`).sql
+    WHERE a."taskId"=$1 AND a.stage IN (${sql.raw(factoryStagesSql)}) ORDER BY a.position,a.id`).sql
 
 /** One authorized, repeatable-read snapshot; no model, transcript, secret or
  * object-store access, matching the activity read model. */

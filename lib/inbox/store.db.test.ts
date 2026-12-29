@@ -411,7 +411,9 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'review')
     await pool.query("UPDATE factory_tasks SET status='blocked' WHERE id=$1", [task])
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'blocked')
-    for (const stage of ['approval', 'publish', 'monitor']) {
+    await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [task])
+    assert.ok(!(await list()).items.some(item => item.id === issue), 'a retired stage cannot create a blocked task')
+    for (const stage of ['approval', 'publish']) {
       await pool.query("UPDATE factory_tasks SET stage=$2,status='passed' WHERE id=$1", [task, stage])
       assert.ok(!(await list()).items.some(item => item.id === issue), stage + ' after approval cannot ask for another decision')
     }

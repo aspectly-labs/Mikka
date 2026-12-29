@@ -19,7 +19,7 @@ import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, ty
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
-import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
+import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, factoryStagesSql, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 import { evaluateBlueprintNextStage } from './blueprint-engine'
 
@@ -130,7 +130,7 @@ recent AS (
     ARRAY(
       SELECT edge.id FROM ${factoryAttempts} visit
       CROSS JOIN LATERAL jsonb_array_elements_text(${jsonbPath(sql`visit.output`, 'blueprint', 'transitionIds')}) WITH ORDINALITY AS edge(id, position)
-      WHERE visit."taskId"=t.id
+      WHERE visit."taskId"=t.id AND visit.stage IN (${sql.raw(factoryStagesSql)})
         AND ${jsonbText(jsonbPath(sql`visit.output`, 'blueprint'), 'digest')}=${CORE_BLUEPRINT_VIEW.digest}
         AND CASE WHEN t."threadOnly" THEN visit.id=t."attemptId"
           ELSE ${jsonbText(sql`visit.output`, 'requestEpoch')}=t."sourceEventId"::text END

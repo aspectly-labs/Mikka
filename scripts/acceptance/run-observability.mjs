@@ -32,7 +32,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{40}$/
 const WORKFLOW = /^wrun_[A-Za-z0-9_-]{10,160}$/
 const nativeTerminal = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish', 'monitor'])
+const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish'])
 const taskStatuses = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
 const errorCodes = new Set([
   'configuration_required', 'origin_rejected', 'build_mismatch', 'account_required', 'sign_in_failed', 'session_identity',
@@ -57,8 +57,8 @@ const check = (condition, code) => { if (!condition) throw new AcceptanceError(c
 const hash = value => createHash('sha256').update(value).digest('hex')
 const uuid = value => typeof value === 'string' && UUID.test(value)
 const settledTask = (task, candidates = []) => ['cancelled', 'revoked', 'completed', 'succeeded'].includes(task.status)
-  || task.status === 'passed' && (task.stage === 'monitor'
-    || task.stage === 'approval' && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null)
+  || task.status === 'passed' && task.stage === 'approval'
+    && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null
 const sameModel = (a, b) => a?.id === b?.id && a?.kind === b?.kind && a?.modelId === b?.modelId && a?.provider === b?.provider
   && a?.chosen === true && a.available === true && !a.fallback && a.route?.connectionId === b?.route?.connectionId
 const profilePath = (workspaceId, id = '') => '/api/factory/agent-profiles' + (id ? '/' + id : '') + '?workspaceId=' + workspaceId

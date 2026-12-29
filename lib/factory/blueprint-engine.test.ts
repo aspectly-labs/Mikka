@@ -86,12 +86,12 @@ test('plan and handoff each stop once at the declared gate and repairs return to
     assert.equal(next('execute', { outcome }).nextInternalStage, 'review')
     assert.equal(next('review', { outcome }).nextInternalStage, 'approval')
     assert.equal(next('approval', { outcome }).nextInternalStage, 'publish')
-    for (const stage of ['publish', 'monitor'] as const) assert.equal(next(stage, { outcome }).nextInternalStage, undefined)
+    assert.equal(next('publish', { outcome }).nextInternalStage, undefined)
     for (const stage of FACTORY_STAGES) {
       const expected = stage === 'spec' ? 'spec_approval' : stage === 'approval' ? 'human_review' : null
       assert.equal(stageRequiresGate(core, stage, outcome), expected)
     }
-    for (const stage of ['review', 'approval', 'monitor'] as const) {
+    for (const stage of ['review', 'approval'] as const) {
       assert.equal(factoryRepairTransition({ stage, route: { outcome } as never }).nextInternalStage, 'execute')
       assert.equal(next(stage, { outcome, repair: true }).matchedTransition.rule?.repair, true)
       assert.throws(() => factoryRepairTransition({ stage, route: { outcome: 'answer' } as never }), invalid)
@@ -134,7 +134,13 @@ test('resolveBlueprintStageId maps internal stages onto core diagram stage IDs',
   assert.equal(resolveBlueprintStageId(core, 'review'), 'review')
   assert.equal(resolveBlueprintStageId(core, 'approval'), 'handoff')
   assert.equal(resolveBlueprintStageId(core, 'publish'), 'handoff')
-  assert.equal(resolveBlueprintStageId(core, 'monitor'), 'handoff')
+})
+
+test('a retired stage cannot be reached by a transition or added to a blueprint', () => {
+  assert.equal(changeSchema.safeParse({ action: 'advance', stage: 'monitor', reason: 'retired' }).success, false)
+  const handoff = core.stages.find(stage => stage.id === 'handoff')!
+  const stages = core.stages.map(stage => stage === handoff ? { ...stage, internalStages: ['approval', 'publish', 'monitor'] } : stage)
+  assert.equal(factoryBlueprintSchema.safeParse({ ...core, stages }).success, false)
 })
 
 test('factoryNextStage delegates cleanly through the declarative blueprint engine', async () => {

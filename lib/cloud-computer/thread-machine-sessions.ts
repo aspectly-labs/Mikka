@@ -1,5 +1,6 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
+import { factoryStagesSql } from '../factory/public-flow'
 import { taskActivityChanged } from '../factory/activity-live'
 
 interface ThreadMachineSessionScope {
@@ -45,7 +46,7 @@ export async function readFactoryComputerSessions(
   const { rows } = await tx.query<Omit<FactoryComputerSession, 'startedAt' | 'endedAt'> & {
     startedAt: Date | string; endedAt: Date | string | null
   }>(`SELECT s.id,s."runId",s."startedAt",s."endedAt",s.reason,s.source
-    FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id
+    FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id AND a.stage IN (${factoryStagesSql})
     JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
       AND r."workspaceId"=t."workspaceId"
     JOIN thread_machine_sessions s ON s."runId"=r.id AND s."ownerId"=r."userId" AND s."workspaceId"=r."workspaceId"

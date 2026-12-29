@@ -5,10 +5,10 @@ import { pgStatement } from './pg-statement'
 type TaskScope = { id: string; userId: string; issueId: string }
 
 export function reviewPolicyForRun(userId: string, runId: string) {
-  return pgStatement(sql`SELECT a.stage,a.output->'check'->'policy' AS policy
+  return pgStatement(sql`SELECT a.output->'check'->'policy' AS policy
     FROM ${factoryAttempts} a JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."attemptId"=a.id
     JOIN ${agentRuns} r ON r.id=a."runId" AND r."issueId"=t."issueId" AND r."userId"=t."userId"
-    WHERE r.id=${runId} AND r."userId"=${userId} AND a.stage IN ('review','monitor')`)
+    WHERE r.id=${runId} AND r."userId"=${userId} AND a.stage='review'`)
 }
 
 export function repairAttempts(task: TaskScope) {
@@ -30,7 +30,7 @@ export function taskReviews(task: TaskScope) {
        JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."userId"=${task.userId} AND t."issueId"=${task.issueId}
        LEFT JOIN ${factoryCandidates} c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
        LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=${task.userId} AND r."issueId"=${task.issueId}
-      WHERE a."taskId"=${task.id} AND a.stage IN ('review','monitor') ORDER BY a.position`)
+      WHERE a."taskId"=${task.id} AND a.stage='review' ORDER BY a.position`)
 }
 
 export function reviewFallbacks(userId: string, receipts: readonly { sourceId: string; childId: string; digest: string; eventId: string }[]) {
@@ -41,7 +41,7 @@ export function reviewFallbacks(userId: string, receipts: readonly { sourceId: s
     SELECT source.id AS "sourceId",child.id AS "childId" FROM wanted w
     JOIN ${agentRuns} source ON source.id=w."sourceId" AND source."userId"=${userId}
     JOIN ${agentRuns} child ON child.id=w."childId" AND child."userId"=source."userId" AND child."issueId"=source."issueId"
-    JOIN ${factoryAttempts} prior ON prior."runId"=source.id AND prior.stage IN ('review','monitor')
+    JOIN ${factoryAttempts} prior ON prior."runId"=source.id AND prior.stage='review'
     JOIN ${factoryAttempts} adopted ON adopted."runId"=child.id AND adopted."taskId"=prior."taskId" AND adopted.stage=prior.stage
       AND adopted."candidateId" IS NOT DISTINCT FROM prior."candidateId"
     JOIN ${factoryTasks} task ON task.id=prior."taskId" AND task."userId"=source."userId" AND task."issueId"=source."issueId"

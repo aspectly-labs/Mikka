@@ -22,7 +22,6 @@ import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
 import { createFactoryMerges, githubMergeApi } from "./merge";
 import { factoryCheckGates } from "./checks";
 import type { FactoryAuthorize } from "./store";
-import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
 // Resolve the effective human tenant; background work uses persisted task authority.
 const authorize: FactoryAuthorize = (userId, issueId, tx, lockedIssue) => {
@@ -70,8 +69,6 @@ export const factoryApprovals = createFactoryApprovals(
 );
 export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
-export const factoryMonitorIssueLinks = createFactoryMonitorIssueLinks(pool, authorize,
-  async (...args) => (await import('../github/user-access')).readAuthorizedIssue(...args));
 
 import { queueFactoryRun } from "@/lib/agent-runs";
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryDispatchAdapters } from "./dispatch";

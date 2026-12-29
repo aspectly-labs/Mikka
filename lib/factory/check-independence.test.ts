@@ -52,24 +52,17 @@ async function independent(f: Fixture) {
 }
 
 test("Both terminal outcomes use identical ancestry rules", async (t) => {
-  for (const stage of ["review", "monitor"])
-    for (const failed of [false, true]) {
-      await t.test(
-        `${stage} ${failed ? "failure" : "pass"} supports zero, one and multiple questions`,
-        async () => {
-          for (const depth of [0, 1, 2, 8]) {
-            const f = fixture(depth, failed);
-            f.task.stage = stage;
-            for (const a of f.attempts) a.stage = stage;
-            for (const q of f.questions) {
-              q.stage = stage;
-              q.result.task.stage = stage;
-            }
-            assert.equal(await independent(f), true);
-          }
-        },
-      );
-    }
+  for (const failed of [false, true]) {
+    await t.test(
+      `review ${failed ? "failure" : "pass"} supports zero, one and multiple questions`,
+      async () => {
+        for (const depth of [0, 1, 2, 8]) {
+          assert.equal(await independent(fixture(depth, failed)), true);
+        }
+        assert.equal(await independent(fixture(2, failed, "monitor")), false);
+      },
+    );
+  }
 });
 
 const corruptions: Record<string, (f: Fixture) => void> = {
@@ -92,10 +85,10 @@ const corruptions: Record<string, (f: Fixture) => void> = {
     f.questions[0].candidateId = uuid(90);
   },
   "phase mismatch": (f) => {
-    f.attempts[0].stage = f.task.stage === "review" ? "monitor" : "review";
+    f.attempts[0].stage = "spec";
   },
   "question phase mismatch": (f) => {
-    f.questions[0].stage = f.task.stage === "review" ? "monitor" : "review";
+    f.questions[0].stage = "spec";
   },
   "origin attempt mismatch": (f) => {
     f.questions[0].attemptId = uuid(90);
@@ -194,17 +187,16 @@ const corruptions: Record<string, (f: Fixture) => void> = {
 };
 test("Independence denies corrupt or unrelated continuation ancestry for success AND failure", async (t) => {
   for (const [name, mutate] of Object.entries(corruptions))
-    for (const stage of ["review", "monitor"])
-      for (const failed of [false, true]) {
-        await t.test(
-          `${stage}: ${name} (${failed ? "failure" : "pass"})`,
-          async () => {
-            const f = fixture(2, failed, stage);
-            mutate(f);
-            assert.equal(await independent(f), false);
-          },
-        );
-      }
+    for (const failed of [false, true]) {
+      await t.test(
+        `review: ${name} (${failed ? "failure" : "pass"})`,
+        async () => {
+          const f = fixture(2, failed);
+          mutate(f);
+          assert.equal(await independent(f), false);
+        },
+      );
+    }
 });
 test("ordinary same-phase retry or cross-phase reuse never acquires a question exemption", async () => {
   const f = fixture(0);

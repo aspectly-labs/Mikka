@@ -256,52 +256,36 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await pool.query('UPDATE issues SET "userId"=$2 WHERE id=$1',[r.task.issueId,'other']);
     await denies(()=>dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId}),'factoryNotFound');
   });
-  await t.test('historical monitor evidence survives retry refusal and cancellation',async()=>{
-    const r=await store.route('owner',await fixture());
-    const candidateId=randomUUID();
-    await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'fixture','test','fixture',$4)`,[candidateId,r.task.id,'a'.repeat(40),randomUUID()]);
-    await pool.query(`UPDATE factory_tasks SET stage='monitor',status='passed',"candidateId"=$2 WHERE id=$1`,[r.task.id,candidateId]);
-    await pool.query(`UPDATE factory_attempts SET stage='monitor',status='passed',"candidateId"=$2,evidence='[{"fixture":true}]' WHERE id=$1`,[r.task.attemptId,candidateId]);
-    const original=await store.read('owner',r.task.id), binding=factoryBinding(original.task),id=randomUUID();
-    await denies(()=>store.apply('owner',{...binding,revision:binding.revision+1},id,{action:'retry',reason:'next'}),'factoryStale');
-    await denies(()=>store.apply('owner',binding,id,{action:'retry',reason:'next'}),'factoryTransition');
-    assert.deepEqual(await store.read('owner',r.task.id),original);
-    const stopped=await store.apply('owner',binding,randomUUID(),{action:'cancel',reason:'Retire observation'});
-    assert.equal(stopped.task.status,'cancelled');
-    assert.deepEqual(stopped.attempts,original.attempts);
+  await t.test('retired tasks cannot be read, replayed, dispatched or changed',async()=>{
+    const input=await fixture(),r=await store.route('owner',input),binding=factoryBinding(r.task);
+    await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1",[r.task.id]);
+    await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1",[r.task.attemptId]);
+    await denies(()=>store.read('owner',r.task.id),'factoryNotFound');
+    await denies(()=>store.route('owner',input),'factoryNotFound');
+    await denies(()=>dispatch('owner',{binding,agentId,deviceRepoId:repoId}),'factoryNotFound');
+    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'bind_run',runId:randomUUID()}),'factoryNotFound');
+    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'retry',reason:'Retry'}),'factoryNotFound');
+    assert.deepEqual((await pool.query('SELECT "runId" FROM factory_attempts WHERE "taskId"=$1',[r.task.id])).rows,[{runId:null}]);
   });
-  await t.test('historical monitor attempts cannot dispatch, bind a worker or open another cycle',async()=>{
-    const r=await store.route('owner',await fixture());
-    const binding=factoryBinding(r.task),runId=randomUUID();
-    await pool.query(`UPDATE factory_tasks SET stage='monitor' WHERE id=$1`,[r.task.id]);
-    await pool.query(`UPDATE factory_attempts SET stage='monitor' WHERE id=$1`,[r.task.attemptId]);
-    await denies(()=>dispatch('owner',{binding,agentId,deviceRepoId:repoId}),'factoryTransition');
-    await drizzle(pool).insert(agentRuns).values({id:runId,userId:'owner',issueId:r.task.issueId,agentId,kind:'acceptance',status:'queued'});
-    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'bind_run',runId}),'factoryTransition');
-    await pool.query(`UPDATE factory_tasks SET status='failed' WHERE id=$1`,[r.task.id]);
-    await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=$1`,[r.task.attemptId]);
-    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'retry',reason:'Retry observation'}),'factoryTransition');
-    assert.deepEqual((await store.read('owner',r.task.id)).attempts.map(row=>row.runId),[null]);
-  });
-  await t.test('missing consumer blocks only its task and does not stall another question',async()=>{
+  await t.test('a retired running task cannot claim or reconcile and does not stall another question',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
     await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1",[r.task.id]);
     await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1",[r.task.attemptId]);
-    await denies(()=>dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId}),'factoryTransition');
+    await denies(()=>dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId}),'factoryNotFound');
     const tx=await pool.connect();
     try {
       await tx.query('BEGIN');
-      await denies(()=>store.lockForDispatch('owner',factoryBinding(r.task),r.task.attemptId,tx),'factoryTransition');
-      await denies(()=>claim(tx,'owner',deviceId,d.runId),'factoryCheckBindingMismatch');
+      await denies(()=>store.lockForDispatch('owner',factoryBinding(r.task),r.task.attemptId,tx),'factoryNotFound');
+      await denies(()=>claim(tx,'owner',deviceId,d.runId),'factoryNotFound');
     } finally {await tx.query('ROLLBACK');tx.release();}
-    await denies(()=>store.apply('owner',d.binding,randomUUID(),{action:'adopt_retry',runId:randomUUID(),reason:'Retired check'}),'factoryTransition');
+    await denies(()=>store.apply('owner',d.binding,randomUUID(),{action:'adopt_retry',runId:randomUUID(),reason:'Retired check'}),'factoryNotFound');
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"='missing-consumer' WHERE id=$1`,[d.runId]);
     const other=await store.route('owner',await fixture());
     const queued=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});
     await stopWithQuestion(queued.runId, 'independent-question', 'decision', 'Need input');
     await createFactoryReconciler(pool,store,questions)('owner');
-    assert.equal((await store.read('owner',r.task.id)).task.status,'blocked');
+    assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[r.task.id])).rows[0].status,'running');
     assert.equal((await store.read('owner',other.task.id)).task.status,'waiting');
   });
   await t.test('asked_human completion reconciles into waiting rather than cancelled',async()=>{

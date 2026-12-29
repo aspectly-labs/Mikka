@@ -93,7 +93,7 @@ test('resolveFactoryOutcome fails closed when hasRepository is omitted (undefine
 })
 
 test('buildFactoryExecutionEnvelope rejects contradictory review/approval/spec stages for answer outcomes', () => {
-  for (const stage of ['spec', 'review', 'approval', 'publish', 'monitor'] as const) {
+  for (const stage of ['spec', 'review', 'approval', 'publish'] as const) {
     assert.throws(
       () => buildFactoryExecutionEnvelope({
         entrypoint: 'side_thread',

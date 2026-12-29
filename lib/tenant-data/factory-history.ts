@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { agentRuns, agents, devices, factoryAttempts, factoryTasks } from '../db/schema'
+import { FACTORY_STAGES } from '../factory/contract'
 import { pgStatement } from './pg-statement'
 
 export function attemptHistory(task: { id: string; userId: string; issueId: string }) {
@@ -15,5 +16,5 @@ export function attemptHistory(task: { id: string; userId: string; issueId: stri
     LEFT JOIN ${agents} agent ON agent.id=r."agentId" AND agent."userId"=${task.userId}
     LEFT JOIN ${devices} device ON device.id=r."deviceId" AND device."ownerId"=${task.userId}
     JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."userId"=${task.userId} AND t."issueId"=${task.issueId}
-    WHERE a."taskId"=${task.id} ORDER BY a.position,a.id`)
+    WHERE a."taskId"=${task.id} AND a.stage=ANY(${sql.param(FACTORY_STAGES)}::text[]) ORDER BY a.position,a.id`)
 }

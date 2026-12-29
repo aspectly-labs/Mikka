@@ -18,17 +18,17 @@ type StageConsumer = (tx: PoolClient, store: FactoryStore, task: FactoryTask, ru
 type DispatchNext = (tx: PoolClient, store: FactoryStore, task: FactoryTask, run: Record<string, any>) => Promise<(() => Promise<void>) | undefined>;
 type ReconcileItem = { id: string; attemptId?: string; completedRunId?: string };
 type ReconcileState = { pendingStart?: () => Promise<void>; recoveredItem: number; recovering: boolean };
-type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: Partial<Record<"review" | "monitor", StageConsumer>>; dispatchNext?: DispatchNext };
+type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: { review?: StageConsumer }; dispatchNext?: DispatchNext };
 
 /** A failed run or a failed review gate is a visible failed attempt that
  * re-enters the existing repair loop (retry at execute, repair from
- * review/monitor) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
+ * review) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
  * the cap the task stays failed with reasonCode repair_budget_exhausted. */
 async function failIntoRepairLoop(
   tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask,
   eventKey: string, reason: string, reasonCode: string, output: Record<string, unknown> = {},
 ) {
-  const loop = task.stage === "execute" ? "retry" : ["review", "monitor"].includes(task.stage) ? "repair" : null;
+  const loop = task.stage === "execute" ? "retry" : task.stage === "review" ? "repair" : null;
   let exhausted = false;
   if (loop) {
     try { await checkFactoryRepairBudget(tx, task); }
@@ -333,8 +333,8 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   }
   if (task.stage === 'execute' && run.status === 'succeeded' && run.report?.awaitingCi && !run.stopRequestedAt)
     return { recovered: false };
-  if (task.stage === "review" || task.stage === "monitor") {
-    const consumer = consumers[task.stage];
+  if (task.stage === "review") {
+    const consumer = consumers.review;
     if (!consumer) throw new FactoryError("factoryDispatchAdapterRequired");
     await consumer(tx, store, task, run);
   } else {
@@ -400,7 +400,7 @@ export function createFactoryReconciler(
   pool: Pool,
   store: FactoryStore,
   questions?: FactoryQuestions,
-  consumers: Partial<Record<"review" | "monitor", StageConsumer>> = {},
+  consumers: { review?: StageConsumer } = {},
   botId: string | null = null,
   dispatchNext?: DispatchNext,
   withWorkspace?: FactoryWorkspaceBoundary,

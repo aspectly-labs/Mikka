@@ -6,14 +6,15 @@ import { bots, threads } from '../db/schema';
 import type { FactoryTaskRecord } from './store';
 import { directTurnOffline } from './direct-turn-sql';
 import { issueFactoryTurn, issueTurnState, type ISSUE_TURN_STATES } from './issue-subject-sql';
-import { factoryOutcome, type FactoryOutcome } from './contract';
+import { FACTORY_STAGES, factoryOutcome, type FactoryOutcome } from './contract';
 import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
 const dialect = new PgDialect();
+export const factoryStagesSql = FACTORY_STAGES.map(stage => dialect.escapeString(stage)).join(',');
 // These fragments operate on the same latest, reader- and tenant-bound Factory
 // row (t) and its exact candidate in the batch Task and Inbox readers.
-export const factorySourceAllowed = dialect.sqlToQuery(sql`((t."issueId" IS NOT NULL AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=t."sourceEventId" AND e."userId"=t."userId"
+export const factorySourceAllowed = dialect.sqlToQuery(sql`(t.stage IN (${sql.raw(factoryStagesSql)}) AND ((t."issueId" IS NOT NULL AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=t."sourceEventId" AND e."userId"=t."userId"
               AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM t."botId"
               AND (e."issueId" IS NULL OR e."issueId"=t."issueId")
               AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
@@ -22,13 +23,13 @@ export const factorySourceAllowed = dialect.sqlToQuery(sql`((t."issueId" IS NOT 
               AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
               AND th.issue_id IS NULL AND th.kind='work' AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
               AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
-                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL)))))`).sql
+                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))))))`).sql
 /** All projections use the active candidate and ignore answered or expired questions. */
-export const activeFactoryQuestion = `q.status IN ('open','waiting_user','blocked')
+export const activeFactoryQuestion = `q.stage IN (${factoryStagesSql}) AND q.status IN ('open','waiting_user','blocked')
   AND q."answerId" IS NULL AND (q."expiresAt" IS NULL OR q."expiresAt" > now())`
 export const factoryMerged = `EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND candidate.kind='repository')`
 export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_acceptances a WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND candidate.kind IN ('report','deliverable'))`
-export const FACTORY_HANDOFF_STAGES = ['approval', 'publish', 'monitor'] as const
+export const FACTORY_HANDOFF_STAGES = ['approval', 'publish'] as const
 
 interface FactoryReviewSummary {
   branch: string | null; additions: number | null; deletions: number | null; changedFiles: number | null;
@@ -109,7 +110,7 @@ export function factoryWorkStatus(
   return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
 }
 
-/** Publication and monitoring stay in Handoff, but neither can accept a new decision. */
+/** Publication stays in Handoff after the owner's decision. */
 export function factoryAttentionKind(stage: FactoryTaskRecord['stage'], status: FactoryTaskRecord['status']): FactoryNeedsYou['kind'] | null {
   if (status === 'blocked' || status === 'failed') return status;
   if (stage === 'clarify' && status === 'waiting') return 'question';
@@ -230,7 +231,7 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   const state = publicFactoryState(task, row);
   const { stage } = state;
   const { rows: history } = await tx.query<{ stage: FactoryTaskRecord['stage'] }>(`SELECT stage,min(position) AS position FROM factory_attempts
-    WHERE "taskId"=$1 AND ("runId" IS NOT NULL OR id=$2 OR stage IN ('approval','publish','monitor')
+    WHERE "taskId"=$1 AND stage IN (${factoryStagesSql}) AND ("runId" IS NOT NULL OR id=$2 OR stage IN ('approval','publish')
       OR (stage='clarify' AND (status='waiting' OR output ? 'resolution' OR output ? 'unresolved')))
     GROUP BY stage ORDER BY min(position) LIMIT 8`,[task.id,task.attemptId]);
   const stages = [...new Set(history.map(a => publicFactoryStage(a.stage, 'pending', false)))];

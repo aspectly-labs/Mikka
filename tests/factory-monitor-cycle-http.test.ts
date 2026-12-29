@@ -1,4 +1,3 @@
-import { factoryBinding } from "../lib/factory/contract";
 import { seedFixtureWorkspace } from "./helpers/task-workspace";
 import { factoryHttpRuntime } from "./helpers/factory-resource-boundary";
 import assert from "node:assert/strict";
@@ -6,10 +5,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import test from "node:test";
 import type { FactoryTask } from "../lib/factory/store";
-import type { FactoryStage } from "../lib/factory/contract";
 
 test(
-  "real isolated HTTP: historical monitor reads, retry refusal, owner/revision/stop/access boundaries",
+  "real isolated HTTP: retired stages and routes are unavailable, review retry respects owner/revision/stop/access boundaries",
   {
     skip: process.env.FACTORY_CYCLE_LOCAL_HTTP !== "1",
     timeout: 120000,
@@ -37,10 +35,10 @@ test(
       action = "retry",
       eventId = randomUUID(),
     ) => ({
-      binding: factoryBinding(task),
+      binding: { taskId: task.id, revision: task.revision },
       eventId,
       action,
-      reason: "Isolated observation control fixture",
+      reason: "Isolated review control fixture",
     });
     const path = (task: FactoryTask) => `/api/factory/tasks/${task.id}`;
     {
@@ -64,8 +62,7 @@ test(
         `INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,'HTTP cycle fixture','codex')`,
         [agentId, ownerId],
       );
-      // Seed the prior passed observation explicitly; no real monitoring is claimed.
-      const fixture = async (stage: FactoryStage = "monitor") => {
+      const fixture = async () => {
         const issueId = randomUUID(),
           sourceId = randomUUID(),
           candidateId = randomUUID();
@@ -84,24 +81,24 @@ test(
           rationale: "Explicit HTTP fixture",
         });
         const runId = await seedWorkRun(pool, { userId: ownerId, workspaceId, issueId, agentId, status: "succeeded" });
-        await pool.query(`UPDATE agent_runs SET "sessionId"='old-http-fixture' WHERE id=$1`, [runId]);
+        await pool.query(`UPDATE agent_runs SET "sessionId"='review-http-fixture' WHERE id=$1`, [runId]);
         await pool.query(
           `INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'alexj11324/Mikka','isolated-http-fixture','fixture only',$4)`,
           [candidateId, routed.task.id, "a".repeat(40), runId],
         );
         await pool.query(
-          `UPDATE factory_attempts SET stage=$2,status='passed',"candidateId"=$3,"runId"=$4,"sessionId"='old-http-fixture',output='{"old":true}',evidence='[{"old":true}]',"finishedAt"=now() WHERE id=$1`,
-          [routed.task.attemptId, stage, candidateId, runId],
+          `UPDATE factory_attempts SET stage=$2,status='passed',"candidateId"=$3,"runId"=$4,"sessionId"='review-http-fixture',output=jsonb_build_object('requestEpoch',$5::text),evidence='[{"review":true}]',"finishedAt"=now() WHERE id=$1`,
+          [routed.task.attemptId, "review", candidateId, runId, sourceId],
         );
         await pool.query(
           `UPDATE factory_tasks SET stage=$2,status='passed',"candidateId"=$3 WHERE id=$1`,
-          [routed.task.id, stage, candidateId],
+          [routed.task.id, "review", candidateId],
         );
         return (await store.read(ownerId, routed.task.id)).task;
       };
       const task = await fixture(),
         request = control(task);
-      const old = (
+      const original = (
         await pool.query(
           `SELECT row_to_json(a) AS value FROM factory_attempts a WHERE id=$1`,
           [task.attemptId],
@@ -134,7 +131,7 @@ test(
       const history = await owner(path(task));
       assert.equal(history.status, 200);
       assert.equal(history.body.task.candidateId, task.candidateId);
-      assert.deepEqual(history.body.attempts[0].evidence, [{ old: true }]);
+      assert.deepEqual(history.body.attempts[0].evidence, [{ review: true }]);
       for (const retry of [request, request, control(task)]) {
         const denied = await owner(path(task), "POST", retry);
         assert.equal(denied.status, 409);
@@ -152,7 +149,7 @@ test(
             [task.attemptId],
           )
         ).rows[0].value,
-        old,
+        original,
       );
       assert.equal(
         (
@@ -170,7 +167,7 @@ test(
         const result = await owner(path(fresh), "POST", control(fresh, action));
         assert.equal(result.status, 200);
         assert.equal(result.body.task.status, action === "cancel" ? "cancelled" : "revoked");
-        assert.deepEqual(result.body.attempts[0].evidence, [{ old: true }]);
+        assert.deepEqual(result.body.attempts[0].evidence, [{ review: true }]);
         const denied = await owner(path(fresh), "POST", cycle);
         assert.equal(denied.status, 409);
         assert.equal(denied.body.error, "factoryStopped");
@@ -191,11 +188,30 @@ test(
         (await owner(path(deleted), "POST", control(deleted))).status,
         404,
       );
-      const passedReview = await fixture("review");
-      assert.equal(
-        (await owner(path(passedReview), "POST", control(passedReview))).status,
-        409,
-      );
+      const blocked = await fixture();
+      await pool.query("UPDATE factory_tasks SET status='blocked' WHERE id=$1", [blocked.id]);
+      await pool.query(`UPDATE factory_attempts SET status='blocked',"runId"=NULL,"sessionId"=NULL,evidence='[]' WHERE id=$1`, [blocked.attemptId]);
+      const retry = control(blocked);
+      const retried = await owner(path(blocked), "POST", retry);
+      assert.equal(retried.status, 200);
+      assert.equal(retried.body.task.stage, "review");
+      assert.equal(retried.body.task.status, "pending");
+      assert.equal(retried.body.task.candidateId, blocked.candidateId);
+      assert.equal(retried.body.attempts.length, 2);
+      assert.deepEqual((await owner(path(blocked), "POST", retry)).body, retried.body);
+      const retired = await fixture();
+      await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [retired.id]);
+      await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [retired.attemptId]);
+      assert.equal((await owner(path(retired))).status, 404);
+      for (const action of ["retry", "cancel", "revoke"]) {
+        const denied = await owner(path(retired), "POST", control(retired, action));
+        assert.equal(denied.status, 404);
+        assert.equal(denied.body.error, "factoryNotFound");
+      }
+      const retiredLinks = `/api/factory/monitor-incidents/${randomUUID()}/links`;
+      assert.equal((await owner(retiredLinks, "OPTIONS")).status, 404);
+      assert.equal((await owner(retiredLinks)).status, 404);
+      assert.equal((await owner(retiredLinks, "POST", {})).status, 404);
       assert.equal((await owner(path(task))).status, 200);
       assert.equal((await owner("/api/auth/sign-out", "POST", {})).status, 200);
       assert.equal((await owner(path(task))).status, 401);
@@ -212,8 +228,9 @@ test(
               checked: [
                 "candidate retained",
                 "no new attempt",
-                "old passed unchanged",
-                "retry and replay refused",
+                "passed review unchanged",
+                "passed review retry and replay refused",
+                "unstarted review retried once",
                 "stale binding",
                 "owner",
                 "no worker bearer bypass",
@@ -221,7 +238,8 @@ test(
                 "revoke",
                 "live access revoked",
                 "deleted",
-                "other passed stage",
+                "retired task rejected",
+                "retired GET and POST routes absent",
                 "signout",
               ],
             },

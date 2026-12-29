@@ -57,7 +57,7 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
 
   check({ ...base, hasOpenPull: true, issueStatus: 'review', factory: { stage: 'publish', status: 'pending', createdAt: now } },
     { workStatus: 'waiting', attentionKind: null, factoryStage: 'handoff' })
-  check({ ...base, hasOpenPull: true, factory: { stage: 'monitor', status: 'running', createdAt: now } },
+  check({ ...base, hasOpenPull: true, factory: { stage: 'publish', status: 'running', createdAt: now } },
     { workStatus: 'working', attentionKind: null, factoryStage: 'handoff' })
 
   // 5. answered_question states (waiting, working, and failure precedence)

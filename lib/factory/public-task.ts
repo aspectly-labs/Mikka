@@ -5,7 +5,7 @@ import { factoryBinding, factoryOutcome, type FactoryBinding } from './contract'
 import { maskFactoryNote } from './note-mask'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import type { Masker } from '@/lib/secrets/mask'
-import { factoryWorkStatus, publicFactoryStage, readFactoryFlow, type FactoryCompletion, type FactoryFlowView } from './public-flow'
+import { factoryStagesSql, factoryWorkStatus, publicFactoryStage, readFactoryFlow, type FactoryCompletion, type FactoryFlowView } from './public-flow'
 import type { createFactoryStore, FactoryAttempt, FactoryCandidate, FactoryTask } from './store'
 
 const HISTORY_LIMIT = 20
@@ -76,7 +76,7 @@ export async function readFactoryTaskView(pool: Pool, store: Pick<ReturnType<typ
     const outcome = factoryOutcome(task)
     const { rows } = await tx.query<Pick<FactoryAttempt, 'id' | 'stage' | 'status' | 'candidateId' | 'runId' | 'position' | 'reason' | 'evidence'> & { total: string }>(
       `SELECT id,stage,status,"candidateId","runId",position,reason,evidence,count(*) OVER() AS total
-       FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL AND ($3::text IS NULL OR output->>'requestEpoch'=$3)
+       FROM factory_attempts WHERE "taskId"=$1 AND stage IN (${factoryStagesSql}) AND "runId" IS NOT NULL AND ($3::text IS NULL OR output->>'requestEpoch'=$3)
        ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT, outcome === 'answer' ? task.sourceEventId : null])
     const attempts = rows.reverse().flatMap(attempt => {
       const stage = publicFactoryStage(attempt.stage, 'pending', false, task.issueId === null && outcome === 'answer')

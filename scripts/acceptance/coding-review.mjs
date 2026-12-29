@@ -20,7 +20,7 @@ import { attestCodingWorkspace, readWorkspaceReviewOptions } from './coding-revi
 const ORIGIN = 'https://app.aspectlylabs.com', REPOSITORY = 'alexj11324/Mikka-handoff'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, SHA = /^[a-f0-9]{40}$/
 const ENDED = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish', 'monitor'])
+const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish'])
 const FACTORY_STATUSES = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
 const CODES = new Set(['guard', 'version', 'identity', 'workspace', 'owner_busy', 'profiles_busy', 'model', 'github', 'response',
   'profile', 'bot', 'issue', 'dispatch', 'dispatch_uncertain', 'coordinator_ended', 'factory', 'attempt_budget', 'run', 'candidate',

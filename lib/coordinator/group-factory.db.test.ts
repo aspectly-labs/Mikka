@@ -33,8 +33,8 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     await client.query(`CREATE TABLE bots (id uuid PRIMARY KEY); CREATE TABLE issues(id uuid PRIMARY KEY,title text,"userId" text,"workspaceId" uuid,"ownershipState" text DEFAULT 'bound',content jsonb);
       CREATE TABLE attention_settings("userId" text PRIMARY KEY,locale text);
       CREATE TABLE coordinator_events(id uuid PRIMARY KEY,"userId" text,"botId" uuid,"issueId" uuid,"runId" uuid,kind text,"dedupeKey" text,payload jsonb,tier text,"deliveredAt" timestamptz);
-      CREATE TABLE factory_tasks(id uuid PRIMARY KEY,"userId" text,"botId" uuid,"issueId" uuid,"attemptId" uuid,status text,stage text,revision integer,"sourceEventId" uuid,"createdAt" timestamptz DEFAULT now());
-      CREATE TABLE factory_attempts(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,output jsonb DEFAULT '{}');
+      CREATE TABLE factory_tasks(id uuid PRIMARY KEY,route jsonb,"userId" text,"botId" uuid,"issueId" uuid,"attemptId" uuid,status text,stage text,revision integer,"sourceEventId" uuid,"createdAt" timestamptz DEFAULT now());
+      CREATE TABLE factory_attempts(id uuid PRIMARY KEY,stage text DEFAULT 'execute',"taskId" uuid,"runId" uuid,output jsonb DEFAULT '{}');
       CREATE TABLE factory_candidates(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,kind text);
       CREATE TABLE factory_deliverable_acceptances(id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,"userId" text);
       CREATE TABLE factory_merges(id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,"userId" text,status text);
@@ -119,7 +119,13 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     const progress=await delegateGroupTask(client,await scope('status',refs[0].issueId),adapters)
     assert.match(progress.text,/人工验收/);assert.equal(dispatches,2)
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0,'an explicit status reply already reported this revision')
-    await client.query(`UPDATE factory_tasks SET stage='monitor',status='passed',revision=revision+1`)
+    for (const status of ['passed','blocked']) {
+      await client.query(`UPDATE factory_tasks SET stage='monitor',status=$1,revision=revision+1`,[status])
+      assert.deepEqual(await groupsWithPendingTaskReports(client),[])
+      assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0)
+      await assert.rejects(delegateGroupTask(client,await scope('status',refs[0].issueId),adapters),/group_task_missing/)
+    }
+    await client.query(`UPDATE factory_tasks SET stage='execute',status='passed',route='{"outcome":"answer"}',revision=revision+1`)
     const artifactId=randomUUID()
     await client.query('INSERT INTO artifacts(id,"runId","issueId","userId") VALUES($1,$2,$3,\'requester\')',[artifactId,refs[0].runId,refs[0].issueId])
     await client.query('INSERT INTO artifact_versions("artifactId",version) VALUES($1,1)',[artifactId])
@@ -139,7 +145,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     await replay()
     assert.deepEqual(await groupsWithPendingTaskReports(client),[])
     const reports=(await client.query(`SELECT "conversationId","replyToId","authorId",body FROM conversation_messages WHERE "authorType"='bot'`)).rows
-    assert.equal(reports.length,1);assert.equal(reports[0].authorId,reporter);assert.match(reports[0].body,/观察结果/);assert.ok(reports[0].body.includes(`artifact=${artifactId}`))
+    assert.equal(reports.length,1);assert.equal(reports[0].authorId,reporter);assert.match(reports[0].body,/执行/);assert.ok(reports[0].body.includes(`artifact=${artifactId}`))
     assert.equal(reports[0].conversationId,conversationId)
     assert.equal(reports[0].replyToId,follow.messageId)
     const terminalTrace=await trace(follow.messageId)
@@ -249,7 +255,7 @@ for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory $
         producerRun=runId
         state=await store.apply(userId,binding(state.task),randomUUID(),{action:'candidate',runId,candidate:kind==='deliverable'?{kind,sha:null,repository:'none',environment:'fixture-deliverable',scope:'standalone file'}:{sha:sha!,repository:'fixture/repository',environment:'fixture-deliverable',scope:'repository changes'}})
       }
-      await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`,[runId,JSON.stringify({summary:'Synthetic upstream evidence; no real Harness run',sourceCommit:'a'.repeat(40),publish:{commit:sha},verify:{status:'passed'}})])
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`,[runId,JSON.stringify({summary:'Synthetic upstream evidence; no real Harness run',sourceCommit:'a'.repeat(40),...(kind==='deliverable'?{deliverableCommit:'b'.repeat(40)}:{publish:{commit:sha}}),verify:{status:'passed'}})])
       if(stage==='execute')await addFactoryVisualEvidence(pool,runId)
       const recordedAt=(await pool.query("SELECT clock_timestamp()+interval '1 second' AS at")).rows[0].at.toISOString()
       const evidence:FactoryEvidence={artifact:`run-report:${runId}`,kind:'report',runId,sessionId,candidateId:state.task.candidateId,sha,environment:'fixture-deliverable',recordedAt}

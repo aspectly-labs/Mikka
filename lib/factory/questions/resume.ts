@@ -246,7 +246,7 @@ export function questionResumes(pool: Pool, services: Services,
         const [origin] = await questionRuns(tx, task, [q.originRunId])
         if (!hasRepository(origin) || origin.status !== 'stopped' || origin.sessionId !== q.originSessionId || origin.stopRequestedAt ||
             !origin.agentId || !origin.deviceId) fail('factoryQuestionRunMismatch')
-        if (!['spec', 'execute', 'review', 'monitor'].includes(task.stage)) fail('factoryQuestionContinuationUnavailable')
+        if (!['spec', 'execute', 'review'].includes(task.stage)) fail('factoryQuestionContinuationUnavailable')
         // A reply continues inspection of the same candidate. It never updates repository commands.
         if (q.request?.handoff?.purpose === 'verification_command' && (source === 'orchestrator' || task.stage !== 'review'))
           fail('factoryHumanRequired')

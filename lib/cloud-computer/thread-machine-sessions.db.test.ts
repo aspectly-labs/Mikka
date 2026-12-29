@@ -30,7 +30,7 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
       CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
       CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"agentDefinition" jsonb DEFAULT '{}',"workspaceId" uuid);
       CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"workspaceId" uuid);
-      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid UNIQUE);
+      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid UNIQUE,stage text DEFAULT 'execute');
       CREATE TABLE computer_run_bindings ("runId" uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"botId" uuid);
       CREATE TABLE thread_machines ("runId" uuid PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
         "ownerId" text REFERENCES "user"(id) ON DELETE CASCADE,"workspaceId" uuid NOT NULL,"botId" uuid,
@@ -67,6 +67,16 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
       await pool.query(migration)
       assert.equal((await intervals(known)).length, 1)
       assert.equal((await intervals(resuming)).length, 1)
+    })
+
+    await t.test('a retired check retains its interval outside the task timeline', async () => {
+      await pool.query(`UPDATE factory_attempts SET stage='monitor' WHERE "runId"=$1`, [known])
+      try {
+        assert.deepEqual(await visible(known), [])
+        assert.equal((await intervals(known)).length, 1)
+      } finally {
+        await pool.query(`UPDATE factory_attempts SET stage='execute' WHERE "runId"=$1`, [known])
+      }
     })
 
     await t.test('create intent has no session; confirmed create, pause and resume produce distinct intervals', async () => {

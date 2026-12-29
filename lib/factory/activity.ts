@@ -7,7 +7,7 @@ import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAtte
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { factoryAttentionKind, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
+import { factoryAttentionKind, factoryStagesSql, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
 
@@ -72,7 +72,7 @@ async function questionWaits(tx: PoolClient, task: FactoryTask, endedAt: string 
         CASE WHEN q."expiresAt"<=$5::timestamptz THEN q."expiresAt" END,
         CASE WHEN q.status IN ('cancelled','expired','superseded','resolved') THEN q."updatedAt" END)),replaced."createdAt") AS "endedAt"
      FROM factory_questions q
-     JOIN factory_attempts attempt ON attempt.id=q."attemptId" AND attempt."taskId"=q."taskId" AND attempt."runId"=q."originRunId"
+     JOIN factory_attempts attempt ON attempt.id=q."attemptId" AND attempt."taskId"=q."taskId" AND attempt."runId"=q."originRunId" AND attempt.stage IN (${factoryStagesSql})
      JOIN agent_runs run ON run.id=q."originRunId" AND run."userId"=q."userId" AND run."issueId"=q."issueId"
      JOIN coordinator_events event ON event."dedupeKey"='question-escalated:'||q.id::text
        AND event."userId"=q."userId" AND event."issueId"=q."issueId" AND event."runId"=q."originRunId"
@@ -139,7 +139,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
       e.result->'task'->>'stage' AS stage,e.result->'task'->>'status' AS status,
       ${jsonbSafeIntSql(`e.result->'task'`, 'revision')} AS revision,
       e.result->'task'->>'id' AS "taskId",e.result->'task'->>'candidateId' AS "receiptCandidateId"
-    FROM factory_events e WHERE e."taskId"=$1 AND e.result->'task'->>'id'=$1::text
+    FROM factory_events e WHERE e."taskId"=$1 AND e.result->'task'->>'id'=$1::text AND e.result->'task'->>'stage' IN (${factoryStagesSql})
     ORDER BY e."createdAt",revision,e."eventId"`, [task.id])
   const presentation = projectFactoryAttempts(current, events)
   const timelineAttempts = current.map(attempt => ({ id: attempt.id, runId: attempt.runId, candidateId: attempt.candidateId,
@@ -161,7 +161,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
       left(p."pullRequest"->>'title',200) AS title,p."pullRequest"->>'state' AS state,p."updatedAt" AS "createdAt"
     FROM factory_attempts attempt JOIN agent_runs r ON r.id=attempt."runId" AND r."userId"=$2 AND r."issueId"=$3
     JOIN run_publications p ON p."runId"=r.id AND p."userId"=$2 AND p."issueId"=$3
-    WHERE attempt."taskId"=$1 AND p.status='published' AND p."pullRequest" IS NOT NULL ORDER BY p."updatedAt",r.id`,
+    WHERE attempt."taskId"=$1 AND attempt.stage IN (${factoryStagesSql}) AND p.status='published' AND p."pullRequest" IS NOT NULL ORDER BY p."updatedAt",r.id`,
     [task.id, task.userId, task.issueId])
   const attemptsByRun = new Map(current.filter(attempt => attempt.runId).map(attempt => [attempt.runId!,attempt.id]))
   const artifacts = [

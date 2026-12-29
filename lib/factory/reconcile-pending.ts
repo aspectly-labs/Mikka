@@ -12,7 +12,7 @@ const ownerRequest = sql`f."taskId"=t.id AND ${jsonbText(request, 'kind')}='requ
 
 function pending(userId: string, botId: string | null) {
   return sql`t."userId"=${userId} AND t."botId" IS NOT DISTINCT FROM ${botId}::uuid AND t."issueId" IS NOT NULL
-    AND t.stage IN ('spec','execute','review','monitor') AND (t.status='running' OR
+    AND t.stage IN ('spec','execute','review') AND (t.status='running' OR
       (t.status='pending' AND EXISTS(SELECT 1 FROM ${factoryEvents} f WHERE ${ownerRequest})) OR
       (t.status='failed' AND EXISTS (SELECT 1 FROM ${factoryAttempts} a JOIN ${agentRuns} r ON r."retryOf"=a."runId"
         AND r."userId"=t."userId" AND r."issueId"=t."issueId" WHERE a.id=t."attemptId" AND a."taskId"=t.id)))`

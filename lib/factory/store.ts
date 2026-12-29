@@ -32,7 +32,7 @@ import { issueListChanged } from '../live/lists';
 import { factoryCheckIndependent } from "./check-independence";
 import { maskFactoryNote } from "./note-mask";
 import { factoryTaskDetail, type FactoryTaskDetail } from "./task-detail";
-import { readFactoryFlowStates } from './public-flow';
+import { factoryStagesSql, readFactoryFlowStates } from './public-flow';
 import { publicFactoryTaskSummary, type FactoryPublicTaskSummary } from './public-task';
 import { factoryScopeAllows, type FactoryIssueScope } from "./scope";
 import { runtimeEnv } from '@/lib/env/server';
@@ -43,6 +43,7 @@ import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/reposi
 import {
   revisionBindingSchema,
   factoryRetrySchema,
+  isFactoryStage,
   factoryOutcome,
   changeSchema,
   FactoryError,
@@ -431,7 +432,7 @@ async function applyBindRunChange(
   attempt: FactoryAttempt,
   change: Extract<FactoryChange, { action: "bind_run" }>,
 ) {
-  if (task.status !== "pending" || attempt.runId || task.stage === "monitor") fail("factoryTransition");
+  if (task.status !== "pending" || attempt.runId) fail("factoryTransition");
   const run = await runFor(tx, task, change.runId);
   const expectedKind = task.stage === "spec" ? "plan" : task.stage === "execute" ? "implement" : task.stage === "review" ? "acceptance" : null;
   if (!expectedKind || run.kind !== expectedKind) fail("factoryRunMismatch");
@@ -496,7 +497,6 @@ async function verifyPassedFinish(
   lifecycle: FactoryLifecycle | undefined,
   run: FinishRun | undefined,
 ) {
-  if (task.stage === "monitor") fail("factoryConsumerGateRequired");
   const answer = answering(task);
   if (run) {
     if (answer && attempt.sessionId !== null && attempt.sessionId !== run.sessionId) fail("factoryRunMismatch");
@@ -567,9 +567,9 @@ async function applyFinishChange(
 ) {
   if (!["pending", "running", "waiting"].includes(task.status) && !(completion && task.status === 'blocked'))
     fail("factoryTransition");
-  // Approval, publication and monitoring verify their own receipts. All other
+  // Approval and publication verify their own receipts. All other
   // passes share the same locked run from the stage gate through artifact checks.
-  const needsRun = change.status === "passed" && !["approval", "publish", "monitor"].includes(task.stage);
+  const needsRun = change.status === "passed" && !["approval", "publish"].includes(task.stage);
   const run: FinishRun | undefined = needsRun && attempt.runId ? await lockedRun(tx, task, attempt.runId) : undefined;
   if (!run && attempt.runId) {
     const { rows: [source] } = await tx.query('SELECT "sessionId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3',
@@ -577,7 +577,7 @@ async function applyFinishChange(
     if (!source && change.status !== "blocked") fail("factoryRunMismatch");
     if (source) attempt.sessionId = source.sessionId;
   }
-  if (["review", "monitor"].includes(task.stage) && ["passed", "failed"].includes(change.status)) {
+  if (task.stage === "review" && ["passed", "failed"].includes(change.status)) {
     if (!attempt.runId || !lifecycle?.independent || !(await lifecycle.independent(tx, task, attempt.runId)))
       fail("factoryIndependentRunRequired");
   }
@@ -616,7 +616,7 @@ async function applyRetryOrRepairChange(
   continuingQuestion: boolean,
   retryingUnfinishedCheck: boolean,
 ) {
-  if (task.stage === "clarify" || (change.action === "retry" && task.stage === "monitor")) fail("factoryTransition");
+  if (task.stage === "clarify") fail("factoryTransition");
   // A completed review can lead to repair or human judgment, never a
   // second review of this task. Its authenticated question continuation,
   // or a host-qualified Owner retry without any submitted result, only
@@ -635,7 +635,7 @@ async function applyRetryOrRepairChange(
   if (strictQuestion.rowCount) fail("factoryQuestionContinuationUnavailable");
   const requestedRepair = change.action === 'repair' && task.status === 'pending' && ['review', 'approval'].includes(task.stage);
   if (!requestedRepair && !["failed", "blocked", "waiting"].includes(task.status)) fail("factoryTransition");
-  if (change.action === "repair" && !["review", "approval", "monitor"].includes(task.stage)) fail("factoryTransition");
+  if (change.action === "repair" && !["review", "approval"].includes(task.stage)) fail("factoryTransition");
   // A live old run must stop before another attempt can bind work.
   if (attempt.runId) {
     const { rows: [run] } = await tx.query("SELECT status FROM agent_runs WHERE id=$1 FOR UPDATE", [attempt.runId]);
@@ -673,7 +673,7 @@ export function createFactoryStore(
       lock ? 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE' : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
       [taskId, userId],
     )).rows[0];
-    if (!task || !task.issueId || !task.sourceEventId) fail("factoryNotFound");
+    if (!task || !isFactoryStage(task.stage) || !task.issueId || !task.sourceEventId) fail("factoryNotFound");
     const issueTask = task as FactoryTask;
     const issue = await lockedIssue(tx, issueTask.issueId, lock && answering(issueTask));
     if ((issueTask.botId !== botId && (lock || readScope === "bot")) || !factoryScopeAllows(issueTask, issue)
@@ -693,7 +693,7 @@ export function createFactoryStore(
   ): Promise<FactorySnapshot> {
     // Keep both SELECT statements and native pg types in one round trip.
     const taskId = escapeLiteral(task.id);
-    const result: unknown = await tx.query(`SELECT * FROM factory_attempts WHERE "taskId"=${taskId} ORDER BY position;
+    const result: unknown = await tx.query(`SELECT * FROM factory_attempts WHERE "taskId"=${taskId} AND stage IN (${factoryStagesSql}) ORDER BY position;
       SELECT * FROM factory_candidates WHERE "taskId"=${taskId} ORDER BY "createdAt"`);
     if (!Array.isArray(result) || result.length !== 2 || !result.every(isSelectResult)) throw new TypeError('Invalid Factory snapshot');
     const attempts = result[0].rows as FactoryAttempt[];
@@ -811,7 +811,7 @@ export function createFactoryStore(
         'SELECT t.*, c."runId" AS "candidateRunId", c.sha AS "candidateSha", (SELECT json_build_object(\'id\',p.id,\'approvalId\',p."approvalId",\'status\',p.status,\'action\',p.action,\'target\',p.target,\'createdAt\',p."createdAt",\'finishedAt\',p."finishedAt") FROM factory_publications p WHERE p."taskId"=t.id AND p."candidateId"=t."candidateId" ORDER BY p."createdAt" DESC,p.id DESC LIMIT 1) AS publication, EXISTS (SELECT 1 FROM improvement_skill_candidates s WHERE s."factoryTaskId"=t.id AND s."candidateId"=t."candidateId" AND s."userId"=t."userId") AS "isSkillCandidate", (i."ownershipState"=\'bound\' AND t."workspaceId"=i."workspaceId") AS "inScope" FROM factory_tasks t JOIN issues i ON i.id=t."issueId" LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id WHERE t."userId"=$1 AND t."issueId"=$2 AND ($4::boolean OR (t."botId" IS NOT DISTINCT FROM $3::uuid AND (i."ownershipState"=\'bound\' AND t."workspaceId"=i."workspaceId"))) ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 50',
         [userId, issueId, botId, anyBot],
       );
-      const listed = rows.filter(row => row.inScope && factoryScopeAllows(row, issue));
+      const listed = rows.filter(row => isFactoryStage(row.stage) && row.inScope && factoryScopeAllows(row, issue));
       // Each task's source message, from its own Bot's chat (or the unscoped chat), in one read.
       const sources = listed.some(row => row.sourceEventId) ? (await tx.query<{ id: string; botId: string | null }>(
         `SELECT e.id,e."botId" FROM coordinator_events e WHERE e.id=ANY($1::uuid[]) AND e."userId"=$2 AND e.kind='user_message' AND (e."issueId" IS NULL OR e."issueId"=$3) AND (e."botId" IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=e."botId" AND b."ownerId"=$2))`,
@@ -907,7 +907,7 @@ export function createFactoryStore(
         );
         const issue = await lockedIssue(tx, route.issueId);
         if (!issue || issue.ownershipState !== 'bound' || !issue.workspaceId || !(await authorize(userId, route.issueId, tx))) fail("factoryNotFound");
-        if (prior && !factoryScopeAllows(prior, issue)) fail("factoryNotFound");
+        if (prior && (!isFactoryStage(prior.stage) || !factoryScopeAllows(prior, issue))) fail("factoryNotFound");
         const source = await allowedSource(tx, userId, route.sourceEventId, { issueId: route.issueId, botId }, { withPayload: true });
         if (!source) fail("factorySourceMismatch");
         const sealed = enforceSourceFactoryExecution(source.payload, route.outcome);
@@ -1035,7 +1035,6 @@ export function createFactoryStore(
       const binding = parsed.data;
       const task = await owned(tx, userId, binding.taskId);
       if (terminal(task)) fail("factoryStopped");
-      if (task.stage === "monitor") fail("factoryTransition");
       const { rows: [prior] } = await tx.query(
         "SELECT result, request->'change' AS change, (request->'binding'->>'taskId'=$3::jsonb->>'taskId' AND request->'binding'->>'revision'=$3::jsonb->>'revision') AS same FROM factory_events WHERE \"taskId\"=$1 AND \"eventId\"=$2",
         [task.id, eventId, JSON.stringify(binding)],

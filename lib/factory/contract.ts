@@ -8,7 +8,6 @@ export const FACTORY_STAGES = [
   "review",
   "approval",
   "publish",
-  "monitor",
 ] as const;
 export const FACTORY_STATUSES = [
   "pending",
@@ -21,6 +20,10 @@ export const FACTORY_STATUSES = [
   "revoked",
 ] as const;
 export type FactoryStage = (typeof FACTORY_STAGES)[number];
+const currentStages: ReadonlySet<string> = new Set(FACTORY_STAGES);
+export function isFactoryStage(value: unknown): value is FactoryStage {
+  return typeof value === "string" && currentStages.has(value);
+}
 export type FactoryStatus = (typeof FACTORY_STATUSES)[number];
 export const FACTORY_OUTCOMES = [
   "answer",

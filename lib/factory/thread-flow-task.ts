@@ -5,7 +5,7 @@ import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { agentRuns, bots, threads } from '../db/schema';
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings';
-import { FactoryError } from './contract';
+import { FactoryError, isFactoryStage } from './contract';
 import { factoryChanged } from '../live/factory';
 import type { FactoryTask, FactoryTaskRecord, ThreadFactoryTask } from './store';
 
@@ -54,7 +54,7 @@ export async function readFlowTaskRecord(
     'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
     [taskId, userId],
   );
-  if (!task) throw new FactoryError('factoryNotFound');
+  if (!task || !isFactoryStage(task.stage)) throw new FactoryError('factoryNotFound');
   if (task.issueId !== null) return authorizeIssueTask(task);
   if (!task.threadId) throw new FactoryError('factoryNotFound');
   return readOwnedThreadFlowTask(tx, userId, botId, { ...task, threadId: task.threadId });

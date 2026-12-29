@@ -5571,7 +5571,6 @@
     "task": "Task",
     "accepted": "Task completed: the deliverable passed independent review and verification, and the requester accepted it.",
     "stage": {
-      "monitor": "Monitoring results",
       "execute": "Execution",
       "spec": "Planning",
       "review": "Independent review",

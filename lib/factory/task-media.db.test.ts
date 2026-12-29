@@ -42,8 +42,8 @@ test('task media uses real owner/task/run relations and private cached video cov
     CREATE TABLE memberships ("userId" text,workspace uuid,active boolean);
     CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text);
     CREATE TABLE coordinator_events (id uuid PRIMARY KEY,"userId" text,kind text,"botId" uuid,"issueId" uuid);
-    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,"workspaceId" uuid);
-    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid);
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,"workspaceId" uuid,stage text DEFAULT 'execute');
+    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text DEFAULT 'execute');
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid);
     CREATE TABLE run_captures (id uuid PRIMARY KEY,"userId" text,"runId" uuid REFERENCES agent_runs ON DELETE CASCADE,"issueId" uuid,
       kind text,"contentType" text,source text,status text,title text,size integer,"durationMs" integer,"createdAt" timestamptz NOT NULL DEFAULT now(),
@@ -91,6 +91,16 @@ test('task media uses real owner/task/run relations and private cached video cov
     for(const id of [oldImage,videoId,legacyImage]) assert.deepEqual(await authorizeFactoryTaskCapture(database,store,owner,taskId,id),{ownerId:owner})
     for(const id of [unbound,wrongIssue,foreign,randomUUID()]) await assert.rejects(authorizeFactoryTaskCapture(database,store,owner,taskId,id),error=>error instanceof FactoryError&&error.code==='factoryNotFound')
     await assert.rejects(authorizeFactoryTaskCapture(database,store,peer,taskId,oldImage),error=>error instanceof FactoryError&&error.code==='factoryNotFound')
+  })
+
+  await t.test('retired attempts cannot list or authorize task media', async () => {
+    await database.query(`UPDATE factory_attempts SET stage='monitor' WHERE "runId"=$1`, [runs[1]])
+    try {
+      assert.ok(!(await readFactoryTaskMedia(database, task)).some(item => item.captureId === videoId))
+      await assert.rejects(authorizeFactoryTaskCapture(database, store, owner, taskId, videoId), { code: 'factoryNotFound' })
+    } finally {
+      await database.query(`UPDATE factory_attempts SET stage='execute' WHERE "runId"=$1`, [runs[1]])
+    }
   })
 
   await t.test('detail authorization applies to media after workspace membership or source ownership changes',async()=>{

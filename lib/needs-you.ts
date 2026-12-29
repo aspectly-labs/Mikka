@@ -73,8 +73,8 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
        AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
        AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
      WHERE t."userId"=${userId} AND t."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[]) AND t.status NOT IN ('cancelled', 'revoked')
-       AND ((t."issueId" IS NULL AND th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible}))
-         OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}))
+       AND ${sql.raw(factorySourceAllowed)}
+       AND (t."issueId" IS NOT NULL OR (th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible})))
        AND ${visibleSubject('t')}`)
   const { rows: paused } = await db.execute<{ runId: string; threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(
     sql`SELECT DISTINCT ON (p.thread_id) p.id AS "runId", p.thread_id AS "threadId", p."issueId", p."updatedAt", t.id AS "directTaskId"
@@ -86,7 +86,7 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
       WHERE p."deletedAt" IS NULL AND p."userId"=${userId} AND p."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[])
         AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
         AND p.status='paused' AND p."pauseReason"='quota_exhausted' AND ${visibleSubject('p')}
-        AND (t.id IS NULL OR (t.status NOT IN ('cancelled', 'revoked') AND ${directVisible}
+        AND (t.id IS NULL OR (${sql.raw(factorySourceAllowed)} AND t.status NOT IN ('cancelled', 'revoked') AND ${directVisible}
           AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a.id=t."attemptId" AND a."taskId"=t.id AND a."runId"=p.id)))
       ORDER BY p.thread_id, p."updatedAt" DESC, p.id`)
   // A direct turn paused on quota has one action. Issue questions can be
