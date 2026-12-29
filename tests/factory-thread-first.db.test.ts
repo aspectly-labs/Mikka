@@ -657,6 +657,36 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal((await request(botB)).status, 403)
   })
 
+  await t.test('a terminal Factory answer clears Inbox review status and old open pull requests', async () => {
+    const workspaceId = wsA.id
+    const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId: envA })
+    const issueId = await seedIssue(pool, ownerId, workspaceId, { registered: true })
+    const thread = await createThread(db, { workspaceId, ownerId, botId, issueId, environmentId: envA })
+    const runId = await seedRun(pool, { workspaceId, userId: ownerId, agentId, botId, issueId, threadId: thread.id, status: 'succeeded' })
+    const pending = async () => {
+      const entries = await inbox().list(ownerId, workspaceId, 'pending', 50, undefined, botId)
+      const counts = await inbox().pendingCounts(ownerId, workspaceId, botId)
+      return [counts.count, entries.items.map(item => [item.issueId, item.attentionKind])]
+    }
+    const review = () => pool.query(`UPDATE issues SET status='review',content='{"type":"doc"}' WHERE id=$1`, [issueId])
+    const openPr = () => pool.query(`UPDATE issues SET status='todo',
+      content='{"type":"doc","attrs":{"mikka":{"pullRequests":[{"state":"open"}]}}}' WHERE id=$1`, [issueId])
+    await review()
+    assert.deepEqual(await pending(), [1, [[issueId, 'pr_review']]])
+    await openPr()
+    assert.deepEqual(await pending(), [1, [[issueId, 'pr_review']]])
+    const sourceEventId = randomUUID()
+    await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
+      VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Task"}')`, [sourceEventId, ownerId, botId, issueId, sourceEventId])
+    await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId, botId, issueId, threadId: null, sourceEventId, stage: 'execute', status: 'passed', runId,
+      route: { flowVersion: 2, outcome: 'answer' },
+    }))
+    assert.deepEqual(await pending(), [0, []])
+    await review()
+    assert.deepEqual(await pending(), [0, []])
+  })
+
   await t.test('Blueprint, Inbox and Threads retain the primary Thread across review and handoff without reviving hidden task history', async () => {
     const workspaceId = wsA.id
     const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId: envA })

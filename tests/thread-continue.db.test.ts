@@ -32,6 +32,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const { readRunChain } = await import('../lib/threads/read')
   const { sendThreadMessage } = await import('../lib/thread-continue')
   const { db, pool: appPool } = await import('../lib/db')
+  const { InboxStore } = await import('../lib/inbox/store')
+  const inbox = new InboxStore(appPool, (_, __, work) => work({ personal: true }), async () => {}, async () => {})
   const { admitWorkThread, createThread } = await import('../lib/threads/store')
   const { workspacePool } = await import('../lib/workspace-db')
   const { withProjectResourceLease } = await import('../lib/project-resources/store')
@@ -272,6 +274,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(legacyNext.continued, true)
     assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [legacyNext.runId])).rows[0].botId, null)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, legacyNext.runId), legacy.threadId)
+    const before = await inbox.pendingCounts(id, ws.id)
+    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [legacyNext.runId])
+    const pending = await inbox.list(id, ws.id, 'pending', 50)
+    assert.ok(pending.items.some(item => item.runId === legacyNext.runId && item.botId === null && item.reason === 'needsReply'))
+    assert.equal((await inbox.pendingCounts(id, ws.id)).count, before.count + 1)
   })
 
   async function standaloneQueue() {
@@ -310,10 +317,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   const { conversationDirectory } = await import('../lib/conversation-directory')
   const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
-  const { InboxStore } = await import('../lib/inbox/store')
   const { listNeedsYou } = await import('../lib/needs-you')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
-  const inbox = new InboxStore(appPool, (_, __, work) => work({ personal: true }), async () => {}, async () => {})
   await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
     const { emptyRunReport } = await import('@mikka/protocol/run')
     const { persistRunEventBatch } = await import('../lib/secrets/run-events')
@@ -457,6 +462,36 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual((await chain()).attempts.map(item => [item.runId, item.status]), [[run, 'failed'], [next.runId, 'queued']])
     assert.deepEqual((await pool.query('SELECT status FROM factory_attempts WHERE "runId"=$1', [run])).rows, [{ status: 'failed' }])
     assert.deepEqual(await listNeedsYou({ id }), [])
+  })
+
+  await t.test('a direct Inbox question requires a live Bot and the current bound attempt', async () => {
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, ws, botId, run, threadId, deviceId, start, finish } = await standaloneQueue()
+    await finish(run)
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    await start(next.runId)
+    await persistRunCompletion(id, next.runId, { stopReason: 'asked_human' }, deviceId)
+    const pending = async (filter?: string) => {
+      const entries = await inbox.list(id, ws.id, 'pending', 10, undefined, filter)
+      const counts = await inbox.pendingCounts(id, ws.id, filter)
+      return [counts.count, entries.items.map(item => [item.threadId, item.runId, item.botId, item.reason])]
+    }
+    const visible = [1, [[threadId, next.runId, botId, 'needsReply']]]
+    assert.deepEqual(await pending(botId), visible)
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [botId])
+    const archived = await pending()
+    await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [botId])
+    const other = await seedBoundBot(pool, ws.id, id)
+    await pool.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [next.runId, other])
+    const mismatched = await pending()
+    await pool.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [next.runId, botId])
+    const selectAttempt = (runId: string) => pool.query(`UPDATE factory_tasks SET "attemptId"=(
+      SELECT id FROM factory_attempts WHERE "runId"=$2) WHERE "threadId"=$1`, [threadId, runId])
+    await selectAttempt(run)
+    const stale = await pending(botId)
+    await selectAttempt(next.runId)
+    assert.deepEqual({ archived, mismatched, stale }, { archived: [0, []], mismatched: [0, []], stale: [0, []] })
+    assert.deepEqual(await pending(), visible)
   })
 
   await t.test('a direct question follows the visible root and the token workspace even on a successor', async () => {

@@ -131,6 +131,7 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     const attention = async () => {
       const row = await readOne()
       const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
+      assert.equal((await inbox().pendingCounts(owner, ws.id, statusBot)).count, pending.items.length)
       return [row?.workStatus, row?.attentionKind, row?.needsYouKind, pending.items.map(item => item.reason)]
     }
     assert.deepEqual(await attention(), ['waiting', 'answered_question', undefined, []])
@@ -153,8 +154,17 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']])
     await pool.query(`UPDATE agent_runs SET status='failed',outcome='failed' WHERE id=$1`, [resumed])
     assert.deepEqual(await attention(), ['blocked', 'failed', 'failed', ['failed']])
-    await seedWorkRun(pool, { ...thread, continuesRunId: resumed, status: 'running' })
-    assert.equal((await readOne())?.attentionKind, null, 'a later follow-up has no answer of its own')
+    const followUp = await seedWorkRun(pool, { ...thread, continuesRunId: resumed, status: 'running' })
+    // An unrelated primary Thread on the same Bot and issue must never supply this task's current turn.
+    await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'failed',
+      createdAt: new Date(Date.now() + 1_000),
+    })
+    assert.deepEqual(await attention(), ['working', null, undefined, []], 'a later follow-up has no answer of its own')
+    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [followUp])
+    assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']])
+    const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
+    assert.deepEqual(pending.items.map(item => [item.factoryTaskId, item.threadId, item.runId]), [[factoryTask, threadId, followUp]])
 
     // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
     const directRun = await seedWorkRun(pool, {

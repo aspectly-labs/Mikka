@@ -4,6 +4,8 @@ import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAll
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactorySubject } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
+import { currentTaskThreadRunSql } from '../task-thread-run'
+import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
@@ -43,8 +45,10 @@ const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHE
   (${offlineFact}) AS offline, (${approvalFact}) AS "awaitingApproval", (${failureFact}) AS failure`
 
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
-        SELECT t.id,t."botId",subject.id AS "runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
-               (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,(${factoryMerged} OR ${factoryAccepted}) AS completed,
+        SELECT t.id,t."botId",subject.id AS "runId",subject.thread_id,t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
+               (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,
+               (${factoryMerged} OR ${factoryAccepted} OR
+                 (t.stage='execute' AND t.status='passed' AND t.route @> '{"outcome":"answer"}')) AS completed,
                fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
         FROM factory_tasks t
         LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
@@ -93,6 +97,8 @@ function projectInboxEntry(s: SourceRow, done = false, completionAction?: string
 // All Inbox views, counts and item commands share this authorized source.
 // A teammate's pending handoff may be visible while only its owner can reply.
 function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: string, id?: string, taskIds?: readonly string[], botId?: string) {
+  // The binding supplies the same $1 owner and $2 workspace used throughout this query.
+  const standalone = dialect.sqlToQuery(standaloneRunBinding(userId, workspaceId, sql`latest.id`))
   return { text: `
     WITH sources AS (
       SELECT i.id,'task' AS type,'agent' AS source,i.title,i.id AS "issueId",i."userId" AS "ownerId", i."updatedAt" AS "occurredAt",
@@ -107,12 +113,21 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         ${inboxFactoryMetaSql} AS "factoryMeta"
       FROM issues i
       ${inboxFactoryLateralSql}
+      -- A Factory attempt anchors the primary Thread. A follow-up on that
+      -- Thread can supersede it without creating another Factory attempt.
+      LEFT JOIN LATERAL (
+        SELECT r.id FROM agent_runs r
+        WHERE r.thread_id=factory.thread_id AND r."userId"=$1 AND r."workspaceId"=i."workspaceId" AND r."issueId"=i.id
+          AND r."botId" IS NOT DISTINCT FROM factory."botId" AND ${currentTaskThreadRunSql}
+          AND r."threadRelation" IS DISTINCT FROM 'subagent' AND r."threadReplacedBy" IS NULL
+        ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
+      ) turn ON factory.allowed AND factory.thread_id IS NOT NULL
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
         FROM agent_runs
         WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
           AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
-          AND (factory.allowed IS NOT TRUE OR agent_runs.id=factory."runId")
+          AND (factory.allowed IS NOT TRUE OR agent_runs.id=coalesce(turn.id,factory."runId"))
         ORDER BY "createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
@@ -173,7 +188,12 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
             (${standaloneReceipt}) AS standalone, root."conversationArchivedAt" IS NOT NULL AS archived
           FROM assigned a JOIN latest USING (root)
           JOIN agent_runs root ON root.id=latest.root
+          LEFT JOIN factory_tasks direct ON direct."threadId"=latest.thread_id AND direct."issueId" IS NULL AND direct.reason='direct_turn'
           WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
+            AND (direct.id IS NULL OR ((${standaloneReceipt}) AND direct.status NOT IN ('revoked','cancelled') AND EXISTS (
+              SELECT 1 FROM factory_attempts active WHERE active.id=direct."attemptId"
+                AND active."taskId"=direct.id AND active."runId"=latest.id)))
+            AND ((${standaloneReceipt}) IS NOT TRUE OR (root."conversationArchivedAt" IS NULL AND EXISTS (${standalone.sql})))
         ) work ON work.attempt_id=id
         WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
       ) r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=$2 AND t.owner_id=$1
@@ -198,7 +218,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
     LEFT JOIN (${snoozes}) z
       ON z."workspaceId"=$2 AND z."userId"=$1 AND z."itemType"=s.type AND z."itemId"=s.id
     WHERE ($4::text IS NULL OR s.type=$4) AND ($5::uuid IS NULL OR s.id=$5) AND ($9::uuid IS NULL OR s."botId"=$9)
-    `, values: [userId, workspaceId, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, botId ?? null, ...(taskIds ? [taskIds] : [])] }
+    `, values: [...standalone.params, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, botId ?? null, ...(taskIds ? [taskIds] : [])] }
 }
 /** Read the same actionable set as the Inbox for just this authorized board page. */
 export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userId: string, workspaceId: string, ids: readonly string[]) {
