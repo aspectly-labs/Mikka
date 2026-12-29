@@ -185,8 +185,7 @@ export class HarnessInventory {
     if (this.refreshing) return trigger === "redetect" ? this.refreshing : undefined
     const now = Date.now()
     let scan: Installs | undefined
-    if (this.redetect && !this.host.hosted) scan = managedHarnessReport(this.host.store)
-    else if (this.installs && now >= this.nextScan) {
+    if (!this.redetect && this.installs && now >= this.nextScan) {
       this.nextScan = now + HARNESS_RESCAN_MS
       scan = this.changedInstalls()
     }
@@ -200,23 +199,36 @@ export class HarnessInventory {
 
   private async update(scan?: Installs) {
     const reports = new Map(this.reports)
-    if (this.probeEnabled) {
+    const probed = new Set<Harness>()
+    const probeOffers = async (offers: HarnessFacts[]) => {
+      if (!this.probeEnabled) return
       this.nextProbe = Date.now() + MODEL_PROBE_MS
-      const offered = scan ? this.localOffers(scan) : this.facts
-      await Promise.all(offered.map(info => this.probe(info, reports)))
+      await Promise.all(offers.map(({ harness, installed }) => {
+        if (!installed || probed.has(harness)) return
+        probed.add(harness)
+        return this.probe(harness, reports)
+      }))
     }
-    // Recheck after the probe: a first install changes readiness even if
-    // the CLI returned no models. Run preflight only once, after installation.
-    const installs = !this.host.hosted && (this.redetect || scan)
-      ? managedHarnessReport(this.host.store) : this.changedInstalls()
-    if (installs) await this.scanLocal(installs)
-    const changed = Boolean(installs) || !isDeepStrictEqual(this.reports, reports)
+
+    if (!this.redetect || this.host.hosted) {
+      await probeOffers(scan ? this.localOffers(scan) : this.facts)
+      // A first install changes readiness even when a probe returns no models.
+      scan = scan ? managedHarnessReport(this.host.store) : this.changedInstalls()
+      if (scan && !this.redetect) await this.scanLocal(scan)
+    }
+    // A command can arrive while the earlier preflight is already in progress.
+    // Reuse its model work, but sample local readiness after the command.
+    if (this.redetect && !this.host.hosted) {
+      await probeOffers(this.localOffers(managedHarnessReport(this.host.store)))
+      await this.scanLocal(managedHarnessReport(this.host.store))
+    }
+    const changed = Boolean(scan) || !isDeepStrictEqual(this.reports, reports)
     this.reports = reports
     return !this.redetect && changed
   }
 
-  private async probe({ harness, installed }: HarnessFacts, reports: Map<Harness, ModelReport>) {
-    if (!installed || (harness !== "codex" && harness !== "claude_code")) return
+  private async probe(harness: Harness, reports: Map<Harness, ModelReport>) {
+    if (harness !== "codex" && harness !== "claude_code") return
     try {
       const binary = this.host.hosted ? this.host.hosted.binaries[harness]
         : this.options.harnessBinaries?.[harness] ?? await ensureHarness(this.host.store, harness)

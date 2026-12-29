@@ -59,11 +59,11 @@ describe("device harness inventory", () => {
     expect(install).not.toHaveBeenCalled()
   })
 
-  it("probes a newly detected CLI in the same redetect that first offers it", async () => {
+  it("probes newly offered CLIs even when redetect overlaps a scheduled probe of an empty list", async () => {
     const device = await inventory({ harnesses: [], modelProbe: true, harnessBinaries: { codex: "fixture", claude_code: "fixture" } })
     vi.spyOn(probe, "probeHarnessModels").mockImplementation(async harness => harness === "codex"
       ? probe.parseCodexModelList({ data: [{ id: "fresh" }] }) : null)
-    await device.refresh("redetect")
+    await Promise.all([device.refresh("scheduled"), device.refresh("redetect")])
     expect(device.harnesses.find(info => info.harness === "codex")?.models).toEqual(["fresh"])
   })
 

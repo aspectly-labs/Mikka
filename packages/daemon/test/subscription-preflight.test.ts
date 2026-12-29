@@ -16,6 +16,7 @@ const daemons: Daemon[] = []
 afterEach(async () => {
   for (const daemon of daemons.splice(0)) await daemon.stop()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   cleanupTempDirs()
 })
 
@@ -180,6 +181,39 @@ describe("daemon subscription capability", () => {
     expect(context).not.toHaveBeenCalled()
     expect(approval).not.toHaveBeenCalled()
     expect(cli.calls()).toHaveLength(3)
+  })
+
+  it("redetect rechecks a removed CLI when an earlier preflight is waiting on Docker", async () => {
+    const dir = tempDir(), docker = join(dir, "docker"), started = join(dir, "started"), release = join(dir, "release")
+    writeFileSync(docker, `#!/bin/sh
+touch "${started}"
+while [ ! -f "${release}" ]; do sleep 0.01; done
+`, { mode: 0o755 })
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH}`)
+    const server = new MemoryServer(), link = server.link(), codex = fakeCli("codex")
+    link.nativeContext = vi.fn()
+    link.prepareRunToolApproval = vi.fn()
+    vi.spyOn(installer, "ensureHarness").mockImplementation(async store => installFake(store, "codex", codex))
+    const daemon = await new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
+      modelProbe: true, harnessBinaries: { claude_code: join(dir, "absent") }, log: createLogger({ level: "silent" }) }).start()
+    daemons.push(daemon)
+    await waitFor(() => {
+      const version = codex.calls().find(call => call.args[0] === "--version")
+      return version && !existsSync(version.home) && existsSync(started) && server.reports.length
+    })
+    rmSync(harnessBinaryPath({ root: daemon.paths.harness }, "codex"))
+    const id = randomUUID()
+    vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
+      options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
+      setImmediate(() => writeFileSync(release, ""))
+      return []
+    })
+    await daemon.syncWithServer()
+    const receipt = server.reports.find(report => report.completedDeviceCommands?.includes(id))
+    const info = receipt?.harnesses?.find(item => item.harness === "codex")
+    expect(info?.subscriptionBroker).toBeUndefined()
+    expect(info?.subscriptionPreflight).toBe("cli_missing")
+    expect(codex.calls()).toHaveLength(2)
   })
 
   it("a completed background install rechecks the broker without waiting for anything else", async () => {
