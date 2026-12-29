@@ -30,7 +30,6 @@ import {
   COMMANDS_MAX_SKIP,
   DAEMON_PROTOCOL_VERSION,
   DAEMON_RPC_ERRORS,
-  daemonRpc,
   isTerminalRunState,
   type DaemonStatus,
   type DeviceManagementCommand,
@@ -1640,9 +1639,7 @@ export class Daemon {
         return { ok: true as const }
       },
       "daemon.update": async () => ({ state: await this.requestUpdate() }),
-      "device.setCredential": (raw) => {
-        const { credential, workspaceId, traceContext } =
-          daemonRpc["device.setCredential"].params.parse(raw)
+      "device.setCredential": ({ credential, workspaceId, traceContext }) => {
         // The device id is kept, in every workspace (ADR ORV-284):
         // registering with it in another workspace joins this same device
         // there. A session of someone else gets a new device from the server.
@@ -1668,20 +1665,13 @@ export class Daemon {
         this.session?.redial(true)
         return { ok: true as const }
       },
-      "runs.start": (raw) => {
-        const { runId } = daemonRpc["runs.start"].params.parse(raw)
-        return this.claimAndStart(runId)
-      },
+      "runs.start": ({ runId }) => this.claimAndStart(runId),
       "runs.list": () => this.supervisor.list(),
-      "runs.send": async (raw) => {
-        const { runId, text } = daemonRpc["runs.send"].params.parse(raw)
+      "runs.send": async ({ runId, text }) => {
         await this.supervisor.send(runId, text)
         return { ok: true as const }
       },
-      "runs.cancel": (raw) => {
-        const { runId } = daemonRpc["runs.cancel"].params.parse(raw)
-        return this.supervisor.cancel(runId)
-      },
+      "runs.cancel": ({ runId }) => this.supervisor.cancel(runId),
     }
   }
 
