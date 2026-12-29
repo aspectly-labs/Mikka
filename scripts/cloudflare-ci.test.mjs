@@ -104,7 +104,8 @@ test('API workflow keeps source qualification unprivileged and publication on th
   const sections = Object.fromEntries(jobs.map(job => [job[1], job[2]]))
   const { source, publish } = sections
   for (const [name, text] of Object.entries(sections)) assert.equal((text.match(/runs-on: ubuntu-latest/g) ?? []).length, 1, name)
-  assert.ok(source.includes("if: github.event_name == 'pull_request' || github.event_name == 'push'"))
+  assert.ok(source.includes("if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.overlay_sha == '')"))
+  assert.ok(source.includes('uses: ./.github/actions/cloudflare-source'))
   assert.ok(!source.includes('secrets.'))
   assert.ok(!source.includes('id-token: write'))
   assert.ok(!source.includes('environment:'))
@@ -112,7 +113,7 @@ test('API workflow keeps source qualification unprivileged and publication on th
   assert.ok(!workflow.includes('self-hosted'))
   assert.ok(!workflow.includes('pull_request_target'))
   const triggers = workflow.slice(0, workflow.indexOf('\npermissions:'))
-  assert.ok(triggers.includes('  push:\n    branches: [main]'))
+  assert.ok(!triggers.includes('  push:'))
   assert.ok(triggers.includes('  pull_request:\n    branches: [main]'))
   assert.ok(!triggers.includes('paths:'))
   assert.ok(publish.includes("github.event_name == 'workflow_dispatch'"))
