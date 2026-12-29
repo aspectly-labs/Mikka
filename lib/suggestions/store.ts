@@ -142,21 +142,34 @@ type Schedule = NonNullable<ReturnType<typeof briefingSchedule>>
 type Recipient = { userId: string; name: string; schedule: Schedule }
 
 // Check before judging and again on conflict in case a concurrent writer won.
-const replacement = (schedule: Schedule) => schedule.kind === 'daily'
-  ? and(eq(briefings.kind, 'first'), lt(briefings.createdAt, schedule.dueAt))
-  : undefined
+const replaceFirst = (dueAt: Date | SQL) => and(eq(briefings.kind, 'first'), lt(briefings.createdAt, dueAt))
+const sameDay = (date: string | SQL) => and(eq(briefings.userId, users.id), eq(briefings.localDate, date))
+// Missing preferences default to on. An app connection has no cutoff and replaces today's row.
+const eligible = (dueAt?: Date | SQL) => and(
+  sql`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`,
+  dueAt && or(isNull(briefings.userId), replaceFirst(dueAt)),
+)
 
-/** All three entry points use the same opt-outs and local-day eligibility.
- * Missing preferences default to on. A connection always replaces today's row. */
-async function briefingRecipients(schedule: Schedule, scope: SQL, limit: number): Promise<Recipient[]> {
-  const replace = replacement(schedule)
-  const rows = await db.select({ userId: users.id, name: users.name }).from(users)
+async function dueRecipients(zones: string[], now: Date, limit: number): Promise<Recipient[]> {
+  const due = zones.flatMap(zone => {
+    const schedule = briefingSchedule('daily', zone, now)
+    return schedule?.kind === 'daily' ? [{ zone, schedule }] : []
+  })
+  if (!due.length) return []
+  // Join on the stored zone even when the clock fell back to UTC. Preserve zone order at the limit.
+  const rows = await db.select({ userId: users.id, name: users.name, index: sql<number>`(d.ord - 1)::int` })
+    .from(sql`unnest(
+      ${sql.param(due.map(d => d.zone))}::text[],
+      ${sql.param(due.map(d => d.schedule.localDate))}::text[],
+      ${sql.param(due.map(d => d.schedule.dueAt))}::timestamptz[]
+    ) WITH ORDINALITY AS d(zone, local_date, due_at, ord)`)
+    .innerJoin(userTimeZones, eq(userTimeZones.timeZone, sql`d.zone`))
+    .innerJoin(users, eq(users.id, userTimeZones.userId))
     .leftJoin(userPreferences, eq(userPreferences.userId, users.id))
-    .leftJoin(briefings, and(eq(briefings.userId, users.id), eq(briefings.localDate, schedule.localDate)))
-    .where(and(scope, sql`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`,
-      replace && or(isNull(briefings.userId), replace)))
-    .limit(limit)
-  return rows.map(row => ({ ...row, schedule }))
+    .leftJoin(briefings, sameDay(sql`d.local_date`))
+    .where(eligible(sql`d.due_at`))
+    .orderBy(sql`d.ord`).limit(limit)
+  return rows.map(({ index, ...row }) => ({ ...row, schedule: due[index].schedule }))
 }
 
 async function writeBriefing({ userId, name, schedule }: Recipient): Promise<'skipped' | 'empty' | 'written'> {
@@ -175,7 +188,7 @@ async function writeBriefing({ userId, name, schedule }: Recipient): Promise<'sk
       .onConflictDoUpdate({
         target: [briefings.userId, briefings.localDate],
         set: { ...fields, createdAt: createdAt ?? new Date() },
-        setWhere: replacement(schedule),
+        setWhere: schedule.kind === 'daily' ? replaceFirst(schedule.dueAt) : undefined,
       }).returning()
     if (!row) return 'skipped'
     if (!bot) return 'empty'
@@ -189,8 +202,11 @@ async function writeBriefing({ userId, name, schedule }: Recipient): Promise<'sk
 export async function todaysBriefing(userId: string, timeZone: string | null, kind: 'daily' | 'first' = 'daily') {
   const schedule = briefingSchedule(kind, timeZone, new Date())
   if (!schedule) return
-  const [recipient] = await briefingRecipients(schedule, eq(users.id, userId), 1)
-  if (recipient) await writeBriefing(recipient)
+  const [person] = await db.select({ name: users.name }).from(users)
+    .leftJoin(userPreferences, eq(userPreferences.userId, users.id))
+    .leftJoin(briefings, sameDay(schedule.localDate))
+    .where(and(eq(users.id, userId), eligible(schedule.kind === 'daily' ? schedule.dueAt : undefined)))
+  if (person) await writeBriefing({ userId, name: person.name, schedule })
 }
 
 /**
@@ -229,14 +245,7 @@ const BRIEFING_CONCURRENCY = 8
  */
 export async function writeDueBriefings({ now = new Date(), limit = 500, deadline = Infinity }: { now?: Date; limit?: number; deadline?: number } = {}) {
   const zones = (await db.selectDistinct({ timeZone: userTimeZones.timeZone }).from(userTimeZones)).map(row => row.timeZone)
-  const people: Recipient[] = []
-  for (const zone of zones) {
-    if (people.length > limit) break
-    const schedule = briefingSchedule('daily', zone, now)
-    if (!schedule) continue
-    const members = db.select({ id: userTimeZones.userId }).from(userTimeZones).where(eq(userTimeZones.timeZone, zone))
-    people.push(...await briefingRecipients(schedule, inArray(users.id, members), limit + 1 - people.length))
-  }
+  const people = await dueRecipients(zones, now, limit + 1)
   const result = { zones: zones.length, due: Math.min(people.length, limit), written: 0, empty: 0, skipped: 0, failed: 0, deferred: Math.max(0, people.length - limit) }
   const batch = people.slice(0, limit)
   for (let index = 0; index < batch.length; index += BRIEFING_CONCURRENCY) {
