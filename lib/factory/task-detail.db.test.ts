@@ -136,7 +136,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         const [listed] = (await store.listPublicForIssue('owner', issueId)).tasks;
         assert.equal(listed.stage, view.task.stage); assert.equal('status' in listed, false); assert.equal('route' in listed, false);
         assert.ok('binding' in listed); assert.deepEqual(listed.binding, view.binding);
-        assert.equal(listed.needsYou?.kind, view.task.needsYou?.kind);
+        assert.deepEqual(listed.needsYou, view.task.needsYou);
         assert.equal((await store.listForIssue('owner', issueId)).tasks[0].status, 'passed', 'legacy HTTP/internal list stays compatible');
         assert.deepEqual(await snapshot(), stable, 'both public reads are read-only');
         await assert.rejects(readFactoryTaskView(pool, store, 'other', taskId), { code: 'factoryNotFound' });
