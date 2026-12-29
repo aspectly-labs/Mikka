@@ -260,11 +260,20 @@ describe('checkpoint review evidence from real Git objects', () => {
   it.skipIf(process.platform === 'win32')('retains symlinks as unavailable metadata without reading or proving their target', async () => {
     const f = await fixture(), external = join(f.directory, 'outside-private.txt'), sentinel = `outside-fixture-${randomUUID()}`
     writeFileSync(external, sentinel)
+    symlinkSync(external, join(f.worktree, 'original-link'))
+    symlinkSync(external, join(f.worktree, 'replaced-link'))
+    f.baseCommit = f.commit()
+    rmSync(join(f.worktree, 'replaced-link'))
+    f.write('replaced-link', 'now a regular file\n')
+    renameSync(join(f.worktree, 'original-link'), join(f.worktree, 'moved-link'))
     symlinkSync(external, join(f.worktree, 'outside-link'))
     const snapshot = await capture(f), evidence = review(snapshot)
     expect(evidence.reason).toBeNull()
-    expect(evidence.files).toHaveLength(1)
-    expect(evidence.files[0]).toMatchObject({ path: 'outside-link', status: 'unavailable', newMode: '120000', unavailableReason: 'file_type' })
+    expect(evidence.files).toMatchObject([
+      { path: 'moved-link', previousPath: 'original-link', status: 'unavailable', oldMode: '120000', newMode: '120000', unavailableReason: 'file_type' },
+      { path: 'outside-link', previousPath: null, status: 'unavailable', newMode: '120000', unavailableReason: 'file_type' },
+      { path: 'replaced-link', previousPath: null, status: 'unavailable', oldMode: '120000', newMode: '100644', unavailableReason: 'file_type' },
+    ])
     expect(evidence.blobs).toEqual([])
     expect(JSON.stringify(evidence)).not.toContain(sentinel)
     expect(JSON.stringify(evidence)).not.toContain(external)
