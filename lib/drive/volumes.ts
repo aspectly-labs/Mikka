@@ -116,12 +116,12 @@ export async function createDriveVolume(
     headVersionId: versionId, headDigest: digest, entryCount: 0, totalBytes: 0, createdAt: new Date(), updatedAt: new Date() }
 }
 
-/** The volumes of one scope, newest change first. Always filtered by owner. */
+/** One page of folders within a scope, newest ID first. */
 export async function listDriveVolumes(
   database: Pick<PoolClient, 'query'>,
   actor: { ownerId: string },
   scope: { driveScope: DriveScope; scopeId: string; scopeUserId?: string | null; workspaceId?: string },
-  page?: { beforeId?: string; limit: number; archived?: boolean },
+  page: { beforeId?: string; limit: number; archived?: boolean },
 ): Promise<DriveVolumeSummary[]> {
   const { rows } = await database.query<{
     id: string; driveScope: DriveScope; scopeId: string; scopeUserId: string | null; name: string
@@ -131,9 +131,58 @@ export async function listDriveVolumes(
       WHERE "ownerId"=$1 AND "driveScope"=$2 AND "scopeId"=$3 AND coalesce("scopeUserId",'')=coalesce($4,'')
         AND ($5::uuid IS NULL OR "workspaceId"=$5) AND ($6::text IS NULL OR id<$6)
         AND ("archivedAt" IS NOT NULL)=$8
-      ORDER BY ${page ? 'id DESC' : '"updatedAt" DESC, id DESC'} LIMIT $7`,
-  [actor.ownerId, scope.driveScope, scope.scopeId, scope.scopeUserId ?? null, scope.workspaceId ?? null, page?.beforeId ?? null, page?.limit ?? null, page?.archived ?? false])
+      ORDER BY id DESC LIMIT $7`,
+  [actor.ownerId, scope.driveScope, scope.scopeId, scope.scopeUserId ?? null, scope.workspaceId ?? null, page.beforeId ?? null, page.limit, page.archived ?? false])
   return rows.map(row => ({ ...row, totalBytes: Number(row.totalBytes) }))
+}
+
+type ScopedReader = { ownerId: string; workspaceId: string; driveScope: DriveScope; scopeId: string; scopeUserId?: string }
+
+const activeVolumes = `FROM drive_volumes WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "driveScope"=$3
+  AND "scopeId"=$4 AND "scopeUserId" IS NOT DISTINCT FROM $5::text AND "archivedAt" IS NULL`
+
+// The oldest folder is the default even when it falls outside the summary page.
+const selectedHead = `${activeVolumes} AND ($6::text IS NULL OR id=$6) ORDER BY "createdAt",id LIMIT 1`
+
+function selectionParameters(actor: ScopedReader, volumeId?: string) {
+  return [actor.ownerId, actor.workspaceId, ...selectedVolume(actor), volumeId ?? null]
+}
+
+export async function findDriveVolume(database: Pick<PoolClient, 'query'>, actor: ScopedReader, volumeId?: string): Promise<{ id: string } | null> {
+  const { rows: [volume] } = await database.query<{ id: string }>(`SELECT id ${selectedHead}`, selectionParameters(actor, volumeId))
+  return volume ?? null
+}
+
+export interface DriveHeadListing {
+  volumes: { id: string; name: string; headDigest: string; entryCount: number; totalBytes: number; updatedAt: string }[]
+  volume: { id: string; name: string; headVersionId: string; headDigest: string; entries: Omit<DriveManifestEntry, 'mode'>[] } | null
+}
+
+/** One snapshot keeps the directory's counts and digests aligned with the selected
+ * immutable head. Manifest order is independent of PostgreSQL's text collation. */
+export async function listDriveHead(database: Pick<PoolClient, 'query'>, actor: ScopedReader,
+  page: { volumeId?: string; prefix?: string; limit: number; entryLimit: number }): Promise<DriveHeadListing> {
+  // A NUL cannot match a Drive path or be sent as PostgreSQL text.
+  const prefix = page.prefix?.includes('\0') ? null : page.prefix ?? ''
+  const { rows: [listing] } = await database.query<DriveHeadListing>(`
+    WITH summaries AS (
+      SELECT id,name,"headDigest","entryCount","totalBytes",
+        to_char("updatedAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"
+      ${activeVolumes} ORDER BY id DESC LIMIT $7
+    ), head AS (
+      SELECT v.id,v.name,h.id AS "headVersionId",h.digest AS "headDigest",
+        COALESCE((SELECT json_agg(entry) FROM (
+          SELECT path,"sizeBytes",sha256
+          FROM ROWS FROM (jsonb_to_recordset(h.manifest) AS (path text,"sizeBytes" integer,sha256 text)) WITH ORDINALITY
+          WHERE starts_with(path,$8) ORDER BY ordinality LIMIT $9
+        ) entry), '[]') AS entries
+      FROM (SELECT id,name,"headVersionId" ${selectedHead}) v
+      JOIN drive_volume_versions h ON h.id=v."headVersionId" AND h."volumeId"=v.id AND h."ownerId"=$1
+    )
+    SELECT COALESCE((SELECT json_agg(summaries) FROM summaries), '[]') AS volumes,
+      (SELECT row_to_json(head) FROM head) AS volume`,
+  [...selectionParameters(actor, page.volumeId), page.limit, prefix, page.entryLimit])
+  return listing
 }
 
 export type OrganizationDriveVolume = {

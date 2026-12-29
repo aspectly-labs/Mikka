@@ -205,8 +205,8 @@ test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land o
   assert.equal((await readDriveVolume(pool as never, actor, project.id)).id, project.id)
   await assert.rejects(() => readDriveVolume(pool as never, { ownerId: actor.ownerId, workspaceId }, project.id),
     (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'drive_not_found')
-  assert.equal((await listDriveVolumes(pool as never, actor, { driveScope: 'user', scopeId: 'drive-owner' })).length, 1)
-  assert.equal((await listDriveVolumes(pool as never, { ownerId: 'someone-else' }, { driveScope: 'project', scopeId: 'proj-1' })).length, 0)
+  assert.equal((await listDriveVolumes(pool, actor, { driveScope: 'user', scopeId: 'drive-owner' }, { limit: 1 })).length, 1)
+  assert.equal((await listDriveVolumes(pool, { ownerId: 'someone-else' }, { driveScope: 'project', scopeId: 'proj-1', workspaceId }, { limit: 1 })).length, 0)
   await assert.rejects(() => readDriveVolume(pool as never, { ownerId: 'someone' }, project.id),
     (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'drive_not_found')
 
