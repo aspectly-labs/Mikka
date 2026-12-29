@@ -275,6 +275,17 @@ function createTurnGenerator(
   })
 }
 
+async function saveGroupRoute(client: PoolClient, messageId: string, route: GroupRoute) {
+  // Inline replies are read-only. Store the decision on the group turn
+  // itself. Delegation seals its own source event after repository lookup.
+  const action = route.action ?? 'reply'
+  const receipt = action === 'reply' || action === 'clarify'
+    ? { ...route, factoryExecution: buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action, taskStatus: 'running' }) }
+    : route
+  await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(receipt)])
+  await recordGroupDecisionRoute(client, messageId, route)
+}
+
 /** One durable root message. A session advisory lock spans model calls, not a long
  * transaction: concurrent workers queue, while membership changes remain possible.
  * A crashed generation is marked failed on next wake, NEVER automatically replayed.
@@ -364,14 +375,7 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     const route: GroupRoute = mentioned ? { ...judgment, by: 'mention' } : judgment
     const unknown = route.responders.filter(id => !members.some(m => m.id === id))
     if (unknown.length) throw new UnknownMentionError(unknown)
-    // Inline replies are read-only. Store the decision on the group turn
-    // itself. Delegation seals its own source event after repository lookup.
-    const action = route.action ?? 'reply'
-    const receipt = action === 'reply' || action === 'clarify'
-      ? { ...route, factoryExecution: buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action, taskStatus: 'running' }) }
-      : route
-    await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(receipt)])
-    await recordGroupDecisionRoute(client, messageId, route)
+    await saveGroupRoute(client, messageId, route)
     await runGroupRounds(route, input, {
       eligible,
       stopped,
