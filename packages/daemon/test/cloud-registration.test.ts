@@ -11,7 +11,7 @@ function harness(directory: string, registerDevice: () => Promise<{deviceId: str
     options: { hostedSubscriptions: cloud, e2bContainerRuntime: cloud, link: { registerDevice } },
     device: { deviceId:'device-a', workspaceId:'workspace-a', credential:'private-test-credential' },
     paths: { dataDir: directory }, log:{ info:vi.fn(), warn:vi.fn() },
-    stopped:false, registered:false, harnesses:[], runnerReport:async()=>undefined,
+    stopped:false, registered:false, inventory: { harnesses: [] },
     wakeCommands:vi.fn(),
   }) as RegistrationHarness
   return daemon

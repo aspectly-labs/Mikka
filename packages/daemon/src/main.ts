@@ -38,7 +38,6 @@ import {
   type DeviceReportResult,
   type Flavor,
   type Harness,
-  type HarnessInfo,
   unknownQuotaReport,
   type RunCommand,
 } from "@mikka/protocol"
@@ -65,15 +64,10 @@ import { readJson, writeFileAtomic, writeJsonAtomic } from "./fs-util"
 import { newerStableVersion, recordUpdateFailure, reportedUpdateFailure, updateAllowed, type AutoUpdateRuntime } from "./auto-update"
 import { restartService, uninstallService } from "./service"
 import { detectDeviceType } from "./device-type"
-import { detectHarnesses, deviceCapabilities, dockerAvailable, harnessFingerprint } from "./harnesses"
-import { ensureHarness, type HarnessStore } from "./harness-install"
-import { probeHarnessModels, sweepModelProbeHomes, type ModelReport } from "./model-probe"
+import { HarnessInventory, type HarnessOptions } from "./harnesses"
 import { writeCloudRegistration } from "./cloud-registration"
-import { reusableHostedModels, type HostedModelProbe } from "./cloud-model-probe"
 import { sweepRunCredentials } from "./agents/harness-home"
 import { createLocalAdapters } from "./local-adapters"
-import { preflightLocalSubscription } from "./subscription-preflight"
-import { logCodedError } from "@mikka/protocol/coded-error"
 import { isSafeId } from "./ids"
 import { acquireCloudWorkspaceControl } from './runs/workspace-control'
 import { acquireLock } from "./lock"
@@ -110,8 +104,7 @@ import { localComputerMcp } from "./computer/local-grant.mjs"
 export * from "./server-link"
 export { DAEMON_VERSION, daemonPaths, defaultDataDir } from "./paths"
 
-export interface DaemonOptions {
-  dataDir: string
+export interface DaemonOptions extends HarnessOptions {
   /** Supplied only by the managed public npm CLI. */
   autoUpdate?: AutoUpdateRuntime
   flavor: Flavor
@@ -129,23 +122,12 @@ export interface DaemonOptions {
   retentionMs?: number
   /** Keep acceptance worktrees, refs and failed clones for later inspection. */
   retainResources?: boolean
-  /** Skip CLI detection (tests). */
-  harnesses?: HarnessInfo[]
   /**
    * Subscription-quota reader. Omitted or `null`: no polling.
    */
   quotaSource?: QuotaSource | null
   /** `null` disables local harnesses and computer detection for mock runs. */
   agentSandbox?: null
-  /** Override a harness CLI binary (tests use fake CLIs). */
-  harnessBinaries?: Partial<Record<"claude_code" | "codex" | "cursor", string>>
-  /**
-   * Ask each harness CLI which models it offers (model-probe.ts). On by default
-   * for a device's own harnesses; tests that set `harnesses` turn it on with `true`.
-   */
-  modelProbe?: boolean
-  /** Anonymous official-CLI probes held in memory by the trusted preloader. */
-  preloadedModels?: HostedModelProbe
   /** One-use control-plane locator; the existing registered claim still authorizes it. */
   initialRunId?: string
   /** Linux-only operator mode; no native/local credential source is opened. */
@@ -172,9 +154,6 @@ export interface DaemonOptions {
   onLockLost?: (error: Error) => void
 }
 
-const HARNESS_RESCAN_MS = 5 * 60_000
-/** How often the CLIs are asked again for their models; 重新检测 asks at once. */
-const MODEL_PROBE_MS = 6 * 60 * 60_000
 /** The local timer: lease deadline and watchdog, rescans, held device commands. No request. */
 const LOCAL_CHECK_MS = 5_000
 /** How often the local timer looks for changed checkpoints; an unchanged tree sends nothing. */
@@ -212,7 +191,8 @@ export class Daemon {
   private repositories!: RepositoryCache
   supervisor!: RunSupervisor
   private device: DeviceFile = {}
-  private harnesses: HarnessInfo[] = []
+  private inventory!: HarnessInventory
+  private inventoryReady!: Promise<void>
   private server: DaemonStatus["server"] = "unregistered"
   private updating = false
   /** Shared by session passes and RPC so one run has one claim. */
@@ -225,7 +205,6 @@ export class Daemon {
   private stopped = false
   private stopPromise: Promise<void> | null = null
   private starting: Promise<Daemon> | null = null
-  private adapters = new Map<Harness, AgentAdapter>()
   private readonly localAgents: boolean
   /** Registered (or re-registered) with the server since this start. */
   private registered = false
@@ -404,10 +383,6 @@ export class Daemon {
         },
       })
     }
-    // Reported in the device's capabilities only; runs never use Docker.
-    if (!this.options.hostedSubscriptions && !this.options.harnesses && !this.options.harnessBinaries && !daemonTestMode(process.env)) {
-      this.docker = await dockerAvailable()
-    }
     const hosted = this.options.hostedSubscriptions
       ? await createHostedBotRunner({
           stateDir: paths.adapterState,
@@ -418,28 +393,17 @@ export class Daemon {
           computerBroker: this.cloudComputerBroker ?? this.options.computerBroker,
         })
       : undefined
-    this.hostedBinaries = hosted?.binaries
-    const preloadedModels = hosted && this.modelProbeOn()
-      ? reusableHostedModels(this.options.preloadedModels, hosted.binaries) : undefined
-    if (preloadedModels) {
-      for (const info of preloadedModels) this.modelReports.set(info.harness, {
-        models: info.models, modelSlots: info.modelSlots, defaultModelSlot: info.defaultModelSlot,
-      })
-      // A frozen template can be weeks old. The binaries were checked above;
-      // the natural refresh period starts when this machine accepts its owner.
-      this.lastModelProbe = Date.now()
-    }
     await this.cloudComputerBroker?.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
+    const store = { root: paths.harness }
     const local = this.localAgents ? createLocalAdapters({
       stateDir: paths.adapterState,
-      store: this.harnessStore(),
+      store,
       binaries: this.options.harnessBinaries,
       journal: this.journal,
       computerProvider: runId => this.localComputerFor(runId),
     }) : undefined
     const adapters = local?.adapters ?? new Map<Harness, AgentAdapter>()
-    this.adapters = adapters
     if (daemonTestMode(process.env)) {
       adapters.set("mock", new MockAdapter({
         stateDir: paths.adapterState,
@@ -460,6 +424,12 @@ export class Daemon {
         })
       }
     }
+    this.inventory = new HarnessInventory(this.options, {
+      store, adapters, hosted, log: this.log,
+      computerBroker: Boolean(this.cloudComputerBroker),
+      toolApproval: typeof this.options.link.prepareRunToolApproval === "function",
+      nativeContext: Boolean(this.options.link.nativeContext),
+    })
     this.supervisor = new RunSupervisor({
       runActivityChanged: active => this.rpc?.publishRunActivity(active),
       acquireWorkspaceControl: this.options.e2bContainerRuntime || this.options.taskRegistered
@@ -602,32 +572,11 @@ export class Daemon {
     await this.rpc.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
 
-    // Only harnesses this daemon can drive are advertised: the server must
-    // never pin a run here that no adapter would take. (A detected CLI
-    // without an adapter yet is left out; the schema has no "unsupported".)
-    const detected = hosted
-      ? hosted.harnesses.map((harness) => ({ harness, installed: true, version: null, subscriptionBroker: true as const, ...(harness === 'claude_code' ? { subscriptionModelCatalogue: true as const } : {}), ...(this.cloudComputerBroker ? { computerBroker: true as const } : {}) }))
-      : (this.options.harnesses ?? detectHarnesses(this.harnessStore()))
+    this.inventoryReady = this.inventory.start()
+    await this.inventoryReady
     if (this.stopped) throw new Error("daemon stopped during startup")
-    // A callback alone is insufficient: the host must own the enforcement
-    // boundary and bind its lifetime to the run's authenticated gate.
-    const supported = detected.filter((info) => this.adapters.has(info.harness))
-    this.harnesses = hosted ? supported.map(info => ({
-      ...info,
-      ...this.modelReports.get(info.harness),
-      // The run's live gate stops a revoked run; Codex also verifies its
-      // pinned interface at initialize.
-      ...(info.harness === "claude_code" && info.installed ? { claudeGoal: true as const } : {}),
-      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
-      toolApproval: this.supportsToolApproval(info),
-      coordinator: false,
-    })) : await Promise.all(supported.map(info => this.localHarnessReport(info)))
-    if (this.stopped) throw new Error("daemon stopped during startup")
-    if (!hosted && !this.options.harnesses) this.harnessPrint = harnessFingerprint(this.harnessStore())
     // A crash or kill skipped the run-end wipe; resumed runs get fresh credentials.
     sweepRunCredentials(paths.adapterState)
-    // Probe homes a crashed daemon left (model-probe.ts).
-    sweepModelProbeHomes(paths.dataDir)
     // Runs survive restarts: pick up what the journal says was active.
     await this.supervisor.resumeAll()
     // The person's own logins are never read at startup. Provider quota is
@@ -644,8 +593,7 @@ export class Daemon {
       "daemon started"
     )
     this.startSession()
-    // The CLIs' own model lists, in the background: a first install downloads the pinned CLI.
-    if (this.modelProbeOn() && !preloadedModels) void this.probeModels().then(changed => { if (changed) return this.reportNow() }).catch((err: unknown) => { this.log.warn({ err }, "model probe failed") })
+    this.refreshHarnesses()
     return this
   }
 
@@ -793,7 +741,7 @@ export class Daemon {
   private localTick() {
     if (this.stopped) return
     this.supervisor.check()
-    this.rescanHarnesses()
+    this.refreshHarnesses()
     if (this.requiredVersion) this.offerUpdate(this.requiredVersion)
     this.checkAutoUpdate()
     // A held device command runs once its wait is over (no run left, or idle).
@@ -848,9 +796,9 @@ export class Daemon {
     return {
       completedDeviceCommands: this.device.completedDeviceCommands ?? [],
       failedDeviceCommands: this.device.failedDeviceCommands ?? [],
-      harnesses: this.harnesses,
+      harnesses: this.inventory.harnesses,
       computerUse: { installed: Boolean(this.localComputerDriver), version: this.localComputerDriver?.version ?? null },
-      runner: await this.runnerReport(),
+      runner: this.inventory.runner,
       ...(this.deviceType ? { deviceType: this.deviceType } : {}),
       worktreeDiskBytes: await this.worktrees.diskUsage(),
       ...(quotas ? { quotas } : {}),
@@ -932,7 +880,7 @@ export class Daemon {
     this.heldDeviceCommand = undefined
     try {
       if (command.kind === 'redetect') {
-        await this.redetectHarnesses()
+        await this.inventory.refresh("redetect")
         this.saveDevice({ completedDeviceCommands: [command.id], failedDeviceCommands: [] })
         await this.sendReport(deviceId, credential)
       } else {
@@ -1210,133 +1158,11 @@ export class Daemon {
     return acted
   }
 
-  private supportsToolApproval(info: HarnessInfo): true | undefined {
-    // A callback alone is insufficient: the host must own the enforcement
-    // boundary and bind its lifetime to the run's authenticated gate.
-    if (typeof this.options.link.prepareRunToolApproval !== 'function') return undefined
-    if (this.options.hostedSubscriptions) return true
-    if (!this.localAgents) return undefined
-    return info.harness === 'claude_code' || info.harness === 'codex' ? true : undefined
+  private refreshHarnesses() {
+    void this.inventory.refresh("scheduled")?.then(changed => {
+      if (changed) return this.reportNow()
+    }).catch((err: unknown) => { this.log.warn({ err }, "harness refresh failed") })
   }
-
-  /** A subscription run here uses the run-bound model gateway (local-adapters.ts). */
-  private localSubscriptionCapable(info: HarnessInfo) {
-    return (info.harness === "claude_code" || info.harness === "codex") && info.installed &&
-      this.supportsToolApproval(info) === true && Boolean(this.options.link.nativeContext)
-  }
-
-  /** Advertise only a checked local runner, replacing any old readiness or failure. */
-  private async localHarnessReport(info: HarnessInfo): Promise<HarnessInfo> {
-    const report: HarnessInfo = { ...info, ...this.modelReports.get(info.harness),
-      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const, codexGoal: true as const, codexGoalResume: true as const } : {}),
-      toolApproval: this.supportsToolApproval(info), coordinator: false }
-    delete report.subscriptionBroker
-    delete report.subscriptionModelCatalogue
-    delete report.subscriptionPreflight
-    if (!this.localSubscriptionCapable(info) || (info.harness !== "codex" && info.harness !== "claude_code")) return report
-    const result = await preflightLocalSubscription(info.harness, { store: this.harnessStore(), scratchDir: this.paths.dataDir,
-      binary: this.options.harnessBinaries?.[info.harness] })
-    if (result.ready) return { ...report, version: result.version, subscriptionBroker: true, ...(report.harness === 'claude_code' ? { subscriptionModelCatalogue: true as const } : {}) }
-    logCodedError(result.error, { harness: info.harness }, this.log)
-    return { ...report, subscriptionPreflight: result.error.detail }
-  }
-
-  private async redetectHarnesses(refreshModels = true) {
-    if (this.options.hostedSubscriptions) {
-      if (refreshModels && this.modelProbeOn()) await this.probeModels()
-      return
-    }
-    const detected = detectHarnesses(this.harnessStore())
-    this.docker = await dockerAvailable()
-    this.harnesses = await Promise.all(detected.filter(info => this.adapters.has(info.harness)).map(info => this.localHarnessReport(info)))
-    this.harnessPrint = harnessFingerprint(this.harnessStore())
-    // 重新检测 asks the CLIs for their models again too.
-    if (refreshModels && this.modelProbeOn()) await this.probeModels().catch((err: unknown) => { this.log.warn({ err }, "model probe failed") })
-  }
-
-  /** The models each harness CLI reported, by harness (model-probe.ts). */
-  private modelReports = new Map<string, ModelReport>()
-  private lastModelProbe = 0
-  private probingModels: Promise<boolean> | null = null
-
-  /** The hosted runner's CLIs on a cloud machine (subscription-hosted-runner.ts), which its model probe asks. */
-  private hostedBinaries: Partial<Record<"codex" | "claude_code", string>> | undefined
-
-  private modelProbeOn() {
-    // A cloud machine reports its own CLI catalogue. The claim selects the model.
-    if (this.options.hostedSubscriptions) return this.options.modelProbe ?? !daemonTestMode(process.env)
-    return this.options.modelProbe ?? (!this.options.harnesses && !daemonTestMode(process.env))
-  }
-
-  /**
-   * Ask each installed Codex and Claude Code CLI which models it offers and
-   * put them on its report. Returns whether a report changed. A CLI that does
-   * not answer keeps what it reported last; nothing is ever made up for it.
-   */
-  private probeModels(): Promise<boolean> {
-    if (this.probingModels) return this.probingModels
-    this.probingModels = (async () => {
-      this.lastModelProbe = Date.now()
-      let changed = false
-      for (const harness of ["codex", "claude_code"] as const) {
-        if (!this.harnesses.some(info => info.harness === harness && info.installed)) continue
-        const binary = this.options.hostedSubscriptions
-          ? this.hostedBinaries?.[harness]
-          : this.options.harnessBinaries?.[harness] ?? await ensureHarness(this.harnessStore(), harness)
-        if (!binary) continue
-        const report = await probeHarnessModels(harness, binary, { scratchDir: this.paths.dataDir })
-        if (!report) { this.log.warn({ harness }, "harness reported no models"); continue }
-        if (JSON.stringify(this.modelReports.get(harness)) === JSON.stringify(report)) continue
-        this.modelReports.set(harness, report)
-        changed = true
-      }
-      if (changed) this.harnesses = this.harnesses.map(info => ({ ...info, ...this.modelReports.get(info.harness) }))
-      // A first probe may have installed the managed CLI. Recheck its runtime
-      // on that completion event; an idle gateway need not send another tick.
-      // Skip model probing here because this very probe is still completing.
-      if (!this.options.hostedSubscriptions && !this.options.harnesses && harnessFingerprint(this.harnessStore()) !== this.harnessPrint) {
-        await this.redetectHarnesses(false)
-        changed = true
-      }
-      return changed
-    })().finally(() => { this.probingModels = null })
-    return this.probingModels
-  }
-
-  /**
-   * Notice an agent installed after startup without spawning anything per
-   * tick: the local timer calls this, and only a changed result is reported.
-   */
-  private rescanHarnesses() {
-    const now = Date.now()
-    if (this.modelProbeOn() && !this.probingModels && now - this.lastModelProbe >= MODEL_PROBE_MS) {
-      void this.probeModels().then(changed => { if (changed) return this.reportNow() }).catch((err: unknown) => { this.log.warn({ err }, "model probe failed") })
-    }
-    if (this.options.hostedSubscriptions || this.options.harnesses || this.rescanning || now - this.lastHarnessScan < HARNESS_RESCAN_MS) return
-    this.lastHarnessScan = now
-    if (harnessFingerprint(this.harnessStore()) === this.harnessPrint) return
-    this.rescanning = true
-    void this.redetectHarnesses()
-      .then(() => this.reportNow())
-      .catch((err: unknown) => { this.log.warn({ err }, "harness rescan failed") })
-      .finally(() => { this.rescanning = false })
-  }
-
-  private harnessPrint = ""
-  private docker = false
-
-  /** The daemon's own pinned harnesses (harness-install.ts). */
-  private harnessStore(): HarnessStore {
-    return { root: this.paths.harness }
-  }
-
-  /** What this machine can run; Docker is probed at startup and on redetect. */
-  private async runnerReport() {
-    if (this.options.hostedSubscriptions) return undefined
-    return deviceCapabilities(this.harnessStore(), this.paths.dataDir, async () => this.docker)
-  }
-  private lastHarnessScan = Date.now()
-  private rescanning = false
 
   private localComputerFor(runId: string) {
     const assignment = this.journal.get(runId)?.assignment
@@ -1389,9 +1215,9 @@ export class Daemon {
         daemonVersion: DAEMON_VERSION,
         protocolVersion: DAEMON_PROTOCOL_VERSION,
         deviceType: this.deviceType,
-        harnesses: this.harnesses,
+        harnesses: this.inventory.harnesses,
         computerUse: { installed: Boolean(this.localComputerDriver), version: this.localComputerDriver?.version ?? null },
-        runner: await this.runnerReport(),
+        runner: this.inventory.runner,
         ...(workspaceId
           ? { workspaceId }
           : {}),
@@ -1785,7 +1611,7 @@ export class Daemon {
       workspaceId: this.device.workspaceId ?? null,
       signedIn: Boolean(this.device.credential),
       server: this.server,
-      harnesses: this.harnesses,
+      harnesses: this.inventory.harnesses,
       runs: this.supervisor.list(),
       worktreeDiskBytes: this.cachedDiskUsage(),
       pendingUploads: this.outbox.pending(),
@@ -1796,7 +1622,10 @@ export class Daemon {
 
   private handlers(): RpcHandlers {
     return {
-      "daemon.status": () => this.status(),
+      "daemon.status": async () => {
+        await this.inventoryReady
+        return this.status()
+      },
       "quota.snapshot": async () => {
         if (!this.quota) return unknownQuotaReport()
         await this.quota.refresh()
