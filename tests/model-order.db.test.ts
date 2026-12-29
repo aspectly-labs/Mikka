@@ -149,22 +149,55 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(requests.mock.callCount(), 0)
   })
 
+  await t.test('display keeps each account’s model order but drops stale speed, effort and Daybreak offers', async () => {
+    const scope = await person('order-display-accounts')
+    const claude = await subscribe(scope, 'claude', ['shared', 'second'])
+    const codex = await subscribe(scope, 'codex', ['second', 'shared'])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [claude, JSON.stringify({ fastSupport: { shared: true }, effortSupport: { shared: [] } })])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [codex, JSON.stringify({ ultrafastSupport: { shared: true }, prioritySupport: { second: true },
+        effortSupport: { shared: ['high'] }, defaultEffort: { shared: 'high' }, daybreakSupport: { shared: ['red', 'blue'] } })])
+    const read = async () => (await order.orderView(pool, scope, async () => [])).candidates
+    const current = await read()
+    assert.deepEqual(current.map(row => [row.provider, row.model, row.speedModes]), [
+      ['claude', 'shared', ['fast']], ['claude', 'second', undefined],
+      ['codex', 'second', ['fast']], ['codex', 'shared', ['ultrafast']],
+    ])
+    assert.deepEqual(current[0].capabilities, { efforts: [], effortSource: 'provider', speedModes: ['fast'], pro: false })
+    assert.deepEqual(current[3].capabilities, { efforts: ['high'], effortSource: 'provider', defaultEffort: 'high', speedModes: ['ultrafast'], daybreak: 'blue', pro: false })
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"=jsonb_set("modelCatalog",'{revision}','0') WHERE id=$1`, [codex])
+    const stale = await read()
+    assert.deepEqual(stale.slice(0, 2), current.slice(0, 2))
+    assert.deepEqual(stale.slice(2).map(row => row.model), ['second', 'shared'])
+    for (const row of stale.slice(2)) {
+      assert.equal(row.speedModes, undefined)
+      assert.deepEqual(row.capabilities, { efforts: [], effortSource: 'none', speedModes: [], pro: false })
+    }
+  })
+
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when personal credential use is ${allowed}`, async t => {
     const gateway = gatewayCatalog(t)
     const scope = await person('order-context-count')
-    await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+    const connections = [
+      await subscribe(scope, 'claude', ['claude-haiku-5-5', 'second-model']),
+      await subscribe(scope, 'codex', ['second-model']),
+    ].sort()
     await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
       fetch: async () => Response.json({ data: [{ id: 'count-fixture', service_tiers: ['priority'] }] }),
     })
     await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,$2)', [scope.workspaceId, allowed])
-    type Statement = { sql: string; values: unknown[] }
+    type Statement = { sql: string; values: unknown[]; columns?: string[] }
     const failure = new Error('order query refused')
     const countRead = 'SELECT id::text AS id FROM byos_connections WHERE'
-    const tracked = (statements: Statement[], failOn?: string) => ({ query: (sql: string, values: unknown[] = []) => {
-      statements.push({ sql, values: structuredClone(values) })
-      if (failOn && sql.includes(failOn)) return Promise.reject(failure)
-      return pool.query(sql, values)
+    const tracked = (statements: Statement[], failOn?: string) => ({ query: async (sql: string, values: unknown[] = []) => {
+      const statement: Statement = { sql, values: structuredClone(values) }
+      statements.push(statement)
+      if (failOn && sql.includes(failOn)) throw failure
+      const result = await pool.query(sql, values)
+      statement.columns = result.fields.map(field => field.name)
+      return result
     } }) as Pick<typeof pool, 'query'>
     const fullStatements: Statement[] = [], contextStatements: Statement[] = []
     const full = await order.orderView(tracked(fullStatements), scope, async () => [])
@@ -173,27 +206,40 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.ok(candidates.every(candidate => candidate.capabilities), 'Settings receives populated route capabilities')
     const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, ...candidate }) => candidate)
     assert.deepEqual(context, { location, preferredHarness, entries, candidates: promptCandidates, cloudReady, cloudModels })
-    // 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): the own key no longer serves here; the connected subscription is still counted.
-    assert.equal(full.credentials, allowed ? 2 : 1, 'the page counts the connected subscription and the keys usable here')
+    // 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): the own key no longer serves here; connected subscriptions are still counted.
+    assert.equal(full.credentials, connections.length + (allowed ? 1 : 0), 'the page counts connected subscriptions and the keys usable here')
     assert.equal(candidates.length > 0, allowed, 'off: no own subscription or key is a candidate here')
     assert.equal(Object.hasOwn(context, 'credentials'), false)
     const countStart = fullStatements.findIndex(row => row.sql.startsWith(countRead))
     // The connected-subscription count, the usable-key read and its switch read.
     const countReads = 3
-    const readsCapabilities = (row: Statement) => row.sql.includes('AS "effortSupport"')
-    const capabilityRead = fullStatements.findIndex(readsCapabilities)
     assert.ok(countStart >= 0)
     assert.deepEqual(fullStatements[countStart].values, [scope.ownerId])
-    // Capabilities are read for the candidates only; with the switch off there are none to read.
-    assert.equal(contextStatements.some(readsCapabilities), false)
-    if (allowed) assert.ok(capabilityRead >= countStart + countReads)
-    else assert.equal(capabilityRead, -1, 'off: no candidate, so no capability read')
-    const saved = countReads + (allowed ? 1 : 0)
-    assert.equal(fullStatements.length - contextStatements.length, saved)
-    assert.deepEqual(contextStatements, fullStatements.filter((_, i) => (i < countStart || i >= countStart + countReads) && i !== capabilityRead),
+    const catalogue = ({ sql }: Statement) => sql.includes('FROM byos_connections') && sql.includes('"modelCatalog"')
+    for (const statements of [fullStatements, contextStatements]) {
+      const reads = statements.filter(catalogue)
+      assert.equal(reads.length, allowed ? 1 : 0, 'one catalogue read per connection set, none for an empty set')
+      if (allowed) {
+        const [ids, owner] = reads[0].values
+        assert.ok(Array.isArray(ids))
+        assert.deepEqual(ids.toSorted(), connections)
+        assert.equal(owner, scope.ownerId)
+        assert.match(reads[0].sql, /"ownerId"\s*=\s*\$2/)
+        assert.ok(reads[0].columns?.includes('models'))
+      }
+    }
+    assert.equal(fullStatements.length - contextStatements.length, countReads)
+    assert.deepEqual(contextStatements.filter(row => !catalogue(row)), fullStatements.filter((row, i) => !catalogue(row) && (i < countStart || i >= countStart + countReads)),
       'every remaining SQL statement and scoped argument is unchanged')
-    t.diagnostic(JSON.stringify({ kind: 'order_projection_pg_query_budget', allowed, full: fullStatements.length, context: contextStatements.length, saved }))
+    t.diagnostic(JSON.stringify({ kind: 'order_projection_pg_query_budget', allowed, full: fullStatements.length, context: contextStatements.length, saved: countReads }))
     if (allowed) {
+      const flags = 'AS "effortSupport"'
+      assert.ok(fullStatements.find(catalogue)?.columns?.includes('effortSupport'))
+      assert.deepEqual(contextStatements.find(catalogue)?.columns, ['id', 'models'])
+      const candidateStatements: Statement[] = []
+      await order.orderCandidates(tracked(candidateStatements), scope)
+      assert.deepEqual(candidateStatements.filter(catalogue), contextStatements.filter(catalogue), 'ordinary candidate reads only need provider order')
+      await assert.rejects(order.orderView(tracked([], flags), scope, async () => []), error => error === failure)
       assert.deepEqual(candidates.find(row => row.source.kind === 'api_key')?.speedModes, ['fast'])
       assert.ok(context.entries.length)
       const attempts: Statement[] = []
@@ -202,7 +248,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       attempts.length = 0
       assert.deepEqual(await order.orderView(withoutCount, scope, async () => [], 'context'), context)
       assert.deepEqual(attempts, contextStatements, 'the prompt never attempts the failing count')
-      for (const required of ['FROM byos_bindings', 'FROM byos_connections c']) {
+      for (const required of ['FROM byos_bindings', `"modelCatalog"->'models' AS models`, 'FROM byos_connections c']) {
         const reads: Statement[] = []
         await assert.rejects(order.orderView(tracked(reads, required), scope, async () => [], 'context'), error => error === failure, required)
         assert.equal(reads.some(row => row.sql.includes(countRead)), false)
