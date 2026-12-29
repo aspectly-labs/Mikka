@@ -25,7 +25,7 @@ test('resolveTaskBlueprint selects core for flowVersion 2 or explicit blueprintI
   assert.equal(resolveTaskBlueprint({ route: { blueprintId: 'core' } }).id, CORE_FACTORY_BLUEPRINT.id)
 })
 
-test('evaluateBlueprintNextStage preserves v1/v2 parity while supporting direct-answer triage -> completed and review -> implement repair', () => {
+test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome across v1, v2, and answer outcomes, plus directAnswer and repair transitions', () => {
   for (const flowVersion of [1, 2] as const) {
     const bp = flowVersion === 2 ? CORE_FACTORY_BLUEPRINT : LEGACY_V1_FACTORY_BLUEPRINT
     const stages: readonly FactoryStage[] = flowVersion === 2
@@ -35,18 +35,12 @@ test('evaluateBlueprintNextStage preserves v1/v2 parity while supporting direct-
     for (const outcome of FACTORY_OUTCOMES) {
       for (const reviewed of [false, true]) {
         for (const stage of stages) {
+          const expected = nextStageForOutcome(stage, { flowVersion, outcome, reviewed })
           const evaluated = evaluateBlueprintNextStage(bp, {
             currentInternalStage: stage,
             outcome,
             reviewed,
           })
-          // Core v2 blueprint routes direct Q&A answers cleanly from triage -> completed.
-          if (flowVersion === 2 && outcome === 'answer' && stage === 'clarify') {
-            assert.equal(evaluated.nextInternalStage, undefined)
-            assert.equal(evaluated.matchedTransition?.to, 'completed')
-            continue
-          }
-          const expected = nextStageForOutcome(stage, { flowVersion, outcome, reviewed })
           assert.equal(
             evaluated.nextInternalStage,
             expected,
@@ -57,11 +51,37 @@ test('evaluateBlueprintNextStage preserves v1/v2 parity while supporting direct-
     }
   }
 
-  // Explicit needsSpec=false from clarify skips spec directly to execute (for both engineering and routed answers).
+  // Explicit directAnswer=true routes pure Q&A directly from triage -> completed regardless of needsSpec.
+  for (const needsSpec of [undefined, false, true] as const) {
+    const direct = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'clarify',
+      outcome: 'answer',
+      directAnswer: true,
+      needsSpec,
+    })
+    assert.equal(direct.nextInternalStage, undefined)
+    assert.equal(direct.matchedTransition?.to, 'completed')
+  }
+
+  // Without directAnswer=true, answer outcomes skip planning straight to execute regardless of needsSpec.
+  for (const needsSpec of [undefined, false, true] as const) {
+    assert.equal(
+      evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+        currentInternalStage: 'clarify',
+        outcome: 'answer',
+        directAnswer: false,
+        needsSpec,
+      }).nextInternalStage,
+      'execute',
+    )
+  }
+
+  // Non-answer outcomes never short-circuit to completed even if directAnswer is set, and honor needsSpec.
   assert.equal(
     evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
       currentInternalStage: 'clarify',
       outcome: 'pull_request',
+      directAnswer: true,
       needsSpec: false,
     }).nextInternalStage,
     'execute',
@@ -69,23 +89,8 @@ test('evaluateBlueprintNextStage preserves v1/v2 parity while supporting direct-
   assert.equal(
     evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
       currentInternalStage: 'clarify',
-      outcome: 'answer',
-      needsSpec: false,
-    }).nextInternalStage,
-    'execute',
-  )
-  assert.equal(
-    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
-      currentInternalStage: 'clarify',
-      outcome: 'answer',
-      needsSpec: true,
-    }).nextInternalStage,
-    undefined,
-  )
-  assert.equal(
-    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
-      currentInternalStage: 'clarify',
       outcome: 'pull_request',
+      directAnswer: true,
       needsSpec: true,
     }).nextInternalStage,
     'spec',

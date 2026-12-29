@@ -40,12 +40,16 @@ test('Open Factory Spec v0.2.0 core and legacy blueprints validate, digest deter
   assert.ok(
     flattened
       .find(entry => entry.stage.id === 'triage')
-      ?.stage.to.some(t => t.to === 'completed' && t.rule?.outcomeIn?.includes('answer')),
+      ?.stage.to.some(t => t.to === 'completed' && t.rule?.outcomeIn?.includes('answer') && t.rule?.directAnswer === true),
   )
   assert.ok(
     flattened
       .find(entry => entry.stage.id === 'review')
       ?.stage.to.some(t => t.to === 'implement' && t.rule?.repair === true),
+  )
+  assert.deepEqual(
+    CORE_FACTORY_BLUEPRINT.scopes[0]?.to.map(t => t.to),
+    ['completed', 'handoff'],
   )
 })
 

@@ -17,6 +17,7 @@ const blueprintTransitionRuleSchema = z.strictObject({
   reviewed: z.boolean().optional(),
   needsSpec: z.boolean().optional(),
   repair: z.boolean().optional(),
+  directAnswer: z.boolean().optional(),
 })
 
 const blueprintTransitionSchema = z.strictObject({
@@ -141,9 +142,10 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       id: 'triage', name: 'Triage', description: 'Clarify missing information or permissions, or answer straightforward questions directly.',
       internalStage: 'clarify', scopeId: 'work', workerId: 'triager', skippable: true,
       to: [
-        { to: 'implement', when: 'Direct request needs no specification', rule: { needsSpec: false } },
-        { to: 'completed', when: 'Question answered directly without code changes', rule: { outcomeIn: ['answer'] } },
-        { to: 'spec', when: 'Engineering work requires a specification' },
+        { to: 'completed', when: 'Question answered directly without code changes', rule: { outcomeIn: ['answer'], directAnswer: true } },
+        { to: 'implement', when: 'Answer outcome skips planning', rule: { outcomeIn: ['answer'] } },
+        { to: 'implement', when: 'Direct request needs no plan', rule: { outcomeNotIn: ['answer'], needsSpec: false } },
+        { to: 'spec', when: 'Engineering work requires a plan' },
       ],
     },
     {
@@ -168,7 +170,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       internalStage: 'review', scopeId: 'work', workerId: 'reviewer', skippable: true,
       to: [
         { to: 'completed', when: 'Answer outcome terminates without handoff', rule: { outcomeIn: ['answer'] } },
-        { to: 'implement', when: 'Independent review found issues requiring repair', rule: { outcomeNotIn: ['answer'], repair: true } },
+        { to: 'implement', when: 'Independent review found issues requiring repair', rule: { repair: true } },
         { to: 'handoff', when: 'Independent review completed and ready for human handoff' },
       ],
     },
@@ -185,8 +187,8 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     id: 'work', name: 'Work', description: 'Iterative triage, planning, implementation, and independent review loop.',
     entry: 'triage', stageIds: ['triage', 'spec', 'implement', 'review'],
     to: [
-      { to: 'handoff', when: 'Work scope completed with a candidate for human review' },
       { to: 'completed', when: 'Question answered directly without human handoff', rule: { outcomeIn: ['answer'] } },
+      { to: 'handoff', when: 'Work scope completed with a candidate for human review' },
     ],
   }],
   gates: [

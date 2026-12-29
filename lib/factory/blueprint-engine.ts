@@ -30,7 +30,7 @@ function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], 
 
 function matchesTransitionRule(
   rule: BlueprintTransition['rule'],
-  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair?: boolean },
+  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair: boolean; directAnswer: boolean },
 ): boolean {
   if (!rule) return true
   if (rule.outcomeIn && !rule.outcomeIn.includes(ctx.outcome)) return false
@@ -38,6 +38,7 @@ function matchesTransitionRule(
   if (rule.reviewed !== undefined && rule.reviewed !== ctx.reviewed) return false
   if (rule.needsSpec !== undefined && rule.needsSpec !== ctx.needsSpec) return false
   if (rule.repair !== undefined && rule.repair !== ctx.repair) return false
+  if (rule.directAnswer !== undefined && rule.directAnswer !== ctx.directAnswer) return false
   return true
 }
 
@@ -70,16 +71,25 @@ export function stageRequiresGate(
 /** Evaluate ordered transitions declared by a blueprint with 100% parity across v1, v2, and answer outcomes. */
 export function evaluateBlueprintNextStage(
   blueprint: FactoryBlueprint,
-  input: { currentInternalStage: FactoryStage; outcome?: FactoryOutcome; reviewed?: boolean; needsSpec?: boolean; repair?: boolean },
+  input: {
+    currentInternalStage: FactoryStage
+    outcome?: FactoryOutcome
+    reviewed?: boolean
+    needsSpec?: boolean
+    repair?: boolean
+    directAnswer?: boolean
+  },
 ): BlueprintTransitionResult {
   const outcome = input.outcome ?? 'detect'
   const reviewed = input.reviewed ?? false
+  const repair = input.repair ?? false
+  const directAnswer = input.directAnswer ?? false
   const current = findEntryForInternalStage(flattenBlueprintStages(blueprint), input.currentInternalStage)
   if (!current) return { nextInternalStage: undefined, matchedTransition: null, requiredGate: null }
 
   const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
   const matched = current.stage.to.find(t =>
-    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair: input.repair }),
+    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair, directAnswer }),
   ) ?? null
 
   // Answer short-circuits bypass multi-step internal progression (e.g. handoff approval -> publish).
