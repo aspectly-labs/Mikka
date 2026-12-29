@@ -17,7 +17,7 @@ export const factorySourceAllowed = dialect.sqlToQuery(sql`((t."issueId" IS NOT 
               AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM t."botId"
               AND (e."issueId" IS NULL OR e."issueId"=t."issueId")
               AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
-                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId"))))
+                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))))
             OR (t."issueId" IS NULL AND t."threadId" IS NOT NULL AND EXISTS(SELECT 1 FROM ${threads} th WHERE th.id=t."threadId"
               AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
               AND th.issue_id IS NULL AND th.kind='work' AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
