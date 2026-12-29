@@ -144,9 +144,10 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         WHEN factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
              AND factory.stage='clarify' AND factory.status='waiting' THEN 'needsReply'
         WHEN factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
-             AND (factory.stage=ANY($8::text[]) OR (factory.stage='spec' AND factory.status='passed')) THEN 'review'
+             AND ((factory.stage='approval' AND factory.status IN ('pending','waiting')) OR (factory.stage='spec' AND factory.status='passed')) THEN 'review'
         WHEN request.reason IS NOT NULL THEN request.reason
         WHEN r."threadReplacedBy" IS NULL AND r.status IN ('queued','preparing','running','finishing') THEN NULL
+        WHEN factory.allowed AND (factory.completed OR factory.stage=ANY($8::text[])) THEN NULL
         WHEN i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[])) THEN 'review'
         WHEN r.id IS NULL AND shared.id IS NOT NULL THEN 'needsReply'
         ELSE NULL END AS reason) attention

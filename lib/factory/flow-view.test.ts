@@ -178,12 +178,19 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(cancelledAnswer.workStatus, 'done');
 
   // Pull request outcome still requires review/merge and surfaces needs_you at handoff.
-  const prHandoff = publicFactoryState({ stage: 'approval', status: 'passed' }, { outcome: 'pull_request', createdAt: now });
+  const prHandoff = publicFactoryState({ stage: 'approval', status: 'pending' }, { outcome: 'pull_request', createdAt: now });
   assert.equal(prHandoff.stage, 'handoff');
   assert.equal(prHandoff.completion, undefined);
   assert.equal(prHandoff.needsYou?.kind, 'pr_review');
   assert.equal(prHandoff.workStatus, 'needs_you');
 
+  for (const stage of ['approval', 'publish', 'monitor'] as const) {
+    const postDecision = publicFactoryState({ stage, status: 'passed' }, { outcome: 'pull_request', createdAt: now });
+    assert.deepEqual(postDecision, { stage: 'handoff', workStatus: 'waiting' }, 'a decision is no longer possible, but completion still requires a receipt');
+  }
+  assert.equal(publicFactoryState({ stage: 'approval', status: 'waiting' }).needsYou?.kind, 'pr_review');
+  assert.deepEqual(publicFactoryState({ stage: 'publish', status: 'running' }), { stage: 'handoff', workStatus: 'working' });
+  assert.equal(publicFactoryState({ stage: 'monitor', status: 'failed' }).needsYou?.kind, 'failed');
   const prMerged = publicFactoryState({ stage: 'publish', status: 'passed' }, { outcome: 'pull_request', merged: true, finishedAt: now });
   assert.deepEqual(prMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
 

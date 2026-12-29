@@ -39,6 +39,12 @@ test('closed task statuses map to done and beat active runs or open PRs', () => 
   }
 })
 
+test('publication without a receipt cannot reopen a decision based on the issue or PR alone', () => {
+  const factory = { stage: 'handoff' as const }
+  assert.equal(deriveUserWorkStatus({ factory, task: task('review', ['open']) }), 'waiting')
+  assert.equal(deriveUserWorkStatus({ factory, task: task('review', ['open']), run: run('running') }), 'working')
+})
+
 test('active factory needsYou handoffs map cleanly to needs_you and blocked', () => {
   for (const kind of ['question', 'spec_review', 'pr_review'] as const) {
     assert.equal(deriveUserWorkStatus({

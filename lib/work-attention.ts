@@ -173,6 +173,8 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
       factoryStage,
     }
   }
+  // An open PR can outlive the decision. Only the Factory's current approval can request another one.
+  if (factoryFlow?.stage === 'handoff') return { workStatus: factoryFlow.workStatus, attentionKind: null, factoryStage }
   if ((!row.fork && normalizedIssue === 'review') || row.hasOpenPull) {
     return { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage }
   }

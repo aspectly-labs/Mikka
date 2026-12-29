@@ -153,6 +153,7 @@ export function deriveUserWorkStatus(input: UserWorkStatusInput): UserWorkStatus
     if (runStatus) return runStatus
   }
 
+  if (input.factory?.stage === 'handoff') return 'waiting'
   if (input.task && (normalizedTaskStatus === TASK_REVIEW_STATUS || hasOpenPullRequest(input.task))) {
     return 'needs_you'
   }

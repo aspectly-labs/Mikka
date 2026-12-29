@@ -106,6 +106,15 @@ export function factoryWorkStatus(
   return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
 }
 
+/** Publication and monitoring stay in Handoff, but neither can accept a new decision. */
+export function factoryAttentionKind(stage: FactoryTaskRecord['stage'], status: FactoryTaskRecord['status']): FactoryNeedsYou['kind'] | null {
+  if (status === 'blocked' || status === 'failed') return status;
+  if (stage === 'clarify' && status === 'waiting') return 'question';
+  if (stage === 'spec' && status === 'passed') return 'spec_review';
+  if (stage === 'approval' && (status === 'pending' || status === 'waiting')) return 'pr_review';
+  return null;
+}
+
 /** Full detail and batched summaries use the same task state and attention rules. */
 export function publicFactoryState(
   task: Pick<FactoryTaskRecord, 'stage' | 'status'> & { issueId?: string | null; route?: unknown },
@@ -125,14 +134,10 @@ export function publicFactoryState(
     outcome,
   );
   let needsYou: FactoryNeedsYou | undefined;
-  const since = iso(evidence.finishedAt ?? evidence.createdAt ?? new Date());
   if (stage !== 'cancelled' && stage !== 'completed') {
-    if (evidence.questionSince) needsYou = { kind: 'question', since: iso(evidence.questionSince) };
-    else if (task.status === 'failed') needsYou = { kind: 'failed', since };
-    else if (task.status === 'blocked') needsYou = { kind: 'blocked', since };
-    else if (task.stage === 'clarify' && task.status === 'waiting') needsYou = { kind: 'question', since };
-    else if (task.stage === 'spec' && task.status === 'passed') needsYou = { kind: 'spec_review', since };
-    else if (stage === 'handoff') needsYou = { kind: 'pr_review', since: iso(evidence.createdAt ?? new Date()) };
+    const kind = evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
+    const since = kind === 'pr_review' ? evidence.createdAt : evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
+    if (kind) needsYou = { kind, since: iso(since ?? new Date()) };
   }
   const completion: FactoryCompletion | undefined = stage === 'completed'
     ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : answered ? 'answered' : undefined)

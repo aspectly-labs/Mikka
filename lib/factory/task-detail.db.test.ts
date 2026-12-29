@@ -120,7 +120,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         assert.equal(view.contractVersion, 2);
         if (view.contractVersion !== 2) assert.fail('expected the v2 public reader');
         assert.equal(view.task.stage, 'handoff', 'raw publish/passed cannot claim completion');
-        assert.equal(view.task.needsYou?.kind, 'pr_review');
+        assert.equal(view.task.needsYou, undefined, 'publication cannot re-open a human approval');
         assert.deepEqual(view.task.stages, ['implement', 'review', 'handoff']);
         assert.equal('status' in view.task, false); assert.equal('route' in view.task, false);
         assert.deepEqual(view.binding, { taskId, issueId, attemptId: handoffAttempt, candidateId, revision: detail.task.revision });

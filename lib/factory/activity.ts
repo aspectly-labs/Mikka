@@ -6,7 +6,7 @@ import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAtte
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
+import { factoryAttentionKind, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
 
@@ -44,14 +44,6 @@ function answerTransition(event: TransitionRow) {
   return stage && status ? { ...event, stage: publicFactoryState({ stage, status }, { outcome: 'answer' }).stage } : event
 }
 
-function attention(stage: FactoryTask['stage'] | null, status: FactoryTask['status'] | null): FactoryNeedsYou['kind'] | null {
-  if (!stage || !status || status === 'cancelled' || status === 'revoked') return null
-  if (status === 'blocked' || status === 'failed') return status
-  if (stage === 'clarify' && status === 'waiting') return 'question'
-  if (stage === 'spec' && status === 'passed') return 'spec_review'
-  return ['approval', 'publish', 'monitor'].includes(stage) ? 'pr_review' : null
-}
-
 /** Durable transition times, never the task's mutable updatedAt. */
 function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedAt: string | null, observedAt: string): FactoryActivityWait[] {
   const byId = new Map(attempts.map(attempt => [attempt.id, attempt]))
@@ -61,7 +53,7 @@ function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedA
   for (const event of events) {
     if (event.revision == null || event.revision <= revision || !event.stage || !event.status || !event.createdAt) continue
     revision = event.revision
-    const at = iso(event.createdAt)!, kind = attention(event.stage, event.status)
+    const at = iso(event.createdAt)!, kind = factoryAttentionKind(event.stage, event.status)
     if ((open as FactoryActivityWait | null)?.kind === kind) continue
     if (open) { open.endedAt = at; waits.push(open); open = null }
     if (kind) open = { id: `event:${event.id}`, kind, attemptId: event.attemptId ?? null,

@@ -411,7 +411,12 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'review')
     await pool.query("UPDATE factory_tasks SET status='blocked' WHERE id=$1", [task])
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'blocked')
+    for (const stage of ['approval', 'publish', 'monitor']) {
+      await pool.query("UPDATE factory_tasks SET stage=$2,status='passed' WHERE id=$1", [task, stage])
+      assert.ok(!(await list()).items.some(item => item.id === issue), stage + ' after approval cannot ask for another decision')
+    }
     await pool.query("UPDATE factory_tasks SET stage='approval',status='pending' WHERE id=$1", [task])
+    assert.equal((await list()).items.find(item => item.id === issue)?.attentionKind, 'pr_review')
     await pool.query("UPDATE coordinator_events SET kind='matter_handoff' WHERE id=$1", [sourceEvent])
     assert.ok(!(await list()).items.some(item => item.id === issue), 'an unverified Factory source cannot create an approval')
     await pool.query("UPDATE coordinator_events SET kind='user_message' WHERE id=$1", [sourceEvent])
