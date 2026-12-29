@@ -1,4 +1,4 @@
-import { factoryFlowVersion, type FactoryOutcome, type FactoryStage } from './contract'
+import { FactoryError, factoryFlowVersion, type FactoryOutcome, type FactoryStage } from './contract'
 import {
   CORE_FACTORY_BLUEPRINT,
   LEGACY_V1_FACTORY_BLUEPRINT,
@@ -28,10 +28,16 @@ function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], 
   return entries.find(entry => entry.ownedInternalStages.includes(internalStage)) ?? null
 }
 
-function matchesTransitionRule(
-  rule: BlueprintTransition['rule'],
-  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair: boolean; directAnswer: boolean; directDelivery: boolean },
-): boolean {
+type RouteContext = {
+  outcome: FactoryOutcome
+  reviewed: boolean
+  needsSpec?: boolean
+  repair: boolean
+  directAnswer: boolean
+  directDelivery: boolean
+}
+
+function matchesTransitionRule(rule: BlueprintTransition['rule'], ctx: RouteContext): boolean {
   if (!rule) return true
   if (rule.outcomeIn && !rule.outcomeIn.includes(ctx.outcome)) return false
   if (rule.outcomeNotIn && rule.outcomeNotIn.includes(ctx.outcome)) return false
@@ -43,15 +49,31 @@ function matchesTransitionRule(
   return true
 }
 
-function resolveTargetInternalStage(blueprint: FactoryBlueprint, targetId: string, depth = 0): FactoryStage | undefined {
-  if (targetId === 'completed' || depth > 8) return undefined
-  const scope = blueprint.scopes.find(candidate => candidate.id === targetId)
-  if (scope) return resolveTargetInternalStage(blueprint, scope.entry, depth + 1)
-  const stage = blueprint.stages.find(candidate => candidate.id === targetId)
-  if (!stage) return undefined
-  if (stage.internalStage) return stage.internalStage
-  const next = stage.to[0]?.to
-  return next ? resolveTargetInternalStage(blueprint, next, depth + 1) : undefined
+function firstMatch(transitions: readonly BlueprintTransition[], ctx: RouteContext) {
+  const next = transitions.find(t => matchesTransitionRule(t.rule, ctx))
+  if (!next) throw new FactoryError('factoryTransition')
+  return next
+}
+
+// Only "completed" is terminal. A scope or routing-only stage must resolve
+// to a concrete worker or gate before it can be entered.
+function resolveTargetInternalStage(blueprint: FactoryBlueprint, targetId: string, ctx: RouteContext): FactoryStage | undefined {
+  const seen = new Set<string>()
+  while (targetId !== 'completed') {
+    if (seen.has(targetId)) throw new FactoryError('factoryTransition')
+    seen.add(targetId)
+    const scope = blueprint.scopes.find(candidate => candidate.id === targetId)
+    if (scope) {
+      targetId = scope.entry
+      continue
+    }
+    const stage = blueprint.stages.find(candidate => candidate.id === targetId)
+    if (!stage) throw new FactoryError('factoryTransition')
+    const internal = stage.internalStage ?? stage.internalStages?.[0]
+    if (internal) return internal
+    targetId = firstMatch(stage.to, ctx).to
+  }
+  return undefined
 }
 
 /** Map an internal FactoryStage onto its owning blueprint stage id, or null if not declared. */
@@ -83,30 +105,24 @@ export function evaluateBlueprintNextStage(
   },
 ): BlueprintTransitionResult {
   const outcome = input.outcome ?? 'detect'
-  const reviewed = input.reviewed ?? false
-  const repair = input.repair ?? false
-  const directAnswer = input.directAnswer ?? false
-  const current = findEntryForInternalStage(flattenBlueprintStages(blueprint), input.currentInternalStage)
-  if (!current) return { nextInternalStage: undefined, matchedTransition: null, requiredGate: null }
-
-  const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
-  const matched = current.stage.to.find(t =>
-    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair, directAnswer, directDelivery: input.directDelivery === true }),
-  ) ?? null
-
-  // Answer short-circuits bypass multi-step internal progression (e.g. handoff approval -> publish).
-  if (outcome === 'answer' && matched) {
-    return { nextInternalStage: resolveTargetInternalStage(blueprint, matched.to), matchedTransition: matched, requiredGate }
+  const ctx = {
+    outcome, reviewed: input.reviewed ?? false, needsSpec: input.needsSpec,
+    repair: input.repair ?? false, directAnswer: input.directAnswer ?? false,
+    directDelivery: input.directDelivery ?? false,
   }
+  const current = findEntryForInternalStage(flattenBlueprintStages(blueprint), input.currentInternalStage)
+  if (!current) throw new FactoryError('factoryTransition')
+  const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
+  const matched = firstMatch(current.stage.to, ctx)
 
   // Advance inside multi-step internal progression (e.g. handoff: approval -> publish), keeping publish terminal.
   const subIndex = current.ownedInternalStages.indexOf(input.currentInternalStage)
-  if (input.currentInternalStage !== 'publish' && subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
+  if (outcome !== 'answer' && input.currentInternalStage !== 'publish' && subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
     return { nextInternalStage: current.ownedInternalStages[subIndex + 1], matchedTransition: matched, requiredGate }
   }
 
   return {
-    nextInternalStage: matched ? resolveTargetInternalStage(blueprint, matched.to) : undefined,
+    nextInternalStage: resolveTargetInternalStage(blueprint, matched.to, ctx),
     matchedTransition: matched,
     requiredGate,
   }
@@ -117,17 +133,22 @@ export function resolveBlueprintInitialStage(
   blueprint: FactoryBlueprint,
   input: { missingInformation?: readonly string[]; missingPermissions?: readonly string[]; needsSpec?: boolean; outcome?: FactoryOutcome },
 ): FactoryStage {
-  const entryStage = resolveTargetInternalStage(blueprint, blueprint.entry) ?? 'clarify'
-  if ((input.missingInformation?.length ?? 0) > 0 || (input.missingPermissions?.length ?? 0) > 0) return entryStage
   const outcome = input.outcome ?? 'detect'
+  const needsSpec = outcome !== 'answer' && Boolean(input.needsSpec)
+  const entryStage = resolveTargetInternalStage(blueprint, blueprint.entry, {
+    outcome, needsSpec, reviewed: false, repair: false, directAnswer: false, directDelivery: false,
+  })
+  if (!entryStage) throw new FactoryError('factoryTransition')
+  if ((input.missingInformation?.length ?? 0) > 0 || (input.missingPermissions?.length ?? 0) > 0) return entryStage
   if (entryStage === 'clarify') {
     const resolved = evaluateBlueprintNextStage(blueprint, {
       currentInternalStage: 'clarify',
       outcome,
       reviewed: false,
-      needsSpec: outcome === 'answer' ? false : Boolean(input.needsSpec),
+      needsSpec,
     })
-    if (resolved.nextInternalStage) return resolved.nextInternalStage
+    if (!resolved.nextInternalStage) throw new FactoryError('factoryTransition')
+    return resolved.nextInternalStage
   }
   return entryStage
 }

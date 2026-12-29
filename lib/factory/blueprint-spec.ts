@@ -221,7 +221,7 @@ export const LEGACY_V1_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSch
     { id: 'review', name: 'Review', internalStage: 'review', workerId: 'reviewer', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'verify', when: 'Proceed to verification' }] },
     { id: 'verify', name: 'Verify', internalStage: 'verify', workerId: 'reviewer', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'handoff', when: 'Verification passed and ready for approval' }] },
     { id: 'handoff', name: 'Handoff', internalStage: 'approval', gate: 'human_review', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'publish', when: 'Human approval granted' }] },
-    { id: 'publish', name: 'Publish', internalStage: 'publish', to: [{ to: 'completed', when: 'Publication completed' }] },
+    { id: 'publish', name: 'Publish', internalStage: 'publish', internalStages: ['publish', 'monitor'], to: [{ to: 'completed', when: 'Publication completed' }] },
   ],
   scopes: [],
   gates: [{ id: 'human_review', kind: 'human_review', name: 'Human review', description: 'Human approval required before publication.', stageId: 'handoff' }],

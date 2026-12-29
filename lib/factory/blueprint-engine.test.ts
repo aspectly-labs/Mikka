@@ -8,7 +8,7 @@ import {
   resolveTaskBlueprint,
   stageRequiresGate,
 } from './blueprint-engine'
-import { CORE_FACTORY_BLUEPRINT, LEGACY_V1_FACTORY_BLUEPRINT } from './blueprint-spec'
+import { CORE_FACTORY_BLUEPRINT, factoryBlueprintSchema, LEGACY_V1_FACTORY_BLUEPRINT } from './blueprint-spec'
 import {
   FACTORY_OUTCOMES,
   FACTORY_STAGES,
@@ -146,6 +146,28 @@ test('stageRequiresGate enforces spec_approval and human_review across handoff s
   // Legacy v1 has human_review on approval but no spec_approval gate.
   assert.equal(stageRequiresGate(LEGACY_V1_FACTORY_BLUEPRINT, 'spec', 'detect'), null)
   assert.equal(stageRequiresGate(LEGACY_V1_FACTORY_BLUEPRINT, 'approval', 'detect'), 'human_review')
+})
+
+test('only an explicit completion is terminal, even for conditional routing stages', () => {
+  const blueprint = factoryBlueprintSchema.parse({
+    ...CORE_FACTORY_BLUEPRINT,
+    entry: 'router',
+    stages: [...CORE_FACTORY_BLUEPRINT.stages, { id: 'router', name: 'Router', to: [
+      { to: 'router', when: 'cycle', rule: { outcomeIn: ['detect'] } },
+      { to: 'implement', when: 'answer', rule: { outcomeIn: ['answer'] } },
+      { to: 'completed', when: 'completion is not a valid entry', rule: { outcomeIn: ['deliverable'] } },
+    ] }],
+  })
+  const invalid = { name: 'FactoryError', code: 'factoryTransition' }
+  assert.equal(resolveBlueprintInitialStage(blueprint, { outcome: 'answer' }), 'execute')
+  for (const outcome of ['pull_request', 'detect', 'deliverable'] as const) {
+    assert.throws(() => resolveBlueprintInitialStage(blueprint, { outcome }), invalid)
+  }
+  assert.throws(() => evaluateBlueprintNextStage(blueprint, { currentInternalStage: 'verify' }), invalid)
+  const incomplete = structuredClone(CORE_FACTORY_BLUEPRINT)
+  incomplete.stages.find(stage => stage.id === 'review')!.to.pop()
+  assert.throws(() => evaluateBlueprintNextStage(incomplete, { currentInternalStage: 'review' }), invalid)
+  assert.equal(evaluateBlueprintNextStage(incomplete, { currentInternalStage: 'review', repair: true }).nextInternalStage, 'execute')
 })
 
 test('resolveBlueprintInitialStage matches routeStage across missing inputs, needsSpec, and answer outcomes', () => {
