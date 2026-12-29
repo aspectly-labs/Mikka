@@ -36,9 +36,9 @@ Keep paid source and proprietary assets (BoardUI Pro, affectUI, beUI Pro) out of
 
 ## Service builds and release manifests
 
-`cloudflare-source.yml` runs credential-free source checks on every push to
-`main`. `cloudflare-api-image.yml` runs the same checks on pull requests
-targeting `main` and on manual rebuilds with an empty `overlay_sha`. A merge
+`cloudflare-source.yml` runs credential-free source checks on pushes and
+pull requests to `main`. Only a manual dispatch starts `cloudflare-api-image.yml`.
+It runs the same checks for rebuilds with an empty `overlay_sha`. A merge
 leaves the registry, hosted applications and databases untouched.
 To publish a manifest, a promoter explicitly requests a
 [build of the current main commit](#rebuild-main-with-the-current-overlay-pin).
