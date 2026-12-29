@@ -2,6 +2,7 @@ import pg from 'pg'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createApprovedWrites } from './approved-writes'
+import { createApprovedWriteDiscovery } from './write-discovery'
 import { approvedWriteHandler } from './write-http'
 import { makeSnapshot, digest } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
@@ -64,15 +65,33 @@ const run={ownerId:owner,botId:null,workspaceId:null,runId}
  // A receipt is written running, then done, with no decision time.
  const receipt=(await scopedPool.query('select status,"decidedAt",error from pending_actions where id=$1',[allowed.actionId])).rows[0]
  assert.deepEqual(receipt,{status:'done',decidedAt:null,error:null})
+ const handler = approvedWriteHandler(
+   { api: { getSession: async () => ({ user: { id: owner }, session: { id: actor.sessionId } }) } },
+   (name, context) => createApprovedWrites(scopedPool, provider, name, context),
+   createApprovedWriteDiscovery(scopedPool),
+ )
+ const post = (body: unknown) => handler(new Request('https://fixture.invalid/api/approved-writes', {
+   method: 'POST', headers: { origin: 'https://fixture.invalid', cookie: 'fixture=1' }, body: JSON.stringify(body),
+ }))
+ const history = await post({ op: 'list' })
+ assert.equal(history.status, 200)
+ assert.equal((await history.json()).items[0].id, allowed.actionId)
+ const unresolved = await post({ op: 'list', unresolvedOnly: true })
+ assert.equal(unresolved.status, 200)
+ assert.deepEqual((await unresolved.json()).items, [])
+ const view = await post({ op: 'view', action, id: allowed.actionId })
+ assert.equal(view.status, 200)
+ assert.equal((await view.json()).status, 'done')
  // A proposal from before ADR 2026-11-27-1615 that still waits is replayed as
  // declined and never sent, and the retired HTTP decision decides nothing.
  const legacyKey=randomUUID(), legacyId=randomUUID()
  const legacyBinding={...(await scopedPool.query('select "operationBinding" from pending_actions where id=$1',[allowed.actionId])).rows[0].operationBinding}
  await scopedPool.query('insert into pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) values ($1,$2,$3,$4,$5,$6,null,\'pending\')',[legacyId,owner,action,input,legacyKey,{...legacyBinding,run:{...legacyBinding.run,decision:'ask'}}])
  assert.deepEqual(await service.writeFromRun(input,legacyKey),{status:'declined',actionId:legacyId});assert.equal(writes,1)
- const handler=approvedWriteHandler({api:{getSession:async()=>({user:{id:owner},session:{id:actor.sessionId}})}},(name,context)=>createApprovedWrites(scopedPool,provider,name,context))
- const decide=await handler(new Request('https://fixture.invalid/api/approved-writes',{method:'POST',headers:{origin:'https://fixture.invalid',cookie:'fixture=1'},body:JSON.stringify({op:'decide',action,id:legacyId,approve:true})}))
- assert.equal(decide.status,409);assert.deepEqual(await decide.json(),{error:'pendingActionUnavailable'});assert.equal(writes,1)
+ const decide = await post({ op: 'decide', action, id: legacyId, approve: true })
+ assert.equal(decide.status, 400)
+ assert.deepEqual(await decide.json(), { error: 'invalidWriteRequest' })
+ assert.equal(writes, 1)
  assert.equal((await scopedPool.query('select status from pending_actions where id=$1',[legacyId])).rows[0].status,'pending')
  const concurrentKey=randomUUID()
  const simultaneous=await Promise.all(Array.from({length:4},()=>service.writeFromRun(input,concurrentKey)))
