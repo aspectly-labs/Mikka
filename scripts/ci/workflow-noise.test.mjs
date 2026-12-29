@@ -34,26 +34,25 @@ test('waiting issues only reopens on close; CI Source checks run the check', () 
   assert.equal(source.if, 'always()')
 })
 
-test('main pushes check Cloudflare source without starting the release workflow chain', () => {
+test('pushes and pull requests to main check Cloudflare source without starting the release workflow chain', () => {
   const image = workflow('cloudflare-api-image.yml')
-  assert.deepEqual(Object.keys(image.on).sort(), ['pull_request', 'workflow_dispatch'])
-  assert.deepEqual(image.on.pull_request, { branches: ['main'] })
+  assert.deepEqual(Object.keys(image.on), ['workflow_dispatch'])
   assert.equal(image.on.workflow_dispatch.inputs.overlay_sha.default, '')
   assert.equal(image.name, 'Cloudflare API image')
-  const push = workflow('cloudflare-source.yml')
-  assert.deepEqual(push.on, { push: { branches: ['main'] } })
-  assert.equal(push.name, 'Cloudflare source checks')
+  const checks = workflow('cloudflare-source.yml')
+  assert.deepEqual(checks.on, { push: { branches: ['main'] }, pull_request: { branches: ['main'] } })
+  assert.equal(checks.name, 'Cloudflare source checks')
   for (const file of files) {
     const target = workflow(file)
-    if (file !== 'cloudflare-source.yml') assert.notEqual(target.name, push.name, file)
-    assert.ok(!target.on?.workflow_run?.workflows?.includes(push.name), file)
+    if (file !== 'cloudflare-source.yml') assert.notEqual(target.name, checks.name, file)
+    assert.ok(!target.on?.workflow_run?.workflows?.includes(checks.name), file)
   }
 })
 
 test('Cloudflare pushes, pull requests and rebuilds share the same read-only source suite', () => {
-  const push = workflow('cloudflare-source.yml')
+  const checks = workflow('cloudflare-source.yml')
   const image = workflow('cloudflare-api-image.yml')
-  for (const caller of [push, image]) {
+  for (const caller of [checks, image]) {
     assert.deepEqual(caller.permissions, { contents: 'read' })
     assert.deepEqual(caller.env, { MIKKA_PRIVATE_GITHUB_OWNER: "${{ vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324' }}" })
   }
@@ -64,8 +63,8 @@ test('Cloudflare pushes, pull requests and rebuilds share the same read-only sou
       { uses: './.github/actions/cloudflare-source' },
     ],
   }
-  assert.deepEqual(push.jobs, { source })
-  assert.deepEqual(image.jobs.source, { ...source, if: "github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.overlay_sha == '')" })
+  assert.deepEqual(checks.jobs, { source })
+  assert.deepEqual(image.jobs.source, { ...source, if: "inputs.overlay_sha == ''" })
   const action = workflow('../actions/cloudflare-source/action.yml')
   assert.equal(action.runs.using, 'composite')
   assert.deepEqual(action.runs.steps, [
