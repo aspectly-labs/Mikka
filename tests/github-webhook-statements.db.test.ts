@@ -27,18 +27,22 @@ mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { nam
 // Every statement goes through Client.query (pool.query and drizzle alike); `bytes` adds up the JSON of the rows it returned.
 let counting = false
 const statements: string[] = []
-const received = { bytes: 0 }
+const received = { bytes: 0, matterFields: [] as string[][] }
 const query = pg.Client.prototype.query
 pg.Client.prototype.query = function (this: unknown, ...args: unknown[]) {
   if (counting) {
     const text = args[0]
-    statements.push(String(typeof text === 'string' ? text : (text as { text?: string })?.text ?? '').replace(/\s+/g, ' '))
-    const add = (value: unknown) => { received.bytes += JSON.stringify((value as { rows?: unknown[] })?.rows ?? []).length }
+    const statement = String(typeof text === 'string' ? text : (text as { text?: string })?.text ?? '').replace(/\s+/g, ' ')
+    statements.push(statement)
+    const add = (value: pg.QueryResult) => {
+      received.bytes += JSON.stringify(value?.rows ?? []).length
+      if (value.command === 'SELECT' && statement.includes('"attention_matters"')) received.matterFields.push(value.fields.map(field => field.name))
+    }
     const last = args.length - 1
     // pool.query hands Client.query a callback; drizzle and direct client calls take the promise.
     if (typeof args[last] === 'function') {
       const callback = args[last] as (error: unknown, value: unknown) => void
-      args[last] = (error: unknown, value: unknown) => { if (!error) add(value); callback(error, value) }
+      args[last] = (error: unknown, value: pg.QueryResult) => { if (!error) add(value); callback(error, value) }
     } else {
       const result = (query as (...a: unknown[]) => unknown).apply(this, args)
       if (result instanceof Promise) void result.then(add, () => {})
@@ -68,6 +72,7 @@ async function deliver(event: string, payload: unknown) {
   const body = JSON.stringify(payload)
   statements.length = 0
   received.bytes = 0
+  received.matterFields.length = 0
   callbacks.length = 0
   counting = true
   try {
@@ -152,10 +157,10 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
   const { githubWebhookNotifications } = await import('../lib/suggestions/sources')
   const recipients = await githubWebhookNotifications('issue_comment', commentPayload)
   assert.deepEqual(recipients.map(notification => notification.userId), [owner], 'the budget measures a single recipient')
-  const comment = await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 9)
-  // A full matter row (its evidence and assessment, tens of KB) is what made this route heavy; the judgment reads only its brief.
-  assert.ok(comment.some(text => text.includes('"attention_matters"')), 'the judgment still reads the person\'s matters')
-  assert.ok(comment.every(text => !text.includes('"assessment"')), 'no matter evidence or assessment is read')
+  await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 9)
   t.diagnostic(`issue_comment on the person's issue: ${received.bytes} bytes of rows`)
   assert.ok(received.bytes < 5_000, `${received.bytes} bytes of rows`)
+  // PostgreSQL reports the returned fields even when the thread has no earlier matter.
+  assert.ok(received.matterFields.length, 'the judgment still reads the person\'s matters')
+  for (const fields of received.matterFields) assert.deepEqual(fields.sort(), ['id', 'level', 'reason', 'state', 'title'])
 })

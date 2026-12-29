@@ -69,6 +69,6 @@ export async function changeModelOrder(change: OrderChange, workspaceId?: string
     const target = await scope(workspaceId)
     await changeOrder(pool, target, change)
     await ownerSettingsChanged(pool, target.ownerId)
-    return orderView(pool, target)
+    return orderView(readOnce(pool), target)
   })
 }

@@ -14,28 +14,18 @@ const request = (body: unknown, headers: Record<string, string> = {}) => new Req
   method: 'POST', headers: { cookie: 'synthetic=fixture', origin: 'https://candidate.invalid', ...headers }, body: JSON.stringify(body),
 })
 
-test('malformed requests and the retired propose fail before constructing an operation service', async () => {
+test('malformed requests and retired write operations fail before constructing an operation service', async () => {
   let calls = 0
   const handler = approvedWriteHandler({ api: { getSession: async () => session } }, () => { calls++; throw Error('unexpected service') })
   const proposal = { op: 'propose', action: 'send_slack_message', intentId: id, input: { channel: 'C12345678', text: 'Fixture' } }
-  for (const body of [null, [], {}, proposal, { ...read, id: 'run-1' }, { ...read, ownerId: 'other' }, { ...decision, approve: 'true' }]) {
+  for (const body of [null, [], {}, proposal, decision, { ...decision, approve: false }, { ...read, id: 'run-1' }, { ...read, ownerId: 'other' }]) {
     const response = await handler(request(body))
     assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { error: 'invalidWriteRequest' })
     assert.equal(response.headers.get('cache-control'), 'no-store')
   }
   const malformed = new Request('https://candidate.invalid/approved-writes', { method: 'POST', headers: { cookie: 'synthetic=fixture', origin: 'https://candidate.invalid' }, body: '{' })
   assert.equal((await handler(malformed)).status, 400)
-  assert.equal(calls, 0)
-})
-
-test('nothing waits for approval: a decision is refused without constructing an operation service', async () => {
-  let calls = 0
-  const handler = approvedWriteHandler({ api: { getSession: async () => session } }, () => { calls++; throw Error('unexpected service') })
-  for (const approve of [true, false]) {
-    const response = await handler(request({ ...decision, approve }))
-    assert.equal(response.status, 409)
-    assert.deepEqual(await response.json(), { error: 'pendingActionUnavailable' })
-  }
   assert.equal(calls, 0)
 })
 

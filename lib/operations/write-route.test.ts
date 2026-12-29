@@ -43,7 +43,7 @@ test('the explicit incident switch closes product POST without initializing runt
   assert.equal(loads, 0)
 })
 
-test('production rollout delegates browser authority and receipt reads to the existing HTTP service; decisions are retired', async () => {
+test('the enabled route authenticates receipt reads and rejects decisions', async () => {
   const calls: unknown[] = []
   const handler = createPersonalWriteRoute({ enabled: () => personalWritesEnabled(), load: async () => ({
     auth: { api: { getSession: async ({ query }) => { assert.equal(query.disableCookieCache, true); return { user: { id: 'owner' }, session: { id: 'session' } } } } },
@@ -57,8 +57,7 @@ test('production rollout delegates browser authority and receipt reads to the ex
   assert.equal(calls.length, 0)
   assert.equal((await (await handler(request(read))).json()).status, 'running')
   assert.deepEqual(calls[0], { action: read.action, actor: { userId: 'owner', sessionId: 'session' }, actionId: id })
-  const decided = await handler(request({ op: 'decide', action: read.action, id, approve: true }))
-  assert.equal(decided.status, 409); assert.deepEqual(await decided.json(), { error: 'pendingActionUnavailable' })
+  assert.equal((await handler(request({ op: 'decide', action: read.action, id, approve: true }))).status, 400)
   assert.equal(calls.length, 1)
 })
 
