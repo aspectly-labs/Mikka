@@ -30,7 +30,7 @@ import {
 
 export type { ThreadMessageControl }
 
-type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
+type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }> & { expectedLatestRunId?: string }
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
 const isOwnerSource = (source: Source) => source === 'user' || (typeof source === 'object' && source.source === 'human')
 
@@ -89,7 +89,8 @@ export async function sendThreadMessage(
       if (queued) return queued
     }
   }
-  if (effectiveDelivery && !requestId) throw new ActionFailureError('validationGeneric')
+  const expected = typeof source === 'object' && source.source === 'human' ? source.expectedLatestRunId : undefined
+  if ((effectiveDelivery || expected) && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
     // The client anchors its first attempt, even when a lost response has
     // already moved this chain. Resolve that receipt before choosing work.
@@ -105,6 +106,9 @@ export async function sendThreadMessage(
       queueControl: effectiveDelivery === 'queue' ? control : undefined,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
+      // Only a fresh, prompt-bound reply must still address the same turn.
+      // submitThreadOnce resolves an existing receipt before this callback.
+      if (expected && expected.toLowerCase() !== chain.latestRunId) throw new ActionFailureError('threadReplaced')
       assertThreadSubmissionEligibility({
         active, hasModelChoice: Boolean(parsed.data.modelChoice), codexGoal: Boolean(codexGoal), claudeGoal,
         effectiveDelivery, hasSystemEvent: Boolean(systemEvent), latestRunId: chain.latestRunId,

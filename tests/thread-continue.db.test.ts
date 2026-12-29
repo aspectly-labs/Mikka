@@ -143,6 +143,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await reply(), next)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, next.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, next.runId), threadId)
+    const bound = { source: 'human' as const, sessionId: randomUUID(), expectedLatestRunId: firstTurn.rootRunId }
+    await assert.rejects(sendThreadMessage(id, firstTurn.rootRunId, 'Stale prompt', bound, randomUUID()), { code: 'threadReplaced' })
     const queueId = randomUUID()
     const queue = async () => sendThreadMessage(id, await target(queueId), 'When ready', 'user', queueId, 'queue')
     assert.deepEqual(await queue(), { runId: next.runId, continued: false })

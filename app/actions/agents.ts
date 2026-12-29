@@ -315,6 +315,10 @@ export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
     if (!chain) throw new ActionFailureError('runNotFound')
     const { threadReplyTarget } = await import('@/lib/thread-submission')
     const runId = await threadReplyTarget(pool, reader.id, chain, reply.requestId)
+    // On a retry, compare with the receipted target even when the original
+    // message has already advanced the Thread.
+    if (reply.expectedLatestRunId && reply.expectedLatestRunId.toLowerCase() !== runId)
+      throw new ActionFailureError('threadReplaced')
     const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId })
     return { sent: true as const, ...result }
   })

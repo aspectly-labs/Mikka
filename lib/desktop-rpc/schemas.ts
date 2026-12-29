@@ -97,7 +97,7 @@ export const desktopActionSchemas = {
   'agents.getThreadGitStatus': threadTarget,
   'agents.getThreadTurnChanges': s.tuple(s.uuid.nullable(), s.uuid, s.uuid),
   'agents.getThreadInstructions': threadTarget,
-  'agents.replyToThread': s.tuple(s.object({ threadId: s.uuid, ...s.threadReplyFields })),
+  'agents.replyToThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid.optional(), ...s.threadReplyFields })),
   'agents.sendIssueThreadReply': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, ...s.threadReplyFields })),
   'agents.startThread': s.tuple(startThreadInput),
   'agents.stopThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),

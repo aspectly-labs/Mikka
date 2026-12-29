@@ -37,6 +37,8 @@ function validateThreadSendInput(input: SendIssueThreadMessageInput) {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
   if (!text.success) throw new ActionFailureError('messageRequired')
   if (input.retryOriginalSession !== undefined && input.retryOriginalSession !== true) throw new ActionFailureError('runInvalid')
+  if (input.expectedLatestRunId !== undefined && (!z.uuid().safeParse(input.expectedLatestRunId).success ||
+    !input.requestId || input.delivery || input.goal)) throw new ActionFailureError('validationGeneric')
   if (input.delivery !== undefined && (!['queue', 'steer', 'interrupt'].includes(input.delivery) || !input.requestId || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if (input.requestId !== undefined && !z.uuid().safeParse(input.requestId).success) throw new ActionFailureError('validationGeneric')
   if (input.modelChoice !== undefined && (input.retryOriginalSession || !input.requestId || !threadModelChoice.safeParse(input.modelChoice).success)) throw new ActionFailureError('validationGeneric')
@@ -145,7 +147,9 @@ export async function executeSendIssueThreadMessage(
   if (prepared.kind === 'blocked') return { runId: prepared.runId, continued: false, blocked: prepared.blocked }
   const body = await expandThreadMessageBody(input, textData, user.id, row.workspaceId ?? null, prepared.control, prepared.runtime)
   await deps.refuseUnavailableReferences(user.id, row.id, textData)
-  return sendThreadMessage(user.id, row.id, body, { source: 'human', sessionId: session.session.id }, input.requestId, input.delivery, input.modelChoice, prepared.control, input.expectedCodexPlan)
+  return sendThreadMessage(user.id, row.id, body, {
+    source: 'human', sessionId: session.session.id, expectedLatestRunId: input.expectedLatestRunId,
+  }, input.requestId, input.delivery, input.modelChoice, prepared.control, input.expectedCodexPlan)
 }
 
 export async function executeBtwThreadMessage(

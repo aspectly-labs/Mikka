@@ -92,6 +92,7 @@ export interface IssueThreadDetail {
 export type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
 
 export type SendIssueThreadMessageInput = {
+  expectedLatestRunId?: string
   issueId: string | null
   runId: string
   text: string
