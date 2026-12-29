@@ -1,15 +1,39 @@
 // Private fork transport. The same backend serves the existing stdio entry.
 // Only the parent has this IPC channel; no listener, URL or token in argv.
-import { prepareMikkaMcpBackend } from './mikka-mcp-backend.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { createMikkaMcpBackend, mikkaMcpToolCatalogue } from './mikka-mcp-backend.mjs'
 
-let backend, consumed = false, closed = false
+let binding, backend
 const lifetime = new AbortController()
+const assertLive = () => lifetime.signal.throwIfAborted()
 const send = message => { if (process.connected) process.send(message, () => {}) }
-const close = () => {
-  if (closed) return
-  closed = true
+async function bind({ profile, context }) {
+  const expected = mikkaMcpToolCatalogue(profile)
+  // Only stdio may discover a catalogue when an older claim omits it.
+  if (context.decisionUrl && /^mkw_[A-Za-z0-9_-]{43}$/.test(context.decisionToken ?? '')
+    && context.decisionCatalogue === undefined) throw Error('MCP worker requires a prepared catalogue')
+  const candidate = createMikkaMcpBackend(context, { signal: lifetime.signal, assertLive })
+  try {
+    const actual = await candidate.tools()
+    assertLive()
+    if (!isDeepStrictEqual(actual, expected)) throw Error('MCP worker catalogue changed')
+    backend = candidate
+  } catch (error) {
+    await candidate.close({ abort: true })
+    throw error
+  }
+}
+async function close() {
+  if (lifetime.signal.aborted) return
   lifetime.abort()
-  void Promise.resolve(backend?.close()).catch(() => {}).finally(() => process.disconnect?.())
+  try {
+    if (backend) await backend.close()
+    else await binding
+  } catch {
+    process.exitCode = 1
+  } finally {
+    if (process.connected) process.disconnect()
+  }
 }
 process.on('disconnect', close)
 process.on('SIGTERM', close)
@@ -17,18 +41,17 @@ process.on('message', async message => {
   if (!message || typeof message !== 'object' || !Number.isSafeInteger(message.id) || message.id < 1) return
   const { id, operation } = message
   try {
-    if (closed) throw Error('MCP worker closed')
+    assertLive()
     if (operation === 'bind') {
-      if (consumed) throw Error('MCP worker already bound')
-      consumed = true
-      backend = prepareMikkaMcpBackend(message.profile)
-      await backend.bind(message.context, { signal: lifetime.signal, assertLive() { lifetime.signal.throwIfAborted() } })
-      if (closed) throw Error('MCP worker closed')
+      if (binding) throw Error('MCP worker already bound')
+      binding = bind(message)
+      await binding
+      assertLive()
       send({ id, result: true })
     } else if (operation === 'call') {
-      if (!backend || !consumed) throw Error('MCP worker unbound')
+      if (!backend || message.request?.method !== 'tools/call') throw Error('MCP worker call unavailable')
       const result = await backend.handle(message.request)
-      if (closed) throw Error('MCP worker closed')
+      assertLive()
       send({ id, result })
     } else throw Error('MCP worker operation unavailable')
   } catch {
