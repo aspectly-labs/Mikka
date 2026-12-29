@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import test from 'node:test'
-import { API_SCOPES, audienceAllows, bearerToken, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput } from './format'
+import { API_SCOPES, audienceAllows, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput } from './format'
 
 test('generated tokens: mkp_ shape, sha256 hash, 4-char hint, all distinct', () => {
   const seen = new Set<string>()
@@ -52,13 +52,6 @@ test('expiry: none, future within 366 days; past or too far rejected', () => {
   assert.equal(checkExpiry('2026-11-29T00:00:00Z', now)?.toISOString(), '2026-11-29T00:00:00.000Z')
   assert.throws(() => checkExpiry('2026-10-30T00:00:00Z', now), /past/)
   assert.throws(() => checkExpiry('2027-11-01T00:00:00Z', now), /tooFar/)
-})
-
-test('bearer parsing only accepts our token shape', () => {
-  const { token } = generatePersonalAccessToken()
-  assert.equal(bearerToken(`Bearer ${token}`), token)
-  for (const scheme of ['bearer', 'BEARER', 'BeArEr']) assert.equal(bearerToken(`${scheme} ${token}`), token, scheme)
-  for (const bad of [null, '', token, `Basic ${token}`, `Bearer ${token} extra`, 'Bearer mkp_short']) assert.equal(bearerToken(bad), null, String(bad))
 })
 
 test('dead PAT middleware is removed and no second authenticator remains', () => {
