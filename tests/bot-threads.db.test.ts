@@ -84,6 +84,10 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     const statusRun = await seedWorkRun(pool, {
       workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded',
     })
+    const visible = async () => (await read(owner, statusBot)).items.find(row => row.id === statusRun)
+    await pool.query(`UPDATE agent_runs SET "createdAt"=now()-interval '90 days',"updatedAt"=now()-interval '90 days',
+      "lastReplyAt"=NULL WHERE id=$1`, [statusRun])
+    assert.equal(await visible(), undefined, 'an idle, unpinned Thread expires before the new review')
     const sourceEvent = randomUUID(), factoryTask = randomUUID(), attempt = randomUUID(), question = randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier)
       VALUES($1,$2,$3,$4,'user_message',$5,'{}','background')`, [sourceEvent, owner, statusBot, statusIssue, `dir-status-${sourceEvent}`])
@@ -96,6 +100,14 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
 
     const readById = async (id: string) => (await conversationDirectory(pool, owner, ws.id, { botId: statusBot, archived: 'any' })).items.find(row => row.id === id)
     const readOne = () => readById(statusRun)
+    assert.equal((await visible())?.attentionKind, 'spec_review')
+    await pool.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [factoryTask, randomUUID()])
+    assert.equal(await visible(), undefined, 'an unauthorized review cannot revive an idle Thread')
+    await pool.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [factoryTask, sourceEvent])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=now() WHERE id=$1', [statusRun])
+    assert.equal(await visible(), undefined, 'manual archive wins over a review')
+    assert.equal((await readOne())?.workStatus, 'archived')
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=NULL WHERE id=$1', [statusRun])
     assert.deepEqual(
       { workStatus: (await readOne())?.workStatus, attentionKind: (await readOne())?.attentionKind, needsYouKind: (await readOne())?.needsYouKind, factoryStage: (await readOne())?.factoryStage },
       { workStatus: 'needs_you', attentionKind: 'spec_review', needsYouKind: 'spec_review', factoryStage: 'spec' },
@@ -116,9 +128,22 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
       )
     }
 
-    // Answered Factory question waiting to resume -> workStatus='waiting', attentionKind='answered_question' (never leaked into needsYouKind)
+    // Only a live question keeps this old Thread in the current directory.
     const threadId = (await readOne())?.threadId
     assert.ok(threadId)
+    await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending' WHERE id=$1`, [factoryTask])
+    assert.equal(await visible(), undefined)
+    const idleQuestion = randomUUID()
+    await pool.query(`INSERT INTO factory_questions
+      (id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision",
+       "waitingBinding",kind,question,request,status,reason,"sourceEventId")
+      SELECT $1,"userId","issueId",id,"attemptId",stage,$2,'synthetic',revision,'{}','decision','Which scope?','{}','open','test',"sourceEventId"
+      FROM factory_tasks WHERE id=$3`, [idleQuestion, statusRun, factoryTask])
+    assert.equal((await visible())?.attentionKind, 'question')
+    await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 minute' WHERE id=$1`, [idleQuestion])
+    assert.equal(await visible(), undefined)
+
+    // An answered question waiting to resume has no outstanding human action.
     const thread = { workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, threadId }
     const origin = await seedWorkRun(pool, { ...thread, continuesRunId: statusRun, status: 'stopped', outcome: 'needs_input' })
     const asking = randomUUID()

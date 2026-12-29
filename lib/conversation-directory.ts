@@ -62,6 +62,17 @@ function directoryFactoryLateralSql(owner: string, workspace: string) {
     ) factory ON true`
 }
 
+// Apply the same live gates as publicFactoryState before idle expiry and
+// pagination. A task decision can arrive long after its last Run finished.
+const pendingFactoryAttention = `factory.allowed AND factory.matches
+  AND i.status NOT IN ('done','canceled','cancelled','duplicate')
+  AND factory.status NOT IN ('cancelled','revoked') AND NOT factory.merged AND NOT factory.accepted
+  AND NOT (factory.stage='execute' AND factory.status='passed' AND factory.route @> '{"outcome":"answer"}')
+  AND (factory."questionSince" IS NOT NULL OR factory.status IN ('blocked','failed')
+    OR (factory.stage='clarify' AND factory.status='waiting')
+    OR (factory.stage='spec' AND factory.status='passed')
+    OR (factory.stage='approval' AND factory.status IN ('pending','waiting')))`
+
 const directoryWorkMetaSql = `jsonb_build_object(
         'issueStatus',CASE WHEN factory.allowed AND factory.matches IS NOT TRUE THEN nullif(i.status,'review') ELSE i.status END,
         'runStatus',f."runStatus",'runOutcome',f."runOutcome",
@@ -113,6 +124,7 @@ function conversationQuery(groups = false, references?: string) {
         WHEN agent_runs.status IN ('queued','preparing','running','finishing') THEN 'working'
         WHEN agent_runs.outcome='needs_input' THEN 'waiting'
         WHEN agent_runs.status='failed' OR agent_runs.outcome='failed' THEN 'failed'
+        WHEN ${pendingFactoryAttention} THEN 'waiting'
         ELSE 'idle' END AS state
     FROM latest JOIN agent_runs root ON root.id=latest.root JOIN agent_runs ON agent_runs.id=latest.id
     JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}

@@ -346,16 +346,36 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal((await getFlow(ownerId, workingTask.id)).status, 200)
 
     // 5g. Suspended workspace membership -> 404
+    const quotaThread = await createThread(db, { workspaceId: wsA.id, ownerId, kind: 'work', botId: null })
+    await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, threadId: quotaThread.id, status: 'paused', pauseReason: 'quota_exhausted',
+    })
+    const questionThread = await createThread(db, { workspaceId: wsA.id, ownerId, botId: botA, environmentId: envA })
+    await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId, threadId: questionThread.id, botId: botA, stage: 'clarify', status: 'waiting',
+    }))
+    const cards = async (workspaceId?: string) => (await listNeedsYou({ id: ownerId, [tokenWorkspace]: workspaceId }))
+      .filter(item => item.threadId === questionThread.id || item.threadId === quotaThread.id)
+      .map(item => item.kind).sort()
+    assert.deepEqual(await cards(), ['limit', 'question'])
+    assert.deepEqual(await cards(wsA.id), ['limit', 'question'])
+    assert.deepEqual(await cards(wsB.id), [])
     await pool.query(
       `UPDATE mikka_workspace_members SET status = 'suspended' WHERE "workspaceId" = $1 AND "userId" = $2`,
       [wsA.id, ownerId],
     )
-    assert.equal((await getFlow(ownerId, workingTask.id)).status, 404)
-    await pool.query(
-      `UPDATE mikka_workspace_members SET status = 'active' WHERE "workspaceId" = $1 AND "userId" = $2`,
-      [wsA.id, ownerId],
-    )
+    try {
+      assert.equal((await getFlow(ownerId, workingTask.id)).status, 404)
+      assert.deepEqual(await cards(), [])
+      assert.deepEqual(await cards(wsA.id), [])
+    } finally {
+      await pool.query(
+        `UPDATE mikka_workspace_members SET status = 'active' WHERE "workspaceId" = $1 AND "userId" = $2`,
+        [wsA.id, ownerId],
+      )
+    }
     assert.equal((await getFlow(ownerId, workingTask.id)).status, 200)
+    assert.deepEqual(await cards(), ['limit', 'question'])
   })
 
   await t.test('6. readThreadFactoryTaskId resolves thread-only tasks by threadId and fails closed on archived/foreign/side', async () => {

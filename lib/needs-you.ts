@@ -1,10 +1,13 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
-import { db, pool } from './db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { PoolClient } from 'pg'
+import { pool } from './db'
+import { withPoolTransaction } from './db/pool-transaction'
 import { agentRuns, bots, issues, threads } from './db/schema'
 import { jsonbText } from './primitives/jsonb-predicates'
 import type { FactoryTaskRecord } from './factory/store'
-import { namedOutsideToken } from './tokens/scope'
+import { activeTaskWorkspaces } from './task-workspace'
 import { tokenWorkspace } from './tokens/principal'
 import { factorySourceAllowed, readFactoryFlowStates } from './factory/public-flow'
 import { issueFactorySubject } from './factory/issue-subject-sql'
@@ -29,18 +32,24 @@ export interface NeedsYouItem {
 interface NeedsYouUser { id: string; [tokenWorkspace]?: string }
 
 export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> {
+  const workspaces = await activeTaskWorkspaces(user, user[tokenWorkspace])
+  if (!workspaces.length) return []
+  return withPoolTransaction(pool, async tx => {
+    // A follow-up replaces the active attempt on the same task. Keep its
+    // status, quota and evidence on one snapshot for the entire read.
+    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    return currentNeedsYou(tx, user.id, workspaces.map(workspace => workspace.id))
+  })
+}
+
+async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: string[]): Promise<NeedsYouItem[]> {
+  const db = drizzle(tx)
   const items: NeedsYouItem[] = []
   // Every factory task that can still call the person back — including
   // clarification and specification-review tasks waiting before a candidate.
   // readFactoryFlowStates owns the per-stage rules (questionSince, failed,
   // blocked, clarify/spec/handoff) and drops completed or cancelled work itself.
-  const workspace = user[tokenWorkspace]
-  const includeUnlinked = !workspace || !await namedOutsideToken(user, [null])
-  const inScope = (column: 't' | 'p') => workspace
-    ? sql`AND (${sql.identifier(column)}."workspaceId"=${workspace}
-        OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
-    : sql.empty()
-  const directVisible = visibleDirectAttempt(user.id, sql`th.workspace_id`, {
+  const directVisible = visibleDirectAttempt(userId, sql`th.workspace_id`, {
     id: sql`t.id`, threadId: sql`t."threadId"`, attemptId: sql`t."attemptId"`,
   })
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
@@ -50,7 +59,7 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
      LEFT JOIN ${threads} th ON th.id=coalesce(t."threadId",CASE WHEN subject."attemptId" IS NOT NULL THEN subject.thread_id END)
        AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
        AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
-     WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')
+     WHERE t."userId"=${userId} AND t."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[]) AND t.status NOT IN ('cancelled', 'revoked')
        AND ((t."issueId" IS NULL AND th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible}))
          OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}
          AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=t."issueId" AND i."workspaceId"=t."workspaceId"
@@ -66,7 +75,8 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
         AND th.issue_id IS NOT DISTINCT FROM p."issueId" AND th.bot_id IS NOT DISTINCT FROM p."botId" AND th.archived_at IS NULL
       LEFT JOIN factory_tasks t ON p."issueId" IS NULL AND t."threadId"=th.id AND t."issueId" IS NULL
         AND t."userId"=p."userId" AND t."workspaceId"=p."workspaceId" AND t.reason='direct_turn'
-      WHERE p."deletedAt" IS NULL AND p."userId"=${user.id} ${inScope('p')} AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
+      WHERE p."deletedAt" IS NULL AND p."userId"=${userId} AND p."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[])
+        AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
         AND p.status='paused' AND p."pauseReason"='quota_exhausted'
         AND (t.id IS NULL OR (t.status NOT IN ('cancelled', 'revoked') AND ${directVisible}
           AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a.id=t."attemptId" AND a."taskId"=t.id AND a."runId"=p.id)))
@@ -75,7 +85,7 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   // independent of a paused run and keep their own cards.
   const limited = new Set(paused.map(row => row.directTaskId))
   const questions = rows.filter(row => !limited.has(row.id))
-  const states = await readFactoryFlowStates(pool, questions)
+  const states = await readFactoryFlowStates(tx, questions)
   for (const row of questions) {
     const need = states.get(row.id)?.needsYou
     if (need) items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
