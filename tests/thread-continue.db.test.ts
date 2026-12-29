@@ -385,6 +385,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(first.thread.factoryTaskId, taskId)
     assert.equal((await tasks()).rows[0].outcome, 'answer')
     assert.deepEqual(first.thread.factoryFlow, answered)
+    assert.equal(first.chunks.filter(event => event.chunk.type === 'text').length, 0, 'a streamed answer is never repeated')
     await checkTurn('triage', 'done')
     assert.equal((await readRunChain(pool, a.id, run)), null)
     const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
@@ -406,11 +407,20 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await flow(), answered)
     const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
     await start(change.runId)
+    const queuedChange = await detail()
+    const cursor = queuedChange.historyPage!
+    assert.deepEqual(queuedChange.chunks.filter(event => event.chunk.type === 'text').map(event => event.chunk.text), ['Inspected'])
     await persistRunCompletion(id, change.runId, { stopReason: 'turn_ended',
       report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
     await finish(change.runId)
     assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
     await checkTurn('implement', 'done')
+    const after = { chain: cursor.chain, count: cursor.count, position: cursor.latest! }
+    const appended = await session.run(() => getIssueThread(null, threadId, { kind: 'history', after }))
+    assert.equal(appended.historyPage?.append, true)
+    assert.equal(appended.chunks.length, 1, 'a summary-only file delivery appends once, including on completion replay')
+    assert.equal(appended.chunks[0].chunk.text, 'Saved')
+    assert.deepEqual(appended.chunks[0].delivery, { fileCount: 1, files: ['notes.txt'] })
     const completed = (await tasks()).rows
     assert.equal(completed.length, 1)
     assert.equal(completed[0].outcome, 'deliverable')
@@ -425,6 +435,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await persistRunCompletion(id, silent.runId, { stopReason: 'turn_ended', report: forged }, deviceId)
     const missing = await flow()
     assert.equal(missing?.completion, undefined)
+    const history = await detail()
+    assert.equal(history.chunks.filter(c => 'delivery' in c).length, 1)
+    assert.equal(history.chunks.filter(c => c.chunk.text === 'Saved').length, 1)
     assert.equal(missing?.workStatus, 'blocked')
     await checkTurn('triage', 'blocked')
     assert.deepEqual((await pool.query(`SELECT "runId",status,position FROM factory_attempts WHERE "taskId"=$1 ORDER BY position`, [taskId])).rows, [

@@ -140,7 +140,7 @@ export async function readOlderIssueThreadImpl(issueId: string | null, runId: st
   const from = chain.attempts.findIndex(attempt => attempt.runId === row.id)
   const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
-  const page = await readThreadHistory(runIds, 'before', position)
+  const page = await readThreadHistory(runIds, 'before', position, user.id === row.userId && Boolean(chain.factoryFlow))
   return { chain: threadHistoryKey(runIds), before: page.more ? page.earliest : null, chunks: page.chunks,
     messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
 }
@@ -280,7 +280,7 @@ export async function readIssueThreadImpl(
   const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   const readReceipts = await threadReadReceipts(user.id, runIds)
   const [transcript, { threads: [thread], deadline: questionDeadline }] = await Promise.all([
-    history ? readLatestThreadHistory(runIds, history.after).then(async page => ({
+    history ? readLatestThreadHistory(runIds, history.after, user.id === row.userId && Boolean(chain.factoryFlow)).then(async page => ({
       chunks: page.chunks, cursor: null, append: false, historyPage: page.historyPage,
       ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
     })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId, undefined, goalRunIds(chain))])
