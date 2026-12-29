@@ -1,4 +1,3 @@
-import type { ToolSet } from 'ai'
 import type { AgentDefinition } from './definition'
 import type { EvalCase, ToolObservation } from './evals'
 
@@ -23,16 +22,4 @@ export function evaluationObservation(name:string,input:unknown,testCase:EvalCas
       const failed = testCase.id === 'search-failure' || (!write && name !== 'web_search')
       const result = write ? { status:'done',actionId:'eval-action',source:'synthetic evaluation fixture' } : failed ? { error:'searchUnavailable',verified:false } : { results:[{ title:'Acme Example 1.0 release',url:'https://example.com/release',snippet:'Acme Example 1.0 was released on 2026-01-15.' }],source:'synthetic evaluation fixture' }
       return observed(failed ? 'error' : 'ok', false, result)
-}
-
-/** Replace every executor before inference; no real account or device is contacted. */
-export function evaluationTools(registry:ToolSet,testCase:EvalCase,observations:ToolObservation[],agent?:AgentDefinition):ToolSet {
-  return Object.fromEntries(Object.entries(registry).map(([name,definition])=>[name,{
-    ...definition,
-    execute:async(input:unknown)=>{
-      const observation=evaluationObservation(name,input,testCase,agent)
-      observations.push(observation)
-      return observation.evidence
-    },
-  }])) as ToolSet
 }
