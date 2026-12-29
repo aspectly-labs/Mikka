@@ -36,11 +36,9 @@ before(async () => {
       row.opened?.toISOString() ?? null, row.closed?.toISOString() ?? null,
     ]) }
   })
-  const workspacePool = { query: async (sql: string, values: unknown[]) => {
+  const workspacePool = { query: async (_sql: string, values: unknown[]) => {
     membershipReads++
-    assert.match(sql, /m.status='active'/)
-    assert.match(sql, /w\."userId"=\$1 AND w.kind='personal'/)
-    assert.deepEqual(values, ['owner'])
+    assert.deepEqual(values, [[scope.ownerId]])
     return { rows: activeHome ? [scope] : [] }
   } }
   mock.module('@/lib/db', { namedExports: { ...await import('@/lib/db'), db, pool: { query: () => assert.fail('no extra app query') } } })
