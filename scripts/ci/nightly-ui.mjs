@@ -4,13 +4,14 @@ import { execFileSync } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { artifactFor, checkedRun, github, readArtifactMembers, repository } from '../release/pipeline-inputs.mjs'
+import { artifactFor, checkedBuild, github, readArtifactMembers, repository } from '../release/pipeline-inputs.mjs'
+import { PRODUCTION_RELEASE_TITLE, REBUILD_TITLE, REBUILD_WORKFLOW } from '../release/rebuild-provenance.mjs'
+import { committedPromoters, isPromoter } from '../release/release-policy.mjs'
 import { checkedServiceCache } from '../release/service-build-ci.mjs'
 import { validateReleaseManifest } from '../release/service-builds.mjs'
 import { assertNoSourceMaps } from '@mikka/protocol/release-artifact-hygiene'
 import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 
-const producer = '.github/workflows/cloudflare-api-image.yml'
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 
 async function pages(api, path, key) {
@@ -28,11 +29,21 @@ async function pages(api, path, key) {
  * original web source is retained below, never relabelled as the nightly SHA. */
 export async function selectNightlyUi({ source, api = github }) {
   assert.match(source ?? '', /^[a-f0-9]{40}$/, 'nightly_ui_source_required')
-  const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&event=push&head_sha=${source}&status=success`, 'workflow_runs')
-  const selected = runs.find(run => run.head_sha === source && run.status === 'completed' && run.conclusion === 'success')
+  const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&event=workflow_dispatch&head_sha=${source}&status=success`, 'workflow_runs')
+  // Source checks can succeed for the historical release bot, but only promoters can publish a new manifest.
+  const policy = { promoters: committedPromoters() }
+  const selected = runs.find(run => run.head_sha === source && run.status === 'completed' && run.conclusion === 'success'
+    && run.event === 'workflow_dispatch' && run.path === REBUILD_WORKFLOW && run.head_branch === 'main' && run.run_attempt === 1
+    && [REBUILD_TITLE, PRODUCTION_RELEASE_TITLE].includes(run.display_title)
+    && isPromoter(policy, run.actor) && isPromoter(policy, run.triggering_actor))
   assert.ok(selected, 'nightly_ui_exact_producer_unavailable')
-  const run = checkedRun(await api(`${repository}/actions/runs/${selected.id}/attempts/${selected.run_attempt}`), producer, { event: 'push' })
-  assert.equal(run.head_sha, source, 'nightly_ui_producer_source_mismatch')
+  const run = checkedBuild(await api(`${repository}/actions/runs/${selected.id}/attempts/${selected.run_attempt}`))
+  for (const key of ['id', 'run_attempt', 'event', 'head_sha', 'display_title'])
+    assert.equal(run[key], selected[key], 'nightly_ui_producer_mismatch')
+  for (const key of ['actor', 'triggering_actor']) {
+    assert.equal(run[key].id, selected[key].id, 'nightly_ui_producer_mismatch')
+    assert.equal(run[key].login, selected[key].login, 'nightly_ui_producer_mismatch')
+  }
   const jobs = await pages(api, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs')
   const manifests = jobs.filter(job => job.name === 'release-manifest')
   assert.equal(manifests.length, 1, 'nightly_ui_manifest_job_required')
@@ -41,9 +52,9 @@ export async function selectNightlyUi({ source, api = github }) {
   assert.equal(String(manifestJob.run_attempt), String(run.run_attempt))
   assert.equal(manifestJob.head_sha, source)
   assert.equal(manifestJob.status, 'completed')
-  assert.equal(manifestJob.conclusion, 'success')
+  assert.equal(manifestJob.conclusion, 'success', 'nightly_ui_manifest_job_unsuccessful')
   for (const name of ['Verify every service and write the immutable manifest', 'Upload release manifest'])
-    assert.deepEqual(manifestJob.steps.filter(step => step.name === name).map(step => step.conclusion), ['success'])
+    assert.deepEqual(manifestJob.steps.filter(step => step.name === name).map(step => step.conclusion), ['success'], 'nightly_ui_manifest_step_required')
   const artifacts = await pages(api, `actions/runs/${run.id}/artifacts`, 'artifacts')
   const manifestArtifact = artifactFor(run, artifacts, 'release-manifest')
   const manifestBytes = await api(`${repository}/actions/artifacts/${manifestArtifact.id}/zip`, { bytes: true })
