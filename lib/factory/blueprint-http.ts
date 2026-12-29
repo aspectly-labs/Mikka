@@ -19,7 +19,7 @@ import {
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { directTurnOffline } from './direct-turn-sql'
-import { issueFactoryTurn, issueTurnAttention } from './issue-subject-sql'
+import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
@@ -54,7 +54,7 @@ const flowFacts = z.object({
   stage: z.enum(FACTORY_STAGES), status: z.enum(FACTORY_STATUSES), outcome: z.string().nullable(),
   threadOnly: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
   merged: z.boolean(), accepted: z.boolean(),
-  turnKind: z.enum(['question', 'failed', 'blocked']).nullable(), turnSince: timestamp.nullable(),
+  turnKind: z.enum(ISSUE_TURN_STATES).nullable(), turnSince: timestamp.nullable(),
 })
 const count = { cnt: z.number().int().positive() }
 const stageAggRowSchema = flowFacts.extend(count)
@@ -84,7 +84,7 @@ scoped_tasks AS (
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
     t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
-    ${sql.raw(issueTurnAttention)} AS "turnKind", turn."updatedAt" AS "turnSince",
+    ${sql.raw(issueTurnState)} AS "turnKind", turn."updatedAt" AS "turnSince",
     (SELECT min(q."updatedAt") FROM factory_questions q
       WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q."issueId" = t."issueId"
         AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${sql.raw(activeFactoryQuestion)}

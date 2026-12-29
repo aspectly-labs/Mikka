@@ -5,7 +5,7 @@ import type { ReviewVerdict } from '@mikka/protocol/run';
 import { bots, threads } from '../db/schema';
 import type { FactoryTaskRecord } from './store';
 import { directTurnOffline } from './direct-turn-sql';
-import { issueFactoryTurn, issueTurnAttention } from './issue-subject-sql';
+import { issueFactoryTurn, issueTurnState, type ISSUE_TURN_STATES } from './issue-subject-sql';
 import { factoryOutcome, type FactoryOutcome } from './contract';
 import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
@@ -92,7 +92,7 @@ export type FlowStateEvidence = {
   createdAt?: Date | string;
   finishedAt?: Date | string | null;
   questionSince?: Date | string | null;
-  turnKind?: 'question' | 'failed' | 'blocked' | null;
+  turnKind?: (typeof ISSUE_TURN_STATES)[number] | null;
   turnSince?: Date | string | null;
   turnRunId?: string | null;
 };
@@ -101,15 +101,11 @@ export type FlowStateEvidence = {
 export function factoryWorkStatus(
   task: Pick<FactoryTaskRecord, 'stage' | 'status'>,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
+  turn?: 'queued' | 'running',
 ): UserWorkStatus {
   const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
-  const run: UserWorkStatusRun | null = terminal
-    ? null
-    : task.status === 'running'
-      ? { status: 'running', outcome: null }
-      : task.status === 'pending'
-        ? { status: 'queued', outcome: null }
-        : null;
+  const runStatus = turn ?? (task.status === 'running' ? 'running' : task.status === 'pending' ? 'queued' : null);
+  const run: UserWorkStatusRun | null = terminal || !runStatus ? null : { status: runStatus, outcome: null };
   const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
   return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
 }
@@ -141,13 +137,15 @@ export function publicFactoryState(
     evidence.merged === true || evidence.accepted === true || answered || threadDeliverable,
     outcome,
   );
+  const { turnKind } = evidence;
+  const active = turnKind === 'queued' || turnKind === 'running';
   let needsYou: FactoryNeedsYou | undefined;
   if (stage !== 'cancelled' && stage !== 'completed') {
     const kind = evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
     const since = kind === 'pr_review' ? evidence.createdAt : evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
     if (kind) needsYou = { kind, since: iso(since ?? new Date()) };
-    else if (evidence.turnKind && evidence.turnSince) {
-      needsYou = { kind: evidence.turnKind, since: iso(evidence.turnSince) };
+    else if (turnKind && !active && evidence.turnSince) {
+      needsYou = { kind: turnKind, since: iso(evidence.turnSince) };
       if (evidence.turnRunId) needsYou.runId = evidence.turnRunId;
     }
   }
@@ -155,10 +153,10 @@ export function publicFactoryState(
     ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : answered ? 'answered' : undefined)
     : undefined;
   const flow = { stage, ...(needsYou ? { needsYou } : {}), ...(completion ? { completion } : {}) };
-  return { ...flow, workStatus: factoryWorkStatus(task, flow) };
+  return { ...flow, workStatus: factoryWorkStatus(task, flow, active ? turnKind : undefined) };
 }
 
-const turnFacts = `${issueTurnAttention} AS "turnKind", turn.id AS "turnRunId", turn."updatedAt" AS "turnSince"`
+const turnFacts = `${issueTurnState} AS "turnKind", turn.id AS "turnRunId", turn."updatedAt" AS "turnSince"`
 
 /** One evidence read for an already-authorized issue list, never a detail read per task. */
 export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks: readonly (Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId?: string | null; route?: unknown })[]) {

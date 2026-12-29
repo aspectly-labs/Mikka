@@ -37,7 +37,7 @@ before(async () => {
     CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,status text);
     CREATE TABLE mikka_organization_workspaces ("workspaceId" uuid,"organizationId" uuid);
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,
-      thread_id uuid,kind text,status text,outcome text,"pauseReason" text,"updatedAt" timestamptz,"botId" uuid,"deletedAt" timestamptz,
+      thread_id uuid,kind text,status text,outcome text,"pauseReason" text,"stopReason" text,"failureDetails" jsonb,"updatedAt" timestamptz,"botId" uuid,"deletedAt" timestamptz,
       "threadRelation" text,"threadReplacedBy" uuid,"createdAt" timestamptz DEFAULT now(),"deviceId" uuid,
       "deviceRepoId" uuid,"agentDefinition" jsonb,"dispatchKey" text,"dispatchFingerprint" text,"conversationArchivedAt" timestamptz);
     CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,workspace_id uuid,issue_id uuid,bot_id uuid,kind text DEFAULT 'work',

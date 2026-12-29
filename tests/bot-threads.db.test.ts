@@ -184,6 +184,8 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
         assert.deepEqual(graph.recentRuns.map(item => [item.id, item.status, item.workStatus]), [[factoryTask, task.status, flow.workStatus]])
         assert.equal(graph.humanReviewCount, Number(flow.workStatus === 'needs_you'))
         assert.equal(graph.stageCounts.implement.failed, Number(flow.workStatus === 'blocked'))
+        assert.equal(graph.stageCounts.implement.waiting, Number(flow.workStatus === 'waiting' || flow.workStatus === 'needs_you'))
+        assert.equal(graph.stageCounts.implement.active, Number(flow.workStatus === 'working'))
       } finally { tx.release() }
       return [row?.workStatus, row?.attentionKind, row?.needsYouKind, pending.items.map(item => item.reason)]
     }
@@ -214,6 +216,18 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
       createdAt: new Date(Date.now() + 1_000),
     })
     assert.deepEqual(await attention(), ['working', null, undefined, []], 'a later follow-up has no answer of its own')
+
+    const deviceId = randomUUID()
+    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt","sessionClosedAt")
+      VALUES($1,$2,'Workstation','local',true,now()-interval '1 hour',now())`, [deviceId, owner])
+    await pool.query(`UPDATE agent_runs SET status='queued',"deviceId"=$2 WHERE id=$1`, [followUp, deviceId])
+    assert.deepEqual(await attention(followUp), ['blocked', 'blocked', 'blocked', ['offline']])
+    await pool.query(`UPDATE devices SET "sessionOpenedAt"=now() WHERE id=$1`, [deviceId])
+    assert.deepEqual(await attention(), ['waiting', null, undefined, []], 'a reconnect clears the block before execution starts')
+    await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [followUp])
+    await pool.query(`UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1`, [deviceId])
+    assert.deepEqual(await attention(), ['working', null, undefined, []], 'only a queued turn waits for a local device')
+
     await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [followUp])
     assert.deepEqual(await attention(followUp), ['needs_you', 'question', 'question', ['needsReply']])
     const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
@@ -229,6 +243,11 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
 
     await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted' WHERE id=$1`, [followUp])
     assert.deepEqual(await attention(followUp), ['blocked', 'blocked', 'blocked', ['quota']], 'a quota pause is a single action')
+
+    const { captureRunFailure } = await import('@mikka/protocol/run-failure')
+    const failureDetails = captureRunFailure({ statusCode: 401, code: 'invalid_api_key' }, { runId: followUp, credential: 'api_key' })
+    await pool.query(`UPDATE agent_runs SET status='failed',outcome='failed',"pauseReason"=NULL,"failureDetails"=$2 WHERE id=$1`, [followUp, failureDetails])
+    assert.deepEqual(await attention(followUp), ['blocked', 'blocked', 'blocked', ['api_key']])
 
     // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
     const directRun = await seedWorkRun(pool, {
