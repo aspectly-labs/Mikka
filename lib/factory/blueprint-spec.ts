@@ -18,6 +18,7 @@ const blueprintTransitionRuleSchema = z.strictObject({
   needsSpec: z.boolean().optional(),
   repair: z.boolean().optional(),
   directAnswer: z.boolean().optional(),
+  directDelivery: z.boolean().optional(),
 })
 
 const blueprintTransitionSchema = z.strictObject({
@@ -161,6 +162,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       internalStage: 'execute', scopeId: 'work', workerId: 'implementer',
       to: [
         { to: 'completed', when: 'Answer outcome completes directly without review or handoff', rule: { outcomeIn: ['answer'] } },
+        { to: 'completed', when: 'A direct thread delivered its result without an approval request', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
         { to: 'handoff', when: 'Repair after an earlier independent review goes straight to handoff', rule: { outcomeNotIn: ['answer'], reviewed: true } },
         { to: 'review', when: 'Candidate ready for independent review', rule: { outcomeNotIn: ['answer'], reviewed: false } },
       ],
@@ -188,6 +190,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     entry: 'triage', stageIds: ['triage', 'spec', 'implement', 'review'],
     to: [
       { to: 'completed', when: 'Question answered directly without human handoff', rule: { outcomeIn: ['answer'] } },
+      { to: 'completed', when: 'A direct thread delivered its result without an approval request', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
       { to: 'handoff', when: 'Work scope completed with a candidate for human review' },
     ],
   }],

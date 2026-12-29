@@ -2,7 +2,9 @@ import type { RunReport } from '@mikka/protocol/run'
 import { chatFailure, type ChatFailure } from '../chat-failure'
 import type { CoordinatorChatState } from '../coordinator/chat-state'
 import type { agentRuns } from '../db/schema'
-import { nextStageForOutcome, type FactoryOutcome, type FactoryStatus } from './contract'
+import type { FactoryOutcome, FactoryStatus } from './contract'
+import { evaluateBlueprintNextStage } from './blueprint-engine'
+import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { factoryWorkStatus, publicFactoryState, type FactoryFlowView } from './public-flow'
 
 type TurnOutcome = Extract<FactoryOutcome, 'answer' | 'deliverable'>
@@ -29,10 +31,15 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
   const route = run.agentDefinition?.factoryExecution
   if (route?.entrypoint !== 'thread' || route.initialStage !== 'execute' || report.verify.status === 'failed' ||
     report.blockedOn || report.question || report.openQuestions.length || report.providerFailure || report.awaitingCi) return
-  if (hasArtifact || report.filesChanged.length || report.deliverableCommit || report.publish?.commit || report.publish?.pushed ||
-    report.plan || report.reviewVerdict || report.check || report.visualEvidence?.length) return 'deliverable'
-  if (!report.summary.trim() && !run.lastReply?.trim()) return
-  if (!nextStageForOutcome(route.initialStage, { flowVersion: 2, outcome: 'answer' })) return 'answer'
+  const delivered = Boolean(hasArtifact || report.filesChanged.length || report.deliverableCommit || report.publish?.commit ||
+    report.publish?.pushed || report.plan || report.reviewVerdict || report.check || report.visualEvidence?.length)
+  if (!delivered && !report.summary.trim() && !run.lastReply?.trim()) return
+  const outcome = delivered ? 'deliverable' : 'answer'
+  const { matchedTransition } = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: delivered ? 'execute' : 'clarify', outcome,
+    directDelivery: delivered && run.issueId === null, directAnswer: !delivered,
+  })
+  if (matchedTransition?.to === 'completed') return outcome
 }
 
 type CurrentTurn = {

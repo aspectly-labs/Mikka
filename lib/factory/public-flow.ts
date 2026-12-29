@@ -123,7 +123,7 @@ export function publicFactoryState(
   const outcome = evidence.outcome ?? factoryOutcome(task);
   const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' && task.stage === 'execute'));
   const threadDeliverable =
-    task.status === 'passed' &&
+    task.stage === 'execute' && task.status === 'passed' &&
     outcome === 'deliverable' &&
     task.issueId === null &&
     isThreadEntrypoint(task.route);
@@ -178,10 +178,15 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     botId: task.botId,
     revision: task.revision,
   };
-  // An answer ends at triage. No earlier review, publication or candidate belongs to this turn.
-  if (factoryOutcome(task) === 'answer') {
+  // Only the direct turn is visible. Never reuse a prior candidate or acceptance receipt.
+  const outcome = factoryOutcome(task);
+  const direct = outcome === 'deliverable' && task.issueId === null && task.stage === 'execute' && isThreadEntrypoint(task.route);
+  if (outcome === 'answer' || direct) {
     const [state] = (await readFactoryFlowStates(tx, [task])).values();
-    return { ...identity, ...state, stages: state.stage === 'triage' ? ['triage'] : ['triage', state.stage],
+    const stages: FactoryPublicStage[] = ['triage'];
+    if (direct && state.stage !== 'triage') stages.push('implement');
+    if (!stages.includes(state.stage)) stages.push(state.stage);
+    return { ...identity, ...state, stages,
       review: null, acceptance: null, pullRequest: null };
   }
   const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",

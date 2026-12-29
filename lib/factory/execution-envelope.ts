@@ -13,7 +13,7 @@ import {
 } from './contract'
 import { evaluateBlueprintNextStage, resolveBlueprintInitialStage } from './blueprint-engine'
 import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
-import { factoryWorkStatus, publicFactoryState } from './public-flow'
+import { publicFactoryState } from './public-flow'
 import { userWorkStatusSchema } from '@/lib/user-work-status'
 
 const FACTORY_EXECUTION_ENVELOPE_VERSION = 1 as const
@@ -38,6 +38,8 @@ export const factoryExecutionEnvelopeSchema = z.strictObject({
 export type FactoryExecutionEnvelope = z.infer<typeof factoryExecutionEnvelopeSchema>
 
 type BuildFactoryExecutionEnvelopeInput = FactoryOutcomeResolutionInput & {
+  /** Host-provided scope. An issue worker can also use the thread adapter. */
+  issueId?: string | null
   needsSpec?: boolean
   stage?: FactoryStage
   taskStatus?: FactoryStatus
@@ -64,16 +66,19 @@ export function buildFactoryExecutionEnvelope(
     throw new FactoryError('factoryTransition')
   }
   const status = input.taskStatus ?? 'pending'
+  const directDelivery = input.issueId === null && input.entrypoint === 'thread' && outcome === 'deliverable'
   const nextStageAfterExecute = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
     currentInternalStage: 'execute',
     outcome,
-    reviewed: false,
+    directDelivery,
   }).nextInternalStage ?? null
   const githubWriteAllowed = factoryOutcomeAllowsGitHubWrite(outcome)
   const explicitReadOnly = 'readOnly' in input && input.readOnly === true
   const readOnly = explicitReadOnly || (!githubWriteAllowed && outcome === 'answer')
-  const flowState = publicFactoryState({ stage, status, route: { outcome } }, { outcome })
-  const workStatus = factoryWorkStatus({ stage, status }, flowState)
+  const { workStatus } = publicFactoryState({
+    stage, status, issueId: input.issueId,
+    route: { outcome, factoryExecution: { entrypoint: input.entrypoint } },
+  })
 
   return factoryExecutionEnvelopeSchema.parse({
     version: FACTORY_EXECUTION_ENVELOPE_VERSION,
@@ -81,7 +86,7 @@ export function buildFactoryExecutionEnvelope(
     outcome,
     initialStage,
     nextStageAfterExecute,
-    skipsReviewAndApproval: outcome === 'answer',
+    skipsReviewAndApproval: nextStageAfterExecute === null,
     githubWriteAllowed,
     readOnly,
     workStatus,

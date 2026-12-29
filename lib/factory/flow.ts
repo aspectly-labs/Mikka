@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { FACTORY_OUTCOMES, factoryFlowVersion, factoryOutcome } from './contract'
+import { FactoryError, factoryFlowVersion, factoryOutcome } from './contract'
 import { evaluateBlueprintNextStage, resolveTaskBlueprint } from './blueprint-engine'
 import type { FactoryTask } from './store'
 
@@ -13,10 +13,22 @@ export async function factoryReviewPerformed(tx: Pick<PoolClient, 'query'>, task
   return row?.reviewed === true
 }
 
+/** The caller has already checked the repair budget, custody and mutable status.
+ * Legacy verification and explicit owner interventions are separate recovery actions. */
+export function factoryRepairStage(task: Pick<FactoryTask, 'stage' | 'route'>) {
+  if (task.stage === 'review' && factoryFlowVersion(task) === 2) {
+    const repair = evaluateBlueprintNextStage(resolveTaskBlueprint(task), {
+      currentInternalStage: task.stage, outcome: factoryOutcome(task), repair: true,
+    })
+    if (repair.nextInternalStage !== 'execute') throw new FactoryError('factoryTransition')
+    return repair.nextInternalStage
+  }
+  return 'execute' as const
+}
+
 export async function factoryNextStage(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id' | 'stage' | 'route'>) {
   const flowVersion = factoryFlowVersion(task)
-  const rawOutcome = factoryOutcome(task)
-  const outcome = FACTORY_OUTCOMES.includes(rawOutcome) ? rawOutcome : 'detect'
+  const outcome = factoryOutcome(task)
   const reviewed = flowVersion === 2 && outcome !== 'answer' && task.stage === 'execute' && await factoryReviewPerformed(tx, task)
   const blueprint = resolveTaskBlueprint(task)
   return evaluateBlueprintNextStage(blueprint, {

@@ -8,7 +8,8 @@ import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
 import type { JSONContent } from "@tiptap/core";
-import { factoryNextStage, factoryReviewPerformed } from './flow'
+import { factoryNextStage, factoryReviewPerformed, factoryRepairStage } from './flow'
+import { resolveBlueprintInitialStage, resolveTaskBlueprint } from './blueprint-engine'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { assertQuestionExecutionRetry } from './questions/execution-continuation'
 import { executionMatchesCandidate } from './execution-receipt'
@@ -49,7 +50,6 @@ import {
   changeSchema,
   FactoryError,
   routeSchema,
-  routeStage,
   factoryBinding, type FactoryBinding,
   type FactoryBindingInput,
   type FactoryChange,
@@ -351,7 +351,7 @@ async function applyResolveChange(
   if (task.stage !== "clarify" || task.status !== "waiting") fail("factoryTransition");
   if (!(await allowedSource(tx, task.userId, change.sourceEventId, task, { clarification: task })))
     fail("factorySourceMismatch");
-  const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
+  const stage = resolveBlueprintInitialStage(resolveTaskBlueprint(task), { ...change, outcome: factoryOutcome(task) });
   const resolved = stage !== "clarify";
   task.reason = change.rationale;
   await tx.query(
@@ -649,7 +649,7 @@ async function applyRetryOrRepairChange(
   if (change.action === 'retry' && task.stage === 'approval' && await blockHandoff(tx, task, eventId, 'retry', change.reason)) return;
   // Only repairs and retries of an evidence refusal replace the candidate.
   if (change.action === "repair" || await retryingEvidenceBlockedExecution(tx, task, attempt)) task.candidateId = null;
-  await freshAttempt(tx, task, change.action === "repair" ? "execute" : task.stage, change.reason);
+  await freshAttempt(tx, task, change.action === "repair" ? factoryRepairStage(task) : task.stage, change.reason);
 }
 
 /** No queues, timers or Harness: just transactional state on the existing application pool. */
@@ -927,7 +927,7 @@ export function createFactoryStore(
         const effectiveRoute = sealed
           ? { ...route, outcome: sealed.outcome, flowVersion: 2 as const, ...(sealed.readOnly ? { readOnly: true as const } : {}), factoryExecution: sealed.envelope }
           : { ...route, flowVersion: 2 as const };
-        const initialStage = routeStage(effectiveRoute);
+        const initialStage = resolveBlueprintInitialStage(resolveTaskBlueprint({ route: effectiveRoute }), effectiveRoute);
         const task: FactoryTask = {
           id: randomUUID(),
           userId,

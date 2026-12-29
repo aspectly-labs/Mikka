@@ -285,6 +285,10 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal((deliverableRes.body as { issueId: string | null }).issueId, null)
     assert.equal((deliverableRes.body as { threadId?: string | null }).threadId, deliverableThread.id)
     assert.equal((deliverableRes.body as { stage: string }).stage, 'completed')
+    assert.deepEqual((deliverableRes.body as { stages: string[] }).stages, ['triage', 'implement', 'completed'])
+    for (const field of ['acceptance', 'review', 'pullRequest']) {
+      assert.equal((deliverableRes.body as Record<string, unknown>)[field], null)
+    }
     assert.equal((deliverableRes.body as { completion?: string }).completion, undefined)
     assert.equal((deliverableRes.body as { workStatus: string }).workStatus, 'done')
 

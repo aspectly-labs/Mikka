@@ -30,7 +30,7 @@ function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], 
 
 function matchesTransitionRule(
   rule: BlueprintTransition['rule'],
-  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair: boolean; directAnswer: boolean },
+  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair: boolean; directAnswer: boolean; directDelivery: boolean },
 ): boolean {
   if (!rule) return true
   if (rule.outcomeIn && !rule.outcomeIn.includes(ctx.outcome)) return false
@@ -38,6 +38,7 @@ function matchesTransitionRule(
   if (rule.reviewed !== undefined && rule.reviewed !== ctx.reviewed) return false
   if (rule.needsSpec !== undefined && rule.needsSpec !== ctx.needsSpec) return false
   if (rule.repair !== undefined && rule.repair !== ctx.repair) return false
+  if (rule.directDelivery !== undefined && rule.directDelivery !== ctx.directDelivery) return false
   if (rule.directAnswer !== undefined && rule.directAnswer !== ctx.directAnswer) return false
   return true
 }
@@ -78,6 +79,7 @@ export function evaluateBlueprintNextStage(
     needsSpec?: boolean
     repair?: boolean
     directAnswer?: boolean
+    directDelivery?: boolean
   },
 ): BlueprintTransitionResult {
   const outcome = input.outcome ?? 'detect'
@@ -89,7 +91,7 @@ export function evaluateBlueprintNextStage(
 
   const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
   const matched = current.stage.to.find(t =>
-    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair, directAnswer }),
+    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair, directAnswer, directDelivery: input.directDelivery === true }),
   ) ?? null
 
   // Answer short-circuits bypass multi-step internal progression (e.g. handoff approval -> publish).

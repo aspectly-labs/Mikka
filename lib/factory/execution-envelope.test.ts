@@ -163,6 +163,29 @@ test('enforceSourceFactoryExecution inherits sealed envelopes and rejects outcom
   )
 })
 
+test('a direct file completes in its thread while issue-backed deliverables still go to review', () => {
+  const request = { entrypoint: 'thread', requestedOutcome: 'deliverable', taskStatus: 'passed' } as const
+  const direct = buildFactoryExecutionEnvelope({ ...request, issueId: null })
+  assert.equal(direct.initialStage, 'execute')
+  assert.equal(direct.nextStageAfterExecute, null)
+  assert.equal(direct.skipsReviewAndApproval, true)
+  assert.equal(direct.workStatus, 'done')
+  assert.equal(direct.githubWriteAllowed, false)
+  for (const issueId of [undefined, 'issue']) {
+    const assignment = buildFactoryExecutionEnvelope({ ...request, issueId })
+    assert.equal(assignment.nextStageAfterExecute, 'review')
+    assert.equal(assignment.skipsReviewAndApproval, false)
+    assert.equal(assignment.githubWriteAllowed, false)
+  }
+  // Promoting an envelope into an issue must not inherit the direct thread's shortcut.
+  const promoted = enforceSourceFactoryExecution({ factoryExecution: direct })!
+  assert.equal(promoted.envelope.nextStageAfterExecute, 'review')
+  assert.equal(promoted.envelope.skipsReviewAndApproval, false)
+  const readOnly = buildFactoryExecutionEnvelope({ ...request, issueId: null, readOnly: true })
+  assert.equal(readOnly.outcome, 'answer')
+  assert.equal(readOnly.githubWriteAllowed, false)
+})
+
 test('Group Chat turns and delegations converge onto unified Warp Factory envelope', () => {
   for (const action of ['reply', 'clarify', 'observe', 'ignore'] as const) {
     const turn = buildFactoryExecutionEnvelope({

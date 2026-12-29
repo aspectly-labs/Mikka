@@ -47,9 +47,12 @@ test('Open Factory Spec v0.2.0 core and legacy blueprints validate, digest deter
       .find(entry => entry.stage.id === 'review')
       ?.stage.to.some(t => t.to === 'implement' && t.rule?.repair === true),
   )
+  const [answer, direct] = CORE_FACTORY_BLUEPRINT.scopes[0].to
+  assert.deepEqual(answer.rule, { outcomeIn: ['answer'] })
+  assert.deepEqual(direct.rule, { outcomeIn: ['deliverable'], directDelivery: true })
   assert.deepEqual(
     CORE_FACTORY_BLUEPRINT.scopes[0]?.to.map(t => t.to),
-    ['completed', 'handoff'],
+    ['completed', 'completed', 'handoff'],
   )
 })
 

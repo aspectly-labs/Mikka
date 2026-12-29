@@ -16,7 +16,7 @@ import {
   routeStage,
   type FactoryStage,
 } from './contract'
-import { factoryNextStage } from './flow'
+import { factoryNextStage, factoryRepairStage } from './flow'
 
 test('resolveTaskBlueprint selects core for flowVersion 2 or explicit blueprintId and legacy-v1 otherwise', () => {
   assert.equal(resolveTaskBlueprint({}).id, LEGACY_V1_FACTORY_BLUEPRINT.id)
@@ -113,6 +113,20 @@ test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome a
     }).nextInternalStage,
     undefined,
   )
+})
+
+test('only a direct thread delivery can bypass review, including after an earlier repair', () => {
+  for (const reviewed of [false, true]) {
+    const rule = { currentInternalStage: 'execute', outcome: 'deliverable', reviewed } as const
+    const delivered = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, { ...rule, directDelivery: true })
+    assert.equal(delivered.nextInternalStage, undefined)
+    assert.equal(delivered.matchedTransition?.to, 'completed')
+    assert.equal(evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, rule).nextInternalStage, reviewed ? 'approval' : 'review')
+    assert.equal(evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, { ...rule, directDelivery: true, outcome: 'pull_request' }).nextInternalStage, reviewed ? 'approval' : 'review')
+  }
+  const stage = 'review' as const
+  assert.equal(factoryRepairStage({ stage, route: { flowVersion: 2, outcome: 'pull_request' } as never }), 'execute')
+  assert.throws(() => factoryRepairStage({ stage, route: { flowVersion: 2, outcome: 'answer' } as never }))
 })
 
 test('stageRequiresGate enforces spec_approval and human_review across handoff stages and skips gates for answer outcomes', () => {

@@ -59,7 +59,7 @@ export async function sealStandaloneRun(client: PoolClient, input: StandaloneAdm
   // A direct turn can produce files, even without a checkout. It has no
   // publication assignment, and a continuation retains its read-only ceiling.
   definition.factoryExecution = buildFactoryExecutionEnvelope({
-    entrypoint: 'thread', requestedOutcome: 'deliverable',
+    entrypoint: 'thread', issueId: null, requestedOutcome: 'deliverable',
     readOnly: enforceSourceFactoryExecution(definition)?.readOnly || definition.readOnly,
   })
   if (definition.factoryExecution.readOnly) definition.readOnly = true
