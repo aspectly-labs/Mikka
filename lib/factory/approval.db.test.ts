@@ -31,16 +31,25 @@ test(
       const { actor, pool, service } = f;
       await t.test("artifact selection preserves ordered duplicates, redaction and the first invalid reference", async () => {
         const { task } = await f.prepare();
-        const report = (await service.evidence(actor, task.id)).evidence.at(-1)!;
+        const baseline = await service.evidence(actor, task.id);
+        const [report, review] = baseline.evidence;
+        assert.deepEqual(baseline.manifest.artifacts.filter(a => a.kind === 'report').map(a => [a.stage, a.runId, a.candidateId]),
+          [['execute', report.runId, task.candidateId], ['review', review.runId, task.candidateId]]);
+        assert.notEqual(report.runId, review.runId);
+        assert.notEqual(report.sessionId, review.sessionId);
+        const { rows } = await pool.query(`SELECT kind,report FROM agent_runs WHERE id=ANY($1::uuid[]) ORDER BY kind`, [[report.runId, review.runId]]);
+        assert.deepEqual(rows.map(row => [row.kind, row.report.verify.status, row.report.verify.command]),
+          [['acceptance', 'not_run', undefined], ['implement', 'passed', 'pnpm test']]);
+        assert.deepEqual(rows[0].report.check, { sha: report.sha, readOnly: true });
         const id = randomUUID(), chunk = JSON.stringify({ token: "synthetic-private" });
         await pool.query('INSERT INTO run_chunks(id,"runId",chunk,"createdAt") VALUES ($1,$2,$3,$4)', [id, report.runId, chunk, report.recordedAt]);
         const log = { ...report, kind: "log", artifact: `run-chunk:${id}` };
-        const save = (refs: unknown[]) => pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE "taskId"=$1 AND stage='verify'`, [task.id, JSON.stringify(refs)]);
+        const save = (refs: unknown[]) => pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE "taskId"=$1 AND stage='execute'`, [task.id, JSON.stringify(refs)]);
         await save([log, report, { ...log, recordedAt: "2100-01-01T00:00:00.000Z" }]);
         const page = await service.evidence(actor, task.id);
         assert.deepEqual(Object.keys(page).sort(), ["binding", "evidence", "evidenceDigest", "manifest"]);
         assert.doesNotMatch(JSON.stringify(page), /synthetic-private/);
-        assert.deepEqual(page.manifest.artifacts.slice(-3).map(a => a.artifact), [log.artifact, report.artifact, log.artifact]);
+        assert.deepEqual(page.manifest.artifacts.map(a => a.artifact), [log.artifact, report.artifact, log.artifact, review.artifact]);
         const read = () => service.artifact(actor, task.id, log.artifact);
         assert.deepEqual(await read(), {
           ...log, capture: undefined, raw: { token: "[REDACTED]" }, sourceSha256: createHash("sha256").update(chunk).digest("hex"),
@@ -60,10 +69,14 @@ test(
         assert.ok(entry && "captureId" in entry);
         assert.equal(entry.artifact, `run-capture:${captureId}`);
         assert.equal(entry.kind, "screenshot");
-        assert.equal(entry.stage, "verify");
+        assert.equal(entry.stage, "execute");
         assert.equal(entry.contentType, "image/png");
         assert.equal(entry.title, "Home");
-        assert.equal(entry.size, 3);
+        const { rows: [stored] } = await pool.query('SELECT "runId","issueId",octet_length("inlineContent") AS size FROM run_captures WHERE id=$1', [captureId]);
+        assert.equal(stored.issueId, x.task.issueId);
+        assert.equal(stored.runId, read.evidence[0].runId);
+        assert.ok(stored.size > 0);
+        assert.equal(entry.size, stored.size);
         assert.equal(entry.durationMs, null);
         await rejects(() => service.artifact(actor, x.task.id, entry.artifact), "factoryArtifactMissing");
         assert.deepEqual(await service.capture(actor, x.task.id, captureId), { ownerId: actor.userId, captureId });
@@ -76,7 +89,9 @@ test(
         f.source.allowed = false;
         try { await rejects(() => service.capture(actor, x.task.id, captureId), "factoryNotFound"); }
         finally { f.source.allowed = true; }
-        const captures = await pool.query('SELECT "runId" FROM run_captures WHERE id=$1', [captureId]);
+        await pool.query('UPDATE run_captures SET "issueId"=$2 WHERE id=$1', [captureId, randomUUID()]);
+        await rejectsCapture();
+        await pool.query('UPDATE run_captures SET "issueId"=$2 WHERE id=$1', [captureId, x.task.issueId]);
         await pool.query('UPDATE run_captures SET "userId"=$2 WHERE id=$1', [captureId, "someone-else"]);
         await rejectsCapture();
         await pool.query(`UPDATE run_captures SET "userId"=$2,kind='video' WHERE id=$1`, [captureId, actor.userId]);
@@ -85,7 +100,7 @@ test(
         await rejectsCapture();
         await pool.query(`UPDATE run_captures SET status='ready',"runId"=$2 WHERE id=$1`, [captureId, randomUUID()]);
         await rejectsCapture();
-        await pool.query('UPDATE run_captures SET "runId"=$2,sha256=$3 WHERE id=$1', [captureId, captures.rows[0].runId, "f".repeat(64)]);
+        await pool.query('UPDATE run_captures SET "runId"=$2,sha256=$3 WHERE id=$1', [captureId, stored.runId, "f".repeat(64)]);
         const changed = await service.evidence(actor, x.task.id);
         assert.equal(changed.evidenceDigest, read.evidenceDigest);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_evidence_reads')).rows[0].n, 0);

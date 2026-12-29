@@ -57,22 +57,18 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
     await pool.query(`
       CREATE TABLE improvement_skill_candidates ("factoryTaskId" uuid,"candidateId" uuid,"userId" text);
     `);
-    await pool.query(await readFile(new URL("../../drizzle/20261101121000_factory_merges.sql", import.meta.url), "utf8"));
-
-    await pool.query(await readFile(new URL("../../drizzle/20261103060000_factory_deliverables.sql",import.meta.url),"utf8"));
+    for (const name of ['20261101121000_factory_merges.sql', '20261103060000_factory_deliverables.sql', '20261105170000_live_revisions.sql'])
+      await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
     await pool.query(`
       ALTER TABLE issues ADD COLUMN priority text NOT NULL DEFAULT 'normal', ADD COLUMN "updatedAt" timestamptz NOT NULL DEFAULT now();
-      ALTER TABLE factory_tasks ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now(), ADD COLUMN route jsonb;
-      ALTER TABLE factory_attempts ADD COLUMN reason text;
+      ALTER TABLE factory_tasks ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now();
       CREATE TABLE issue_versions (id uuid PRIMARY KEY,"issueId" uuid NOT NULL,"userId" text NOT NULL,
         revision integer NOT NULL,title text,content jsonb,status text,priority text,actor_type text,actor_id text,"createdAt" timestamptz NOT NULL DEFAULT now());
     `);
 
     let nextPull = 418;
-    async function prepared(pr = `https://github.com/alexj11324/Mikka/pull/${nextPull++}`) {
-      const x = await f.prepare();
-      await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest"||$2::jsonb
-        WHERE "runId"=(SELECT "runId" FROM factory_candidates WHERE id=$1)`, [x.task.candidateId,JSON.stringify({url:pr,state:'open'})]);
+    async function prepared(pr = `https://github.com/alexj11324/Mikka/pull/${nextPull++}`, kind: 'repository' | 'report' | 'deliverable' = 'repository') {
+      const x = await f.prepare({ kind, url: pr });
       const github = fakeGitHub();
       github.setHead(x.candidate.sha);
       const merges = createFactoryMerges(pool, f.authorize, f.store, github.port);
@@ -101,19 +97,10 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
     });
 
     async function preparedDeliverable(kind: 'report' | 'deliverable' = 'report') {
-      const x = await prepared();
-      // Production's one independent review flow. These are persisted synthetic
-      // reports and receipts, never claims of live Harness/model acceptance.
+      const x = await prepared(undefined, kind);
       await pool.query(`UPDATE issues SET status='review' WHERE id=$1`, [x.task.issueId]);
-      await pool.query(`UPDATE factory_tasks SET route='{"flowVersion":2}' WHERE id=$1`, [x.task.id]);
-      const removed = await pool.query(`DELETE FROM factory_attempts WHERE "taskId"=$1 AND stage='verify' RETURNING "runId"`, [x.task.id]);
-      await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [removed.rows.map(row => row.runId)]);
-      await pool.query('UPDATE factory_candidates SET kind=$2,sha=$3 WHERE id=$1', [x.task.candidateId, kind, kind === 'deliverable' ? null : x.candidate.sha]);
-      await pool.query(`UPDATE agent_runs SET report=report || jsonb_build_object('sourceCommit',$2::text)
-        WHERE "issueId"=$1`, [x.task.issueId, x.candidate.sha]);
-      if (kind === 'deliverable') await pool.query(`UPDATE factory_attempts SET evidence=(
-        SELECT jsonb_agg(ref || '{"sha":null}'::jsonb) FROM jsonb_array_elements(evidence) ref)
-        WHERE "taskId"=$1 AND stage IN ('execute','review')`, [x.task.id]);
+      assert.equal((await pool.query(`SELECT 1 FROM run_publications p JOIN factory_candidates c ON c."runId"=p."runId" WHERE c.id=$1`,
+        [x.task.candidateId])).rowCount, 0, 'direct delivery has no GitHub publication');
       const issue = async () => (await pool.query('SELECT status,revision,title,content,priority FROM issues WHERE id=$1', [x.task.issueId])).rows[0];
       const history = async () => (await pool.query('SELECT revision,status,title,content,priority,actor_type,actor_id FROM issue_versions WHERE "issueId"=$1 ORDER BY revision', [x.task.issueId])).rows;
       const receipts = async () => (await pool.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1', [x.task.id])).rows;
@@ -678,13 +665,13 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       // Real PG, lifecycle/park and merge writers; only provider I/O and live
       // transport are fixtures. Signature admission has its own route tests.
       await pool.query(`
-        CREATE TABLE threads (id uuid PRIMARY KEY,workspace_id uuid,owner_id text);
+        CREATE TABLE threads (id uuid PRIMARY KEY,workspace_id uuid,owner_id text,bot_id uuid,archived_at timestamptz);
         ALTER TABLE agent_runs ADD COLUMN thread_id uuid REFERENCES threads(id), ADD COLUMN "parentRunId" uuid,
           ADD COLUMN "pauseReason" text, ADD COLUMN "deviceTokenId" uuid,
-          ADD COLUMN "retryOf" uuid, ADD COLUMN "continuesRunId" uuid, ADD COLUMN "agentId" uuid,
+          ADD COLUMN "retryOf" uuid, ADD COLUMN "continuesRunId" uuid,
           ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now();
         ALTER TABLE run_publications ADD COLUMN "updatedAt" timestamptz DEFAULT now();
-        CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
+        CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz);
         CREATE TABLE computer_run_bindings ("runId" uuid PRIMARY KEY,"botId" uuid,"ownerId" text);
         CREATE TABLE bot_cloud_runtimes ("agentId" uuid,"botId" uuid,"ownerId" text);
         CREATE TABLE device_tokens (id uuid PRIMARY KEY,"boundDeviceId" uuid,"revokedAt" timestamptz);
@@ -710,7 +697,11 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       for (const name of ['20261025013400_run_checkpoints.sql', '20261031002607_checkpoint_recovery_availability.sql'])
         await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
       const x = await prepared();
-      const { rows: [producer] } = await pool.query('SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\'', [x.task.id]);
+      const { rows: [producer] } = await pool.query(`SELECT a."runId" FROM factory_attempts a
+        JOIN factory_candidates c ON c."taskId"=a."taskId" AND c.id=a."candidateId" AND c."runId"=a."runId"
+        JOIN run_publications p ON p."runId"=c."runId" AND p."issueId"=$2 AND p."userId"=$3
+        WHERE a."taskId"=$1 AND a.stage='execute' AND p."pullRequest"->>'url'=$4`, [x.task.id, x.task.issueId, actor.userId, x.pr]);
+      assert.ok(producer, 'the open PR belongs to the submitted candidate and its producer');
       const runId = producer.runId as string, deviceId = randomUUID(), tokenId = randomUUID(), sandboxId = `fixture-pr-${runId}`;
       const workspaceId = f.workspaceId, machineActor = { userId: actor.userId, workspaceId };
       const { rows: [home] } = await pool.query('SELECT id FROM mikka_workspaces WHERE id=$1 AND "userId"=$2 AND kind=\'personal\'', [workspaceId, actor.userId]);
@@ -722,8 +713,6 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       await pool.query('INSERT INTO workspace_projects (id,"userId","workspaceId") VALUES ($1,$2,$3)', [projectId, actor.userId, workspaceId]);
       await pool.query('INSERT INTO workspace_project_tasks ("projectId","issueId","workspaceId") VALUES ($1,$2,$3)', [projectId, x.task.issueId, workspaceId]);
       await pool.query('UPDATE issues SET status=\'review\' WHERE id=$1', [x.task.issueId]);
-      await pool.query('UPDATE factory_candidates SET "runId"=$2 WHERE id=$1', [x.task.candidateId, runId]);
-      await pool.query('UPDATE run_publications SET "runId"=$2,"issueId"=$3 WHERE "pullRequest"->>\'url\'=$1', [x.pr, runId, x.task.issueId]);
       await pool.query(`UPDATE agent_runs SET "deviceId"=$2,report=report||'{"safePoint":{"session":"exited","checkpoint":"unavailable"}}' WHERE id=$1`, [runId, deviceId]);
       await pool.query('INSERT INTO device_tokens VALUES ($1,$2,NULL)', [tokenId, deviceId]);
       await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId","issueId","sandboxId","snapshotId",state,"deviceId","runningSince")

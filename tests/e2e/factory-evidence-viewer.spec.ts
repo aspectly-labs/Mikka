@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
 import type { Browser, Page, Route } from '@playwright/test'
 import { Pool } from 'pg'
+import { emptyRunReport } from '@mikka/protocol/run'
 import { test, expect, register, seedTask, openIssueFromSearch, app } from './fixtures'
 
 // A3: acceptance on the thread that produced the candidate (Figma 357:4750,
@@ -45,6 +46,8 @@ async function shoot(page: Page, name: string) {
 }
 
 const THREAD = '首页加载提速'
+const command = 'pnpm e2e home-cls'
+const commandOutput = 'BASE_URL=https://mikka-8quhtq3c9-mikka-dev.vercel.app\n\n> playwright test e2e/home-cls.spec.ts --project=mobile-4g\n\nRunning 2 tests using 1 worker\n\n  ✓  1 home-cls.spec.ts:9:3 › 首屏 CLS < 0.1 (4.1 s)\n  ✓  2 home-cls.spec.ts:27:3 › 懒加载图片有固定宽高 (3.7 s)\n\n  2 passed (8.6 s)'
 
 /** The thread that produced the candidate: a finished run on the issue, in the isolated E2E database. */
 async function seedThread(email: string, title: string) {
@@ -56,33 +59,46 @@ async function seedThread(email: string, title: string) {
   try {
     const { rows: [user] } = await pool.query<{ id: string }>('SELECT id FROM "user" WHERE email = $1', [email])
     const { rows: [issue] } = await pool.query<{ id: string }>('SELECT id FROM issues WHERE "userId" = $1 AND title = $2', [user.id, title])
-    const agentId = randomUUID(), runId = randomUUID()
+    const agentId = randomUUID(), runId = randomUUID(), sessionId = randomUUID(), logId = randomUUID()
+    const report = {
+      ...emptyRunReport('首屏图片改成懒加载，字体做了子集。'),
+      publish: { branch: 'fixture', commit: sha, pushed: true, remote: null },
+      verify: { status: 'passed', command, exitCode: 0, output: commandOutput },
+    }
     await pool.query('INSERT INTO agents (id, "userId", harness, name) VALUES ($1, $2, $3, $4)', [agentId, user.id, 'codex', 'Mikka Frontend'])
-    await pool.query('INSERT INTO agent_runs (id, "userId", "issueId", "agentId", status, prompt, "startedAt", "finishedAt") VALUES ($1, $2, $3, $4, $5, $6, now(), now())', [runId, user.id, issue.id, agentId, 'succeeded', THREAD])
+    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",kind,status,prompt,"startedAt","finishedAt","stopReason","sessionId",report)
+      VALUES ($1,$2,$3,$4,'implement','succeeded',$5,now(),now(),'submitted',$6,$7)`,
+    [runId, user.id, issue.id, agentId, THREAD, sessionId, JSON.stringify(report)])
     await pool.query('INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 1, $3)', [randomUUID(), runId, JSON.stringify({ type: 'text-delta', id: runId, delta: '首屏图片改成懒加载，字体做了子集。' })])
-    return runId
+    await pool.query('INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 2, $3)', [logId, runId, JSON.stringify({ type: 'text-delta', id: logId, delta: commandOutput })])
+    return { runId, sessionId, log: `run-chunk:${logId}` }
   } finally {
     await pool.end()
   }
 }
 
 type Media = (route: Route, captureId: string) => Promise<void>
-type Detail = { checks: unknown[]; delivery: unknown }
-async function open(page: Page, artifacts: Record<string, unknown>[], media: Media, detail: (candidateId: string) => Detail, taskId = randomUUID()) {
+type Detail = { checks: unknown[]; delivery: Record<string, unknown> }
+async function open(page: Page, artifacts: Record<string, unknown>[], media: Media, detail: (candidateId: string, log: string) => Detail, taskId = randomUUID()) {
   await page.setViewportSize({ width: 1440, height: 960 })
   const { email } = await register(page)
   const title = `Factory A3 ${randomUUID()}`
   const issueId = await seedTask(page, title)
-  const runId = await seedThread(email, title)
+  const { runId, sessionId, log } = await seedThread(email, title)
   const candidateId = randomUUID()
   const binding = { taskId, issueId, attemptId: randomUUID(), revision: 1, candidateId }
+  const taskDetail = detail(candidateId, log)
+  const producerAttemptId = randomUUID()
+  const evidence = artifacts.map(entry => ({
+    ...entry, attemptId: producerAttemptId, runId, sessionId, candidateId, ...(entry.kind === 'log' ? { artifact: log } : {}),
+  }))
   await page.route('**/api/factory/tasks?issueId=*', route => route.fulfill({ json: { tasks: [{ id: taskId, issueId, stage: 'approval', status: 'pending', reason: '独立检查通过', candidateId, candidateRunId: runId, isSkillCandidate: false }] } }))
-  await page.route(`**/api/factory/tasks/${taskId}`, route => route.fulfill({ json: detail(candidateId) }))
+  await page.route(`**/api/factory/tasks/${taskId}`, route => route.fulfill({ json: taskDetail }))
   await page.route(`**/api/factory/tasks/${taskId}/approval*`, route => {
     const url = new URL(route.request().url())
-    if (url.searchParams.has('artifact')) return route.fulfill({ json: { raw: 'BASE_URL=https://mikka-8quhtq3c9-mikka-dev.vercel.app\n\n> playwright test e2e/home-cls.spec.ts --project=mobile-4g\n\nRunning 2 tests using 1 worker\n\n  ✓  1 home-cls.spec.ts:9:3 › 首屏 CLS < 0.1 (4.1 s)\n  ✓  2 home-cls.spec.ts:27:3 › 懒加载图片有固定宽高 (3.7 s)\n\n  2 passed (8.6 s)' } })
+    if (url.searchParams.get('artifact') === log) return route.fulfill({ json: { raw: commandOutput } })
     if (url.searchParams.get('view') === 'ledger') return route.fulfill({ json: { binding, approvals: [], publications: [], capabilities: { reject: true } } })
-    return route.fulfill({ json: { binding, evidenceDigest: 'b'.repeat(64), manifest: { candidate, artifacts } } })
+    return route.fulfill({ json: { binding, evidenceDigest: 'b'.repeat(64), manifest: { candidateId, candidate, artifacts: evidence } } })
   })
   const served: string[] = []
   await page.route(`**/api/factory/tasks/${taskId}/evidence/*`, route => {
@@ -94,32 +110,31 @@ async function open(page: Page, artifacts: Record<string, unknown>[], media: Med
   await page.getByRole('button', { name: 'Factory 验收', exact: true }).click()
   const thread = page.getByRole('region', { name: THREAD, exact: true })
   await expect(thread.getByRole('tab', { name: '验收' })).toHaveAttribute('aria-selected', 'true')
-  return { thread, served, candidateId }
+  return { thread, served, candidateId, taskDetail }
 }
 
 const sha = 'a3f9c2e' + 'b'.repeat(33)
 const candidate = { sha, repository: 'alexj11324/Mikka', environment: 'preview', scope: 'home page' }
-const base = { runId: 'verify-run', sessionId: 's1', candidateId: null, sha: null, environment: 'preview', recordedAt: '2026-10-28T06:20:00.000Z' }
+const base = { stage: 'execute', sha, environment: 'preview', recordedAt: '2026-10-28T06:20:00.000Z' }
 const shot1 = randomUUID(), shot2 = randomUUID(), shot3 = randomUUID(), clip = randomUUID()
-const log = 'run-chunk:7d1c2a40-0000-4000-8000-000000000001'
 const manifest = [
-  { ...base, stage: 'verify', kind: 'screenshot', artifact: `run-capture:${shot1}`, captureId: shot1, title: '首页首屏', contentType: 'image/png', size: 1, durationMs: null },
-  { ...base, stage: 'verify', kind: 'video', artifact: `run-capture:${clip}`, captureId: clip, title: '向下滚动', contentType: 'video/mp4', size: 1, durationMs: 9000 },
-  { ...base, stage: 'verify', kind: 'log', artifact: log },
-  { ...base, stage: 'verify', kind: 'screenshot', artifact: `run-capture:${shot2}`, captureId: shot2, title: '图片加载完成', contentType: 'image/png', size: 1, durationMs: null },
-  { ...base, stage: 'verify', kind: 'screenshot', artifact: `run-capture:${shot3}`, captureId: shot3, title: 'Lighthouse 移动端', contentType: 'image/png', size: 1, durationMs: null },
+  { ...base, kind: 'screenshot', artifact: `run-capture:${shot1}`, captureId: shot1, title: '首页首屏', contentType: 'image/png', size: 1, durationMs: null },
+  { ...base, kind: 'video', artifact: `run-capture:${clip}`, captureId: clip, title: '向下滚动', contentType: 'video/mp4', size: 1, durationMs: 9000 },
+  { ...base, kind: 'log' },
+  { ...base, kind: 'screenshot', artifact: `run-capture:${shot2}`, captureId: shot2, title: '图片加载完成', contentType: 'image/png', size: 1, durationMs: null },
+  { ...base, kind: 'screenshot', artifact: `run-capture:${shot3}`, captureId: shot3, title: 'Lighthouse 移动端', contentType: 'image/png', size: 1, durationMs: null },
 ]
-const criteria = [
-  // #541: the verify agent names the command that checked this criterion; it wins over the run's.
-  { criterionId: 'k1', text: '首页 2 秒内可交互（4G）', passed: true, evidence: `run-capture:${shot1} run-capture:${clip} ${log}`, command: 'pnpm e2e home-cls', exitCode: 0 },
-  { criterionId: 'k2', text: '首屏图片懒加载后无布局跳动', passed: true, evidence: `run-capture:${shot2}` },
-  { criterionId: 'k3', text: 'Lighthouse 性能分 ≥ 90', passed: true, evidence: `run-capture:${shot3}` },
+const criteria = (log: string) => [
+  // The reviewer cites the producer's recorded command and exit code.
+  { criterionId: randomUUID(), status: 'passed', text: '首页 2 秒内可交互（4G）', passed: true, evidence: `run-capture:${shot1} run-capture:${clip} ${log}`, command, exitCode: 0 },
+  { criterionId: randomUUID(), status: 'passed', text: '首屏图片懒加载后无布局跳动', passed: true, evidence: `run-capture:${shot2}` },
+  { criterionId: randomUUID(), status: 'passed', text: 'Lighthouse 性能分 ≥ 90', passed: true, evidence: `run-capture:${shot3}` },
 ]
-const figma = (candidateId: string): Detail => ({
-  checks: [
-    { attemptId: randomUUID(), stage: 'review', status: 'passed', candidateId, candidateSha: sha, runId: randomUUID(), independent: true, criteria: [], verify: null },
-    { attemptId: randomUUID(), stage: 'verify', status: 'passed', candidateId, candidateSha: sha, runId: 'verify-run', independent: true, criteria, verify: { status: 'passed', command: 'pnpm verify', exitCode: 0 } },
-  ],
+const figma = (candidateId: string, log: string): Detail => ({
+  checks: [{
+    attemptId: randomUUID(), stage: 'review', status: 'passed', candidateId, candidateSha: sha, runId: randomUUID(),
+    criteria: criteria(log), verify: { status: 'not_run', command: null, exitCode: null },
+  }],
   delivery: {
     candidateSha: sha, pullRequest: { url: 'https://github.com/alexj11324/Mikka/pull/418', state: 'open', title: 'perf(home): 首屏图片懒加载与字体子集' }, repository: 'alexj11324/Mikka', environment: 'device:mac',
     previewUrl: 'https://mikka-8quhtq3c9-mikka-dev.vercel.app', deploymentEnvironment: 'preview', previewDatabaseBranch: 'preview/mik-48', machine: { name: 'Alex 的 MacBook', kind: 'device' },
@@ -153,7 +168,8 @@ test('验收 on the thread: criteria with their evidence, independent results, t
   await expect(thread.getByText(/run-chunk:|run-capture:/)).toHaveCount(0)
   const results = thread.getByRole('region', { name: '独立结果' })
   await expect(results.getByText('建议合并', { exact: true })).toBeVisible()
-  await expect(results.getByRole('listitem').filter({ hasText: '验证' }).getByText('3/3', { exact: true })).toBeVisible()
+  await expect(results.getByRole('listitem')).toHaveCount(1)
+  await expect(results.getByRole('listitem').getByText('3/3', { exact: true })).toBeVisible()
   await expect(thread.getByRole('button', { name: '验收并合并' })).toBeVisible()
   await expect(thread.getByRole('button', { name: '退回修改' })).toBeVisible()
   await expect(thread.getByText(/有效/)).toHaveCount(0)
@@ -293,7 +309,7 @@ const mergeTask = randomUUID()
 test.describe('merge states', () => {
   test.use({ expectedConsoleErrors: [{ path: app(`/api/factory/tasks/${mergeTask}/approval`), message: 'Failed to load resource: the server responded with a status of 409 (Conflict)' }] })
   test('无法合并 names GitHub\'s reason in the bar; 已合并 keeps the evidence and opens the PR', async ({ page }) => {
-    const { thread, candidateId } = await open(page, manifest, serveImages, figma, mergeTask)
+    const { thread, candidateId, taskDetail } = await open(page, manifest, serveImages, figma, mergeTask)
     const pr = 'https://github.com/alexj11324/Mikka/pull/418'
     // As the server records it: a refused attempt is a failed merge row, a merge marks the PR merged.
     let merge: Record<string, unknown> | null = null
@@ -308,7 +324,7 @@ test.describe('merge states', () => {
       return route.fallback()
     })
     await page.route(`**/api/factory/tasks/${mergeTask}`, route => {
-      const body = figma(candidateId) as { delivery: Record<string, unknown> }
+      const body = { ...taskDetail }
       if (merge?.status === 'merged') body.delivery = { ...body.delivery, pullRequest: { url: pr, state: 'merged' } }
       return route.fulfill({ json: body })
     })

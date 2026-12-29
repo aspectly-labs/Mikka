@@ -1,3 +1,7 @@
+import { seedFactory194Candidate } from '../../tests/helpers/factory194';
+import { withPoolTransaction } from '../db/pool-transaction';
+import { approvalEvidence } from './evidence';
+import { factoryCheckIndependent } from './check-independence';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -36,49 +40,55 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     assert.deepEqual(cons, [{ conname: 'factory_publications_status_v2_check', convalidated: true }]);
     // B4 is derived from candidateId, not stored.
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name='factory_approvals' AND column_name IN ('invalidatedAt','invalidationReason')`)).rows[0].n, 0);
-    const [deviceId, agentId, issueId, taskId, implAttempt, reviewAttempt, verifyAttempt, implRun, reviewRun, candidateId, approvalId] = Array.from({ length: 11 }, () => randomUUID());
-    const sha = 'b'.repeat(40);
+    const [deviceId, agentId, issueId, taskId, approvalAttempt, publishAttempt, candidateId, approvalId] = Array.from({ length: 8 }, () => randomUUID());
+    const candidate = { sha: 'b'.repeat(40), environment: `device:${deviceId}`, repository: 'https://github.com/o/r.git', scope: 'repo' };
     await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','O','o@example.invalid',true,now(),now()),('other','X','x@example.invalid',true,now(),now())`);
     await pool.query(`INSERT INTO devices (id,"ownerId",name,harnesses,"lastSeenAt","sessionOpenedAt") VALUES ($1,'owner','Mac','[]',now(),now())`, [deviceId]);
     await pool.query(`INSERT INTO agents (id,"userId",name,harness) VALUES ($1,'owner','Coder','codex')`, [agentId]);
-    await pool.query(`INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issueId, await seedFixtureWorkspace(pool, 'owner')]);
+    const workspaceId = await seedFixtureWorkspace(pool, 'owner');
+    await pool.query(`INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issueId, workspaceId]);
     const sourceEventId = randomUUID();
     await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"synthetic"}')`, [sourceEventId, sourceEventId]);
-    const report = { criteria: [
-      { criterionId: randomUUID(), text: 'Button renders', passed: true, evidence: 'ran it; token=abc123 seen' },
-      { text: 'Mixed case Authorization: Bearer xyz', passed: false },
-      { passed: 'yes' },
-    ], verify: { status: 'passed', command: 'pnpm test', exitCode: 0, timedOut: false, signal: null } };
-    await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,kind,prompt,report) VALUES ($1,'owner',$3,$4,$5,'succeeded','implement','p',NULL),($2,'owner',$3,$4,$5,'succeeded','review','p',$6)`, [implRun, reviewRun, agentId, deviceId, issueId, JSON.stringify(report)]);
-    await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest") VALUES ($1,'owner',$2,'https://github.com/o/r','o/r','published','{"url":"https://github.com/o/r/pull/7","state":"open"}')`, [implRun, issueId]);
-    const c = await pool.connect();
-    await c.query('BEGIN');
-    await c.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','verify','failed',$4,'fixture')`, [taskId, issueId, sourceEventId, verifyAttempt]);
-    await c.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$4,'execute',1,1,'passed',$5,'x'),($2,$4,'review',1,2,'passed',$6,'x'),($3,$4,'verify',1,3,'failed',NULL,'x')`, [implAttempt, reviewAttempt, verifyAttempt, taskId, implRun, reviewRun]);
-    await c.query(`INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'o/r','device:x','repo',$4)`, [candidateId, taskId, sha, implRun]);
-    await c.query(`UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1`, [taskId, candidateId]);
-    await c.query('COMMIT'); c.release();
-
-    const seedApproval = async (id: string, cand: string, tgt: string) => pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview',$6,'d','[]',1,$4,1,now()+interval '1 hour')`, [id, taskId, cand, verifyAttempt, randomUUID(), tgt]);
+    const store = createFactoryStore(pool, async () => true, null, { independent: factoryCheckIndependent });
+    const evidence = await withPoolTransaction(pool, async tx => {
+      await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",revision,reason)
+        VALUES ($1,'owner',$2,$3,$4,'{}','publish','pending',$5,2,'Pending publication')`,
+      [taskId, workspaceId, issueId, sourceEventId, publishAttempt]);
+      await seedFactory194Candidate(tx, { id: taskId, userId: 'owner', workspaceId, issueId, sourceEventId, candidateId },
+        candidate, { agentId, deviceId, url: 'https://github.com/o/r/pull/7' });
+      await tx.query(`INSERT INTO factory_attempts (id,"taskId","candidateId",stage,ordinal,position,status,reason)
+        VALUES ($1,$3,$4,'approval',1,3,'passed','Approved'),($2,$3,$4,'publish',1,4,'pending','Pending publication')`,
+      [approvalAttempt, publishAttempt, taskId, candidateId]);
+      return approvalEvidence(tx, await store.lockTask(tx, 'owner', taskId));
+    });
+    assert.deepEqual(evidence.manifest.artifacts.map(artifact => artifact.stage), ['execute', 'review']);
+    const seedApproval = async (id: string, cand: string, tgt: string) => pool.query(`INSERT INTO factory_approvals
+      (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+      VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}',$6,'deploy_preview',$7,$8,$9,1,$10,2,now()+interval '1 hour')`,
+    [id, taskId, cand, approvalAttempt, randomUUID(), JSON.stringify(evidence.manifest.candidate), tgt,
+      evidence.evidenceDigest, JSON.stringify(evidence.manifest), publishAttempt]);
     await seedApproval(approvalId, candidateId, 'preview');
+    const binding = async () => { const { rows: [t] } = await pool.query(`SELECT id AS "taskId","issueId","attemptId",revision,"candidateId" FROM factory_tasks WHERE id=$1`, [taskId]); return t; };
     const pub = randomUUID();
-    await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status) VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,'{}','failed')`, [pub, approvalId, taskId, candidateId, randomUUID()]);
+    await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status) VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,$6,'failed')`, [pub, approvalId, taskId, candidateId, randomUUID(), JSON.stringify({ binding: await binding() })]);
     await assert.rejects(pool.query(`UPDATE factory_publications SET status='bogus' WHERE id=$1`, [pub]), /factory_publications_status_v2_check/);
 
-    const store = createFactoryStore(pool, async () => true, null, { independent: async () => true });
     const service = createFactoryApprovals(pool, async () => true, store);
     const state = async () => {
       const approval = (await service.ledger({ userId: 'owner' }, taskId)).approvals.find((a: { id: string }) => a.id === approvalId);
       return { gone: approval.invalidationReason !== null, invalidationReason: approval.invalidationReason };
     };
-    const binding = async () => { const { rows: [t] } = await pool.query(`SELECT id AS "taskId","issueId","attemptId",revision,"candidateId" FROM factory_tasks WHERE id=$1`, [taskId]); return t; };
-    // retry keeps the same candidate: the approval still counts.
-    await store.apply('owner', await binding(), randomUUID(), { action: 'retry', reason: 'flake' });
+    // A failed publication reopens approval for exactly the same candidate.
+    const reopened = await store.apply('owner', await binding(), randomUUID(), { action: 'retry_publication', publicationId: pub, reason: 'flake' });
+    assert.equal(reopened.task.stage, 'approval');
+    assert.equal(reopened.task.status, 'pending');
+    assert.equal(reopened.task.candidateId, candidateId);
+    assert.notEqual(reopened.task.attemptId, approvalAttempt);
     assert.deepEqual(await state(), { gone: false, invalidationReason: null });
-    await pool.query(`UPDATE factory_tasks SET status='failed' WHERE id=$1`, [taskId]);
-    await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=(SELECT "attemptId" FROM factory_tasks WHERE id=$1)`, [taskId]);
     // repair drops the candidate: every approval of the old one reads as superseded.
-    await store.apply('owner', await binding(), randomUUID(), { action: 'repair', reason: 'fix it' });
+    const repaired = await store.apply('owner', await binding(), randomUUID(), { action: 'repair', reason: 'fix it' });
+    assert.equal(repaired.task.stage, 'execute');
+    assert.equal(repaired.task.candidateId, null);
     assert.deepEqual(await state(), { gone: true, invalidationReason: 'candidateSuperseded' });
     await pool.query(`UPDATE factory_tasks SET status='failed' WHERE id=$1`, [taskId]);
     await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=(SELECT "attemptId" FROM factory_tasks WHERE id=$1)`, [taskId]);
