@@ -65,9 +65,6 @@ export type TaskProviderFlagVariant = 'cloudflare' | 'e2b'
 export const isTaskProviderFlagVariant = (value: unknown): value is TaskProviderFlagVariant =>
   value === 'cloudflare' || value === 'e2b'
 
-/** Owner-click analytics (the UI checkout's components/mikka/observability/track-owner-clicks.ts); needs a build made with MIKKA_TRACK_OWNER=1 as well. */
-export const ownerClickAnalyticsFlag = 'mikka-track-owner-clicks'
-
 /** Production capabilities when an installation has no PostHog project.
  * Billing and unshipped experiments remain off. See docs/self-hosting-byok.md. */
 export const PRODUCTION_FLAG_DEFAULTS: Readonly<Partial<Record<FlagKey, boolean | TaskProviderFlagVariant>>> = {
@@ -82,9 +79,6 @@ export const PRODUCTION_FLAG_DEFAULTS: Readonly<Partial<Record<FlagKey, boolean 
   'mikka-computer-tab-off': false,
   'mikka-proactive-profile': false,
   'mikka-proactive-research': false,
-  // Owner-click analytics (the UI checkout's components/mikka/observability/track-owner-clicks.ts); needs a build
-  // made with MIKKA_TRACK_OWNER=1 as well.
-  'mikka-track-owner-clicks': false,
   ...Object.fromEntries(Object.values(upcomingFeatures).map(feature => [feature.key, false])),
   ...Object.fromEntries(Object.keys(releaseFlags).map(key => [key, false])),
 }
@@ -163,7 +157,6 @@ export type FlagKey =
   | (typeof gatedFeatures)[GatedFeature]['key']
   | ReleaseFlag
   | typeof taskProviderFlag
-  | typeof ownerClickAnalyticsFlag
   | (typeof proactiveFeatures)[keyof typeof proactiveFeatures]
   | (typeof killSwitches)[keyof typeof killSwitches]
   | (typeof DEPLOYMENT_SWITCHES)[keyof typeof DEPLOYMENT_SWITCHES]['flag']
