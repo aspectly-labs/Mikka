@@ -1,4 +1,6 @@
 import type { RunReport } from '@mikka/protocol/run'
+import { chatFailure, type ChatFailure } from '../chat-failure'
+import type { CoordinatorChatState } from '../coordinator/chat-state'
 import type { agentRuns } from '../db/schema'
 import { nextStageForOutcome, type FactoryOutcome, type FactoryStatus } from './contract'
 import { factoryWorkStatus, publicFactoryState, type FactoryFlowView } from './public-flow'
@@ -6,6 +8,20 @@ import { factoryWorkStatus, publicFactoryState, type FactoryFlowView } from './p
 type TurnOutcome = Extract<FactoryOutcome, 'answer' | 'deliverable'>
 export type ThreadTurnEvidence = { outcome: string | null; stopReason: string | null; question: boolean | null }
 export type ThreadFactoryFlow = Pick<FactoryFlowView, 'stage' | 'stages' | 'completion' | 'workStatus' | 'needsYou'>
+
+export type BotChatLatestTurn =
+  | { kind: 'reply'; createdAt: Date | string; stopped?: boolean }
+  | { kind: 'welcome_failed'; createdAt: Date | string; failure: ChatFailure }
+  | { kind: 'welcome_failed'; createdAt: Date | string; error: string; failureCategory?: string | null }
+  | { kind: 'person'; createdAt: Date | string; pending?: boolean; native?: boolean; failure?: ChatFailure; error?: string; failureCategory?: string | null }
+
+type BotChatTurnInput = {
+  enabled?: boolean
+  state: CoordinatorChatState
+  latestTurn: BotChatLatestTurn | null
+  errorSince?: Date | string | null
+  failureCategory?: string | null
+}
 
 /** Settle once under the run lock. lastReply comes from this run's committed
  * text deltas, including native turns which leave the report summary empty. */
@@ -47,4 +63,81 @@ export function publicThreadTurn(run: CurrentTurn, evidence: ThreadTurnEvidence)
   }
   const flow = publicFactoryState({ stage, status }, { outcome, createdAt: run.createdAt, finishedAt: run.finishedAt })
   return { ...flow, stages: flow.stage === 'triage' ? ['triage'] : ['triage', flow.stage] }
+}
+
+const BLOCKED_FAILURE_CATEGORIES = new Set(['quota', 'subscription', 'api_key', 'access_denied', 'model_unavailable'])
+const BLOCKED_CLOUD_CODES = new Set(['cloud_quota_exhausted', 'cloud_not_connected', 'cloud_server_revoked', 'cloud_access_denied', 'cloud_scope_missing'])
+
+function isBlockedChatFailure(failure: ChatFailure, failureCategory?: string | null): boolean {
+  if (failure.kind === 'hosted' || failure.kind === 'subscription' || failure.rejection) return true
+  if (failure.kind === 'failed' && (failure.reason === 'balance' || failure.reason === 'modelRequired')) return true
+  if (failure.kind === 'failed' && failure.cloudCode && BLOCKED_CLOUD_CODES.has(failure.cloudCode)) return true
+  const category = failure.failureDetails?.category ?? failureCategory
+  return Boolean(category && BLOCKED_FAILURE_CATEGORIES.has(category))
+}
+
+function failureStatus(failure: ChatFailure | null, failureCategory?: string | null): Extract<FactoryStatus, 'blocked' | 'failed'> {
+  return failure && isBlockedChatFailure(failure, failureCategory) ? 'blocked' : 'failed'
+}
+
+function botChatFailureFlow(
+  status: Extract<FactoryStatus, 'blocked' | 'failed'>,
+  since: Date | string | null | undefined,
+): ThreadFactoryFlow {
+  // Deterministic persisted timestamp only so repeated polls keep a stable ETag.
+  const at = since ?? new Date(0)
+  const flow = publicFactoryState({ stage: 'clarify', status }, { createdAt: at, finishedAt: at })
+  return { ...flow, stages: ['triage'] }
+}
+
+function turnFailureFlow(
+  turn: { createdAt: Date | string; failure?: ChatFailure; error?: string; failureCategory?: string | null },
+): ThreadFactoryFlow {
+  const failure = turn.failure ?? chatFailure({ working: false, error: turn.error ?? null })
+  return botChatFailureFlow(failureStatus(failure, turn.failureCategory), turn.createdAt)
+}
+
+/** Bot Home Chat converges on the same Warp Factory projection as direct threads:
+ * visited-only stages, deterministic attention timestamps, and never inventing an answer. */
+export function publicBotChatTurn(input: BotChatTurnInput): ThreadFactoryFlow | undefined {
+  const enabled = input.enabled ?? true
+  if (enabled && input.state.working) {
+    const flow = publicFactoryState({ stage: 'clarify', status: 'running' })
+    return { ...flow, stages: ['triage'] }
+  }
+  if (input.state.error !== null) {
+    const failure = chatFailure({
+      working: false,
+      error: input.state.error,
+      cause: input.state.cause,
+      failureDetails: input.state.failureDetails,
+    })
+    // Eve clears lastFailure when persisting lastError, so wake errors with a blocked cause must inspect cause directly.
+    const causeFailure = input.state.cause
+      ? chatFailure({ working: false, error: input.state.cause, failureDetails: input.state.failureDetails })
+      : null
+    const status = failureStatus(failure, input.failureCategory) === 'blocked'
+      || failureStatus(causeFailure, input.failureCategory) === 'blocked'
+      ? 'blocked'
+      : 'failed'
+    return botChatFailureFlow(status, input.errorSince ?? input.latestTurn?.createdAt)
+  }
+  const latest = input.latestTurn
+  if (!latest) return undefined
+  if (latest.kind === 'welcome_failed') return turnFailureFlow(latest)
+  if (latest.kind === 'reply') {
+    if (latest.stopped) {
+      const flow = publicFactoryState({ stage: 'clarify', status: 'cancelled' })
+      return { ...flow, stages: ['triage', flow.stage] }
+    }
+    const flow = publicFactoryState(
+      { stage: 'execute', status: 'passed' },
+      { outcome: 'answer', createdAt: latest.createdAt, finishedAt: latest.createdAt },
+    )
+    return { ...flow, stages: ['triage', flow.stage] }
+  }
+  if (latest.pending) return undefined
+  if (latest.failure || latest.error) return turnFailureFlow(latest)
+  if (latest.native || !enabled) return undefined
+  return botChatFailureFlow('failed', latest.createdAt)
 }

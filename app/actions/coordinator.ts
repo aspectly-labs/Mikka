@@ -96,7 +96,7 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
   const enabled = await withReadOnlyPolicyObservation(() => coordinatorEnabled(user.id, bot.id))
   // Before the chat: a push at this revision or below is already in what follows.
   const begun = await beginBotChatRead(user.id, bot)
-  const { expiries, observedAt, ...current } = await chatVersionState(user.id, 200, bot.id)
+  const { expiries, observedAt, ...current } = await chatVersionState(user.id, 200, bot.id, { enabled })
   // The bot's tenant channel says when to read again; a lease running out is the one change with no write.
   const live = await ownerListRead(user.id, expiries, observedAt, begun)
   // The entrypoint validated the cursor. Share the transcript only, then
@@ -106,7 +106,7 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     continuation?.after, continuation?.cursor, continuation?.prefix,
   ], async (): Promise<CoordinatorChat | UnchangedChat> => {
     if (known === current.version) return { unchanged: true, ...current, botId: bot.id, enabled, working: enabled && current.working, live }
-    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation)
+    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation, { enabled })
     // Carry the leader's revision, read before its transcript. A joiner's newer
     // revision must never acknowledge a write absent from this shared data.
     return { ...chat, version: current.version, botId: bot.id, enabled, working: enabled && chat.working, live }

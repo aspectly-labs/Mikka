@@ -41,11 +41,11 @@ const database = drizzle(async (query, params) => {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
     const rows = messages.filter(row => !after || row.position > Number(params[Number(after[1]) - 1])).toReversed()
     // Native pending is false for this historical fixture, followed by five
-    // session fields, the fold summary/cursor, rows and waiting inbox.
-    return { rows: [[false, null, null, null, null, null, null, null, rows, []]] }
+    // session fields, the fold summary/cursor, rows, waiting inbox, and latest turn.
+    return { rows: [[false, null, null, null, null, null, null, null, rows, [], { kind: 'reply', createdAt }]] }
   }
   if (query.includes('"latest"')) {
-    return { rows: [[false, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, []]] }
+    return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, { kind: 'reply', createdAt }, []]] }
   }
   throw new Error('unexpected_projection_version_query')
 })
@@ -92,6 +92,9 @@ test('unchanged rows invalidate the pre-projection chat version while current re
   assert.notEqual(current.version, legacyVersion, 'an old known version must trigger a body read')
   const joinedTurnsVersion = createHash('sha256').update(`coordinator-chat:3|200|${storedHash}||`).digest('hex').slice(0, 32)
   assert.notEqual(current.version, joinedTurnsVersion, 'a client that cached joined Eve turns must read the corrected body')
+  const preFactoryFlowVersion = createHash('sha256').update(`coordinator-chat:5|200|${storedHash}||`).digest('hex').slice(0, 32)
+  assert.notEqual(current.version, preFactoryFlowVersion, 'a client cached before factoryFlow must resnapshot once')
+  assert.deepEqual(current.factoryFlow, { stage: 'completed', stages: ['triage', 'completed'], completion: 'answered', workStatus: 'done' })
   assert.equal((await store.chatVersionState(owner, 200, botId)).version, current.version)
 })
 
@@ -110,6 +113,7 @@ test('a current prefix still reads only the tail', async () => {
   assert.ok('after' in update)
   assert.equal(update.after, full.continuation!.after)
   assert.deepEqual(update.items.map(item => item.position), [4])
+  assert.deepEqual(update.factoryFlow, full.factoryFlow)
   assert.ok(reads.slice(before).some(query => /"coordinator_messages"\."position" > \$\d+/.test(query)))
 })
 
