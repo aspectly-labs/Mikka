@@ -7,6 +7,7 @@ import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { workspaceSecrets } from '@/lib/db/secrets-schema'
 import { requireWorkspace } from '@/lib/workspace-access'
+import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
@@ -105,11 +106,6 @@ export async function guardSecretsDb<T>(work: () => Promise<T>, onUnique?: () =>
   }
 }
 
-/** Active member's role, or workspaceAccessDenied (not a member). */
-export async function workspaceRole(userId: string, workspaceId: string): Promise<WorkspaceRole> {
-  const { membership } = await workspaceDb.transaction(tx => requireWorkspace(tx, workspaceId, userId))
-  return membership.role === 'admin' ? 'admin' : 'member'
-}
 /** Throws secretPermissionDenied when the matrix (./permissions) says no. */
 function assertSecretPermission(role: WorkspaceRole, action: SecretAction, targets: readonly SecretTarget[] = [], ownsAll = true) {
   if (!secretActionAllowed(role, action, targets, ownsAll)) throw new WorkspaceError('secretPermissionDenied')
@@ -119,19 +115,30 @@ function assertSecretPermission(role: WorkspaceRole, action: SecretAction, targe
  * the stored row inside the transaction (see replaceWorkspaceSecret). Returns the role.
  */
 export async function requireSecretPermission(userId: string, workspaceId: string, action: SecretAction, targets: readonly SecretTarget[] = []): Promise<WorkspaceRole> {
-  const role = await workspaceRole(userId, workspaceId)
+  const { membership } = await workspaceDb.transaction(tx => requireWorkspace(tx, workspaceId, userId))
+  const role = membership.role === 'admin' ? 'admin' : 'member'
   // create/replace targets are only known after parsing (replace: after reading the row); the caller checks them then.
   const deferred = (action === 'secret.create' || action === 'secret.replace') && !targets.length
   if (!deferred) assertSecretPermission(role, action, targets)
   return role
 }
 
-/** Any member. Metadata only: no value is ever read back (secret or env). */
-export async function listWorkspaceSecrets(userId: string, workspaceId: string): Promise<WorkspaceSecretView[]> {
-  await requireSecretPermission(userId, workspaceId, 'secret.list')
+/** Metadata only: no value is ever read back (secret or env). */
+async function workspaceSecretViews(workspaceId: string): Promise<WorkspaceSecretView[]> {
   const rows = await guardSecretsDb(() => db.select().from(workspaceSecrets).where(and(eq(workspaceSecrets.workspaceId, workspaceId), ne(workspaceSecrets.scopeType, 'thread')))
     .orderBy(asc(workspaceSecrets.scopeType), asc(workspaceSecrets.scopeRef), asc(workspaceSecrets.name)))
   return views(workspaceId, rows)
+}
+
+export async function listWorkspaceSecrets(userId: string, workspaceId: string) {
+  await requireSecretPermission(userId, workspaceId, 'secret.list')
+  return workspaceSecretViews(workspaceId)
+}
+
+export async function listCurrentWorkspaceSecrets(workspaceId?: string) {
+  const actor = await currentWorkspaceActor(workspaceId)
+  assertSecretPermission(actor.role, 'secret.list')
+  return { secrets: await workspaceSecretViews(actor.workspaceId), role: actor.role }
 }
 
 /** D6 新建. Errors: validationGeneric, secretNameTaken, secretLimitReached, secretsUnavailable, workspaceAccessDenied. */
