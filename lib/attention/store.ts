@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, desc, eq, gte, inArray, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { randomUUID } from 'node:crypto'
 import { db } from '@/lib/db'
@@ -70,17 +70,27 @@ const byKey = (userId: string, key: string) => and(eq(attentionMatters.userId, u
  * (m1, m2…) for the `continues` question. `ids` maps a short id back.
  */
 export async function judgmentContext(userId: string, key: string, now = new Date()): Promise<{ same: MatterContext | null; matters: MatterContext[]; ids: Map<string, string> }> {
-  const [same] = await db.select(judgmentColumns).from(attentionMatters).where(byKey(userId, key)).limit(1)
-  const recent = await db.select(judgmentColumns).from(attentionMatters)
-    .where(and(eq(attentionMatters.userId, userId), gte(attentionMatters.updatedAt, new Date(now.getTime() - MATTERS_DAYS * 86_400_000)), ...(same ? [ne(attentionMatters.id, same.id)] : [])))
+  const columns = { matter: judgmentColumns, updatedAt: attentionMatters.updatedAt }
+  const matched = db.$with('matched').as(db.select({ ...columns, isMatch: sql<boolean>`true`.as('isMatch') })
+    .from(attentionMatters).where(byKey(userId, key)).limit(1))
+  const matchedId = db.select({ id: matched.matter.id }).from(matched)
+  const since = new Date(now.getTime() - MATTERS_DAYS * 86_400_000)
+  // A missing match yields a null ID. IS DISTINCT FROM keeps all recent candidates in that case.
+  const recent = db.select({ ...columns, isMatch: sql<boolean>`false`.as('isMatch') }).from(attentionMatters)
+    .where(and(eq(attentionMatters.userId, userId), gte(attentionMatters.updatedAt, since),
+      sql`${attentionMatters.id} is distinct from ${matchedId}`))
     .orderBy(desc(attentionMatters.updatedAt)).limit(MATTERS_FOR_JUDGMENT)
+  const candidates = db.select().from(matched).unionAll(recent).as('candidates')
+  const rows = await db.with(matched).select({ matter: candidates.matter, isMatch: candidates.isMatch }).from(candidates)
+    .orderBy(desc(candidates.isMatch), desc(candidates.updatedAt))
+  const same = rows[0]?.isMatch ? rows[0].matter : null
   const ids = new Map<string, string>()
-  const matters = recent.map((matter, index) => {
+  const matters = rows.slice(same ? 1 : 0).map(({ matter }, index) => {
     const id = `m${index + 1}`
     ids.set(id, matter.id)
     return { ...matter, id }
   })
-  return { same: same ?? null, matters, ids }
+  return { same, matters, ids }
 }
 
 /**
