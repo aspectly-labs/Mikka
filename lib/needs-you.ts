@@ -52,6 +52,19 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
   const directVisible = visibleDirectAttempt(userId, sql`th.workspace_id`, {
     id: sql`t.id`, threadId: sql`t."threadId"`, attemptId: sql`t."attemptId"`,
   })
+  // A paused run need not have a current Factory task. Apply the same
+  // live issue and Bot visibility checks to the run itself in that case.
+  const visibleSubject = (source: 't' | 'p') => {
+    const row = sql.raw(source)
+    return sql`(${row}."issueId" IS NULL OR EXISTS (
+      SELECT 1 FROM ${issues} i WHERE i.id=${row}."issueId" AND i."workspaceId"=${row}."workspaceId"
+        AND i."ownershipState"='bound' AND i.status NOT IN ('done','canceled','duplicate')
+        AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
+        AND mikka_resource_acl_allowed('account', ${row}."userId", i."workspaceId", 'task', i.id, 'canReadContent')))
+      AND (${row}."botId" IS NULL OR EXISTS (
+        SELECT 1 FROM ${bots} b WHERE b.id=${row}."botId" AND b."ownerId"=${row}."userId"
+          AND b."workspaceId"=${row}."workspaceId" AND b."archivedAt" IS NULL))`
+  }
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
     sql`SELECT t.id, t."issueId", t.stage, t.status, th.id AS "threadId"
      FROM factory_tasks t
@@ -61,13 +74,8 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
        AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
      WHERE t."userId"=${userId} AND t."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[]) AND t.status NOT IN ('cancelled', 'revoked')
        AND ((t."issueId" IS NULL AND th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible}))
-         OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}
-         AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=t."issueId" AND i."workspaceId"=t."workspaceId"
-           AND i."ownershipState"='bound' AND i.status NOT IN ('done','canceled','duplicate')
-           AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
-           AND mikka_resource_acl_allowed('account', t."userId", i."workspaceId", 'task', i.id, 'canReadContent'))))
-       AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
-         AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))`)
+         OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}))
+       AND ${visibleSubject('t')}`)
   const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(
     sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt", t.id AS "directTaskId"
       FROM ${agentRuns} p JOIN ${threads} th ON th.id=p.thread_id
@@ -77,7 +85,7 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
         AND t."userId"=p."userId" AND t."workspaceId"=p."workspaceId" AND t.reason='direct_turn'
       WHERE p."deletedAt" IS NULL AND p."userId"=${userId} AND p."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[])
         AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
-        AND p.status='paused' AND p."pauseReason"='quota_exhausted'
+        AND p.status='paused' AND p."pauseReason"='quota_exhausted' AND ${visibleSubject('p')}
         AND (t.id IS NULL OR (t.status NOT IN ('cancelled', 'revoked') AND ${directVisible}
           AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a.id=t."attemptId" AND a."taskId"=t.id AND a."runId"=p.id)))
       ORDER BY p.thread_id, p."updatedAt" DESC, p.id`)
