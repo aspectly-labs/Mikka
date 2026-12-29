@@ -52,7 +52,7 @@ test('a failed attention write must leave a GitHub notification retryable', { sk
   const old = { MIKKA_EDITION: process.env.MIKKA_EDITION, MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
   Object.assign(process.env, { MIKKA_EDITION: 'community', MIKKA_LITELLM_URL: 'http://127.0.0.1:' + (provider.address() as { port: number }).port,
     MIKKA_LITELLM_MASTER_KEY: 'synthetic-notification-only' })
-  const [{ pool }, { workspacePool }, { ingestNotifications }] = await Promise.all([
+  const [{ pool, withDatabaseClient }, { workspacePool }, { ingestNotifications }] = await Promise.all([
     import('../../lib/db'), import('../../lib/workspace-db'), import('../../lib/suggestions/store'),
   ])
   t.after(async () => {
@@ -137,6 +137,25 @@ test('a failed attention write must leave a GitHub notification retryable', { sk
     assert.deepEqual(await counts(second.userId), { suggestions: 1, matters: 1 })
     const rows = (await pool.query('SELECT id,"userId" FROM attention_matters WHERE "userId"=ANY($1::text[])', [[first.userId, second.userId]])).rows
     assert.equal(new Set(rows.map(row => row.id)).size, 2)
+  })
+  await t.test('one replay read skips only stored recipient, source and external ID combinations', async t => {
+    const first = await notification(), second = await notification()
+    await ingestNotifications([first, second], { route: false })
+    const before = attentionCalls
+    const client = await pool.connect()
+    const reads = t.mock.method(client, 'query')
+    try {
+      await withDatabaseClient(client, () => ingestNotifications([]))
+      assert.equal(reads.mock.callCount(), 0)
+      await withDatabaseClient(client, () => ingestNotifications([first, second, first, second]))
+      assert.equal(attentionCalls, before)
+      assert.equal(reads.mock.callCount(), 1)
+    } finally { reads.mock.restore(); client.release() }
+
+    const otherOwner = { ...first, userId: second.userId }
+    await ingestNotifications([first, otherOwner, second, { ...first, source: 'linear' }, otherOwner], { route: false })
+    assert.equal(attentionCalls - before, 3, 'each unseen position still reaches scoring')
+    for (const item of [first, second]) assert.deepEqual(await counts(item.userId), { suggestions: 2, matters: 0 })
   })
   await t.test('bootstrap routing, the personal switch and the model handoff decision retain their meaning', async () => {
     const bootstrap = await notification(), disabled = await notification(), quiet = await notification()
