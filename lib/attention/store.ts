@@ -1,5 +1,6 @@
 import 'server-only'
-import { and, desc, eq, gte, inArray, lte, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { randomUUID } from 'node:crypto'
 import { db } from '@/lib/db'
 import { attentionLog, attentionMatters, attentionSettings, coordinatorEvents, type AttentionMatterState } from '@/lib/db/schema'
@@ -238,14 +239,20 @@ export async function releaseAttention(userId: string, now = new Date(), call: A
   const stale = await db.select({ ...briefColumns, userId: attentionMatters.userId }).from(attentionMatters)
     .where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'), lte(attentionMatters.handedAt, new Date(now.getTime() - HANDED_STALE_MS)), delivered))
   const settled = stale.length ? await settlements(userId, stale, now, call) : []
+  const inHand = alias(attentionMatters, 'in_hand')
+  const eligible = and(
+    eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'),
+    notExists(db.select({ id: inHand.id }).from(inHand).where(and(eq(inHand.userId, userId), eq(inHand.state, 'handed')))),
+    sql`not exists (select 1 from suggestions s where s.id = ${attentionMatters.suggestionId}
+      and (s."rejectedAt" is not null or exists (select 1 from inbox_snoozes z
+        where z."userId" = ${userId} and z."itemType" = 'suggestion' and z."itemId" = s.id)))`,
+  )
   const waiting = await db.transaction(async tx => {
     await lock(tx, userId)
     await applySettlements(tx, settled, now)
     await tx.update(attentionMatters).set({ state: 'waiting', recheck: true, runAt: null, updatedAt: now })
       .where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'snoozed'), lte(attentionMatters.runAt, now)))
-    const [inHand] = await tx.select({ id: attentionMatters.id }).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'))).limit(1)
-    if (inHand) return []
-    return tx.select(briefColumns).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'), sql`not exists (select 1 from suggestions s where s.id=${attentionMatters.suggestionId} and (s."rejectedAt" is not null or exists(select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=s.id)))`)).orderBy(attentionMatters.updatedAt).limit(20)
+    return tx.select(briefColumns).from(attentionMatters).where(eligible).orderBy(attentionMatters.updatedAt).limit(20)
   })
   if (!waiting.length) return false
   const handed = await spends(db, userId, 'handoff', now)
@@ -260,9 +267,7 @@ export async function releaseAttention(userId: string, now = new Date(), call: A
   return db.transaction(async tx => {
     await lock(tx, userId)
     if (!await attentionEnabled(userId, tx)) return false
-    const [inHand] = await tx.select({ id: attentionMatters.id }).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'))).limit(1)
-    if (inHand) return false
-    const [matter] = await tx.select().from(attentionMatters).where(and(eq(attentionMatters.id, pick), eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'), sql`not exists (select 1 from suggestions s where s.id=${attentionMatters.suggestionId} and (s."rejectedAt" is not null or exists(select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=s.id)))`)).limit(1)
+    const [matter] = await tx.select().from(attentionMatters).where(and(eq(attentionMatters.id, pick), eligible)).limit(1)
     if (!matter || !budgetState('handoff', await spends(tx, userId, 'handoff', now), now).open) return false
     const evidence = matter.evidence as unknown as ItemEvidence
     const payload: HandoffPayload = {
