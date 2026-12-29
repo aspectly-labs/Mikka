@@ -275,7 +275,7 @@ try {
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link reaches the renderer (no official UI in this build)')
   } else {
-    await page.getByRole('heading', { name: '设备', exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: /^(?:Devices|设备)$/ }).waitFor({ state: 'visible' })
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link and shared devices page')
   }
