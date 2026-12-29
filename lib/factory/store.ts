@@ -30,6 +30,7 @@ import { randomUUID } from "node:crypto";
 import { factoryChanged } from '../live/factory';
 import { issueListChanged } from '../live/lists';
 import { factoryCheckIndependent } from "./check-independence";
+import { skillTarget } from './approval-contract'
 import { maskFactoryNote } from "./note-mask";
 import { factoryTaskDetail, type FactoryTaskDetail } from "./task-detail";
 import { factoryStagesSql, readFactoryFlowStates } from './public-flow';
@@ -67,7 +68,7 @@ type ProviderRun = Parameters<typeof import('../run-provider-fallback').provider
 const evidenceRefusalCodeSchema = z.object({ code: z.enum([FACTORY_VISUAL_EVIDENCE_REQUIRED, FACTORY_PUBLIC_EVIDENCE_REQUIRED]) });
 const evidenceBlockBindingSchema = evidenceRefusalCodeSchema.extend({ eventId: z.uuid(), candidateId: z.uuid(), sourceEventId: z.uuid() });
 const handoffEvidenceSchema = evidenceBlockBindingSchema.extend({
-  action: z.enum(['advance','retry','retry_publication']), stage: z.string(), status: z.string(), reason: z.string(),
+  action: z.enum(['advance','retry']), stage: z.string(), status: z.string(), reason: z.string(),
 });
 
 /** Model changes are authorized by the host receipt. Repository authority
@@ -128,25 +129,24 @@ export type FactoryTaskSummary = Pick<FactoryTask, "id" | "issueId" | "stage" | 
   candidateRunId: string | null;
   /** Commit of the current candidate, so a card can tell a stale approval apart without the ledger. */
   candidateSha: string | null;
-  /** Latest publication for the current candidate, if any. */
+  /** Completed Skill activation for the current candidate, if any. */
   publication: FactoryPublicationSummary | null;
   /** Host-confirmed completed execution that can enter fresh checks. */
   completionRecovery?: RecoveryHint;
 };
-type FactoryPublicationStatus = "reserved" | "uncertain" | "succeeded" | "failed";
 export interface FactoryPublicationSummary {
   id: string;
   approvalId: string;
-  status: FactoryPublicationStatus;
-  action: string;
+  status: "succeeded";
+  action: "activate_skill";
   target: string;
   /** ISO 8601 UTC, e.g. 2026-10-30T05:00:00.000Z */
   createdAt: string;
-  finishedAt: string | null;
+  finishedAt: string;
 }
 function publicationSummary(row: FactoryPublicationSummary | null): FactoryPublicationSummary | null {
   if (!row) return null;
-  return { ...row, createdAt: new Date(row.createdAt).toISOString(), finishedAt: row.finishedAt ? new Date(row.finishedAt).toISOString() : null };
+  return { ...row, createdAt: new Date(row.createdAt).toISOString(), finishedAt: new Date(row.finishedAt).toISOString() };
 }
 export type FactoryAttempt = Omit<typeof factoryAttempts.$inferSelect, 'createdAt' | 'finishedAt'>;
 type CandidateRow = typeof factoryCandidates.$inferSelect;
@@ -251,7 +251,7 @@ async function freshAttempt(
   task.status = "pending";
 }
 
-async function blockHandoff(tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry' | 'retry_publication', reason: string,
+async function blockHandoff(tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry', reason: string,
   completedProducer?: {runId:string;sessionId:string}) {
   const error = await factoryHandoffEvidenceError(tx, task, completedProducer);
   if (!error) return false;
@@ -808,8 +808,20 @@ export function createFactoryStore(
       if (!issue || !(await authorize(userId, issueId, tx, issue))) fail("factoryNotFound");
       // The newest 50 count every task of the issue; the issue's current scope then decides which are listed.
       const { rows } = await tx.query<FactoryTask & { isSkillCandidate: boolean; candidateRunId: string | null; candidateSha: string | null; publication: FactoryPublicationSummary | null; inScope: boolean }>(
-        'SELECT t.*, c."runId" AS "candidateRunId", c.sha AS "candidateSha", (SELECT json_build_object(\'id\',p.id,\'approvalId\',p."approvalId",\'status\',p.status,\'action\',p.action,\'target\',p.target,\'createdAt\',p."createdAt",\'finishedAt\',p."finishedAt") FROM factory_publications p WHERE p."taskId"=t.id AND p."candidateId"=t."candidateId" ORDER BY p."createdAt" DESC,p.id DESC LIMIT 1) AS publication, EXISTS (SELECT 1 FROM improvement_skill_candidates s WHERE s."factoryTaskId"=t.id AND s."candidateId"=t."candidateId" AND s."userId"=t."userId") AS "isSkillCandidate", (i."ownershipState"=\'bound\' AND t."workspaceId"=i."workspaceId") AS "inScope" FROM factory_tasks t JOIN issues i ON i.id=t."issueId" LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id WHERE t."userId"=$1 AND t."issueId"=$2 AND ($4::boolean OR (t."botId" IS NOT DISTINCT FROM $3::uuid AND (i."ownershipState"=\'bound\' AND t."workspaceId"=i."workspaceId"))) ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 50',
-        [userId, issueId, botId, anyBot],
+        `SELECT t.*, c."runId" AS "candidateRunId", c.sha AS "candidateSha",
+            (SELECT json_build_object('id',p.id,'approvalId',p."approvalId",'status',p.status,'action',p.action,
+                      'target',p.target,'createdAt',p."createdAt",'finishedAt',p."finishedAt")
+               FROM factory_publications p WHERE p."taskId"=t.id AND p."candidateId"=t."candidateId"
+                AND p.action=$5 AND p.target=$6 AND p.status='succeeded' AND p."finishedAt" IS NOT NULL) AS publication,
+            EXISTS (SELECT 1 FROM improvement_skill_candidates s WHERE s."factoryTaskId"=t.id AND s."candidateId"=t."candidateId"
+                     AND s."userId"=t."userId") AS "isSkillCandidate",
+            (i."ownershipState"='bound' AND t."workspaceId"=i."workspaceId") AS "inScope"
+           FROM factory_tasks t JOIN issues i ON i.id=t."issueId"
+           LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
+          WHERE t."userId"=$1 AND t."issueId"=$2 AND ($4::boolean OR (t."botId" IS NOT DISTINCT FROM $3::uuid
+            AND (i."ownershipState"='bound' AND t."workspaceId"=i."workspaceId")))
+          ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 50`,
+        [userId, issueId, botId, anyBot, skillTarget.shape.action.value, skillTarget.shape.target.value],
       );
       const listed = rows.filter(row => isFactoryStage(row.stage) && row.inScope && factoryScopeAllows(row, issue));
       // Each task's source message, from its own Bot's chat (or the unscoped chat), in one read.
@@ -865,7 +877,6 @@ export function createFactoryStore(
           receipt.result?.task?.attemptId !== task.attemptId || receipt.result?.task?.status !== 'blocked' ||
           receipt.request?.change?.action !== gate.action) return null;
         if (await factoryHandoffEvidenceError(tx, task)) return snapshot(tx, task);
-        if (gate.action === 'retry_publication') await tx.query(`UPDATE factory_attempts SET status='failed',reason=$2,"finishedAt"=clock_timestamp() WHERE id=$1`, [attempt.id, gate.reason]);
         await tx.query(`UPDATE factory_attempts SET output=output-'handoffEvidence' WHERE id=$1`, [attempt.id]);
         const resumed = gate.action === 'advance' ? await factoryTransition(tx, task) : null;
         if (resumed && resumed.nextInternalStage !== 'approval') fail('factoryTransition');
@@ -1131,14 +1142,6 @@ export function createFactoryStore(
         await freshAttempt(tx, task, change.stage, change.reason, decision.transitionIds);
         break;
       }
-      case "retry_publication":
-        if (task.stage !== 'publish' || task.status !== 'pending' || !task.candidateId) fail('factoryTransition');
-        if ((await tx.query(`SELECT id FROM factory_publications WHERE id=$1 AND "taskId"=$2 AND "candidateId"=$3 AND status='failed' AND request->'binding'->>'revision'=$4 FOR UPDATE`, [change.publicationId, task.id, task.candidateId, String(task.revision)])).rowCount !== 1)
-          fail('factoryPublicationReceiptRequired');
-        if (await blockHandoff(tx, task, eventId, 'retry_publication', change.reason)) break;
-        await tx.query(`UPDATE factory_attempts SET status='failed',reason=$2,"finishedAt"=clock_timestamp() WHERE id=$1`, [attempt.id, change.reason]);
-        await freshAttempt(tx, task, 'approval', change.reason);
-        break;
       case "retry":
       case "repair":
         await applyRetryOrRepairChange(

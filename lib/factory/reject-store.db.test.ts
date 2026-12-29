@@ -50,8 +50,8 @@ test("reject through the real Factory store", { skip: !url, timeout: 180000 }, a
       await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'o/r','preview','repo',$4)`, [candidateId, taskId, "c".repeat(40), randomUUID()]);
       const { rows: [{ n }] } = await pool.query(`SELECT count(*)::int n FROM factory_attempts WHERE "taskId"=$1 AND stage='execute'`, [taskId]);
       for (let i = n; i < priorExecuteAttempts; i++)
-        await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason) VALUES ($1,$2,'execute',$3,$4,'failed','fixture')`, [randomUUID(), taskId, 10 + i, 10 + i]);
-      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason) VALUES ($1,$2,'approval',90,90,'pending',$3,'fixture')`, [attemptId, taskId, candidateId]);
+        await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output) VALUES ($1,$2,'execute',$3,$4,'failed','fixture',$5)`, [randomUUID(), taskId, 10 + i, 10 + i, { requestEpoch: sourceEventId }]);
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason,output) VALUES ($1,$2,'approval',90,90,'pending',$3,'fixture',$4)`, [attemptId, taskId, candidateId, { requestEpoch: sourceEventId }]);
       const { rows: [task] } = await pool.query(`UPDATE factory_tasks SET stage='approval',status='pending',"candidateId"=$2,"attemptId"=$3,revision=revision+1 WHERE id=$1 RETURNING *`, [taskId, candidateId, attemptId]);
       return { binding: { taskId, issueId, attemptId, revision: task.revision as number, candidateId }, candidateId };
     };

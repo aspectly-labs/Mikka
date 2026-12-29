@@ -2,7 +2,6 @@ import { z } from "zod";
 import { factoryWriteOriginAllowed } from "./http";
 import type { FactoryHuman } from "./approval-contract";
 import type { createFactoryApprovals } from "./approval";
-import { PublicationDeferred } from "./publication-operation";
 import { FactoryMergeRefused, type createFactoryMerges } from "./merge";
 
 export interface ApprovalHttpRequest {
@@ -46,7 +45,7 @@ export async function handleFactoryApproval(
     }
     // The operation owns its strict payload. Bind the envelope to the validated path.
     const parsed = z.strictObject({
-      operation: z.enum(["accept", "merge", "approve", "reject", "revoke", "publish", "reconcile"]),
+      operation: z.enum(["accept", "merge", "approve", "reject", "reconcile"]),
       input: z.looseObject({ binding: z.looseObject({ taskId: z.literal(req.taskId) }) }),
     }).safeParse(req.body);
     if (!parsed.success) return { status: 422, body: { error: "factoryInvalid" } };
@@ -62,16 +61,6 @@ export async function handleFactoryApproval(
     // GitHub refused the person's merge (or could not be asked): the task keeps waiting.
     if (error instanceof FactoryMergeRefused)
       return { status: 409, body: { error: error.code, pullRequestUrl: error.pullRequestUrl } };
-    if (error instanceof PublicationDeferred)
-      return {
-        status: error.state === "pending" ? 202 : 409,
-        body: {
-          error: error.code,
-          publicationId: error.publicationId,
-          status: error.state,
-          nextOperation: error.state === "failed" ? null : "reconcile",
-        },
-      };
     // #192's store may throw its own Error class; consume its public error code,
     // not an instanceof identity tied to a second copy of the stage module.
     if (

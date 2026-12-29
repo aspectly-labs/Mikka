@@ -292,7 +292,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       await pool.query(`UPDATE factory_candidates SET kind='deliverable',sha=NULL WHERE id=$1`,[candidate])
       assert.equal((await readFactoryActivity(pool,store,owner,done.task.id)).task.endedAt,'2026-11-05T12:00:00.000Z')
     })
-    await t.test('a historical failed publication cannot retry after the producer media disappears', async () => application.run(async () => {
+    await t.test('an approval retry stays blocked after the producer media disappears', async () => application.run(async () => {
       const f = await fixture(), localDevice = randomUUID(), localAgent = randomUUID(), repo = randomUUID(), sha = 'e'.repeat(40)
       const repository = 'https://github.com/acme/visual-retry-fixture.git'
       await pool.query(`INSERT INTO devices(id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt")
@@ -353,39 +353,25 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`,[sessionId,owner,randomUUID()])
       const actor = {userId:owner,sessionId}
       const proof = await createFactoryApprovals(pool,authorize,canonical).evidence(actor,f.task.id)
-      // Recreate the committed state left by the retired deployment publisher.
-      const approvalId = randomUUID(), publicationId = randomUUID(), attemptId = randomUUID()
-      const publish = {...proof.binding,attemptId,revision:proof.binding.revision+2}
-      await pool.query(`UPDATE factory_attempts SET status='passed',output=$2,"finishedAt"=clock_timestamp() WHERE id=$1`,
-        [ready.task.attemptId,{approvalId}])
-      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason)
-        SELECT $1,$2,'publish',1,max(position)+1,'pending',$3,'Historical publication' FROM factory_attempts WHERE "taskId"=$2`,
-        [attemptId,f.task.id,ready.task.candidateId])
-      await pool.query(`UPDATE factory_tasks SET stage='publish',"attemptId"=$2,revision=$3 WHERE id=$1`,[f.task.id,attemptId,publish.revision])
-      await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId",
-          "eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'{"targetEnvironment":"preview"}',$9,'deploy_preview','preview',$10,$11,$12,$13,now())`,
-        [approvalId,f.task.id,ready.task.candidateId,ready.task.attemptId,owner,`session:${sessionId}`,sessionId,randomUUID(),
-          proof.manifest.candidate,proof.manifest,ready.task.revision,attemptId,publish.revision])
-      await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status)
-        VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,$6,'failed')`,
-        [publicationId,approvalId,f.task.id,ready.task.candidateId,randomUUID(),{binding:publish}])
+      assert.equal(proof.manifest.candidate.sha,sha)
       await pool.query('DELETE FROM run_captures WHERE id=$1',[captureId])
-      const before = await canonical.read(owner,f.task.id)
-      const previous = (await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publicationId])).rows[0].value
+      const before = await canonical.apply(owner,proof.binding,randomUUID(),{
+        action:'finish',status:'blocked',reason:'Producer media disappeared',evidence:[],output:{},
+      })
       const eventId = randomUUID(), binding = factoryBinding(before.task)
-      const change = {action:'retry_publication' as const,publicationId,reason:'Retry the failed publication after media loss'}
+      const change = {action:'retry' as const,reason:'Retry handoff after media loss'}
       const blocked = await canonical.apply(owner,binding,eventId,change)
-      assert.equal(blocked.task.stage,'publish')
+      assert.equal(blocked.task.stage,'approval')
       assert.equal(blocked.task.status,'blocked')
       assert.equal(blocked.task.candidateId,before.task.candidateId)
       assert.equal(blocked.task.attemptId,before.task.attemptId)
       assert.equal(blocked.refusal?.code,'factory_visual_evidence_required')
       assert.equal(blocked.attempts.length,before.attempts.length,'the retry creates no new approval attempt')
       assert.deepEqual(blocked.attempts.filter(a=>a.id!==before.task.attemptId),before.attempts.filter(a=>a.id!==before.task.attemptId))
-      assert.deepEqual((await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publicationId])).rows[0].value,previous)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_approvals WHERE "taskId"=$1',[f.task.id])).rows[0].n,1)
-      assert.deepEqual(await canonical.apply(owner,binding,eventId,change),blocked,'the failed retry receipt is immutable and idempotent')
+      const ledger = await createFactoryApprovals(pool,authorize,canonical).ledger(actor,f.task.id)
+      assert.deepEqual(ledger.approvals,[])
+      assert.deepEqual(ledger.publications,[])
+      assert.deepEqual(await canonical.apply(owner,binding,eventId,change),blocked,'the blocked retry is idempotent')
     }))
 
     await t.test('visual refusal, resumed handoff, activity and private file reads use the same candidate evidence', async () => application.run(async () => {

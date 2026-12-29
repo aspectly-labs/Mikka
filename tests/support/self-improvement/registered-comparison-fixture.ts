@@ -75,7 +75,7 @@ export function textComparisonFixture() {
 }
 
 export function activationInput(context: ReturnType<typeof registeredComparisonFixture>['context'],
-  environment: string): PublicationInput {
+  environment: PublicationInput['authorization']['targetEnvironment']): PublicationInput {
   const { task, metadata } = context
   return {
     idempotencyKey: randomUUID(),

@@ -431,16 +431,14 @@ test(
             const read = await fetch(endpoint, { headers });
             assert.equal(read.status, 200);
             const e = await read.json();
-            const input = approvalRequest.parse({
+            const input = {
               binding: e.binding,
               eventId: randomUUID(),
               candidate: e.manifest.candidate,
-              evidenceDigest: e.evidenceDigest,
               action: "deploy_preview",
               target: "local-isolated-filesystem",
               targetEnvironment: "local-contract",
-              expiresAt: new Date(Date.now() + 600000).toISOString(),
-            });
+            };
             assert.equal(
               (
                 await fetch(endpoint, {
@@ -456,8 +454,8 @@ test(
               headers,
               body: JSON.stringify({ operation: "approve", input }),
             });
-            assert.equal(unsupported.status, 409);
-            assert.deepEqual(await unsupported.json(), { error: "factoryPublicationUnavailable" });
+            assert.equal(unsupported.status, 422);
+            assert.deepEqual(await unsupported.json(), { error: "factoryInvalid" });
             const ledger = await service.ledger(actor, s.task.id);
             assert.deepEqual(ledger.approvals, []);
             assert.deepEqual(ledger.publications, []);
