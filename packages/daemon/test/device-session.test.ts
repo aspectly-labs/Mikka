@@ -119,7 +119,7 @@ it('sends the session header on every request, including the ones the daemon sen
   await link.registerDevice('fixture', { name: 'host', hostname: 'host', platform: 'linux', arch: 'x64', daemonVersion: '0.0.1', protocolVersion: 1, harnesses: [] })
   await link.report('device-1', {})
   await link.deviceGateway('device-1')
-  await link.fetchCommands('device-1', 0)
+  await link.fetchCommands('device-1')
   await link.ackCommands('device-1', ['message-1'])
   await link.listRepos('device-1')
   await link.pendingRuns('device-1')
@@ -193,11 +193,10 @@ it('coalesces a work burst into one additional serial read and closes the socket
 })
 
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
-  const { start, calls, supervisor, named } = sessionDaemon()
+  const { start, calls, supervisor } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   expect(calls.map(call => call.name)).toEqual(['deviceGateway', 'report', 'fetchCommands', 'listRepos', 'pendingRuns'])
-  expect(named('fetchCommands')[0]!.args[1]).toBe(0)
   expect(supervisor.sessionOpened).toHaveBeenCalledOnce()
   const before = calls.length
   await vi.advanceTimersByTimeAsync(60 * 60_000)
@@ -405,7 +404,7 @@ it('a device removed while connected asks its report once when the commands read
   const { start, daemon } = sessionDaemon({
     // Nothing changed on the device, so the push itself sends no report.
     report: async (_id, sent) => { reports.push(sent); return removed ? { deviceCommands: [command] } : {} },
-    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return [] },
+    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return { commands: [] } },
   })
   start()
   await vi.advanceTimersByTimeAsync(0)
@@ -423,7 +422,7 @@ it('a device removed while connected asks its report once when the commands read
 
 it('a refused commands read with no uninstall waiting signs the device out', async () => {
   let refused = false
-  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return [] } })
+  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return { commands: [] } } })
   start()
   await vi.advanceTimersByTimeAsync(0)
   refused = true
