@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
-import { readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
+import { factoryTaskNotDeletedSql, readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
@@ -106,6 +106,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
       AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
+        AND ${sql.raw(factoryTaskNotDeletedSql)}
         AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
           AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz))
         OR (t."userId"=${completed?.userId ?? null} AND a."runId"=${completed?.runId ?? null}::uuid))

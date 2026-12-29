@@ -5,6 +5,7 @@ import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
 import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
+import { factoryTaskNotDeletedSql } from './tenant-data/factory-progress'
 import { standaloneReplyDueSql } from './tenant-data/standalone-replies'
 import { machineOwnedRetrySql } from './tenant-data/thread-bindings'
 
@@ -94,6 +95,7 @@ export const RUN_RECOVERY_DUE_SQL = `
       WHERE $3 AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
         AND t.stage IN ('spec','execute','review','verify','monitor') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
         AND live.report->>'awaitingCi' IS NULL
+        AND ${factoryTaskNotDeletedSql}
 `
 
 export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]
