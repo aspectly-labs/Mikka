@@ -573,7 +573,8 @@ test(
       assert.equal((await settings.botModels(teammate)).length,0,'bob is never offered her credential');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'hers still works');
       sessionOwner = null;
-      await assert.rejects(actions.listBotModels());
+      await assert.rejects(actions.getBotModelMenu(bot, alice.workspaceId), { code: "authRequired" });
+      await assert.rejects(actions.getUsageLimits(alice.workspaceId), { code: "authRequired" });
       sessionOwner = "alice";
       await pool.query(
         `UPDATE byos_connections SET state='disconnected' WHERE id=$1`,
