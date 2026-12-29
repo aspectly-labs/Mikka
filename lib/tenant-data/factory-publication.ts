@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { agentRuns, factoryAttempts, factoryCandidates, factoryTasks } from '../db/schema'
+import { agentRuns, factoryAttempts, factoryCandidates, factoryTasks, githubConnections, runPublications } from '../db/schema'
 import { pgStatement } from './pg-statement'
 
 export function publicationCandidate(identity: { userId: string; issueId: string; runId: string; sha: string }, lock: boolean) {
@@ -12,4 +12,15 @@ export function publicationCandidate(identity: { userId: string; issueId: string
       AND t.status NOT IN ('revoked','cancelled') AND r.status='succeeded' AND r."stopReason"='submitted'
       AND r."stopRequestedAt" IS NULL
       AND a.output->>'requestEpoch'=t."sourceEventId"::text ${lock ? sql`FOR UPDATE OF t` : sql.empty()}`)
+}
+
+export function taskDelivery(task: { id: string; candidateId: string | null; userId: string; issueId: string }) {
+  return pgStatement(sql`SELECT c.sha,c.repository,c.environment,c."previewDatabaseBranch",c."machineName",
+       p."pullRequest",p.branch AS head,p."baseBranch" AS base,left(r.report->>'summary',2000) AS summary,
+       (SELECT g."githubLogin" FROM ${githubConnections} g WHERE g."userId"=t."userId") AS "mergeAs"
+     FROM ${factoryTasks} t JOIN ${factoryCandidates} c ON c."taskId"=t.id AND c.id=t."candidateId"
+     LEFT JOIN ${agentRuns} r ON r.id=c."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
+     LEFT JOIN ${runPublications} p ON p."runId"=r.id AND p."userId"=t."userId"
+     WHERE t.id=${task.id} AND t."candidateId"=${task.candidateId}
+       AND t."userId"=${task.userId} AND t."issueId"=${task.issueId}`)
 }

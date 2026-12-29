@@ -2,7 +2,7 @@ import { inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, runCheckpoints, runChunks, runPublications } from '../db/schema'
+import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCheckpoints, runChunks, runPublications } from '../db/schema'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
 import { currentTaskThreadRunSql } from '../task-thread-run'
 
@@ -49,6 +49,25 @@ export async function readAnswerIssueStart(tx: PoolClient, task: { id: string; u
   return (await tx.query<{ createdAt: Date }>(query.sql, query.params)).rows[0]?.createdAt
 }
 
+// Routing takes an issue share lock. Once it yields, a fresh statement must
+// still see this acceptance as the latest work and no unfinished runs.
+export async function readAcceptedIssueStart(tx: PoolClient, task: {
+  id: string; issueId: string; userId: string; workspaceId?: string | null; candidateId: string | null
+}) {
+  const lock = dialect.sqlToQuery(sql`SELECT id FROM ${issues} WHERE id=${task.issueId}
+    AND "workspaceId"=${task.workspaceId} AND "ownershipState"='bound' FOR UPDATE`)
+  if (!(await tx.query(lock.sql, lock.params)).rowCount) return
+  const query = dialect.sqlToQuery(sql`SELECT a."createdAt" FROM ${factoryTasks} a
+    WHERE a.id=${task.id} AND a."userId"=${task.userId} AND a."issueId"=${task.issueId}
+      AND a."workspaceId"=${task.workspaceId} AND a."candidateId"=${task.candidateId}
+      AND a.stage='approval' AND a.status='passed'
+      AND NOT EXISTS (SELECT 1 FROM ${factoryTasks} newer WHERE newer."issueId"=a."issueId"
+        AND (newer."createdAt",newer.id)>(a."createdAt",a.id))
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r."issueId"=a."issueId"
+        AND ${inArray(sql`r.status`, UNFINISHED_RUN_STATUSES)})`)
+  return (await tx.query<{ createdAt: Date }>(query.sql, query.params)).rows[0]?.createdAt
+}
+
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
 
@@ -65,8 +84,7 @@ export async function readFactoryProgress(tx: PoolClient, task: { id: string; us
     EXISTS(SELECT 1 FROM ${factoryAttempts} prior JOIN ${agentRuns} active ON active.id=prior."runId"
       WHERE prior."taskId"=t.id AND active."userId"=t."userId" AND active."issueId"=t."issueId"
         AND ${inArray(sql`active.status`, UNFINISHED_RUN_STATUSES)}) AS "activeRun",
-    (EXISTS(SELECT 1 FROM factory_publications p WHERE p."taskId"=t.id AND p.status IN ('reserved','uncertain'))
-      OR EXISTS(SELECT 1 FROM operation_ledger o WHERE o."ownerId"=t."userId" AND o.status IN ('executing','uncertain')
+    (EXISTS(SELECT 1 FROM operation_ledger o WHERE o."ownerId"=t."userId" AND o.status IN ('executing','uncertain')
         AND EXISTS(SELECT 1 FROM ${factoryAttempts} op WHERE op."taskId"=t.id
           AND (op."runId"=o."runId" OR op."runId"::text=o.binding->>'executionRunId')))
       OR EXISTS(SELECT 1 FROM ${runPublications} p JOIN ${factoryAttempts} op ON op."runId"=p."runId"

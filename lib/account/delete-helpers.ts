@@ -119,10 +119,7 @@ export async function revokeRetainedFactoryState(client: PoolClient, userId: str
     where "taskId"=any($1::uuid[]) and "userId"=$2`, [factoryTaskIds, userId])
   await client.query(`update factory_questions set status='cancelled',revision=revision+1,reason='Account deleted',"updatedAt"=now()
     where "taskId"=any($1::uuid[]) and "userId"=$2 and status in ('open','waiting_user','answered','resuming','blocked')`, [factoryTaskIds, userId])
-  // Reserved publication may already be in provider IO. Its durable request
-  // survives; revoking the task/approval fences all later writes.
-  await client.query(`update factory_publications set status='uncertain'
-    where "taskId"=any($1::uuid[]) and status='reserved'`, [factoryTaskIds])
+
 }
 
 export async function queryOwnedTablesAndFkChildren(client: Pick<PoolClient, 'query'>, ownerColumns: readonly string[]) {

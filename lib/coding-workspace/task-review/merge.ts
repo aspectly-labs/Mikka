@@ -177,7 +177,6 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
     await grant.verifyCredential(tx)
   }
   const boundary: FactoryMergeBoundary = {
-    preserveUnknown: true,
     claim: work => withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
       await lockReviewBoard(tx, scope)
       const replay = await requestReceipt(tx, scope)

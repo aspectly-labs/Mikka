@@ -1,3 +1,4 @@
+import { taskDelivery } from '../tenant-data/factory-publication'
 import { taskReviews } from '../tenant-data/factory-attempts'
 import type { PoolClient } from "pg";
 import { factoryDecisionWarnings, type ProjectDecisionWarning } from "../project-decision-warnings";
@@ -42,21 +43,6 @@ interface FactoryDelivery {
   repository: string | null;
   /** factory_candidates.environment: where the candidate was built (e.g. "device:<id>"), not a deploy target. */
   environment: string | null;
-  /**
-   * Same row as deploymentEnvironment: the newest succeeded publication of the current candidate.
-   * previewUrl is that row's receipt.verifiedTarget.reference (provider-confirmed), kept only when it
-   * is https; otherwise null (no fallback to an older row).
-   * Despite the name, this is the URL of the latest successful publication, which may be a preview
-   * or a production deployment; deploymentEnvironment tells them apart. The name is kept because
-   * Frontend already reads it.
-   */
-  previewUrl: string | null;
-  /**
-   * Vercel's deployment target as recorded in receipt.verifiedTarget.provider.environment (provider
-   * name "vercel") of the same row as previewUrl: the newest succeeded publication of the current candidate. Any other value, a
-   * receipt without a Vercel provider, or no receipt gives null. Never inferred from branch names.
-   */
-  deploymentEnvironment: "preview" | "production" | null;
   /** The PR's head and base branch, as the publication recorded them; null before there is one. */
   branch: { head: string; base: string | null } | null;
   /** The owner's connected GitHub login: the account 批准并合并 merges as. null when none is connected. */
@@ -124,23 +110,9 @@ export async function factoryTaskDetail(
       verify: verifyOf(row.report),
     });
   }
-  const { rows: [d] } = await tx.query<{ sha: string | null; repository: string | null; environment: string | null; previewDatabaseBranch: string | null; machineName: string | null; pullRequest: FactoryDelivery["pullRequest"]; head: string | null; base: string | null; mergeAs: string | null; summary: string | null; previewUrl: string | null; deploymentEnvironment: string | null }>(
-    `SELECT c.sha,c.repository,c.environment,c."previewDatabaseBranch",c."machineName",
-       p."pullRequest",p.branch AS head,p."baseBranch" AS base,left(r.report->>'summary',2000) AS summary,
-       (SELECT g."githubLogin" FROM github_connections g WHERE g."userId"=$3) AS "mergeAs",
-       f.receipt->'verifiedTarget'->>'reference' AS "previewUrl",
-       CASE WHEN f.receipt->'verifiedTarget'->'provider'->>'name'='vercel'
-            THEN f.receipt->'verifiedTarget'->'provider'->>'environment' END AS "deploymentEnvironment"
-     FROM factory_candidates c
-     LEFT JOIN run_publications p ON p."runId"=c."runId" AND p."userId"=$3
-     LEFT JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$3
-     LEFT JOIN LATERAL (SELECT receipt FROM factory_publications f
-         WHERE f."taskId"=$1 AND f."candidateId"=c.id AND f.status='succeeded'
-         ORDER BY f."finishedAt" DESC NULLS LAST, f.id DESC LIMIT 1) f ON true
-     WHERE c.id=$2 AND c."taskId"=$1`,
-    [task.id, task.candidateId, task.userId],
+  const { rows: [d] } = await tx.query<{ sha: string | null; repository: string | null; environment: string | null; previewDatabaseBranch: string | null; machineName: string | null; pullRequest: FactoryDelivery["pullRequest"]; head: string | null; base: string | null; mergeAs: string | null; summary: string | null }>(
+    ...taskDelivery(task),
   );
-  const url = d?.previewUrl && d.previewUrl.startsWith("https://") ? d.previewUrl : null;
   return {
     checks,
     decisionWarnings: await factoryDecisionWarnings(tx, task),
@@ -151,8 +123,6 @@ export async function factoryTaskDetail(
       repository: d?.repository ?? null,
       environment: d?.environment ?? null,
       pullRequest: d?.pullRequest ?? null,
-      previewUrl: url,
-      deploymentEnvironment: d?.deploymentEnvironment === "preview" || d?.deploymentEnvironment === "production" ? d.deploymentEnvironment : null,
       branch: d?.head ? { head: d.head, base: d.base ?? null } : null,
       mergeAs: d?.mergeAs ?? null,
       summary: text(d?.summary),

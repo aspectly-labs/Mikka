@@ -27,7 +27,8 @@ import type {
 } from "./approval-dependencies";
 import { skillReceipt, checkedSkillReceipt } from "./publication-receipt";
 import { activateSkill, type SkillActivationDependencies } from "../self-improvement/activation";
-import { acceptedDeliverableFor, mergedFor } from "./merge";
+import { mergedFor } from "./merge";
+import { acceptedDeliverableFor } from "./acceptance";
 
 const principalId = (actor: FactoryActor) =>
   actor.sessionId ? `session:${actor.sessionId}` : `owner:${actor.userId}`;
@@ -387,8 +388,10 @@ export function createFactoryApprovals(
           Boolean(
             (
               await tx.query(
-                `SELECT 1 FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status='merged'`,
-                [task.id, task.candidateId],
+                `SELECT 1 FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
+                  WHERE m."taskId"=$1 AND m."candidateId"=$2 AND m."userId"=$3 AND m.status='merged' AND m.source='mikka'
+                    AND c.kind='repository' AND c.sha=m.sha AND m."headSha"=c.sha`,
+                [task.id, task.candidateId, task.userId],
               )
             ).rowCount,
           );

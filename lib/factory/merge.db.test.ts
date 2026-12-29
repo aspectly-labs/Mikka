@@ -374,7 +374,6 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           beforeInsert: async () => {},
           existing: async () => {},
           effect: (_id, _pull, invoke) => invoke(),
-          preserveUnknown: true,
           ...overrides,
         };
         return { boundary, state };
@@ -674,6 +673,54 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal((await x.merges.pullRequestMerged({ url: x.pr, headSha: x.candidate.sha, mergeCommitSha: null })).completed, 0, "a redelivered webhook changes nothing");
     });
 
+    for (const headSha of [null, 'd'.repeat(40)]) {
+      await t.test(`webhook with ${headSha ? 'a different' : 'no'} head cannot accept a pending claim or be replayed as success`, async () => {
+        const x = await prepared(), event = randomUUID();
+        assert.notEqual(headSha, x.candidate.sha);
+        x.github.state.merge = async () => ({ merged: false, status: 503 });
+        const pending = await x.accept(event);
+        assert.equal(pending.status, 'merging');
+        await x.merges.pullRequestMerged({ url: x.pr, headSha, mergeCommitSha: 'e'.repeat(40) });
+        await assert.rejects(x.accept(event), refused('githubMergeHeadMoved'));
+        await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+        assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+        assert.deepEqual((await x.rows()).map(r => [r.status, r.source, r.headSha]), [['merged', 'github', headSha]]);
+        assert.equal(x.github.calls.filter(c => c.op === 'merge').length, 1);
+      });
+    }
+
+    await t.test('a GitHub merge of another revision before the click preserves history without user acceptance', async () => {
+      const x = await prepared();
+      x.github.state.view = () => ({ state: 'closed', merged: true, headSha: 'd'.repeat(40), mergeableState: null, mergeCommitSha: 'e'.repeat(40) });
+      await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+      assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+      assert.deepEqual(x.github.calls.map(c => c.op), ['pull']);
+      assert.deepEqual((await x.rows()).map(r => [r.source, r.headSha]), [['github', 'd'.repeat(40)]]);
+    });
+
+    await t.test('a racing webhook wins over a late acknowledgement and records only the actual revision', async () => {
+      const x = await prepared();
+      x.github.state.merge = async () => {
+        await x.merges.pullRequestMerged({ url: x.pr, headSha: 'd'.repeat(40), mergeCommitSha: 'e'.repeat(40) });
+        return { merged: true, mergeCommitSha: 'c'.repeat(40) };
+      };
+      await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+      assert.deepEqual((await x.rows()).map(r => [r.source, r.headSha]), [['github', 'd'.repeat(40)]]);
+      assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+    });
+
+    await t.test('a missing browser merge response remains pending through negative reads and cannot resend the write', async () => {
+      const x = await prepared();
+      x.github.state.merge = async () => { throw new Error('lost acknowledgement') };
+      const first = await x.accept();
+      assert.equal(first.status, 'merging');
+      await pool.query(`UPDATE factory_merges SET "createdAt"=now()-interval '2 minutes' WHERE "taskId"=$1`, [x.task.id]);
+      assert.deepEqual(await x.accept(), first);
+      assert.equal(x.github.calls.filter(c => c.op === 'merge').length, 1);
+      await x.merges.pullRequestMerged({ url: x.pr, headSha: x.candidate.sha, mergeCommitSha: 'c'.repeat(40) });
+      assert.deepEqual(await x.taskState(), { stage: 'publish', status: 'passed' });
+    });
+
     await t.test("a merge made on GitHub is recorded without accepting the task", async () => {
       const x = await prepared("https://github.com/alexj11324/Mikka/pull/900");
       const done = await x.merges.pullRequestMerged({ url: "https://github.com/ALEXJ11324/mikka/pull/900", headSha: "d".repeat(40), mergeCommitSha: "e".repeat(40) });
@@ -845,7 +892,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
 
     await t.test("a code candidate cannot be approved into an unpublished state; HTTP refusals carry the PR", async () => {
       const x = await prepared();
-      await assert.rejects(() => f.service.approve(actor, x.approval), (e) => e instanceof FactoryError && e.code === "factoryPublicationUnavailable");
+      await assert.rejects(() => f.service.approve(actor, x.approval), (e) => e instanceof FactoryError && e.code === "factoryInvalid");
       x.github.state.merge = async () => ({ merged: false, status: 403 });
       const request = { actor, authorization: null, method: "POST", taskId: x.task.id, origin: "https://mikka.test", url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval` };
       const http = await handleFactoryApproval(f.service, { ...request, body: { operation: "merge", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);

@@ -30,7 +30,6 @@ export async function completedRunForRecovery(tx: Pick<PoolClient, 'query'>, tas
       AND NOT EXISTS(SELECT 1 FROM factory_attempts prior JOIN agent_runs live ON live.id=prior."runId"
         WHERE prior."taskId"=t.id AND live.status IN ('queued','preparing','running','paused','waiting_input','finishing'))
       AND NOT EXISTS(SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q.status NOT IN ('resolved','cancelled','expired','superseded'))
-      AND NOT EXISTS(SELECT 1 FROM factory_publications p WHERE p."taskId"=t.id AND p.status IN ('reserved','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM operation_ledger o JOIN factory_attempts prior ON prior."taskId"=t.id
         AND (prior."runId"=o."runId" OR prior."runId"::text=o.binding->>'executionRunId')
         WHERE o."ownerId"=t."userId" AND o.status IN ('executing','uncertain'))

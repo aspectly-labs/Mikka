@@ -8,7 +8,7 @@ export function reviewPolicyForRun(userId: string, runId: string) {
   return pgStatement(sql`SELECT a.output->'check'->'policy' AS policy
     FROM ${factoryAttempts} a JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."attemptId"=a.id
     JOIN ${agentRuns} r ON r.id=a."runId" AND r."issueId"=t."issueId" AND r."userId"=t."userId"
-    WHERE r.id=${runId} AND r."userId"=${userId} AND a.stage='review'`)
+    WHERE r.id=${runId} AND r."userId"=${userId} AND a.stage IN ('review','verify','monitor')`)
 }
 
 export function repairAttempts(task: TaskScope) {

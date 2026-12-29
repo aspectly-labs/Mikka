@@ -2391,6 +2391,7 @@
       "invalidated": "已失效",
       "accepted": "已验收",
       "answered": "已回答",
+      "delivered": "已交付",
       "merging": "合并中",
       "live": "已上线",
       "publishing": "发布中",

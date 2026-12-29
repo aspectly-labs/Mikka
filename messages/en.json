@@ -2391,6 +2391,7 @@
       "invalidated": "Invalidated",
       "accepted": "Accepted",
       "answered": "Answered",
+      "delivered": "Delivered",
       "merging": "Merging",
       "live": "Live",
       "publishing": "Publishing",

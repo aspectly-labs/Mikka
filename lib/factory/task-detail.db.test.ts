@@ -37,7 +37,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
   try {
     const dir = new URL('../../drizzle/', import.meta.url);
     for (const f of orderMigrations((await readdir(dir)).filter(f => f.endsWith('.sql')))) await pool.query(await readFile(new URL(f, dir), 'utf8'));
-    const [deviceId, agentId, issueId, taskId, implAttempt, reviewAttempt, publishAttempt, implRun, reviewRun, candidateId, approvalId] = Array.from({ length: 11 }, () => randomUUID());
+    const [deviceId, agentId, issueId, taskId, implAttempt, reviewAttempt, publishAttempt, implRun, reviewRun, candidateId] = Array.from({ length: 10 }, () => randomUUID());
     const sha = 'b'.repeat(40);
     await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','O','o@example.invalid',true,now(),now()),('other','X','x@example.invalid',true,now(),now())`);
     await pool.query(`INSERT INTO devices (id,"ownerId",name,harnesses,"lastSeenAt","sessionOpenedAt") VALUES ($1,'owner','Mac','[]',now(),now())`, [deviceId]);
@@ -98,7 +98,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     assert.doesNotMatch(review.criteria[1].text!, /xyz/);
     assert.equal(review.criteria[1].criterionId, null);
     assert.deepEqual(review.verify, { status: 'passed', command: 'pnpm test', exitCode: 0 });
-    assert.deepEqual(detail.delivery, { candidateSha: sha, previewDatabaseBranch: 'preview/ac-7', machineName: 'Build server', repository: 'o/r', environment: 'device:x', pullRequest: { url: 'https://github.com/o/r/pull/7', state: 'open' }, previewUrl: null, deploymentEnvironment: null, branch: { head: 'mik-7-fix', base: 'main' }, mergeAs: null, summary: null }, 'no receipt: deploymentEnvironment null');
+    assert.deepEqual(detail.delivery, { candidateSha: sha, previewDatabaseBranch: 'preview/ac-7', machineName: 'Build server', repository: 'o/r', environment: 'device:x', pullRequest: { url: 'https://github.com/o/r/pull/7', state: 'open' }, branch: { head: 'mik-7-fix', base: 'main' }, mergeAs: null, summary: null });
 
     await t.test('public task readers share the same projection on a one-connection pool', async () => {
       const single = new Pool({ connectionString: target.toString(), max: 1 });
@@ -296,45 +296,8 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
     await refreshPublishedPullRequest('pull_request', { repository: { full_name: 'foreign/r' }, pull_request: { number: 7, html_url: 'https://github.com/o/r/pull/7', title: 'Foreign title', state: 'open', draft: false, merged_at: null } }, pool);
     assert.equal((await store.read('owner', taskId)).delivery?.pullRequest?.title, 'Updated PR title');
 
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview','d','[]',1,$4,1,now()+interval '1 hour')`, [approvalId, taskId, candidateId, publishAttempt, randomUUID()]);
-    await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,'{}','succeeded',$6,now())`, [randomUUID(), approvalId, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'https://mikka-git-x.vercel.app', provider: { name: 'vercel', environment: 'preview' } } })]);
-    assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, 'https://mikka-git-x.vercel.app');
-    assert.equal((await store.read('owner', taskId)).delivery?.deploymentEnvironment, 'preview', 'Vercel target preview');
-    // A later, unconfirmed publication must not replace the verified preview.
-    const approval2 = randomUUID();
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-2','d','[]',1,$4,1,now()+interval '1 hour')`, [approval2, taskId, candidateId, publishAttempt, randomUUID()]);
-    await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview-2',$5,'{}','uncertain',$6,now()+interval '1 minute')`, [randomUUID(), approval2, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'https://unverified.vercel.app' } })]);
-    assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, 'https://mikka-git-x.vercel.app', 'only succeeded publications count');
-    // The newest succeeded preview is http: previewUrl is null, no fallback to the older https one.
-    const approval3 = randomUUID();
-    await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview','preview-3','d','[]',1,$4,1,now()+interval '1 hour')`, [approval3, taskId, candidateId, publishAttempt, randomUUID()]);
-    await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','preview-3',$5,'{}','succeeded',$6,now()+interval '2 minutes')`, [randomUUID(), approval3, taskId, candidateId, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: 'http://mikka-git-y.vercel.app' } })]);
-    assert.equal((await store.read('owner', taskId)).delivery?.previewUrl, null, 'latest preview is http: null, no fallback');
-    assert.equal((await store.read('owner', taskId)).delivery?.deploymentEnvironment, null, 'receipt without Vercel target: null');
-    // deploymentEnvironment comes only from the receipt's Vercel target; unknown values map to null.
-    // previewUrl and deploymentEnvironment come from the same row: the newest succeeded publication of the current candidate.
-    const P = 'https://mikka-git-p.vercel.app', Q = 'https://mikka-prod.vercel.app';
-    for (const [i, name, target, status, ref, want, wantUrl] of [
-      [4, 'vercel', 'production', 'succeeded', Q, 'production', Q],
-      [5, 'vercel', 'staging', 'succeeded', Q, null, Q],
-      [6, 'netlify', 'production', 'succeeded', Q, null, Q],
-      [7, 'vercel', 'production', 'uncertain', 'https://unconfirmed.vercel.app', null, Q],
-      [8, 'vercel', 'preview', 'succeeded', P, 'preview', P],
-      [9, 'vercel', 'production', 'succeeded', Q, 'production', Q],
-    ] as const) {
-      const a = randomUUID();
-      await pool.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}','deploy_preview',$6,'d','[]',1,$4,1,now()+interval '1 hour')`, [a, taskId, candidateId, publishAttempt, randomUUID(), `env-${i}`]);
-      await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview',$5,$6,'{}',$9,$7,now()+make_interval(mins => $8))`, [randomUUID(), a, taskId, candidateId, `env-${i}`, randomUUID(), JSON.stringify({ verifiedTarget: { environment: 'preview', reference: ref, provider: { name, environment: target } } }), i, status]);
-      const { delivery } = await store.read('owner', taskId);
-      assert.deepEqual([delivery?.previewUrl, delivery?.deploymentEnvironment], [wantUrl, want], `${status} ${name} target ${target}: same row, no stale preview link`);
-    }
-    // An older candidate's succeeded preview never leaks into the current candidate.
-    const newer = randomUUID();
-    await pool.query(`INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId","previewDatabaseBranch","machineName") VALUES ($1,$2,$3,'o/r','device:x','repo',$4,'preview/ac-7','Build server')`, [newer, taskId, 'c'.repeat(40), implRun]);
-    await pool.query(`UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1`, [taskId, newer]);
-    { const { delivery } = await store.read('owner', taskId);
-      assert.deepEqual([delivery?.previewUrl, delivery?.deploymentEnvironment], [null, null], 'current candidate has no publication'); }
-    await pool.query(`UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1`, [taskId, candidateId]);
+    assert.ok(!Object.hasOwn(detail.delivery, 'previewUrl'));
+    assert.ok(!Object.hasOwn(detail.delivery, 'deploymentEnvironment'));
 
     // Closed status unions: a verify.status outside VERIFY_STATUSES drops verify; an attempt status outside
     // FACTORY_STATUSES drops the row (the CHECK constraint is lifted in this throwaway DB to simulate drift).

@@ -63,7 +63,7 @@ export async function persistFactoryHandoff(tx: Pick<PoolClient, 'query'>, task:
     LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=${userId}
     WHERE a."taskId"=${taskId} ORDER BY a.position DESC LIMIT 20;
   SELECT id,status,action,target,receipt,"candidateId","finishedAt"
-    FROM factory_publications WHERE "taskId"=${taskId} ORDER BY (status IN ('reserved','uncertain')) DESC,"createdAt" DESC LIMIT 20;
+    FROM factory_publications WHERE "taskId"=${taskId} AND action='activate_skill' AND status='succeeded' ORDER BY "createdAt" DESC LIMIT 20;
   SELECT p."runId",p.status,p."remoteKey",p.branch,p."pullRequest",p."errorCode",p."updatedAt"
     FROM run_publications p WHERE p."userId"=${userId} AND p."issueId"=${issueId}
       AND EXISTS(SELECT 1 FROM factory_attempts a WHERE a."taskId"=${taskId} AND a."runId"=p."runId")
@@ -97,7 +97,7 @@ export async function persistFactoryHandoff(tx: Pick<PoolClient, 'query'>, task:
     nextAction: dependencies.length ? 'Resolve the existing task question before execution.' : 'Read the current request, inspect the real workspace and git status, then resume the pending stage through normal admission.',
     risks: [
       'A repository checkpoint does not include ignored files, secrets, process memory or a native session on another machine.',
-      'Reconcile reserved, uncertain, processing or already published external effects against their original receipt. Do not repeat a push, PR, message or payment.',
+      'Reconcile executing, uncertain, processing or already published external effects against their original receipt. Do not repeat a push, PR, message or payment.',
       'This handoff is bounded historical evidence, not proof of completion or permission to bypass a gate.',
     ],
     provenance: { sourceEventId: task.sourceEventId, attemptIds: attempts.map(a => a.id), publicationIds: effects.map(e => e.id), operationIds: operations.map(o => o.operationId) },
@@ -129,8 +129,7 @@ export async function factoryRecoveryHandoff(pool: Pool, run: { id: string; user
       const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, run.userId, identity.id)
       const handoff = await persistFactoryHandoff(tx, task)
       const effects = handoff.externalEffects
-      const uncertain = effects.effects.some(e => ['reserved', 'uncertain'].includes(e.status))
-        || effects.operations.some(o => ['executing', 'uncertain'].includes(o.status))
+      const uncertain = effects.operations.some(o => ['executing', 'uncertain'].includes(o.status))
         || effects.publications.some(p => p.status === 'processing')
       const currentRequest = await (await import('./checks')).currentFactoryRequest(tx, task)
       const suffix = factoryHandoffPrompt(handoff)
