@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { FAKE_MODEL_KEY } from '../../tests/fakes/litellm.mjs'
+import { devLocalDatabaseEnv } from './guard.mjs'
 import { grantLocalCredits, LOCAL_GITHUB_ACCOUNT_ID } from './services.mjs'
 import { installDevLocalTransport } from './transport.mjs'
 import type { OrderChange } from '@/lib/model-order'
@@ -21,8 +22,8 @@ export function modelOrderSeedAction(order: { customized: boolean; preferredHarn
 }
 
 async function setup(ownerId: string, workspaceId: string) {
+  Object.assign(process.env, devLocalDatabaseEnv(process.env))
   installDevLocalTransport()
-  assert.ok(process.env.DATABASE_URL && process.env.MIKKA_DATABASE_URL, 'Both local database targets are required')
   const { workspaceDb, workspacePool } = await import('@/lib/workspace-db')
   const { pool } = await import('@/lib/db')
   try {
