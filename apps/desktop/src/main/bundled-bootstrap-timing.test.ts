@@ -18,13 +18,13 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-test('startup diagnostics distinguish HTTP headers from awaited private persistence without releasing the response early', async t => {
+test('bootstrap parses each request once and times HTTP headers and private persistence before returning', async t => {
   clear(); t.after(clear)
   const network = deferred<Response>()
   const fetching = deferred<void>()
   const saving = deferred<void>()
   const durable = deferred<void>()
-  let fetches = 0
+  const sent: RequestInit['body'][] = []
   let writes = 0
   const vault = {
     async loadAccounts() { return { activeUserId: account.identity.user.id, accounts: [structuredClone(account)] } },
@@ -32,16 +32,19 @@ test('startup diagnostics distinguish HTTP headers from awaited private persiste
   } as unknown as SessionVault
   const auth = new BundledAuth({
     serverUrl: 'https://example.invalid/mikka', version: '1.0.0', vault,
-    fetch: async () => {
-      fetches++
-      if (fetches === 1) { fetching.resolve(undefined); return network.promise }
+    fetch: async (_url, init) => {
+      sent.push(init?.body)
+      if (sent.length === 1) { fetching.resolve(undefined); return network.promise }
       return Response.json({ version: 1, ok: true, result: identity })
     },
     openExternal: async () => {}, changed: () => {}, returned: () => {},
   })
   await auth.restore()
+  const parse = t.mock.method(JSON, 'parse')
+  const envelopeParses = () => parse.mock.calls.filter(call => call.arguments[0] === body).length
+  const bufferedBody = new TextEncoder().encode(body).buffer
   let settled = false
-  const result = auth.request('/api/desktop/rpc', { method: 'POST', body }).finally(() => { settled = true })
+  const result = auth.request('/api/desktop/rpc', { method: 'POST', body: bufferedBody }).finally(() => { settled = true })
   await fetching.promise
   assert.equal(marks('network.start').length, 1)
   assert.equal(marks('headers').length, 0)
@@ -54,12 +57,15 @@ test('startup diagnostics distinguish HTTP headers from awaited private persiste
   assert.equal(settled, false)
   durable.resolve(undefined)
   const response = await result
+  assert.equal(envelopeParses(), 1)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { version: 1, ok: true, result: identity })
   assert.equal(writes, 1)
   const first = names.map(name => marks(name)[0]!.startTime)
   assert.ok(first.every((value, index) => index === 0 || value >= first[index - 1]!))
   await auth.request('/api/desktop/rpc', { method: 'POST', body })
+  assert.deepEqual(sent, [bufferedBody, body])
+  assert.equal(envelopeParses(), 2)
   assert.deepEqual(names.map(name => marks(name).map(mark => mark.startTime)), first.map(value => [value]))
   assert.equal(writes, 1)
 })
