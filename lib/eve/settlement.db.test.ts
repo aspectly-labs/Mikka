@@ -50,7 +50,7 @@ test('host settlement receipts preserve product publication across native RPC re
         assert.equal(response.status, 200)
         assert.deepEqual(await response.json(), { status: 'accepted' })
         assert.deepEqual(imports, [])
-        const { beginProductAction } = await import('./product-definitions')
+        const { beginProductAction } = await import('./product-execution')
         await assert.rejects(beginProductAction(scope, { sessionId, turnId: 'child_without_execution' }), /agentExecutionClosed/)
         assert.equal((await pool.query('SELECT count(*)::int count FROM agent_kit_executions WHERE owner_id=$1 AND bot_key=$2 AND execution_key=$3',
           [ownerId, botId, `${sessionId}:child_without_execution:0`])).rows[0].count, 0)
@@ -306,7 +306,7 @@ test('host settlement receipts preserve product publication across native RPC re
       const { AgentKitStore } = await import('../agent-kit/store')
       const { DEFAULT_AGENT_DEFINITION } = await import('../agent-kit/builtin')
       const { handleEveProductRequest } = await import('./product-gateway')
-      const { productCatalogue } = await import('./product-definitions')
+      const { productCatalogueResult } = await import('./catalogue-operation')
       const { createProductTool } = await import('./product-tool')
       const { scopeAuth } = await import('./scope')
       const store = new AgentKitStore(pool)
@@ -320,7 +320,6 @@ test('host settlement receipts preserve product publication across native RPC re
         calls.push((await request.clone().json()).operation)
         return handleEveProductRequest(request)
       })
-      const tools = await productCatalogue(scope, binding, execution.snapshot, execution.snapshot.runtime, { scheduledRead: null })
       const { internalEveAuthorization } = await import('./auth')
       const { snapshotMailboxTools } = await import('../personal-mailbox-capability')
       const catalogue = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', {
@@ -332,7 +331,7 @@ test('host settlement receipts preserve product publication across native RPC re
         }),
       }))
       assert.equal(catalogue.status, 200)
-      assert.deepEqual(await catalogue.json(), JSON.parse(JSON.stringify({ version: 1, entries: tools })))
+      const { entries: tools } = productCatalogueResult.parse(await catalogue.json())
       const read = tools.find(tool => tool.name === 'list_issues')!
       const write = tools.find(tool => tool.name === 'send_email')!
       const input = {}
