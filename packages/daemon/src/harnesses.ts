@@ -150,10 +150,8 @@ export class HarnessInventory {
   private async scanLocal(installs: Installs, startupDocker?: boolean, injected?: HarnessFacts[]) {
     this.installs = this.options.harnesses ? undefined : installs
     this.nextScan = Date.now() + HARNESS_RESCAN_MS
-    const [docker, facts] = await Promise.all([
-      startupDocker ?? dockerAvailable(),
-      Promise.all(this.localOffers(installs, injected).map(info => this.localFacts(info))),
-    ])
+    const docker = startupDocker ?? await dockerAvailable()
+    const facts = await Promise.all(this.localOffers(installs, injected).map(info => this.localFacts(info)))
     // A download may finish while a scheduled scan is still checking Docker.
     if (this.installs && this.installs !== installs) return false
     this.docker = docker
@@ -201,7 +199,7 @@ export class HarnessInventory {
     }
     if (!redetect && !installs && (this.refreshing || !this.probeEnabled || now < this.nextProbe)) return
 
-    // Start the latest preflight immediately, even during a download.
+    // Start the latest scan immediately, even during a download.
     const refresh: Refresh = this.refreshing ??= { redetect: false }
     refresh.redetect ||= redetect
     if (installs) refresh.scan = this.scanLocal(installs)

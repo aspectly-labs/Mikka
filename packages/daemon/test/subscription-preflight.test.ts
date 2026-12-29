@@ -196,7 +196,26 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     return { dir, started, release }
   }
 
-  it("redetect rechecks a removed CLI when an earlier preflight is waiting on Docker", async () => {
+  it("redetect reports an explicit CLI that becomes available while checking Docker", async () => {
+    const cli = fakeCli("codex")
+    rmSync(cli.binary)
+    const { daemon, redetect } = await daemonFor(cli.binary)
+    expect(daemon.status().harnesses[0].subscriptionPreflight).toBe("cli_missing")
+    const { started, release } = holdNextDockerCheck()
+    const refresh = redetect()
+    try {
+      await waitFor(() => existsSync(started))
+      cli.write()
+    } finally {
+      writeFileSync(release, "")
+    }
+    await refresh
+    const codex = daemon.status().harnesses.find(info => info.harness === "codex")!
+    expect(codex.subscriptionBroker).toBe(true)
+    expect(codex.subscriptionPreflight).toBeUndefined()
+  })
+
+  it("redetect rechecks a removed CLI when an earlier scan is waiting on Docker", async () => {
     const { dir, started, release } = holdNextDockerCheck()
     const server = new MemoryServer(), link = server.link(), codex = fakeCli("codex")
     link.nativeContext = vi.fn()
@@ -205,23 +224,24 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     const daemon = await new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
       modelProbe: true, harnessBinaries: { claude_code: join(dir, "absent") }, log: createLogger({ level: "silent" }) }).start()
     daemons.push(daemon)
-    await waitFor(() => {
-      const version = codex.calls().find(call => call.args[0] === "--version")
-      return version && !existsSync(version.home) && existsSync(started) && server.reports.length
-    })
-    rmSync(harnessBinaryPath({ root: daemon.paths.harness }, "codex"))
     const id = randomUUID()
-    vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
-      options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
-      setImmediate(() => writeFileSync(release, ""))
-      return []
-    })
-    await daemon.syncWithServer()
+    try {
+      await waitFor(() => existsSync(started) && server.reports.length)
+      rmSync(harnessBinaryPath({ root: daemon.paths.harness }, "codex"))
+      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
+        options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
+        setImmediate(() => writeFileSync(release, ""))
+        return []
+      })
+      await daemon.syncWithServer()
+    } finally {
+      if (!existsSync(release)) writeFileSync(release, "")
+    }
     const receipt = server.reports.find(report => report.completedDeviceCommands?.includes(id))
     const info = receipt?.harnesses?.find(item => item.harness === "codex")
     expect(info?.subscriptionBroker).toBeUndefined()
     expect(info?.subscriptionPreflight).toBe("cli_missing")
-    expect(codex.calls()).toHaveLength(2)
+    expect(codex.calls().map(call => call.args)).toEqual([["app-server"]])
   })
 
   async function localInventory(store: HarnessStore, modelProbe = true) {
@@ -256,14 +276,15 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     const store = { root: tempDir() }, codex = fakeCli("codex")
     const binary = installFake(store, "codex", codex)
     const device = await localInventory(store, false)
+    expect(device.harnesses[1].subscriptionBroker).toBe(true)
     const { started, release } = holdNextDockerCheck()
     const refresh = device.refresh("redetect")
-    await waitFor(() => {
-      const version = codex.calls()[1]
-      return version && !existsSync(version.home) && existsSync(started)
-    })
-    rmSync(binary)
-    writeFileSync(release, "")
+    try {
+      await waitFor(() => existsSync(started))
+      rmSync(binary)
+    } finally {
+      writeFileSync(release, "")
+    }
     await refresh
     expect(device.harnesses[1].subscriptionBroker).toBeUndefined()
     expect(device.harnesses[1].subscriptionPreflight).toBe("cli_missing")
