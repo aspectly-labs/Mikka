@@ -1,11 +1,11 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext } from './bundled-policy'
+import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, safeAppNext } from './bundled-policy'
 import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
@@ -77,7 +77,6 @@ test('path policy rejects traversal, encoded delimiters and absolute targets', (
     for (const path of [`/mikka/api/.${encoded}./x`, `/mikka/api/${encoded}../x`, `/mikka/api/..${encoded}/x`, `/mikka/api/x${encoded}`, `/mikka/api/.${encoded}./%41pi/x`, `/mikka/api/%E2%80%A4.${encoded}./x`]) assert.equal(normalizedRendererPath(path), null, path)
   }
   assert.equal(normalizedRendererPath('/mikka/api/%41b'), '/api/Ab')
-  assert.equal(rendererAssetPath('/safe/root', '/mikka/assets/file.js'), '/safe/root/assets/file.js')
   assert.equal(normalizedRendererPath('/mikka'), '/')
   assert.equal(safeAppNext('//evil.test'), '/')
   assert.equal(safeAppNext('/\\evil.test'), '/')
@@ -161,23 +160,44 @@ test('renderer CSP has no remote code, eval, inline scripts, external fetch, wor
   assert.match(RENDERER_CSP, /worker-src 'none'/)
 })
 
+test('an empty renderer root cannot serve files from the working directory', async () => {
+  await access('package.json')
+  const serve = bundledProtocol('', { request: async () => { throw new Error('Backend must not be contacted') } })
+  const response = await serve(new Request(`${RENDERER_URL}/package.json`, { method: 'HEAD' }))
+  assert.equal(response.status, 404)
+})
+
 test('local entry/assets load without backend; missing assets and symlink escape fail closed', async t => {
   const root = await fixture(t)
   await mkdir(join(root, 'assets'))
   await writeFile(join(root, 'index.html'), '<main>local</main>')
   await writeFile(join(root, 'assets', 'app.js'), 'export{}')
-  const outside = join(root, '..', `${root.split('/').at(-1)}-outside`)
+  const outside = `${root}-outside`
   await writeFile(outside, 'private')
   t.after(() => rm(outside, { force: true }))
   await symlink(outside, join(root, 'assets', 'escape.js'))
-  const serve = bundledProtocol(root, { request: async () => { throw new Error('Backend must not be contacted') } })
+  const request = t.mock.fn(async () => { throw new Error('Backend must not be contacted') })
+  const serve = bundledProtocol(root, { request })
+  assert.equal(await (await serve(new Request(RENDERER_URL))).text(), '<main>local</main>')
   assert.equal(await (await serve(new Request(`${RENDERER_URL}/en?issue=a`))).text(), '<main>local</main>')
-  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/app.js`))).headers.get('content-type'), 'text/javascript; charset=utf-8')
+  const asset = await serve(new Request(`${RENDERER_URL}/%61ssets/app.js`))
+  assert.equal(asset.status, 200)
+  assert.equal(await asset.text(), 'export{}')
+  assert.equal(asset.headers.get('content-type'), 'text/javascript; charset=utf-8')
+  assert.equal(asset.headers.get('content-security-policy'), RENDERER_CSP)
+  assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  const head = await serve(new Request(`${RENDERER_URL}/assets/app.js`, { method: 'HEAD' }))
+  assert.equal(head.status, 200)
+  assert.equal(head.body, null)
+  assert.equal(head.headers.get('content-length'), '8')
+  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/%zz.js`))).status, 400)
   assert.equal((await serve(new Request(`${RENDERER_URL}/assets/missing.js`))).status, 404)
+  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/missing`))).status, 404)
   assert.equal((await serve(new Request(`${RENDERER_URL}/assets/escape.js`))).status, 403)
   const redirect = await serve(new Request('mikka://app/?workspace=choice'))
   assert.equal(redirect.status, 302)
   assert.equal(redirect.headers.get('location'), `${RENDERER_URL}?workspace=choice`)
+  assert.equal(request.mock.callCount(), 0)
 })
 
 test('proxy strips credentials, cookies, redirects and remote policy; preserves streaming resume headers', async t => {
