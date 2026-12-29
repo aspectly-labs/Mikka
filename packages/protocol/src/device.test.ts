@@ -11,6 +11,7 @@ import {
   gitAuthorNameSchema,
   isDeviceOnline,
   runAssignmentSchema,
+  runCheckpointSchema,
   runGitIdentitySchema,
   runPatchSchema,
 } from "./device"
@@ -19,6 +20,20 @@ import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-m
 import { scrubMcpCheckTools } from './mcp-check'
 import { runSummarySchema } from './daemon'
 import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
+
+it('keeps the standalone turn diff on checkpoint uploads only', () => {
+  const patch = 'H4sIAAAAAAAAAwMAAAAAAAAAAAA='
+  const recovery = { baseCommit: 'a'.repeat(40), files: 0, takenAt: '2026-01-02T03:04:05.678Z', patch }
+  const upload = { ...recovery, turn: { state: 'ready', patch }, review: { version: 1 } }
+  expect(runCheckpointSchema.parse(upload)).toEqual(upload)
+  const claim = { runId: 'second', issueId: null, threadId: crypto.randomUUID(), deviceId: 'device', repoId: 'repo',
+    harness: 'mock', prompt: 'continue', continuesRunId: 'first', resumeFrom: upload }
+  expect(runAssignmentSchema.parse(claim).resumeFrom).toEqual(recovery)
+  for (const turn of [{ state: 'ready' }, { state: 'ready', patch: 'invalid' }, { state: 'tooLarge', patch }])
+    expect(runCheckpointSchema.safeParse({ ...recovery, turn }).success).toBe(false)
+  const oversized = { state: 'ready', patch: 'AAAA'.repeat(699_051) } // 2 MiB + 1, same encoded length as 2 MiB
+  expect(runCheckpointSchema.parse({ ...recovery, turn: oversized })).toEqual({ ...recovery, turn: { state: 'tooLarge' } })
+})
 
 it('accepts only a pinned, report-only Factory review and keeps ordinary acceptance separate', () => {
   const policy = readOnlyRunPolicy(defaultRunPolicy())

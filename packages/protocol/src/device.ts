@@ -314,6 +314,10 @@ export type DeviceGatewayTicket = z.infer<typeof deviceGatewaySchema>
 
 /** Largest gzipped checkpoint patch the server keeps. */
 export const RUN_CHECKPOINT_MAX_BYTES = 8 * 1024 * 1024
+/** Recovery, review evidence and the optional turn diff share one JSON upload. */
+export const RUN_CHECKPOINT_MAX_BODY_BYTES = 20 * 1024 * 1024
+export const RUN_CHECKPOINT_TURN_MAX_BYTES = 2 * 1024 * 1024
+export const RUN_CHECKPOINT_TURN_MAX_INFLATED = 8 * 1024 * 1024
 /** This daemon enforces requireWorktreeContinuation before starting an agent. */
 export const RECOVERY_WORKTREE_HEADER = 'x-mikka-recovery-worktree'
 /** Longest an automatic cross-machine recovery uses an uploaded snapshot. */
@@ -341,6 +345,16 @@ export const runCheckpointSchema = z.object({
   /** Full-source review proof is optional and independently validated. It is
    * consumed in memory, never retained in recovery records or claim payloads. */
   review: z.unknown().optional(),
+  /** Terminal standalone upload only. Gzipped, base64 display diff against
+   * the tree at launch. An empty diff means the turn changed no visible files. */
+  turn: z.discriminatedUnion('state', [
+    z.strictObject({ state: z.literal('ready'), patch: z.base64().min(1) }),
+    z.strictObject({ state: z.literal('tooLarge') }),
+  ]).transform(turn => {
+    if (turn.state !== 'ready') return turn
+    const padding = turn.patch.endsWith('==') ? 2 : turn.patch.endsWith('=') ? 1 : 0
+    return turn.patch.length / 4 * 3 - padding > RUN_CHECKPOINT_TURN_MAX_BYTES ? { state: 'tooLarge' as const } : turn
+  }).optional(),
 })
 export type RunCheckpoint = z.infer<typeof runCheckpointSchema>
 
@@ -650,7 +664,7 @@ export const runAssignmentSchema = z.object({
    * commit with the patch applied. Missing or unusable recovery data blocks
    * the attempt rather than silently starting again from the base branch.
    */
-  resumeFrom: runCheckpointSchema.optional(),
+  resumeFrom: runCheckpointSchema.omit({ turn: true, review: true }).optional(),
   /**
    * The harness session to continue. A daemon that cannot resume starts a
    * new session with `prompt`, which always carries the full brief.
