@@ -151,16 +151,40 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
     { action: 'created', repository: { full_name: 'o/r' }, sender: { id: 2, login: 'other' }, issue: { number, user: { id: 999_999_999 }, title: 'Bug' }, comment: { id: 1, body: 'hi', created_at: '2026-11-05T00:00:00Z' } }, 2)
   // The person's recent matters, each with the evidence a few notices leave (~10 KB).
   const notices = Array.from({ length: 6 }, (_, n) => ({ title: `Notice ${n}`, excerpt: 'x'.repeat(1_500), occurredAt: '2026-11-04T00:00:00Z' }))
-  for (let n = 0; n < 10; n++) await pool.query(`INSERT INTO attention_matters (id,"userId","matterKey",source,title,level,assessment,evidence,state)
-    VALUES ($1,$2,$3,'github',$4,'normal',$5,$6,'quiet')`, [randomUUID(), owner, `github:o/r#${n}`, `Matter ${n}`, JSON.stringify({ cost: true, note: 'y'.repeat(500) }), JSON.stringify({ keys: [`github:o/r#${n}`], latest: notices[0], notices })])
+  const now = new Date()
+  const ids = Array.from({ length: 11 }, () => randomUUID())
+  for (let n = ids.length - 1; n >= 0; n--) {
+    const key = `github:o/r#${n}`
+    const keys = n === 10 ? [key, 'github:o/r#99'] : [key]
+    await pool.query(`INSERT INTO attention_matters (id,"userId","matterKey",source,title,level,assessment,evidence,state,"updatedAt")
+      VALUES ($1,$2,$3,'github',$4,'normal',$5,$6,'quiet',$7)`, [ids[n], owner, key, `Matter ${n}`,
+      JSON.stringify({ cost: true, note: 'y'.repeat(500) }), JSON.stringify({ keys, latest: notices[0], notices }), new Date(now.getTime() - n * 1_000)])
+  }
   const commentPayload = { action: 'created', repository: { full_name: 'o/r' }, sender: { id: 2, login: 'other' }, issue: { number, user: { id: githubId }, title: 'Bug' }, comment: { id: githubId, body: 'hi', created_at: '2026-11-05T00:00:00Z' } }
   const { githubWebhookNotifications } = await import('../lib/suggestions/sources')
   const recipients = await githubWebhookNotifications('issue_comment', commentPayload)
   assert.deepEqual(recipients.map(notification => notification.userId), [owner], 'the budget measures a single recipient')
-  await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 9)
+  await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 8)
   t.diagnostic(`issue_comment on the person's issue: ${received.bytes} bytes of rows`)
   assert.ok(received.bytes < 5_000, `${received.bytes} bytes of rows`)
-  // PostgreSQL reports the returned fields even when the thread has no earlier matter.
-  assert.ok(received.matterFields.length, 'the judgment still reads the person\'s matters')
-  for (const fields of received.matterFields) assert.deepEqual(fields.sort(), ['id', 'level', 'reason', 'state', 'title'])
+  assert.deepEqual(received.matterFields.map(fields => fields.sort()), [['id', 'isMatch', 'level', 'reason', 'state', 'title']])
+
+  const { judgmentContext } = await import('../lib/attention/store')
+  const summary = { level: 'normal', state: 'quiet', reason: null }
+  const hit = await judgmentContext(owner, 'github:o/r#0', now)
+  assert.deepEqual(hit.same, { ...summary, id: ids[0], title: 'Matter 0' })
+  assert.deepEqual(hit.matters, ids.slice(1).map((_, i) => ({ ...summary, id: `m${i + 1}`, title: `Matter ${i + 1}` })))
+  assert.deepEqual(hit.matters.map(matter => hit.ids.get(matter.id)), ids.slice(1))
+  const miss = await judgmentContext(owner, 'github:o/r#98', now)
+  assert.equal(miss.same, null)
+  assert.deepEqual([...miss.ids.values()], ids.slice(0, 10))
+  assert.deepEqual(await judgmentContext(randomUUID(), 'github:o/r#0', now), { same: null, matters: [], ids: new Map() })
+
+  // Only Matter 0 is still in the inclusive window. The older alias still matches.
+  const later = new Date(now.getTime() + 60 * 86_400_000)
+  assert.deepEqual(await judgmentContext(owner, 'github:o/r#99', later), {
+    same: { ...summary, id: ids[10], title: 'Matter 10' },
+    matters: [{ ...summary, id: 'm1', title: 'Matter 0' }],
+    ids: new Map([['m1', ids[0]]]),
+  })
 })
