@@ -468,6 +468,15 @@ dbTest('a workspace-sized pass runs each delete in order and releases savepoints
       assert.equal((await client.query('select id from fx_target')).rowCount, 130)
       await assert.rejects(deletion.runToFixpoint(client, [remove(1), remove('invalid'), remove(2)]), { code: '22P02' })
       assert.deepEqual((await client.query('select step, id from fx_log')).rows, [{ step: 132, id: 1 }])
+
+      // Only the blocked delete retries. Rolling back and replaying the prefix would leave a sequence gap.
+      await client.query('create temp table fx_ref (target int references fx_target(id))')
+      await client.query('insert into fx_ref values (3)')
+      await deletion.runToFixpoint(client, [
+        remove(2), remove(3), { table: 'fx_ref', text: 'delete from fx_ref where target = $1', values: [3] },
+      ])
+      assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
+        [{ step: 132, id: 1 }, { step: 133, id: 2 }, { step: 134, id: 3 }])
     } finally {
       await client.query('rollback')
       client.release()
