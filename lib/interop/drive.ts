@@ -2,6 +2,7 @@ import 'server-only'
 import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
@@ -135,35 +136,33 @@ export async function listInteropDrive(principal: InteropPrincipal, input: { sco
   }
 }
 
-async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for await (const chunk of stream) {
-    size += chunk.byteLength
-    if (size > limit) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks, size)
-}
-
 export interface InteropDriveFile { scope: InteropDriveScope; scopeId: string; volumeId: string; path: string; sha256: string; sizeBytes: number; headDigest: string; encoding: 'utf8' | 'base64'; content: string }
 
-/** One file at the head (or a named version) of the scope's folder. */
+/** Read the current path and its head digest in the same PostgreSQL snapshot. */
 export async function readInteropDriveFile(principal: InteropPrincipal, input: { scope: string; scopeId?: string; volumeId?: string; path: string; encoding?: 'utf8' | 'base64' }, signal?: AbortSignal): Promise<InteropDriveFile> {
   if (!isDrivePath(input.path)) throw new InteropError('interop_invalid_request')
   const target = await resolveDriveTarget(principal, input, 'read')
   const volume = await selectVolume(target, input.volumeId)
   if (!volume) denied()
-  const version = await readDriveVersion(pool, { ownerId: target.storageOwner }, volume.id, volume.headVersionId)
-  const entry = version.manifest.find(item => item.path === input.path)
+  const limit = MCP_DRIVE_LIMITS.readBytes
+  const { rows: [entry] } = await pool.query<{
+    path: string; sha256: string; sizeBytes: number; headDigest: string; inlineContent: Buffer | null
+  }>(`SELECT e.path,e.sha256,e."sizeBytes",v."headDigest",
+        CASE WHEN e."sizeBytes" <= $5 THEN b."inlineContent" END AS "inlineContent"
+      FROM drive_volumes v JOIN drive_volume_entries e ON e."volumeId"=v.id AND e."ownerId"=v."ownerId"
+      JOIN drive_blobs b ON b."ownerId"=e."ownerId" AND b.sha256=e.sha256 AND b."sizeBytes"=e."sizeBytes"
+      WHERE v.id=$1 AND v."ownerId"=$2 AND v."workspaceId"=$3 AND v."archivedAt" IS NULL AND e.path=$4`,
+    [volume.id, target.storageOwner, target.workspaceId, input.path, limit])
   if (!entry) denied()
-  if (entry.sizeBytes > MCP_DRIVE_LIMITS.readBytes) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
-  const { rows: [blob] } = await pool.query<{ inlineContent: Buffer | null }>('SELECT "inlineContent" FROM drive_blobs WHERE "ownerId"=$1 AND sha256=$2', [target.storageOwner, entry.sha256])
-  if (!blob) denied()
-  const bytes = blob.inlineContent ?? await readAll(await readDriveBlobObject(target.storageOwner, entry.sha256, signal ?? new AbortController().signal), MCP_DRIVE_LIMITS.readBytes)
+  let bytes: Uint8Array | null = entry.inlineContent
+  if (bytes === null && entry.sizeBytes <= limit) {
+    const stream = await readDriveBlobObject(target.storageOwner, entry.sha256, signal ?? new AbortController().signal)
+    bytes = await boundedBytes(stream, limit)
+  }
+  if (bytes === null) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
   const encoding = input.encoding ?? 'utf8'
   return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, path: entry.path, sha256: entry.sha256, sizeBytes: entry.sizeBytes,
-    headDigest: version.digest, encoding, content: Buffer.from(bytes).toString(encoding) }
+    headDigest: entry.headDigest, encoding, content: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(encoding) }
 }
 
 const interopDriveWriteInput = z.object({
