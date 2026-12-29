@@ -40,7 +40,7 @@ export const issueFactoryTurn = `${issueFactorySubject}
 export const issueTurnAttention = `CASE
   WHEN t.stage IN ('spec','execute') AND t.status IN ('running','waiting','pending')
     AND (t."threadId" IS NOT NULL OR subject."attemptId"=t."attemptId") THEN CASE
-    WHEN turn.outcome='blocked' THEN 'blocked'
+    WHEN turn.outcome='blocked' OR (turn.status='paused' AND turn."pauseReason"='quota_exhausted') THEN 'blocked'
     WHEN turn.status='paused' AND turn."pauseReason"='human_control' THEN 'question'
     WHEN (turn.status='waiting_input' OR (turn.outcome='needs_input'
       AND turn.status NOT IN ('queued','preparing','running','finishing','paused')))

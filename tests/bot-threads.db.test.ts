@@ -177,8 +177,9 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
           assert.equal(pending.items[0].runId, turnId)
         }
         const needs = (await listNeedsYou({ id: owner })).filter(item => item.issueId === statusIssue)
-        assert.deepEqual(needs.map(item => [item.threadId, item.detail, item.createdAt]),
-          flow.needsYou ? [[threadId, flow.needsYou.kind, flow.needsYou.since]] : [])
+        const limit = pending.items[0]?.reason === 'quota'
+        assert.deepEqual(needs.map(item => [item.threadId, item.kind, item.detail, item.createdAt]),
+          flow.needsYou ? [[threadId, limit ? 'limit' : 'question', limit ? 'quota_exhausted' : flow.needsYou.kind, flow.needsYou.since]] : [])
         const graph = await readWorkspaceBlueprints(pool, { ownerId: owner, workspaceId: ws.id, botId: statusBot })
         assert.deepEqual(graph.recentRuns.map(item => [item.id, item.status, item.workStatus]), [[factoryTask, task.status, flow.workStatus]])
         assert.equal(graph.humanReviewCount, Number(flow.workStatus === 'needs_you'))
@@ -225,6 +226,9 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE factory_questions SET "expiresAt"=NULL WHERE id=$1`, [idleQuestion])
     assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']], 'an explicit question takes priority over a plain turn')
     await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 minute' WHERE id=$1`, [idleQuestion])
+
+    await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted' WHERE id=$1`, [followUp])
+    assert.deepEqual(await attention(followUp), ['blocked', 'blocked', 'blocked', ['quota']], 'a quota pause is a single action')
 
     // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
     const directRun = await seedWorkRun(pool, {

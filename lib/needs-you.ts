@@ -76,8 +76,8 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
        AND ((t."issueId" IS NULL AND th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible}))
          OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}))
        AND ${visibleSubject('t')}`)
-  const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(
-    sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt", t.id AS "directTaskId"
+  const { rows: paused } = await db.execute<{ runId: string; threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(
+    sql`SELECT DISTINCT ON (p.thread_id) p.id AS "runId", p.thread_id AS "threadId", p."issueId", p."updatedAt", t.id AS "directTaskId"
       FROM ${agentRuns} p JOIN ${threads} th ON th.id=p.thread_id
         AND th.workspace_id=p."workspaceId" AND th.owner_id=p."userId" AND th.kind='work'
         AND th.issue_id IS NOT DISTINCT FROM p."issueId" AND th.bot_id IS NOT DISTINCT FROM p."botId" AND th.archived_at IS NULL
@@ -92,11 +92,13 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
   // A direct turn paused on quota has one action. Issue questions can be
   // independent of a paused run and keep their own cards.
   const limited = new Set(paused.map(row => row.directTaskId))
+  const limitedRuns = new Set(paused.map(row => row.runId))
   const questions = rows.filter(row => !limited.has(row.id))
   const states = await readFactoryFlowStates(tx, questions)
   for (const row of questions) {
     const need = states.get(row.id)?.needsYou
-    if (need) items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
+    if (!need || (need.runId && limitedRuns.has(need.runId))) continue
+    items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
   }
   for (const { issueId, threadId, updatedAt } of paused) {
     items.push({ kind: 'limit', issueId, threadId, createdAt: new Date(updatedAt).toISOString(), detail: 'quota_exhausted' })
