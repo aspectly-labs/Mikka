@@ -746,6 +746,9 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   await assertStripeErrorEnvelope(badIdem, 400, 'VALIDATION_ERROR', IDEMPOTENCY_KEY_HEADER)
 
   assert.equal(credentialActors.length, 1)
+  const oversized = await credentialsRoute.DELETE(makeDelete('https://example.test', 'x'.repeat(12_288)))
+  await assertStripeErrorEnvelope(oversized, 413, 'MESSAGE_TOO_LONG', 'body')
+  assert.equal(credentialActors.length, 1)
   // IDNA expands these inputs only after the raw body has passed validation.
   const longOrigin = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(300) + 'example', 'alice'))
   assert.equal(longOrigin.status, 400)
