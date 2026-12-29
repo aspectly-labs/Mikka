@@ -12,7 +12,6 @@ import { Pool } from 'pg'
 import { conflictPath, createDriveMirror } from '@mikka/daemon/run-drive'
 import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
 import { measured } from '../../tests/helpers/read-metrics'
-import type { InteropDriveListing } from './drive'
 import { createThread } from '../threads/store'
 import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
@@ -219,16 +218,23 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const actor = { ownerId: `drive-team:${team.id}`, authorName: 'Member' }
     const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
     const create = (name: string) => createDriveVolume(pool, actor, { ...location, name }, sha256)
-    const list = (options: { volumeId?: string; prefix?: string } = {}) =>
-      runInteropTool(asTeammate, 'drive_list', { ...scope, ...options }) as Promise<InteropDriveListing>
+    const list = async (options: { volumeId?: string; prefix?: string } = {}) => {
+      const result = await runInteropTool(asTeammate, 'drive_list', { ...scope, ...options })
+      assert.ok('volume' in result && 'volumes' in result)
+      const { volume, volumes } = result
+      assert.ok(Array.isArray(volumes))
+      assert.ok(volume && typeof volume === 'object' && 'id' in volume && 'entries' in volume)
+      return { ...result, volume, volumes }
+    }
     const first = await create('First')
     const prefix = 'z%_/', path = prefix + 'report.md'
     const written = await runInteropTool(asTeammate, 'drive_write', {
       ...scope, path, content: 'ok', expectedDigest: first.headDigest, mutationId: randomUUID(),
-    }) as { headDigest: string }
+    })
+    assert.ok('headDigest' in written && typeof written.headDigest === 'string')
     const small = await measured(() => list({ prefix }))
     const file = { sha256: sha256('ok'), sizeBytes: 2 }
-    assert.deepEqual(small.value.volume?.entries, [{ path, ...file }])
+    assert.deepEqual(small.value.volume.entries, [{ path, ...file }])
     const paths = ['z!_/other', 'z%0/other', 'a/😀', 'a/\uE000', ...Array.from({ length: MCP_DRIVE_LIMITS.entries }, (_, i) => `item/${i}`)]
     const next = await applyDriveWrite(pool, { ownerId: actor.ownerId, volumeId: first.id, driveScope: location.driveScope }, actor, {
       expectedDigest: written.headDigest, mutationId: randomUUID(),
@@ -241,13 +247,14 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const { rows: [head] } = await pool.query('SELECT "updatedAt" FROM drive_volumes WHERE id=$1', [first.id])
     assert.deepEqual(large.value.volumes, [{ id: first.id, name: first.name, headDigest: next.headDigest, entryCount: paths.length + 1,
       totalBytes: 2 * (paths.length + 1), updatedAt: head.updatedAt.toISOString() }])
-    assert.deepEqual((await list({ prefix: '\0' })).volume?.entries, [])
-    assert.deepEqual((await list()).volume?.entries.map(entry => entry.path), paths.sort().slice(0, MCP_DRIVE_LIMITS.entries))
+    assert.deepEqual((await list({ prefix: '\0' })).volume.entries, [])
+    assert.deepEqual((await list()).volume.entries, paths.sort().slice(0, MCP_DRIVE_LIMITS.entries).map(path => ({ path, ...file })))
     const root = await mkdtemp(join(tmpdir(), 'drive-truncated-'))
     t.after(() => rm(root, { recursive: true, force: true }))
     const mirror = createDriveMirror({ root, runId: randomUUID(), scopes: [{ ...scope, write: true }],
       call: async (name, args) => {
-        const value = await runInteropTool(asTeammate, name, args) as Record<string, unknown>
+        const value = await runInteropTool(asTeammate, name, args)
+        assert.ok(!Array.isArray(value))
         return { isError: 'error' in value, value }
       },
     })
@@ -264,19 +271,21 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const page = await measured(() => list())
     t.diagnostic(`Drive list PostgreSQL result bytes and statements for 103 volumes: ${page.resultBytes}/${page.statements}`)
     assert.deepEqual(page.value.volumes.map(row => row.id), others.slice(-100).reverse().map(row => row.id))
-    assert.equal(page.value.volume?.id, oldest!.id)
+    assert.equal(page.value.volume.id, oldest!.id)
     const write = { ...scope, path, content: 'current', expectedDigest: oldest!.headDigest, mutationId: randomUUID() }
-    const receipt = await runInteropTool(asTeammate, 'drive_write', write) as { volumeId: string }
+    const receipt = await runInteropTool(asTeammate, 'drive_write', write)
+    assert.ok('volumeId' in receipt)
     assert.equal(receipt.volumeId, oldest!.id)
     const read = await measured(() => runInteropTool(asTeammate, 'drive_read', { ...scope, path }))
-    assert.equal((read.value as { content: string }).content, 'current')
+    assert.ok('content' in read.value)
+    assert.equal(read.value.content, 'current')
     assert.ok(read.resultBytes < 2048, 'default reads only load the chosen volume')
     assert.deepEqual((await list({ volumeId: first.id, prefix })).volume, large.value.volume)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_list', { scope: 'workspace', volumeId: first.id }), notFound)
     await setPersonalDriveArchive(pool, { ...location, ownerId: actor.ownerId }, oldest!.id, true)
-    assert.deepEqual(await list({ volumeId: oldest!.id }), notFound)
+    assert.deepEqual(await runInteropTool(asTeammate, 'drive_list', { ...scope, volumeId: oldest!.id }), notFound)
     assert.deepEqual(await runInteropTool(asTeammate, 'drive_write', { ...write, volumeId: oldest!.id }), notFound)
-    assert.equal((await list()).volume?.id, tied!.id)
+    assert.equal((await list()).volume.id, tied!.id)
     assert.ok(small.resultBytes > 0 && large.resultBytes < small.resultBytes + 1024, 'unrelated files stay in PostgreSQL')
     assert.ok(page.resultBytes < page.responseBytes + 2048, 'only the summary page and selected head leave PostgreSQL')
   })
