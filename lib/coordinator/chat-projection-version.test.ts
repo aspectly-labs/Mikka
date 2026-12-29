@@ -41,8 +41,8 @@ const database = drizzle(async (query, params) => {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
     const rows = messages.filter(row => !after || row.position > Number(params[Number(after[1]) - 1])).toReversed()
     // Native pending is false for this historical fixture, followed by five
-    // session fields, the fold summary/cursor, rows, waiting inbox, and latest turn.
-    return { rows: [[false, null, null, null, null, null, null, null, rows, [], { kind: 'reply', createdAt }]] }
+    // session fields, fold summary/cursor, rows, message and failure digests, waiting inbox, and latest turn.
+    return { rows: [[false, null, null, null, null, null, null, null, rows, null, null, [], { kind: 'reply', createdAt }]] }
   }
   if (query.includes('"latest"')) {
     return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, { kind: 'reply', createdAt }, []]] }

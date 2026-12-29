@@ -474,10 +474,11 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       completion: 'answered',
       workStatus: 'done',
     }, 'answered reply with trailing tool row')
-    await db.insert(schema.coordinatorMessages).values({
-      id: randomUUID(), userId: owner, botId, position: 4, createdAt: eventRowAt,
+    const eventRow = (position: number) => ({
+      id: randomUUID(), userId: owner, botId, position, createdAt: eventRowAt,
       message: { role: 'user', content: '[Event] Run finished', mikkaDisplay: { version: 1, kind: 'event', line: { kind: 'runFinished', runId: null, issueId: null, status: 'succeeded', title: 'CI' } } },
     })
+    await db.insert(schema.coordinatorMessages).values(eventRow(4))
     const withTrailingEvent = await assertAllAgree({
       stage: 'completed',
       stages: ['triage', 'completed'],
@@ -491,6 +492,25 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       completion: 'answered',
       workStatus: 'done',
     }, 'tail read containing only trailing event row', { continuation: withTrailingEvent.continuation })
+
+    // The live turn can predate the entire message window. Only the flow
+    // changes when a previously hidden unanswered message is recorded.
+    await db.insert(schema.coordinatorMessages).values(Array.from({ length: 201 }, (_, index) => eventRow(6 + index)))
+    const eventsOnly = await assertAllAgree(answered.factoryFlow, 'answer before 201 events')
+    assert.equal(eventsOnly.items.length, 200, 'the transcript stays bounded')
+    assert.ok(eventsOnly.items.every(item => item.from === 'event'))
+    const firstPage = await store.chatUpdate(owner, botId, undefined, { versionLimit: 200 })
+    assert.equal(firstPage.version, eventsOnly.version)
+    assert.deepEqual(firstPage.factoryFlow, answered.factoryFlow)
+    await db.insert(schema.coordinatorMessages).values({
+      id: randomUUID(), userId: owner, botId, position: 5, createdAt: eventRowAt,
+      message: { role: 'user', content: 'Unanswered follow-up' },
+    })
+    const failed = await assertAllAgree({
+      stage: 'triage', stages: ['triage'], needsYou: { kind: 'failed', since: eventRowAt.toISOString() }, workStatus: 'blocked',
+    }, 'unanswered follow-up before 201 events', { continuation: eventsOnly.continuation })
+    assert.notEqual(failed.version, eventsOnly.version, 'a changed turn outside the window still rotates the version')
+    await db.delete(schema.coordinatorMessages).where(and(mine, sql`${schema.coordinatorMessages.position} > 4`))
 
     // Historical pagination (through) omits live factoryFlow.
     const older = await store.chatView(owner, 200, botId, { through: 2 })

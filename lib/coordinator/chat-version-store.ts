@@ -17,11 +17,6 @@ const ARTIFACT_CITATION_PATTERN = '\\[\\[artifact:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-
 // the full chat reader, including ideographic space and the BOM.
 const TRIM_WHITESPACE = ' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 
-export type LatestBotTurnRow =
-  | { kind: 'reply'; createdAt: string; stopped?: boolean }
-  | { kind: 'welcome_failed'; createdAt: string; error: string; failureCategory?: string }
-  | { kind: 'person'; createdAt: string; native?: boolean; error?: string; failureCategory?: string }
-
 function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
   const notSuperseded = jsonbUnsetOrFalse(message, 'mikkaSuperseded')
   const displayKind = sql`${message}#>>'{mikkaDisplay,kind}'`
@@ -78,69 +73,29 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
     else null end`
 }
 
-function latestTurnJsonSql(fields: {
-  kind: SQLWrapper
-  createdAt: SQLWrapper
-  stopped: SQLWrapper
-  native: SQLWrapper
-  error: SQLWrapper
-  failureCategory: SQLWrapper
-}): SQL<LatestBotTurnRow> {
-  return sql<LatestBotTurnRow>`jsonb_strip_nulls(jsonb_build_object(
-    'kind', ${fields.kind},
-    'createdAt', ${fields.createdAt},
-    'stopped', case when ${fields.stopped} then true end,
-    'native', case when ${fields.native} then true end,
-    'error', ${fields.error},
-    'failureCategory', ${fields.failureCategory}
-  ))`
-}
-
-/** Compact latest non-event turn snapshot for tail/windowed chatView reads inside the same SQL statement. */
-export function latestBotTurnSubquery(userId: string, botId: string, limit = 200): SQL<LatestBotTurnRow | null> {
-  const payload = latestTurnJsonSql({
-    kind: sql`latest_turn."turnKind"`,
-    createdAt: sql`latest_turn."createdAt"`,
-    stopped: sql`latest_turn.stopped`,
-    native: sql`latest_turn.native`,
-    error: sql`latest_turn.error`,
-    failureCategory: sql`latest_turn."failureCategory"`,
-  })
-  return sql<LatestBotTurnRow | null>`(select ${payload} from (
-    select ${latestBotTurnKindSql(coordinatorMessages.message)} as "turnKind",
-      ${coordinatorMessages.createdAt} as "createdAt",
-      ${jsonbFlagIsTrue(coordinatorMessages.message, 'mikkaStopped')} as stopped,
-      ${jsonbFlagIsTrue(coordinatorMessages.message, 'mikkaEveAccepted')} as native,
-      nullif(${coordinatorMessages.message}->>'mikkaFailure', '') as error,
-      nullif(${coordinatorMessages.message}#>>'{mikkaFailureDetails,category}', '') as "failureCategory",
+// The (userId, botId, position) index lets the lookup stop at the first
+// qualifying turn, even when the whole transcript window consists of events.
+// Keep it in the same statement as the transcript or compact digest.
+export function latestBotTurnSubquery(userId: string, botId: string) {
+  const message = coordinatorMessages.message
+  return sql<BotChatLatestTurn | null>`(select jsonb_strip_nulls(jsonb_build_object(
+    'kind', latest_turn.kind,
+    'createdAt', latest_turn.created_at,
+    'stopped', case when latest_turn.stopped then true end,
+    'native', case when latest_turn.native then true end,
+    'error', latest_turn.error,
+    'failureCategory', latest_turn.failure_category
+  )) from (
+    select ${latestBotTurnKindSql(message)} as kind,
+      ${coordinatorMessages.createdAt} as created_at,
+      ${jsonbFlagIsTrue(message, 'mikkaStopped')} as stopped,
+      ${jsonbFlagIsTrue(message, 'mikkaEveAccepted')} as native,
+      nullif(${message}->>'mikkaFailure', '') as error,
+      nullif(${message}#>>'{mikkaFailureDetails,category}', '') as failure_category,
       ${coordinatorMessages.position} as position
     from ${coordinatorMessages}
     where ${messagesOf(userId, botId)}
-    order by ${coordinatorMessages.position} desc
-    limit ${limit}
-  ) latest_turn where latest_turn."turnKind" is not null order by latest_turn.position desc limit 1)`
-}
-
-export function parseLatestBotTurn(row: LatestBotTurnRow | null | undefined): BotChatLatestTurn | null {
-  if (!row) return null
-  if (row.kind === 'reply') {
-    return { kind: 'reply', createdAt: row.createdAt, ...(row.stopped ? { stopped: true } : {}) }
-  }
-  if (row.kind === 'welcome_failed') {
-    return {
-      kind: 'welcome_failed',
-      createdAt: row.createdAt,
-      error: row.error,
-      ...(row.failureCategory ? { failureCategory: row.failureCategory } : {}),
-    }
-  }
-  return {
-    kind: 'person',
-    createdAt: row.createdAt,
-    ...(row.native ? { native: true } : {}),
-    ...(row.error ? { error: row.error } : {}),
-    ...(row.failureCategory ? { failureCategory: row.failureCategory } : {}),
-  }
+  ) latest_turn where latest_turn.kind is not null order by latest_turn.position desc limit 1)`
 }
 
 type BotChatFlowSnapshot = {
@@ -151,10 +106,14 @@ type BotChatFlowSnapshot = {
   now: Date
   lastMessage?: LastMessage
   latestTurn: BotChatLatestTurn | null
+  pendingAt?: Date
 }
 
 /** Shared Warp Factory projection across chatVersionState, chatView, and chatUpdate tails. */
 export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlow | undefined {
+  const latestTurn: BotChatLatestTurn | null = input.pendingAt
+    ? { kind: 'person', createdAt: input.pendingAt, pending: true }
+    : input.latestTurn
   // coordinatorChatState derives wake errors from waiting only when state.working is false;
   // when state.working is true (including disabled bots), state.error always comes from session.lastError.
   const failed = input.state.error !== null && !input.state.working
@@ -162,7 +121,7 @@ export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlo
     : undefined
   const errorFromSession = !failed || Boolean(input.state.cause)
   const errorSince = errorFromSession
-    ? input.session.lastErrorAt ?? failed?.createdAt ?? input.latestTurn?.createdAt ?? null
+    ? input.session.lastErrorAt ?? failed?.createdAt ?? latestTurn?.createdAt ?? null
     : failed.createdAt
   const failureCategory = errorFromSession
     ? input.state.failureDetails?.category ?? input.session.failureCategory ?? null
@@ -170,7 +129,7 @@ export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlo
   return publicBotChatTurn({
     enabled: input.enabled,
     state: input.state,
-    latestTurn: input.latestTurn,
+    latestTurn,
     errorSince,
     failureCategory,
   })
@@ -246,23 +205,13 @@ export async function chatVersionState(
     position: coordinatorMessages.position,
     message: coordinatorMessages.message,
     createdAt: coordinatorMessages.createdAt,
-    turnKind: latestBotTurnKindSql(coordinatorMessages.message).as('turnKind'),
   }).from(coordinatorMessages).where(messagesOf(userId, botId)).orderBy(desc(coordinatorMessages.position)).limit(limit).as('latest')
-  const latestTurnJson = latestTurnJsonSql({
-    kind: latest.turnKind,
-    createdAt: latest.createdAt,
-    stopped: jsonbFlagIsTrue(latest.message, 'mikkaStopped'),
-    native: jsonbFlagIsTrue(latest.message, 'mikkaEveAccepted'),
-    error: sql`nullif(${latest.message}->>'mikkaFailure', '')`,
-    failureCategory: sql`nullif(${latest.message}#>>'{mikkaFailureDetails,category}', '')`,
-  })
   const storedRead = db.select({
     last: sql<number>`coalesce(max(${latest.position}), 0)::int`.as('last'),
     hash: storedDigest(latest).as('hash'),
     role: sql<string | null>`(array_agg(${latest.message}->>'role' order by ${latest.position} desc))[1]`.as('role'),
     streamId: sql<string | null>`(array_agg(${latest.message}->>'mikkaStreamId' order by ${latest.position} desc))[1]`.as('streamId'),
     createdAt: sql<string | null>`(array_agg(${latest.createdAt} order by ${latest.position} desc))[1]`.as('createdAt'),
-    latestTurn: sql<LatestBotTurnRow | null>`(array_agg(${latestTurnJson} order by ${latest.position} desc) filter (where ${latest.turnKind} is not null))[1]`.as('latestTurn'),
   }).from(latest).as('chat_stored')
   const waitingRead = db.select({
     id: coordinatorEvents.id,
@@ -290,7 +239,8 @@ export async function chatVersionState(
     lastErrorAt: sessionRead.lastErrorAt,
     failureVersion: sessionRead.failureVersion,
     failureCategory: sessionRead.failureCategory,
-    stored: { last: storedRead.last, hash: storedRead.hash, role: storedRead.role, streamId: storedRead.streamId, createdAt: storedRead.createdAt, latestTurn: storedRead.latestTurn },
+    stored: { last: storedRead.last, hash: storedRead.hash, role: storedRead.role, streamId: storedRead.streamId, createdAt: storedRead.createdAt },
+    latestTurn: latestBotTurnSubquery(userId, botId),
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
   const { stored } = snapshot
@@ -299,11 +249,10 @@ export async function chatVersionState(
   const now = new Date()
   const active = coordinatorLeaseActive(snapshot, now)
   const state = coordinatorChatState(snapshot, waiting, now, lastMessage)
-  const lastPending = waiting.findLast(event => event.pendingPerson)
-  const latestTurn: BotChatLatestTurn | null = lastPending
-    ? { kind: 'person', createdAt: lastPending.createdAt, pending: true }
-    : parseLatestBotTurn(stored.latestTurn)
-  const factoryFlow = botChatFactoryFlow({ enabled, state, session: snapshot, waiting, now, lastMessage, latestTurn })
+  const factoryFlow = botChatFactoryFlow({
+    enabled, state, session: snapshot, waiting, now, lastMessage,
+    latestTurn: snapshot.latestTurn, pendingAt: waiting.findLast(event => event.pendingPerson)?.createdAt,
+  })
   return {
     version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, factoryFlow),
     cursor: stored.last,

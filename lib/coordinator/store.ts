@@ -34,9 +34,9 @@ import { ActionFailureError } from '@/lib/action-error'
 import type { TaskReviewSummary } from '../coding-workspace/task-review/projection'
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
-import type { BotChatLatestTurn, ThreadFactoryFlow } from '@/lib/factory/thread-turn'
+import type { ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { botChatFactoryFlow, chatPrefix, chatVersion, chatSnapshotVersion, storedChatDigest, latestBotTurnSubquery, parseLatestBotTurn, type LatestBotTurnRow } from './chat-version-store'
+import { botChatFactoryFlow, chatPrefix, chatVersion, chatSnapshotVersion, storedChatDigest, latestBotTurnSubquery } from './chat-version-store'
 
 export { editMemory, sendRetryOf } from './triage-store'
 export { chatVersion, chatVersionState } from './chat-version-store'
@@ -167,23 +167,6 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   return sources
 }
 
-function latestTurnFromItems(items: readonly ChatItem[]): BotChatLatestTurn | null {
-  const item = items.findLast(entry => entry.from === 'person' || (entry.from === 'coordinator' &&
-    (entry.welcome || entry.stopped || entry.artifacts.length > 0 || entry.text.trim() !== '')))
-  if (!item) return null
-  if (item.from === 'coordinator') {
-    if (item.welcome) return { kind: 'welcome_failed', createdAt: item.createdAt, failure: item.failure! }
-    return { kind: 'reply', createdAt: item.createdAt, ...(item.stopped ? { stopped: true } : {}) }
-  }
-  return {
-    kind: 'person',
-    createdAt: item.createdAt,
-    ...(item.pending ? { pending: true } : {}),
-    ...(item.native ? { native: true } : {}),
-    ...(item.failure ? { failure: item.failure } : {}),
-  }
-}
-
 /** The latest of the conversation for the chat, oldest first. */
 export async function chatView(
   userId: string,
@@ -213,7 +196,6 @@ export async function chatView(
     .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt), window.through === undefined ? undefined : sql`false`))
     .orderBy(asc(coordinatorEvents.createdAt)).limit(INBOX_BATCH).as('chat_waiting')
   type WaitingRow = Pick<typeof coordinatorEvents.$inferSelect, 'id' | 'kind' | 'tier' | 'wakeAttempts' | 'wakeLastError' | 'issueId' | 'runId' | 'payload'> & { payloadVersion: string; wakeLeaseUntil: string | null; createdAt: string }
-  const needsLatestTurnFallback = window.through === undefined && (window.after !== undefined || limit < 200)
   // Claiming an inbox atomically changes all three tables. A session read from
   // before that commit with messages/inbox from after it invents a failed turn.
   // One bounded statement keeps their snapshot together without a held lock.
@@ -222,7 +204,7 @@ export async function chatView(
     storedDigest: window.versionLimit ? storedChatDigest(userId, botId, window.versionLimit) : sql<string>`null`,
     failureVersion: sessionRead.failureVersion,
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
-    latestTurn: needsLatestTurnFallback ? latestBotTurnSubquery(userId, botId) : sql<LatestBotTurnRow | null>`null`,
+    latestTurn: window.through === undefined ? latestBotTurnSubquery(userId, botId) : sql<null>`null`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
   const rows = await projectMessageDisplays(db, userId, snapshot.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })))
   const hasMore = rows.length > limit
@@ -250,7 +232,10 @@ export async function chatView(
   const state = coordinatorChatState(snapshot, waiting, now, lastMessage)
   const sessionMeta = { lastErrorAt: snapshot.lastErrorAt, failureCategory: readRunFailure(snapshot.lastFailure)?.category ?? null }
   const factoryFlow = window.through === undefined
-    ? botChatFactoryFlow({ enabled, state, session: sessionMeta, waiting, now, lastMessage, latestTurn: latestTurnFromItems(items) ?? parseLatestBotTurn(snapshot.latestTurn) })
+    ? botChatFactoryFlow({
+      enabled, state, session: sessionMeta, waiting, now, lastMessage,
+      latestTurn: snapshot.latestTurn, pendingAt: pending.at(-1)?.createdAt,
+    })
     : undefined
   const chat: ChatView = {
     ...(window.versionLimit ? { version: chatSnapshotVersion(window.versionLimit, snapshot.storedDigest, snapshot.failureVersion, waiting, factoryFlow) } : {}),
