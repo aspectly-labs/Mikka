@@ -280,8 +280,8 @@ event is only a pointer: their pre-checkout and shared guards confirm the fixed
 workflow identity, repository, exact main source and latest attempt through the
 GitHub API. Existing source selection, publication evidence and pre-credential
 checks still apply. A successful run with skipped publication does not prove a
-validated and published runtime. The finite Factory visual-evidence window
-below keeps its separate selection rules. The source-bound counterexample and
+validated and published runtime. The [Factory visual evidence acceptance](#factory-visual-evidence-acceptance)
+requires manual dispatch. The source-bound counterexample and
 retained refusal cases are recorded in the [#2984 evidence](../../docs/ci/2984-runtime-consumers.json).
 
 To retry after an external service recovers, dispatch the same way; the Actions
@@ -325,13 +325,13 @@ no-new-polling rule and task-owner E2B billing apply. See
 
 ## Factory visual evidence acceptance
 
-`factory-visual-evidence-acceptance.yml` performs the finite production
-acceptance for #1783. Successful Web and E2B completion events enter a read-only
-selector. It requires PR #1789's exact merge commit, current main, the serving
-Web build, the completed matching runtime release and an active #1752 window
-bound to the PR's final head. Web finishing while E2B is still publishing
-declines selection; the E2B completion event supplies the next opportunity.
-Unrelated deployments do not start model work.
+`factory-visual-evidence-acceptance.yml` accepts only manual dispatches on
+`main` for the historical #1783 window. Its read-only selector requires
+PR #1789's exact merge commit to match the current tip of `main`, the serving
+Web build and the completed E2B runtime release. Later commits cannot qualify.
+The dispatch must identify the active #1752 window comment bound to the PR's
+final head. If E2B is still publishing, selection stops. Release completion
+does not start another run.
 
 Inside the existing `production-smoke-owner-acceptance` queue, the job checks
 these bindings again before reading only `SMOKE_OWNER_EMAIL` and
@@ -370,9 +370,9 @@ The two subscription cases report independently. A failed case or cleanup
 keeps the workflow red even when the other case succeeds. A retry reuses only
 the successful native case step from the same source and exact run attempt;
 it never treats selection, a skipped step or a failed case as acceptance.
-Automatic attempts are bounded to two per subscription, with an explicit
-dispatch allowing a third. Safe receipts, actual media and reports are
-retained as workflow artifacts; credentials and raw task logs are excluded.
+Each subscription has a limit of three attempts, including earlier automatic
+attempts. Workflow artifacts retain safe receipts, actual media and reports,
+excluding credentials and raw task logs.
 
 ## GitHub branch protection (separate repository setting)
 

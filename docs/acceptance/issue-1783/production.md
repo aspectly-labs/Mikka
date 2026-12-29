@@ -1,6 +1,6 @@
 # #1783 生产真实任务验收
 
-本页供持有 #1752 发布窗口的发布者运行 #1783 验收并核对回执。入口是
+本页保留 #1783 的历史生产验收流程，供 #1752 发布窗口负责人核对回执。入口是
 `Factory visual evidence production acceptance` GitHub Actions workflow，
 代码为 `scripts/acceptance/factory-visual-evidence.mjs`。
 
@@ -27,9 +27,10 @@ GitHub 授权时，该 case 保持失败；在 issue 写明缺项后继续其他
    <!-- mikka-factory-1783 {"state":"active","issue":1783,"pr":1789,"headSha":"PR_HEAD_SHA","expiresAt":"END_ISO"} -->
    ```
 
-3. 普通 merge PR #1789。Web deploy 和 E2B additive runtime release
-   完成事件会触发只读选择器；若 Web 先结束，选择器等 E2B 完成事件再选择。
-4. 如需手动运行，从 main 调度 `factory-visual-evidence-acceptance.yml`，
+3. 原流程在 PR #1789 合并后由 Web deploy 和 E2B additive runtime release
+   完成事件触发只读选择器。自动触发已停用，后续 main 提交不符合验收条件。
+4. 仅当 main 仍指向 PR #1789 的合并提交且满足上述运行前提时，才可从
+   main 手动调度 `factory-visual-evidence-acceptance.yml`，
    输入 `application_sha=MERGE_SHA`、`window_comment_id=COMMENT_ID`、
    `model_case=all`。先前成功的同源 case 只从对应真实成功步骤复用；诊断修复
    后重跑失败 case，不靠随机重跑消除失败。
