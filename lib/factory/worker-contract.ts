@@ -126,7 +126,15 @@ const workerMutationFields = {
 export const workerCreateInputSchema = z.strictObject({ ...workerMutationFields, requestId: z.uuid().optional() }).superRefine(validateCustomWorkerMutation)
 export type WorkerCreateInput = z.infer<typeof workerCreateInputSchema>
 
-export const workerUpdateInputSchema = z.strictObject({ version: z.number().int().positive().optional(), ...workerMutationFields }).superRefine(validateCustomWorkerMutation)
+// PATCH must preserve omission through both the route and service validation.
+export const workerUpdateInputSchema = z.strictObject({
+  ...workerMutationFields,
+  version: z.number().int().positive().optional(),
+  description: workerMutationFields.description.removeDefault().optional(),
+  instructions: workerMutationFields.instructions.removeDefault().optional(),
+  enabled: workerMutationFields.enabled.removeDefault().optional(),
+  skills: workerMutationFields.skills.removeDefault().optional(),
+}).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, skills: input.skills ?? [] }, ctx))
 export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
 export const workerArchiveInputSchema = z.strictObject({ version: z.number().int().positive().optional() })
@@ -142,7 +150,7 @@ export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
     kind: 'builtin', capabilityRole: 'analyst', stageIds: ['spec'], conversationMode: 'isolated', icon: 'lines', color: 'violet',
   }),
   factoryWorkerSchema.parse({
-    id: 'implementer', name: 'Implementer', description: 'Implements changes and repairs in the task workspace with persistent task context.',
+    id: 'implementer', name: 'Implementer', description: 'Implements changes and repairs in the task workspace. Eve opens an isolated session for each attempt.',
     kind: 'builtin', capabilityRole: 'implementer', stageIds: ['implement'], conversationMode: 'persistent', icon: 'chevrons', color: 'emerald',
   }),
   factoryWorkerSchema.parse({

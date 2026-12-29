@@ -96,7 +96,7 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
   // Same UUID passed by two tenants MUST derive distinct scope-bound PKs (never pass raw UUID through!).
   const sharedUuid = randomUUID()
   const tenantACreate1 = await handleFactoryWorkersCreate(store, scopeA, { name: 'Data Worker', requestId: sharedUuid }, 'req_w_a1', sharedUuid.toUpperCase())
-  const tenantACreate2 = await handleFactoryWorkersCreate(store, scopeA, { name: 'Data Worker' }, 'req_w_a2', sharedUuid)
+  const tenantACreate2 = await handleFactoryWorkersCreate(store, scopeA, { name: 'Data Worker' }, 'req_w_a2', sharedUuid.toUpperCase())
   const tenantBCreate = await handleFactoryWorkersCreate(store, scopeB, { name: 'Data Worker' }, 'req_w_b1', sharedUuid)
   assert.equal(tenantACreate1.status, 201)
   assert.equal(tenantACreate2.status, 201)
@@ -158,12 +158,52 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
   assert.equal(((await malformedDelete.json()) as { error: { code: string } }).error.code, 'VALIDATION_ERROR')
 })
 
+test('worker PATCH preserves omitted content and distinguishes explicit clears from a rename or mark change', async () => {
+  const scope = { ownerId: 'owner', workspaceId: randomUUID() }
+  const current = makeStoredProfile({ version: 7, enabled: false })
+  let written: unknown
+  let mark: unknown
+  const store: WorkerProfileStore = {
+    list: async () => assert.fail(),
+    get: async (reader, id) => {
+      assert.deepEqual(reader, scope)
+      assert.equal(id, current.id)
+      return current
+    },
+    create: async () => assert.fail(),
+    update: async (reader, id, version, input, selected) => {
+      assert.deepEqual(reader, scope)
+      assert.equal(id, current.id)
+      if (version !== current.version) throw new AgentProfileError('agentProfileVersionConflict', 409)
+      written = input
+      mark = selected
+      return current
+    },
+    archive: async () => assert.fail(),
+  }
+  const patch = (body: unknown) => handleFactoryWorkerUpdate(store, scope, current.id, body, 'req_patch')
+  const name = 'Renamed'
+  const chosen = { icon: 'diamond', color: 'violet' }
+  assert.equal((await patch({ name, mark: chosen })).status, 200)
+  assert.deepEqual(written, { name, description: current.description, instructions: current.instructions, skills: current.skills, enabled: false })
+  assert.deepEqual(mark, chosen)
+  const cleared = { name, description: '', instructions: '', skills: [], enabled: true }
+  assert.equal((await patch({ ...cleared, version: 7 })).status, 200)
+  assert.deepEqual(written, cleared)
+  assert.equal(mark, undefined)
+  assert.equal((await patch({ name, version: 6 })).status, 409)
+  assert.equal((await patch({ name, mark: { icon: 'unregistered' } })).status, 400)
+})
+
 test('workers HTTP handlers fail closed with canonical Stripe errors on unsupported custom overrides, builtins, and exact AgentProfileError statuses', async () => {
   const scope = { ownerId: 'owner-w2', workspaceId: randomUUID() }
   const existingId = randomUUID()
   const store: WorkerProfileStore = {
     list: async () => { throw new AgentProfileError('agentProfileForbidden', 403) },
-    get: async () => { throw new AgentProfileError('agentProfileNotFound', 404) },
+    get: async (_, id) => {
+      if (id === existingId) return makeStoredProfile({ id })
+      throw new AgentProfileError('agentProfileNotFound', 404)
+    },
     create: async () => { throw new AgentProfileError('agentProfileTooLarge', 413) },
     update: async () => { throw new AgentProfileError('agentProfileVersionConflict', 409) },
     archive: async () => { throw new AgentProfileError('agentProfileUpstream', 503) },
@@ -198,7 +238,7 @@ test('workers HTTP handlers fail closed with canonical Stripe errors on unsuppor
 
   // Exact AgentProfileError statuses (403, 404, 409, 413, 503) are preserved via toMikkaErrorContract.
   assert.equal((await handleFactoryWorkersList(store, scope, 'req_403')).status, 403)
-  assert.equal((await handleFactoryWorkerGet(store, scope, existingId, 'req_404')).status, 404)
+  assert.equal((await handleFactoryWorkerGet(store, scope, randomUUID(), 'req_404')).status, 404)
   assert.equal((await handleFactoryWorkerGet(store, scope, 'not-a-uuid', 'req_bad_id')).status, 404)
   assert.equal((await handleFactoryWorkersCreate(store, scope, { name: 'Huge' }, 'req_413')).status, 413)
   assert.equal((await handleFactoryWorkerUpdate(store, scope, existingId, { version: 2, name: 'Stale' }, 'req_409')).status, 409)

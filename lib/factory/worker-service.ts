@@ -133,7 +133,7 @@ export async function createWorkspaceWorker(
   if (bodyKey && headerKey && bodyKey.toLowerCase() !== headerKey.toLowerCase()) {
     throw new AgentProfileError('agentProfileRequestConflict', 409)
   }
-  const effectiveKey = bodyKey ? bodyKey.toLowerCase() : headerKey
+  const effectiveKey = bodyKey?.toLowerCase() ?? (z.uuid().safeParse(headerKey).success ? headerKey?.toLowerCase() : headerKey)
   const requestId = effectiveKey ? deriveScopedRequestId(scope, effectiveKey) : undefined
   const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark)
   return agentProfileToWorker(created)
@@ -149,8 +149,14 @@ export async function updateWorkspaceWorker(
   validateProfileScope(scope)
   const id = assertMutableWorkerId(workerId)
   const input: WorkerUpdateInput = workerUpdateInputSchema.parse(rawInput)
-  const version = input.version ?? (await store.get(scope, id)).version
-  const updated = await store.update(scope, id, version, toAgentProfileInput(input), input.mark)
+  const current = await store.get(scope, id)
+  const updated = await store.update(scope, id, input.version ?? current.version, {
+    name: input.name,
+    description: input.description ?? current.description,
+    instructions: input.instructions ?? current.instructions,
+    skills: input.skills ?? current.skills,
+    enabled: input.enabled ?? current.enabled,
+  }, input.mark)
   return agentProfileToWorker(updated)
 }
 
