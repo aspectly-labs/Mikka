@@ -2,7 +2,8 @@ import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evi
 import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { builtinGateway } from '../builtin-gateway/runtime';
-import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
+import { createFactoryStore } from './store';
+import { createFactorySpecApproval } from './spec-approval';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { factoryTestLifecycle } from "../../tests/helpers/factory-test-authority";
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
@@ -228,8 +229,21 @@ test(
       );
       const reconcile = createFactoryReconciler(pool, store);
       await reconcile("owner");
+      const awaitingPlan = await store.read("owner", spec.task.id);
+      assert.equal(awaitingPlan.task.stage, "spec");
+      assert.equal(awaitingPlan.task.status, "passed");
+      await rejects(() => store.apply("owner", binding(awaitingPlan.task), randomUUID(), {
+        action: "advance", stage: "execute", reason: "A worker cannot approve the plan",
+      }), "factory_spec_approval_required");
+      const approvePlan = createFactorySpecApproval(pool, store);
+      const actor = { userId: "owner", sessionId: randomUUID() };
+      const approval = { binding: { taskId: spec.task.id, revision: awaitingPlan.task.revision }, eventId: randomUUID() };
+      const approved = await approvePlan(actor, approval);
+      assert.deepEqual(await approvePlan(actor, approval), { ...approved, replayed: true });
       const plannedState = await store.read("owner", spec.task.id);
       assert.equal(plannedState.task.stage, "execute");
+      assert.deepEqual(plannedState.attempts.map(attempt => [attempt.stage, attempt.status]), [["spec", "passed"], ["execute", "pending"]]);
+      assert.deepEqual(approved.binding, binding(plannedState.task));
       assert.equal(plannedState.task.candidateId, null);
       await test("execution claim fences cancelled, revoked, stale and unadopted retry bindings", async () => {
         const claim = createExecutionClaim(pool, authorize);
@@ -846,7 +860,7 @@ test(
           stage,
         ]);
         phase = await store.read("owner", phase.task.id);
-        const runs = ["spec", "execute", "review", "verify"].includes(stage);
+        const runs = ["spec", "execute", "review"].includes(stage);
         const phaseRun = runs ? randomUUID() : null,
           phaseSession = runs ? `phase-${randomUUID()}` : null;
         if (phaseRun) {
