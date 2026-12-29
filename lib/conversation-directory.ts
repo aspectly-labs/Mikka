@@ -14,7 +14,7 @@ import { latestThreadRunsSql } from './threads/history-sql'
 import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
-import { factoryAccepted, factoryMerged, factorySourceAllowed } from './factory/public-flow'
+import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed } from './factory/public-flow'
 import { jsonbText } from './primitives/jsonb-predicates'
 import { threadTitle } from './short-title'
 import { resolvedSettingSql } from './settings/registry'
@@ -38,7 +38,8 @@ const unread = dialect.sqlToQuery(threadUnread)
 function directoryFactoryLateralSql(owner: string, workspace: string) {
   return `LEFT JOIN LATERAL (
       SELECT t.stage,t.status,t.route,
-        (${factorySourceAllowed}) AS allowed,
+        (${factorySourceAllowed} AND t."botId" IS NOT DISTINCT FROM root."botId"
+          AND (t."threadId" IS NULL OR t."threadId"=root.thread_id)) AS allowed,
         (${factoryMerged}) AS merged,
         (${factoryAccepted}) AS accepted,
         fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt",fq."updatedAt" AS "questionSince",
@@ -49,8 +50,7 @@ function directoryFactoryLateralSql(owner: string, workspace: string) {
       LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
       LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
       LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId"
-        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND q.status IN ('open','waiting_user','blocked')
-        AND q."answerId" IS NULL AND (q."expiresAt" IS NULL OR q."expiresAt">now()) ORDER BY q."updatedAt",q.id LIMIT 1) fq ON true
+        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) fq ON true
       WHERE i.id IS NOT NULL
         AND root."threadReplacedBy" IS NULL AND NOT f."runReplaced"
         AND COALESCE(root."threadRelation", '') <> 'fork' AND NOT f."runFork"

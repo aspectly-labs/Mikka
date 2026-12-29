@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { db, pool } from './db'
-import { agentRuns } from './db/schema'
+import { agentRuns, bots, threads } from './db/schema'
 import type { FactoryTaskRecord } from './factory/store'
 import { namedOutsideToken } from './tokens/scope'
 import { tokenWorkspace } from './tokens/principal'
@@ -38,12 +38,19 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
         OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
     : sql.empty()
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
-    sql`SELECT t.id, t."issueId", t.stage, t.status, COALESCE(t."threadId", r.thread_id) AS "threadId"
+    sql`SELECT t.id, t."issueId", t.stage, t.status, th.id AS "threadId"
      FROM factory_tasks t
      LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
      LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r.kind<>'group_chat' AND r."userId"=t."userId"
-       AND r."workspaceId"=t."workspaceId" AND (t."issueId" IS NULL OR r."issueId"=t."issueId")
-     WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')`)
+       AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId" AND r."deletedAt" IS NULL
+       AND r."botId" IS NOT DISTINCT FROM t."botId"
+     LEFT JOIN ${threads} th ON th.id=coalesce(t."threadId",r.thread_id)
+       AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
+       AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
+     WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')
+       AND (t."issueId" IS NOT NULL OR th.id IS NOT NULL)
+       AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
+         AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))`)
   const states = await readFactoryFlowStates(pool, rows)
   for (const row of rows) {
     const need = states.get(row.id)?.needsYou
@@ -51,8 +58,10 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   }
   const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date }>(
     sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt"
-      FROM ${agentRuns} p
-      WHERE p."userId"=${user.id} ${inScope('p')} AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
+      FROM ${agentRuns} p JOIN ${threads} th ON th.id=p.thread_id
+        AND th.workspace_id=p."workspaceId" AND th.owner_id=p."userId" AND th.kind='work'
+        AND th.issue_id IS NOT DISTINCT FROM p."issueId" AND th.bot_id IS NOT DISTINCT FROM p."botId" AND th.archived_at IS NULL
+      WHERE p."deletedAt" IS NULL AND p."userId"=${user.id} ${inScope('p')} AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
         AND p.status='paused' AND p."pauseReason"='quota_exhausted'
       ORDER BY p.thread_id, p."updatedAt" DESC, p.id`)
   for (const { issueId, threadId, updatedAt } of paused) {

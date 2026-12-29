@@ -514,6 +514,12 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
       VALUES($1,$2,'spec',1,1,'passed',$3,'Spec ready')`, [attemptA, taskA, runA])
 
+    // Newer work by another Bot on the same issue cannot take over an approval.
+    const otherThread = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$5)', [otherThread, workspace, owner, botB, issueA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id,"createdAt")
+      VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '1 second')`, [randomUUID(), owner, issueA, botB, randomUUID(), workspace, otherThread])
+
     // Filter by botA: returns only issueA with spec_review metadata
     const listA = await store.list(owner, workspace, 'pending', 50, undefined, botA)
     assert.deepEqual(listA.items.map(i => i.id), [issueA])
@@ -521,6 +527,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal(listA.items[0].attentionKind, 'spec_review')
     assert.equal(listA.items[0].needsYouKind, 'spec_review')
     assert.equal(listA.items[0].threadId, threadA)
+    assert.equal(listA.items[0].runId, runA)
     assert.equal(listA.items[0].botId, botA)
     assert.equal(listA.items[0].factoryTaskId, taskA)
     assert.equal(listA.items[0].factoryRevision, 3)

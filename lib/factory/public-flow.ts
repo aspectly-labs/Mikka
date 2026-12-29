@@ -18,9 +18,12 @@ export const factorySourceAllowed = dialect.sqlToQuery(sql`((t."issueId" IS NOT 
                 AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId"))))
             OR (t."issueId" IS NULL AND t."threadId" IS NOT NULL AND EXISTS(SELECT 1 FROM ${threads} th WHERE th.id=t."threadId"
               AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
-              AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
+              AND th.issue_id IS NULL AND th.kind='work' AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
               AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
                 AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL)))))`).sql
+/** All projections use the active candidate and ignore answered or expired questions. */
+export const activeFactoryQuestion = `q.status IN ('open','waiting_user','blocked')
+  AND q."answerId" IS NULL AND (q."expiresAt" IS NULL OR q."expiresAt" > now())`
 export const factoryMerged = `EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND candidate.kind='repository')`
 export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_acceptances a WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND candidate.kind IN ('report','deliverable'))`
 export const FACTORY_HANDOFF_STAGES = ['approval', 'publish', 'monitor'] as const
@@ -154,7 +157,8 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
     ${factoryAccepted} AS accepted
     FROM factory_tasks t LEFT JOIN factory_attempts current ON current.id=t."attemptId" AND current."taskId"=t.id
     LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
-    LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions WHERE "taskId"=t.id AND "userId"=t."userId" AND status='waiting_user' ORDER BY "updatedAt",id LIMIT 1) q ON true
+    LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId"
+      AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) q ON true
     WHERE t.id=ANY($1::uuid[])`, [tasks.map(task => task.id)]);
   const evidence = new Map(rows.map(row => [row.id, row]));
   return new Map(tasks.map(task => {
@@ -199,7 +203,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=$1 AND m."candidateId"=$3 AND m."userId"=$2 AND m.status='merged' AND candidate.kind='repository') AS merged,
     EXISTS(SELECT 1 FROM factory_deliverable_acceptances accepted WHERE accepted."taskId"=$1 AND accepted."candidateId"=$3 AND accepted."userId"=$2 AND candidate.kind IN ('report','deliverable')) AS accepted
     FROM factory_attempts current
-    LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions WHERE "taskId"=$1 AND "userId"=$2 AND status='waiting_user' ORDER BY "updatedAt",id LIMIT 1) q ON true
+    LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=$1 AND q."userId"=$2
+      AND q."candidateId" IS NOT DISTINCT FROM $3 AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) q ON true
     LEFT JOIN factory_acceptance_artifacts report ON report."taskId"=$1 AND report."candidateId"=$3
     LEFT JOIN artifacts a ON a.id=report."artifactId" AND a."userId"=$2
     LEFT JOIN artifact_versions report_version ON report_version."artifactId"=a.id AND report_version.version=a."latestVersion" AND report_version.sha256=report.sha256

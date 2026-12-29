@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
+import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
@@ -41,7 +41,7 @@ const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHE
   (${offlineFact}) AS offline, (${approvalFact}) AS "awaitingApproval", (${failureFact}) AS failure`
 
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
-        SELECT t.id,t."botId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
+        SELECT t.id,t."botId",t."threadId",fa."runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
                (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,(${factoryMerged} OR ${factoryAccepted}) AS completed,
                fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
         FROM factory_tasks t
@@ -98,17 +98,22 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         NULL::timestamptz AS "rejectedAt", NULL::text AS "rejectedBy", coalesce(r.id,shared.id) AS "runId",
         attention.reason, questions.total AS "questionCount",
         r.thread_id AS "threadId",
-        coalesce(r."botId", CASE WHEN factory.allowed THEN factory."botId" END, shared."botId") AS "botId",
+        CASE WHEN factory.allowed THEN factory."botId" ELSE coalesce(r."botId", shared."botId") END AS "botId",
         CASE WHEN factory.allowed THEN factory.id END AS "factoryTaskId",
         CASE WHEN factory.allowed THEN factory.revision END AS "factoryRevision",
         ${inboxFactoryMetaSql} AS "factoryMeta"
       FROM issues i
+      ${inboxFactoryLateralSql}
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
         FROM agent_runs
         WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
           AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
-        ORDER BY "createdAt" DESC,id DESC LIMIT 1
+          AND (factory.allowed IS NOT TRUE OR ("botId" IS NOT DISTINCT FROM factory."botId"
+            AND (factory."threadId" IS NULL OR thread_id=factory."threadId")
+            AND NOT EXISTS (SELECT 1 FROM factory_attempts checker
+              WHERE checker."runId"=agent_runs.id AND checker.stage IN ('review','verify','monitor'))))
+        ORDER BY (factory.allowed AND agent_runs.id=factory."runId") DESC NULLS LAST,"createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
       -- existence cannot replace the current reader's Task state or grant
@@ -120,7 +125,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
             THEN last."botId" END AS "botId"
         FROM (
           SELECT id,"botId",status,outcome,"threadReplacedBy" FROM agent_runs
-          WHERE r.id IS NULL AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
+          WHERE r.id IS NULL AND factory.allowed IS NOT TRUE AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
             AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
           ORDER BY "createdAt" DESC,id DESC LIMIT 1
         ) last WHERE last."threadReplacedBy" IS NULL AND (last.status='waiting_input'
@@ -129,13 +134,11 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       CROSS JOIN LATERAL (SELECT coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo') AS metadata) issue
       CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(issue.metadata->'pullRequests')='array'
         THEN issue.metadata->'pullRequests' ELSE '[]'::jsonb END AS items) pull_requests
-      ${inboxFactoryLateralSql}
       CROSS JOIN LATERAL (SELECT count(*)::integer AS total, min(q."updatedAt") AS "questionSince" FROM factory_questions q
         WHERE q."taskId"=factory.id AND q."issueId"=i.id AND q."userId"=$1
               AND factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
               AND q."candidateId" IS NOT DISTINCT FROM factory."candidateId"
-              AND q.status IN ('open','waiting_user','blocked') AND q."answerId" IS NULL
-              AND (q."expiresAt" IS NULL OR q."expiresAt">now())) questions
+              AND ${activeFactoryQuestion}) questions
       CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       CROSS JOIN LATERAL (SELECT CASE
         WHEN i.status IN ('done','canceled','duplicate') THEN NULL
