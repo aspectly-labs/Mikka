@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -160,12 +160,19 @@ test('renderer CSP has no remote code, eval, inline scripts, external fetch, wor
   assert.match(RENDERER_CSP, /worker-src 'none'/)
 })
 
+test('an empty renderer root cannot serve files from the working directory', async () => {
+  await access('package.json')
+  const serve = bundledProtocol('', { request: async () => { throw new Error('Backend must not be contacted') } })
+  const response = await serve(new Request(`${RENDERER_URL}/package.json`, { method: 'HEAD' }))
+  assert.equal(response.status, 404)
+})
+
 test('local entry/assets load without backend; missing assets and symlink escape fail closed', async t => {
   const root = await fixture(t)
   await mkdir(join(root, 'assets'))
   await writeFile(join(root, 'index.html'), '<main>local</main>')
   await writeFile(join(root, 'assets', 'app.js'), 'export{}')
-  const outside = join(root, '..', `${root.split('/').at(-1)}-outside`)
+  const outside = `${root}-outside`
   await writeFile(outside, 'private')
   t.after(() => rm(outside, { force: true }))
   await symlink(outside, join(root, 'assets', 'escape.js'))

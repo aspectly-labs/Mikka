@@ -209,6 +209,7 @@ export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'>
       }
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return failure(405, 'method_not_allowed')
+    if (!root) return failure(404, 'not_found')
     let pathOnDisk = resolve(base, `.${path}`)
     if (pathOnDisk !== base && !pathOnDisk.startsWith(`${base}${sep}`)) return failure(404, 'not_found')
     // SPA routes use the same locally shipped entry; missing assets never become HTML.
