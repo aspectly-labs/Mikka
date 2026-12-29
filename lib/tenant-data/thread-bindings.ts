@@ -5,11 +5,11 @@ import type { Harness } from '@mikka/protocol/harness'
 import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { currentTaskThreadRunSql } from '../task-thread-run'
-import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
+import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, factoryTasks, issues, runPublications, threads } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
-/** A retired task can leave a run with a null issue. Only a thread with
- * its own standalone admission receipt can authorize task-free execution. */
+/** Only the current Factory attempt on the originally admitted standalone
+ * thread can authorize a direct turn. */
 export async function standaloneRunBound(q: Query, userId: string, workspaceId: string, id: string, lock = false) {
   const statement = dialect.sqlToQuery(standaloneRunBinding(userId, workspaceId, id, lock))
   return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
@@ -19,27 +19,27 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
   const workspace = typeof workspaceId === 'string' ? workspaceId : sql`target."workspaceId"`
   return sql`
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
+    JOIN ${bots} b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
+      AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
+    JOIN ${factoryAttempts} a ON a."runId"=r.id
+    JOIN ${factoryTasks} ft ON ft.id=a."taskId" AND ft."attemptId"=a.id
+      AND ft."userId"=r."userId" AND ft."workspaceId"=r."workspaceId" AND ft."threadId"=t.id
+      AND ft."botId"=t.bot_id AND ft."issueId" IS NULL AND ft."sourceEventId" IS NULL AND ft."candidateId" IS NULL
+      AND ft.route#>>'{factoryExecution,entrypoint}'='thread' AND a.stage IN ('clarify','execute') AND ft.stage=a.stage
     WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspace}
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
-      AND (t.bot_id IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=t.bot_id
-        AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id AND b."archivedAt" IS NULL))
       AND t.issue_id IS NULL AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM t.bot_id AND r."deletedAt" IS NULL
+      AND r."issueId" IS NULL AND r."botId"=t.bot_id AND r."deletedAt" IS NULL
       AND r.kind='implement' AND r."threadRelation" IS NULL AND r."deviceRepoId" IS NOT NULL
-      AND (NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
-        OR EXISTS (SELECT 1 FROM factory_attempts a JOIN factory_tasks ft ON ft.id=a."taskId" AND ft."attemptId"=a.id
-          WHERE a."runId"=r.id AND ft."userId"=r."userId" AND ft."workspaceId"=r."workspaceId"
-            AND ft."threadId"=t.id AND ft."botId"=t.bot_id AND ft."issueId" IS NULL AND ft."sourceEventId" IS NULL
-            AND ft.route#>>'{factoryExecution,entrypoint}'='thread' AND ft."candidateId" IS NULL
-            AND a.stage IN ('clarify','execute') AND ft.stage=a.stage))
+      AND r."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
       AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
-      AND r."agentDefinition"#>>'{executionIdentity,botId}' IS NOT DISTINCT FROM t.bot_id::text
+      AND r."agentDefinition"#>>'{executionIdentity,botId}'=t.bot_id::text
       AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
-      AND r."agentDefinition"#>>'{projectExecution,environment,id}' IS NOT DISTINCT FROM t.environment_id::text
+      AND r."agentDefinition"#>>'{projectExecution,environment,id}'=t.environment_id::text
       AND EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=t.id
         AND root."userId"=r."userId" AND root."workspaceId"=t.workspace_id
-        AND root."issueId" IS NULL AND root."botId" IS NOT DISTINCT FROM t.bot_id AND root."deletedAt" IS NULL
-        AND root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL)
+        AND root."issueId" IS NULL AND root."botId"=t.bot_id AND root."deletedAt" IS NULL
+        AND root."dispatchKey" LIKE 'standalone:_%' AND root."dispatchFingerprint"<>'')
     ${lock ? sql`FOR SHARE OF t` : sql``}`
 }
 

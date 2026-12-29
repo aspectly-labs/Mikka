@@ -2,23 +2,24 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { PoolClient } from 'pg'
-import { withDatabaseClient } from '../db'
+import { db, withDatabaseClient } from '../db'
 import { threadModelHarness } from '../model-order-plan'
-import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
 
 const deviceId = randomUUID()
 const threadId = randomUUID()
 const workspaceId = randomUUID()
 const repoId = randomUUID()
+const botId = randomUUID()
+const environmentId = randomUUID()
 const input = {
-  userId: 'owner', threadId, workspaceId, botId: null, machine: { kind: 'device', deviceId },
-  message: 'hello', environmentId: null,
+  userId: 'owner', threadId, workspaceId, botId, machine: { kind: 'device', deviceId },
+  message: 'hello', environmentId,
 } satisfies StandaloneAdmission
 const sourceRun = { id: randomUUID() } as NonNullable<StandaloneAdmission['sourceRun']>
 const definition = {
-  pinnedDeviceId: deviceId, executionIdentity: { workspaceId },
-  projectExecution: { repositoryKey: null, workspaceId, environment: null },
+  pinnedDeviceId: deviceId, executionIdentity: { workspaceId, botId },
+  projectExecution: { repositoryKey: null, workspaceId, environment: { id: environmentId } },
 }
 
 function admission(request: StandaloneAdmission, rows: unknown[][][]) {
@@ -27,9 +28,11 @@ function admission(request: StandaloneAdmission, rows: unknown[][][]) {
       const result = rows.shift()
       assert.ok(result, query.text)
       if (query.text.includes('from "threads"')) {
-        assert.deepEqual(args, [threadId, 'owner', workspaceId, 'work'])
+        assert.deepEqual(args, [threadId, 'owner', workspaceId, 'work', botId, environmentId])
       } else if (query.text.includes('from "agent_runs"') && query.text.endsWith('for share')) {
-        assert.deepEqual(args, [sourceRun.id, 'owner', workspaceId, threadId, deviceId, 'implement'])
+        assert.deepEqual(args, [sourceRun.id, 'owner', workspaceId, threadId, deviceId, 'implement', botId, sourceRun.id, 'owner', workspaceId])
+      } else if (query.text.includes('from "workspace_environments"')) {
+        assert.deepEqual(args, [environmentId, workspaceId, 'workspace', 'owner'])
       } else if (query.text.includes('from "device_repos"')) {
         assert.deepEqual(args, ['owner', deviceId, request.repositoryKey ?? `thread:${threadId}`, ...(request.sourceRun ? [repoId] : [])])
       } else if (query.text.startsWith('insert')) {
@@ -40,6 +43,7 @@ function admission(request: StandaloneAdmission, rows: unknown[][][]) {
     },
   } as unknown as PoolClient
   return withDatabaseClient(client, async () => {
+    const { deviceThreadRepository, lockDeviceThread } = await import('./queue-device-target')
     const source = await lockDeviceThread(request, deviceId)
     return deviceThreadRepository(client, request, deviceId, source)
   })
@@ -62,8 +66,15 @@ test('a named model selects the matching CLI before the general preference', () 
   assert.equal(threadModelHarness(order, 'openai/second', [entries[1], offer('codex', 'openai/second')]), 'codex')
 })
 
-test('first admission reserves an empty logical workspace for this device and thread', async () => {
-  assert.deepEqual(await admission(input, [[[threadId]], [], [], [[repoId, null, null, null]]]),
+test('first admission reserves an empty logical workspace for this device and thread', async t => {
+  const store = await import('../project-resources/store')
+  t.mock.module('../project-resources/store', { namedExports: { ...store,
+    withProjectResourceLease(user: string, workspace: string, work: (tx: typeof db) => unknown, requireExisting: boolean) {
+      assert.deepEqual([user, workspace, requireExisting], ['owner', workspaceId, true])
+      return work(db)
+    },
+  } })
+  assert.deepEqual(await admission(input, [[[threadId]], [], [[{}, []]], [], [[repoId, null, null, null]]]),
     { id: repoId, repositoryKey: null, baseBranch: null })
 })
 
@@ -80,7 +91,12 @@ test('missing thread, overlapping run, foreign device or workspace, and reposito
   await assert.rejects(admission(input, [[]]), /threadCannotContinue/)
   await assert.rejects(admission(request, [[[threadId]], [[randomUUID()]]]), /runAlreadyActive/)
   await assert.rejects(admission(request, [[[threadId]], [], []]), /threadCannotContinue/)
-  for (const saved of [{ ...definition, executionIdentity: { workspaceId: randomUUID() } }, { ...definition, pinnedDeviceId: randomUUID() }]) {
+  for (const saved of [
+    { ...definition, executionIdentity: { workspaceId: randomUUID(), botId } },
+    { ...definition, executionIdentity: { workspaceId, botId: null } },
+    { ...definition, projectExecution: { ...definition.projectExecution, environment: null } },
+    { ...definition, pinnedDeviceId: randomUUID() },
+  ]) {
     await assert.rejects(admission(request, [[[threadId]], [], [[randomUUID(), repoId, null, saved]]]), /threadCannotContinue/)
   }
   const source = [[randomUUID(), repoId, null, definition]]

@@ -143,7 +143,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   st.standalone = standalone
   st.reconnectAllocation = reconnectAllocation || Boolean(planner)
   if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
-    machine.botId !== run.runtimeBotId || machine.issueId !== null || (run.botId !== null && run.botId !== machine.botId) ||
+    machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== machine.botId ||
     (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||
     (!repositoryTask && run.repoPath !== `thread:${run.thread_id}`))) throw new ComputerError(409, 'Thread placement unavailable')
   if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409, 'Task machine provider changed')

@@ -214,8 +214,7 @@ export async function settleQuotaExhausted(tx: Tx, run: Run, plan: QuotaPlan, re
   if (plan.key && plan.cloud) return { cloud: true }
   if (plan.key) {
     const retryRunId = await queueDeviceContinuation(tx, query, run, plan.target)
-    if (!run.issueId && run.botId && run.workspaceId && run.agentDefinition?.factoryExecution?.entrypoint === 'thread')
-      await admitDirectTurn(tx, retryRunId, run.userId, run.workspaceId)
+    if (!run.issueId) await admitDirectTurn(tx, retryRunId, run.userId, run.workspaceId)
     await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, plan.from, plan.key, retryRunId, resetsAt))
     return { cloud: false, deviceId: run.deviceId }
   }
@@ -303,8 +302,7 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
       failureDetails: serverRunFailure(runId, now, new CodedError('run_quota_exceeded')) })
       .where(and(owner, eq(agentRuns.status, 'paused'), eq(agentRuns.pauseReason, 'quota_exhausted')))
     if (!ended.rowCount) throw new ActionFailureError('runNotActive')
-    if (!run.issueId && run.botId && run.agentDefinition?.factoryExecution?.entrypoint === 'thread')
-      await admitDirectTurn(writer, childId, userId, workspaceId)
+    if (!run.issueId) await admitDirectTurn(writer, childId, userId, workspaceId)
     await runListChanged(writer, runId)
     await runChanged(writer, runId)
     if (key) await recordCoordinatorEvent(writer, runCredentialSwitchedEvent(run, scope.from, key, childId, resetsAt))

@@ -65,6 +65,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','Fixture',$3)`, [agentId, owner, botDevice]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/fixture/repo')`, [repoId, botDevice, owner]);
     await seedBoundBot(pool, workspaceId, owner, { id: botId, name: "Fixture Bot" });
+    const { environmentId } = (await pool.query<{ environmentId: string }>('SELECT "environmentId" FROM bots WHERE id=$1', [botId])).rows[0];
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","sandboxId","operationId","runtimeReady",state,"deviceId") VALUES ($1,$2,'sandbox-bot',$3,true,'running',$4)`, [workspaceId, owner, randomUUID(), botDevice]);
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
     await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId]);
@@ -76,6 +77,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const { withProjectResourceLease } = await import("../project-resources/store");
       const { createThread } = await import("../threads/store");
       const { queueStandaloneCloud } = await import("../threads/queue-cloud");
+      const { admitDirectTurn } = await import("../factory/direct-turn-store");
       const { drizzle } = await import("drizzle-orm/node-postgres");
       const { and, eq, isNull } = await import("drizzle-orm");
       const { agentRuns } = await import("../db/schema");
@@ -84,19 +86,20 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
         const message = "Inspect";
         const machine = { kind: "cloud" as const };
         const model = { id: "key-model-a" };
-        const thread = await createThread(tx, { workspaceId, ownerId: owner, environmentId: null });
-        const input = { userId: owner, workspaceId, threadId: thread.id, botId: null, environmentId: null, machine, message, model };
+        const thread = await createThread(tx, { workspaceId, ownerId: owner, botId, environmentId });
+        const input = { userId: owner, workspaceId, threadId: thread.id, botId, environmentId, machine, message, model };
         const { runId } = await queueStandaloneCloud(client, input);
         const key = `standalone:${randomUUID()}`;
-        const params = { userId: owner, workspaceId, message, machine, environmentId: null, model, repositoryKey: undefined };
+        const params = { userId: owner, workspaceId, message, machine, environmentId, model, botId };
         const [savedRun] = await tx.update(agentRuns).set({
-          dispatchKey: key, dispatchFingerprint: createHash("sha256").update(JSON.stringify(params)).digest("hex"),
+          dispatchKey: key, dispatchFingerprint: createHash("sha256").update(JSON.stringify(params)).digest("hex"), continuesRunId: null,
         }).where(and(
           eq(agentRuns.id, runId), eq(agentRuns.userId, owner), eq(agentRuns.workspaceId, workspaceId),
-          eq(agentRuns.threadId, thread.id), isNull(agentRuns.issueId), isNull(agentRuns.botId),
+          eq(agentRuns.threadId, thread.id), isNull(agentRuns.issueId), eq(agentRuns.botId, botId),
           eq(agentRuns.status, "queued"), eq(agentRuns.kind, "implement"),
         )).returning({ id: agentRuns.id });
         assert.ok(savedRun, "the production standalone queue admits its own queued run");
+        await admitDirectTurn(client, runId, owner, workspaceId);
         return { runId, threadId: thread.id };
       }));
     };

@@ -27,9 +27,9 @@ export type StandaloneAdmission = {
   userId: string
   workspaceId: string
   threadId: string
-  botId: string | null
+  botId: string
   message: string
-  environmentId: string | null
+  environmentId: string
   machine: TaskDestination
   repositoryKey?: string
 } & (

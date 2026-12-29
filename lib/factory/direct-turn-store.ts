@@ -19,14 +19,23 @@ function writer(tx: Transaction) {
 // The authorized execution owns a single turn. Keep one Factory task per
 // thread and one attempt per execution, including host-created successors.
 // No synthetic issue, Coordinator event, candidate or publication is needed.
-export async function admitDirectTurn(tx: Transaction, runId: string, userId: string, workspaceId: string) {
+export async function admitDirectTurn(tx: Transaction, runId: string, userId: string, workspaceId: string | null) {
+  if (!workspaceId) throw new ActionFailureError('runInvalid')
   const db = writer(tx)
-  const { rows: [run] } = await db.execute<{ threadId: string; botId: string; priorRunId: string | null }>(sql`
-    SELECT r.thread_id AS "threadId", r."botId", coalesce(r."continuesRunId", r."retryOf") AS "priorRunId"
-    FROM ${agentRuns} r WHERE r.id=${runId} AND r.status='queued'
+  const { rows: [run] } = await db.execute<{
+    threadId: string; botId: string; priorRunId: string | null; root: boolean | null
+  }>(sql`
+    SELECT r.thread_id AS "threadId", r."botId", coalesce(r."continuesRunId", r."retryOf") AS "priorRunId",
+      r."dispatchKey" LIKE 'standalone:_%' AND r."dispatchFingerprint"<>'' AS root
+    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
+      AND r.status='queued' AND r."issueId" IS NULL AND r.thread_id IS NOT NULL AND r."deletedAt" IS NULL
       AND r."botId" IS NOT NULL AND r."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
-      AND EXISTS (${standaloneRunBinding(userId, workspaceId, runId)})`)
+      AND (r."continuesRunId" IS NULL OR r."retryOf" IS NULL) FOR UPDATE OF r`)
   if (!run) throw new ActionFailureError('runInvalid')
+  const requireBound = async (id: string) => {
+    const { rows: [bound] } = await db.execute<{ id: string }>(standaloneRunBinding(userId, workspaceId, id))
+    if (bound?.id !== run.threadId) throw new ActionFailureError('runInvalid')
+  }
   const { rows: [current] } = await db.execute<{
     id: string; runId: string; position: number; finished: boolean
   }>(sql`SELECT t.id, a."runId", a.position, r."finishedAt" IS NOT NULL AS finished
@@ -37,8 +46,11 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
       AND t."botId"=${run.botId} AND t."issueId" IS NULL AND t."sourceEventId" IS NULL
       AND t.route#>>'{factoryExecution,entrypoint}'='thread' AND t."candidateId" IS NULL
     FOR UPDATE OF t, a`)
-  if (current?.runId === runId) return
-  if (current && (current.runId !== run.priorRunId || !current.finished)) throw new ActionFailureError('runInvalid')
+  if (current) {
+    await requireBound(current.runId)
+    if (current.runId === runId) return
+    if (current.runId !== run.priorRunId || !current.finished) throw new ActionFailureError('runInvalid')
+  } else if (run.priorRunId || !run.root) throw new ActionFailureError('runInvalid')
   const id = current?.id ?? randomUUID()
   const attemptId = randomUUID()
   const position = (current?.position ?? 0) + 1
@@ -56,6 +68,7 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
   await db.execute(sql`INSERT INTO ${factoryAttempts} (id, "taskId", ordinal, position, stage, status, "runId", reason, output)
     VALUES (${attemptId},${id},${position},${position},'clarify','pending',${runId},'direct_turn',
       jsonb_build_object('blueprint',${JSON.stringify(directThreadReceipt())}::jsonb))`)
+  await requireBound(runId)
   await directTaskChanged(tx, id, userId)
 }
 

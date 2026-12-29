@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ActionFailureError } from '../action-error'
@@ -11,6 +11,7 @@ import { workspaceEnvironments } from '../db/workspace-schema'
 import { ensureDeviceRepository } from '../device-repositories'
 import { projectRepositoryKey } from '../project-resources/contracts'
 import { environmentRepositoryRows, withProjectResourceLease } from '../project-resources/store'
+import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import type { StandaloneAdmission } from './standalone-input'
 
 /** Read the server's binding again on the caller's transaction. The supplied
@@ -19,9 +20,8 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
   const { userId, workspaceId, threadId, botId, environmentId, sourceRun } = input
   const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
     eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId),
-    eq(threads.kind, 'work'), botId === null ? isNull(threads.botId) : eq(threads.botId, botId),
+    eq(threads.kind, 'work'), eq(threads.botId, botId), eq(threads.environmentId, environmentId),
     isNull(threads.issueId), isNull(threads.archivedAt),
-    environmentId === null ? isNull(threads.environmentId) : eq(threads.environmentId, environmentId),
   )).for('update')
   if (!thread) throw new ActionFailureError('threadCannotContinue')
   const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
@@ -36,20 +36,20 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
   }).from(agentRuns).where(and(
     eq(agentRuns.id, sourceRun.id), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
     eq(agentRuns.threadId, threadId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.kind, 'implement'),
-    isNull(agentRuns.issueId), botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, botId),
+    isNull(agentRuns.issueId), eq(agentRuns.botId, botId),
     isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
+    sql`EXISTS (${standaloneRunBinding(userId, workspaceId, sourceRun.id)})`,
   )).for('share')
   const definition = source?.agentDefinition
   if (!source?.deviceRepoId || definition?.projectExecution?.workspaceId !== workspaceId || definition.pinnedDeviceId !== deviceId ||
-      definition.executionIdentity?.workspaceId !== workspaceId || definition.repositoryAdmission ||
-      (definition.projectExecution.environment?.id ?? null) !== environmentId) {
+      definition.executionIdentity?.workspaceId !== workspaceId || definition.executionIdentity.botId !== botId ||
+      definition.repositoryAdmission || definition.projectExecution.environment?.id !== environmentId) {
     throw new ActionFailureError('threadCannotContinue')
   }
   return { ...source, deviceRepoId: source.deviceRepoId, definition, execution: definition.projectExecution }
 }
 
 async function environmentDefault({ userId, workspaceId, environmentId }: StandaloneAdmission) {
-  if (!environmentId) return null
   return withProjectResourceLease(userId, workspaceId, async tx => {
     const [environment] = await tx.select({
       configuration: workspaceEnvironments.configuration, repositories: workspaceEnvironments.repositories,

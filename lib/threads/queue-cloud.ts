@@ -8,12 +8,10 @@ import { agentRuns, deviceRepos, devices, threads } from '@/lib/db/schema'
 import { workspaceEnvironments } from '@/lib/db/workspace-schema'
 import { freezeWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget } from '@/lib/agent-kit/worker'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { standaloneRunBound } from '@/lib/tenant-data/thread-bindings'
 import { ExecutionIdentityError, revalidateExecutionIdentity } from '@/lib/execution-identity'
 import { ActionFailureError } from '@/lib/action-error'
 import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
-import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
 import { ensureBotTaskRuntime } from '@/lib/computer/task-runtime'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
 import { cloudTaskTarget } from '@/lib/computer/cloud-task-target'
@@ -38,11 +36,10 @@ async function initialRepository(input: StandaloneAdmission) {
     if (!selected.success) throw new ActionFailureError('repoPathInvalid')
     return selected.data
   }
-  if (!input.environmentId) return null
   return withProjectResourceLease(input.userId, input.workspaceId, async tx => {
     const [row] = await tx.select({ configuration: workspaceEnvironments.configuration, repositories: workspaceEnvironments.repositories })
       .from(workspaceEnvironments).where(and(
-        eq(workspaceEnvironments.id, input.environmentId!), eq(workspaceEnvironments.workspaceId, input.workspaceId),
+        eq(workspaceEnvironments.id, input.environmentId), eq(workspaceEnvironments.workspaceId, input.workspaceId),
         isNull(workspaceEnvironments.archivedAt),
         or(eq(workspaceEnvironments.scope, 'workspace'), eq(workspaceEnvironments.ownerId, input.userId))))
     if (!row) throw new ActionFailureError('projectEnvironmentUnavailable')
@@ -79,14 +76,13 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
     .innerJoin(deviceRepos, and(eq(deviceRepos.id, agentRuns.deviceRepoId), eq(deviceRepos.deviceId, devices.id), eq(deviceRepos.userId, agentRuns.userId)))
     .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
       eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId),
-      input.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, input.botId), isNull(agentRuns.deletedAt),
+      eq(agentRuns.botId, input.botId), isNull(agentRuns.deletedAt),
       isNull(agentRuns.parentRunId), isNull(agentRuns.threadReplacedBy), eq(agentRuns.kind, 'implement'), eq(agentRuns.origin, 'web'),
       inArray(agentRuns.status, ['succeeded', 'failed', 'stopped', 'cancelled']))).for('share')
   const { run, repo } = record ?? {}
   const definition = run?.agentDefinition, snapshot = definition?.projectExecution
-  if (!run || !repo || !definition || !snapshot || definition.repositoryAdmission || (snapshot.environment?.id ?? null) !== input.environmentId ||
+  if (!run || !repo || !definition || !snapshot || definition.repositoryAdmission || snapshot.environment?.id !== input.environmentId ||
     (input.repositoryKey !== undefined && input.repositoryKey !== snapshot.repositoryKey) ||
-    await standaloneRunBound(client, input.userId, input.workspaceId, sourceId) !== input.threadId ||
     snapshot.baseBranch !== run.baseBranch || definition.taskMachine ||
     (repo.remoteUrl ? !repositoryBindingMatches(repo.repoPath, repo.remoteUrl) || repo.repoPath !== snapshot.repositoryKey
       : snapshot.repositoryKey !== null || repo.localPath !== null || repo.repoPath !== `thread:${input.threadId}`))
@@ -111,16 +107,15 @@ async function firstCheckout(client: PoolClient, input: StandaloneAdmission, dev
 
 /** Caller owns workspace lease, APP transaction, thread creation, continuation link, and first-use Coordinator bootstrap. */
 export async function queueStandaloneCloud(client: PoolClient, input: StandaloneAdmission): Promise<{ runId: string }> {
-  const { userId, workspaceId, threadId, message } = input
+  const { userId, workspaceId, threadId, botId, message } = input
   if (input.machine.kind !== 'cloud' || input.machine.provider === 'cloudflare') throw unavailable()
   return withStandaloneAdmission(client, input, async () => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
     const [thread] = await db.select({ environmentId: threads.environmentId }).from(threads).where(and(
       eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId), eq(threads.kind, 'work'),
-      input.botId === null ? isNull(threads.botId) : eq(threads.botId, input.botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
+      eq(threads.botId, botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
     if (!thread || thread.environmentId !== input.environmentId) throw new ActionFailureError('threadCannotContinue')
 
-    const botId = input.botId ?? await ensureCoordinatorBot(pool, input)
     const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),

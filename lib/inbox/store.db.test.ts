@@ -651,9 +651,11 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
   await t.test('cancelling a later direct turn keeps earlier dismissals visible without reviving them', async () => {
     const thread = randomUUID(), task = randomUUID(), first = randomUUID(), later = randomUUID()
     const repo = randomUUID(), agent = randomUUID(), attempt = randomUUID(), latest = randomUUID()
+    const environmentId = randomUUID()
     const definition = { factoryExecution: { entrypoint: 'thread' }, executionIdentity: { workspaceId: workspace, botId: teamBot },
-      projectExecution: { workspaceId: workspace } }
-    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id) VALUES($1,$2,$3,$4)', [thread, workspace, owner, teamBot])
+      projectExecution: { workspaceId: workspace, environment: { id: environmentId } } }
+    await pool.query('UPDATE bots SET "environmentId"=$2 WHERE id=$1', [teamBot, environmentId])
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id) VALUES($1,$2,$3,$4,$5)', [thread, workspace, owner, teamBot, environmentId])
     await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId","deviceRepoId",thread_id,"agentDefinition",
       status,outcome,"dispatchKey","dispatchFingerprint")
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'failed','failed',$9,$10)`,

@@ -9,6 +9,7 @@ import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { ComputerError } from '@/lib/computer/store'
 import { threadMachineTemplateKind, type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
@@ -185,6 +186,9 @@ type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
 export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string,
   request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }) {
   const { LEASED_RUN_STATUSES } = await import('../run-retry')
+  // After admission the successor owns the current attempt, while the
+  // predecessor still owns the machine until this transfer commits.
+  const currentId = typeof request === 'object' ? request.runId : sourceId
   const terminal = sql`r.status IN ('succeeded','failed','stopped','cancelled')`
   const lost = sql`r.status='failed' AND r."stopReason"='device_lost'`
   const exhausted = sql`r.status='failed' AND r."stopReason" IN ('quota_exhausted','provider_failure')`
@@ -209,7 +213,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
         AND n."agentDefinition"->'projectExecution'=r."agentDefinition"->'projectExecution'
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
-        AND n."issueId" IS NULL AND n."botId" IS NOT DISTINCT FROM r."botId" AND n."deletedAt" IS NULL
+        AND n."issueId" IS NULL AND n."botId"=r."botId" AND n."deletedAt" IS NULL
         AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
@@ -250,9 +254,10 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
     JOIN ${bots} c ON c.id=b."botId" AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."archivedAt" IS NULL
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, currentId)})
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
-      AND t.kind='work' AND t.issue_id IS NULL AND (t.bot_id IS NULL OR t.bot_id=c.id) AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM t.bot_id AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id=c.id AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."botId"=t.bot_id AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
       AND m."issueId" IS NULL AND m."snapshotId"<>${hostedSnapshot}
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())

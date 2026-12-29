@@ -269,8 +269,7 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
       prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, ...retryFields(run, outcome.attempt),
       workspaceId: run.workspaceId, threadId: run.threadId,
     })
-    if (!run.issueId && run.botId && run.workspaceId && run.agentDefinition?.factoryExecution?.entrypoint === 'thread')
-      await admitDirectTurn(tx, retryId, run.userId, run.workspaceId)
+    if (!run.issueId) await admitDirectTurn(tx, retryId, run.userId, run.workspaceId)
     await runListChanged(tx, retryId)
     await runChanged(tx, retryId)
     if (bound) {

@@ -99,7 +99,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const first = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string; thread: string }
   assert.equal(first.thread, 'new', JSON.stringify(first))
 
-  await t.test('a standalone submission survives concurrent replay and continues without allocating a task', async () => {
+  await t.test('a standalone submission survives concurrent replay and continues without allocating an issue', async () => {
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
@@ -143,6 +143,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await reply(), next)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, next.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, next.runId), threadId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, firstTurn.rootRunId), undefined)
     const bound = { source: 'human' as const, sessionId: randomUUID(), expectedLatestRunId: firstTurn.rootRunId }
     await assert.rejects(sendThreadMessage(id, firstTurn.rootRunId, 'Stale prompt', bound, randomUUID()), { code: 'threadReplaced' })
     const queueId = randomUUID()
@@ -166,6 +167,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await retryQuotaPausedRun(id, next.runId), retry)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, retry.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, retry.runId), threadId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, next.runId), undefined)
     assert.deepEqual(await queue(), { runId: next.runId, continued: false })
     assert.deepEqual(await reply(), next)
     assert.equal(await target(randomUUID()), retry.runId)
@@ -179,9 +181,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
   })
 
-  await t.test('startStandaloneThread binds explicit botId/environmentId, rejects mismatches, and preserves historical bot_id=NULL continuation', async () => {
+  await t.test('startStandaloneThread binds explicit botId/environmentId and rejects missing Bot or Factory admission', async () => {
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { queueStandaloneDevice } = await import('../lib/threads/queue-device')
+    const { admitDirectTurn } = await import('../lib/factory/direct-turn-store')
     const { writeTransaction } = await import('../lib/operations/write-transaction')
     const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
@@ -225,13 +228,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     )
     const explicitChain = await readOwnedThread(appPool, { ownerId: id, workspaceId: ws.id, threadId: explicit.threadId })
     assert.ok(explicitChain)
+    await writeTransaction(appPool, client => admitDirectTurn(client, explicitChain.rootRunId, id, ws.id))
+    await assert.rejects(writeTransaction(appPool, async client => {
+      await client.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition" #- '{executionIdentity,botId}' WHERE id=$1`, [explicitChain.rootRunId])
+      await admitDirectTurn(client, explicitChain.rootRunId, id, ws.id)
+    }), { code: 'runInvalid' })
     assert.equal(await standaloneRunBound(appPool, id, ws.id, explicitChain.rootRunId), explicit.threadId)
     await end(explicitChain.rootRunId, 'succeeded')
     const explicitNext = await sendThreadMessage(id, explicitChain.rootRunId, 'Follow up on bound bot', 'user', randomUUID())
     assert.equal(explicitNext.continued, true)
     assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [explicitNext.runId])).rows[0].botId, customBotId)
 
-    // Deleting a Bot (ON DELETE SET NULL) must never allow its standalone thread to masquerade as historical bot_id=NULL
+    // Deleting a Bot (ON DELETE SET NULL) revokes continuation.
     const { deleteOwnedBot } = await import('../lib/bot-lifecycle')
     const doomedBotId = await seedBoundBot(pool, ws.id, id, { name: 'Doomed Bot' })
     const doomed = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: doomedBotId })
@@ -254,15 +262,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       [{ bot_id: customBotId, environment_id: customEnvId }],
     )
 
-    // Historical bot_id = NULL standalone thread continues cleanly without gaining a Bot
+    // A receipt alone cannot authorize a turn, even with the right Bot and Environment.
     const legacy = await withProjectResourceLease(reader, ws.id, () => writeTransaction(appPool, async client => {
       const { drizzle } = await import('drizzle-orm/node-postgres')
       const { agentRuns } = await import('../lib/db/schema')
       const { eq } = await import('drizzle-orm')
       const tx = drizzle(client)
-      const thread = await createThread(tx, { workspaceId: ws.id, ownerId: id, botId: null, environmentId: null })
+      const thread = await createThread(tx, { workspaceId: ws.id, ownerId: id, botId: customBotId, environmentId: customEnvId })
       const { runId } = await queueStandaloneDevice(client, {
-        userId: id, workspaceId: ws.id, threadId: thread.id, botId: null, environmentId: null,
+        userId: id, workspaceId: ws.id, threadId: thread.id, botId: customBotId, environmentId: customEnvId,
         message: 'Legacy prompt', machine: { kind: 'device', deviceId },
       })
       await tx.update(agentRuns).set({
@@ -270,17 +278,30 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       }).where(eq(agentRuns.id, runId))
       return { threadId: thread.id, runId }
     }))
-    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacy.runId), legacy.threadId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacy.runId), undefined)
+    for (const [continuesRunId, retryOf] of [[explicitNext.runId, null], [null, explicitNext.runId]]) {
+      await assert.rejects(writeTransaction(appPool, async client => {
+        await client.query('UPDATE agent_runs SET "continuesRunId"=$2,"retryOf"=$3 WHERE id=$1', [legacy.runId, continuesRunId, retryOf])
+        await admitDirectTurn(client, legacy.runId, id, ws.id)
+      }), { code: 'runInvalid' })
+    }
+    await assert.rejects(writeTransaction(appPool, async client => {
+      await client.query('UPDATE agent_runs SET "dispatchFingerprint"=NULL WHERE id=$1', [legacy.runId])
+      await admitDirectTurn(client, legacy.runId, id, ws.id)
+    }), { code: 'runInvalid' })
+    assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE "threadId"=$1', [legacy.threadId])).rowCount, 0)
     await end(legacy.runId, 'succeeded')
-    const legacyNext = await sendThreadMessage(id, legacy.runId, 'Continue legacy null-bot thread', 'user', randomUUID())
-    assert.equal(legacyNext.continued, true)
-    assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [legacyNext.runId])).rows[0].botId, null)
-    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacyNext.runId), legacy.threadId)
+    const follow = () => sendThreadMessage(id, legacy.runId, 'Continue without admission', 'user', randomUUID())
+    await assert.rejects(follow(), { code: 'threadCannotContinue' })
+    await pool.query('UPDATE threads SET bot_id=NULL WHERE id=$1', [legacy.threadId])
+    await pool.query(`UPDATE agent_runs SET "botId"=NULL,"agentDefinition"="agentDefinition" #- '{executionIdentity,botId}' WHERE id=$1`, [legacy.runId])
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacy.runId), undefined)
+    await assert.rejects(follow(), { code: 'threadCannotContinue' })
     const before = await inbox.pendingCounts(id, ws.id)
-    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [legacyNext.runId])
+    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [legacy.runId])
     const pending = await inbox.list(id, ws.id, 'pending', 50)
-    assert.ok(pending.items.some(item => item.runId === legacyNext.runId && item.botId === null && item.reason === 'needsReply'))
-    assert.equal((await inbox.pendingCounts(id, ws.id)).count, before.count + 1)
+    assert.ok(!pending.items.some(item => item.runId === legacy.runId))
+    assert.equal((await inbox.pendingCounts(id, ws.id)).count, before.count)
   })
 
   async function standaloneQueue() {

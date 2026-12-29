@@ -42,7 +42,7 @@ before(async () => {
       "deviceRepoId" uuid,"agentDefinition" jsonb,"dispatchKey" text,"dispatchFingerprint" text,"conversationArchivedAt" timestamptz);
     CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,workspace_id uuid,issue_id uuid,bot_id uuid,kind text DEFAULT 'work',
       archived_at timestamptz,environment_id uuid);
-    CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz);
+    CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz,"environmentId" uuid);
     CREATE TABLE issues (id uuid PRIMARY KEY,"workspaceId" uuid,"ownershipState" text,status text,content jsonb);
     CREATE TABLE coordinator_events (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,kind text,"botId" uuid);
     CREATE TABLE factory_attempts (id uuid PRIMARY KEY, "taskId" uuid, "runId" uuid, stage text, position integer,
@@ -144,15 +144,16 @@ test('a direct question keeps its timestamp when a follow-up starts before the f
   const { pool } = await import('./db')
   const { listNeedsYou } = await import('./needs-you')
   const id = 'follow-up-owner', workspaceId = await membership(id)
-  const threadId = randomUUID(), task = randomUUID(), botId = randomUUID()
+  const threadId = randomUUID(), task = randomUUID(), botId = randomUUID(), environmentId = randomUUID()
   const first = randomUUID(), next = randomUUID(), priorRun = randomUUID(), nextRun = randomUUID()
   const asked = '2026-01-01T10:00:00.000Z'
-  await pool.query('INSERT INTO bots VALUES ($1,$2,$3)', [botId, id, workspaceId])
-  await pool.query('INSERT INTO threads VALUES ($1,$2,$3,NULL,$4)', [threadId, id, workspaceId, botId])
+  await pool.query('INSERT INTO bots VALUES ($1,$2,$3,NULL,$4)', [botId, id, workspaceId, environmentId])
+  await pool.query('INSERT INTO threads(id,owner_id,workspace_id,bot_id,environment_id) VALUES ($1,$2,$3,$4,$5)', [threadId, id, workspaceId, botId, environmentId])
   await pool.query(`INSERT INTO agent_runs
     (id,"userId","workspaceId",thread_id,"botId",kind,status,"deviceRepoId","agentDefinition","dispatchKey","dispatchFingerprint")
     VALUES ($1,$2,$3,$4,$5,'implement','stopped',$6,$7,'standalone:initial','receipt')`,
-    [priorRun, id, workspaceId, threadId, botId, randomUUID(), { executionIdentity: { botId, workspaceId }, projectExecution: { workspaceId } }])
+    [priorRun, id, workspaceId, threadId, botId, randomUUID(), { factoryExecution: { entrypoint: 'thread' },
+      executionIdentity: { botId, workspaceId }, projectExecution: { workspaceId, environment: { id: environmentId } } }])
   await pool.query(`INSERT INTO factory_tasks VALUES
     ($1,$2,NULL,$3,$4,$5,'clarify','waiting',$6,NULL,'{"factoryExecution":{"entrypoint":"thread"}}',NULL,'direct_turn')`,
     [task, id, threadId, workspaceId, first, botId])

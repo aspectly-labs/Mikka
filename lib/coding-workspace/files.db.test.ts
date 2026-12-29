@@ -16,6 +16,7 @@ import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), E2E_DB_RULE)
@@ -33,10 +34,11 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
   const target = new URL(url!); target.pathname = `/${database}`
   const pool = new Pool({ connectionString: target.toString(), max: 8, connectionTimeoutMillis: 5000 })
   const root = await mkdtemp(join(tmpdir(), 'mikka-workspace-db-'))
-  const names = ['MIKKA_DATABASE_URL', 'DATABASE_URL', 'ORVILO_DATABASE_URL', 'E2E_DATABASE_URL', 'BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'WORKSPACE_SECRETS_KEY'] as const
+  const names = ['MIKKA_DATABASE_URL', 'DATABASE_URL', 'ORVILO_DATABASE_URL', 'E2E_DATABASE_URL', 'BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'WORKSPACE_SECRETS_KEY', 'E2B_API_KEY'] as const
   const previous = Object.fromEntries(names.map(name => [name, process.env[name]]))
   Object.assign(process.env, { MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(), ORVILO_DATABASE_URL: target.toString(), E2E_DATABASE_URL: target.toString(),
-    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), BETTER_AUTH_URL: 'http://127.0.0.1:3199', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), BETTER_AUTH_URL: 'http://127.0.0.1:3199', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'),
+    E2B_API_KEY: 'synthetic-workspace-test' })
   let appPool: Pool | undefined, workspacePool: Pool | undefined
   try {
     const directory = new URL('../../drizzle/', import.meta.url)
@@ -165,12 +167,35 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         barrier.resolve(); wakeBarriers.delete(f.deviceId); controller.abort(); subscription.close(); await outcome
       }
     }
-    async function submissionFixture(cloud = false) {
+    async function submissionFixture(mode: 'local' | 'cloud' | 'issue' = 'local') {
+      const cloud = mode === 'cloud'
       const f = await fixture(cloud)
-      const { rows: [thread] } = await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES(gen_random_uuid(),$1,$2) RETURNING id', [workspaceId, owner])
-      await pool.query(`UPDATE agent_runs SET thread_id=$2,"dispatchKey"='standalone:'||id::text,"dispatchFingerprint"=repeat('a',64),
-        "agentDefinition"=("agentDefinition"-'repositoryAdmission')||jsonb_build_object('projectExecution',$3::jsonb) WHERE id=$1`,
-      [f.runId, thread.id, { workspaceId, repositoryKey: f.repositoryKey }])
+      const { freezeWorkerDefinition } = await import('../agent-kit/worker')
+      const { freezeExecutionIdentity } = await import('../execution-identity')
+      const { buildFactoryExecutionEnvelope } = await import('../factory/execution-envelope')
+      const { admitDirectTurn, syncDirectTurn } = await import('../factory/direct-turn-store')
+      const { writeTransaction } = await import('../operations/write-transaction')
+      const botId = await seedBoundBot(pool, workspaceId, owner)
+      const agentDefinition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: f.entry.assignment.prompt,
+        parent: null, executionId: null, credits: cloud ? { model: 'openai/gpt-5' } : null })
+      const executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId, deviceId: f.deviceId, agentDefinition }, pool)
+      const thread = await writeTransaction(pool, async client => {
+        const { rows: [row] } = await client.query(`INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id)
+          SELECT gen_random_uuid(),"workspaceId","ownerId",id,"environmentId" FROM bots WHERE id=$1 RETURNING id,environment_id`, [botId])
+        const projectExecution = { workspaceId, repositoryKey: f.repositoryKey, environment: { id: row.environment_id } }
+        const direct = mode !== 'issue'
+        const factoryExecution = direct ? buildFactoryExecutionEnvelope({ entrypoint: 'thread', issueId: null, requestedOutcome: 'deliverable' }) : undefined
+        await client.query(`UPDATE agent_runs SET thread_id=$2,"botId"=$3,"agentDefinition"=$4,
+          "dispatchKey"=$5,"dispatchFingerprint"=$6,status=$7 WHERE id=$1`, [f.runId, row.id, botId,
+          { ...agentDefinition, executionIdentity, projectExecution, factoryExecution },
+          direct ? `standalone:${f.runId}` : null, direct ? hash(f.runId) : null, direct ? 'queued' : 'running'])
+        if (direct) {
+          await admitDirectTurn(client, f.runId, owner, workspaceId)
+          await client.query("UPDATE agent_runs SET status='running' WHERE id=$1", [f.runId])
+          await syncDirectTurn(client, f.runId, owner)
+        }
+        return row
+      })
       const { auth } = await import('../auth')
       const session = await (await auth.$context).internalAdapter.createSession(owner)
       assert.ok(session)
@@ -180,7 +205,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       return { f, threadId: thread.id, session, resolved, submitActor: { ...actor, sessionId: session.id } }
     }
     async function factorySubmissionFixture() {
-      const base = await submissionFixture()
+      const base = await submissionFixture('issue')
       const issueId = randomUUID(), teamId = randomUUID(), taskId = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
       const client = await pool.connect()
       try {
@@ -841,7 +866,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     })
 
     await t.test('exact Run submission rejects terminal, stopped, revoked-session and replaced-VM observations without inbox writes', async () => {
-      const { f, session, resolved, submitActor } = await submissionFixture(true)
+      const { f, session, resolved, submitActor } = await submissionFixture('cloud')
       const input = { runId: f.runId, repoId: f.repoId, text: 'Use the validated source', requestId: randomUUID() }
       await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now() WHERE id=$1', [f.runId])
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, input, resolved),

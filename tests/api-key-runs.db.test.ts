@@ -925,6 +925,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { withProjectResourceLease, saveEnvironment } = await import('../lib/project-resources/store')
     const { createThread } = await import('../lib/threads/store')
     const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
+    const { admitDirectTurn } = await import('../lib/factory/direct-turn-store')
+    const { readOwnedBotEnvironment } = await import('../lib/tenant-data/bot-ownership')
     const { claimCloudRun } = await import('../lib/computer/claim')
     const userId = await seedUser(pool, 'standalone-cloud')
     users.push(userId)
@@ -932,7 +934,10 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     workspaces.push(workspaceId)
     const actor = { userId, workspaceId }
     const { ensureCoordinatorBot } = await import('../lib/computer/auto-runtime')
-    await ensureCoordinatorBot(pool, actor)
+    const botId = await ensureCoordinatorBot(pool, actor)
+    const bot = await readOwnedBotEnvironment(pool, { ownerId: userId, workspaceId }, botId)
+    assert.ok(bot?.environmentId)
+    const defaultBinding = { botId, environmentId: bot.environmentId }
     await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId])
     const secret = `sk-ant-${randomBytes(16).toString('hex')}`
     const key = await addKey(userId, 'anthropic', secret, ['key-model-a'])
@@ -946,14 +951,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     // Supply the caller's existing thread and receipt in one transaction. Start
     // through the real machine boundary without scheduling a lifecycle workflow.
     type Run = typeof agentRuns.$inferSelect
-    const enqueue = (options: { model?: string; sourceRun?: Run; environmentId?: string; threadId?: string }) =>
+    const enqueue = (options: { model?: string; sourceRun?: Run; binding?: typeof defaultBinding; threadId?: string }) =>
       withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
         const tx = drizzle(client)
-        const environmentId = options.environmentId ?? null
+        const binding = options.binding ?? defaultBinding
         const threadId = options.threadId ?? options.sourceRun?.threadId ??
-          (await createThread(tx, { workspaceId, ownerId: userId, environmentId })).id
+          (await createThread(tx, { workspaceId, ownerId: userId, ...binding })).id
         const { runId } = await queueStandaloneCloud(client, {
-          ...actor, threadId, botId: null, environmentId, machine: { kind: 'cloud' },
+          ...actor, threadId, ...binding, machine: { kind: 'cloud' },
           ...(options.sourceRun ? { message: 'Continue', sourceRun: options.sourceRun }
             : { message: 'Inspect', model: options.model ? { id: options.model } : undefined }),
         })
@@ -961,6 +966,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
           dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${randomUUID()}` : `standalone:${randomUUID()}`,
           dispatchFingerprint: createHash('sha256').update(runId).digest('hex'), continuesRunId: options.sourceRun?.id ?? null,
         }).where(eq(agentRuns.id, runId)).returning()
+        await admitDirectTurn(client, runId, userId, workspaceId)
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
@@ -991,7 +997,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.deepEqual(grant?.source, { kind: 'api_key', keyId: key.id })
       const saved = await read(run.id)
       assert.equal(saved.status, 'preparing')
-      assert.equal(saved.botId, null)
+      assert.equal(saved.botId, botId)
+      assert.equal(saved.agentDefinition?.executionIdentity?.botId, botId)
       assert.equal(saved.issueId, null)
       assert.equal(saved.threadId, run.threadId)
       assert.equal(saved.agentDefinition?.executionIdentity?.workspaceId, workspaceId)
@@ -1590,11 +1597,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const environment = await saveEnvironment(userId, { workspaceId, name: 'Cloud checkout',
       configuration: { runtime: 'cloud', harness: 'claude_code', repositoryKeys: [repositoryKey] },
       repositories: [{ key: repositoryKey, clone: 'start', primary: true, baseBranch: 'release' }] })
-    const checkout = await enqueue({ environmentId: environment.id })
+    const binding = { botId: await seedBoundBot(pool, workspaceId, userId, { environmentId: environment.id }), environmentId: environment.id }
+    const checkout = await enqueue({ binding })
     assert.equal(checkout.agentDefinition?.projectExecution?.repositoryKey, repositoryKey)
     assert.equal(checkout.baseBranch, 'release')
     assert.equal(checkout.agentDefinition?.modelDispatch?.mode, 'preference')
-    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, environmentId: environment.id }), { code: 'threadCannotContinue' })
+    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, binding }), { code: 'threadCannotContinue' })
 
     await t.test('quota fallback protects the connecting worker on the same private machine', async t => {
       const { planQuotaExhausted, continueCloudQuotaRun } = await import('../lib/run-quota')

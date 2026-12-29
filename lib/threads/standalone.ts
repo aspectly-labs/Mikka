@@ -66,11 +66,11 @@ async function enqueue(client: PoolClient, input: StandaloneAdmission, dispatchK
   }).where(and(
     eq(agentRuns.id, runId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
     eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId),
-    input.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, input.botId),
+    eq(agentRuns.botId, input.botId),
     eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'),
   )).returning({ id: agentRuns.id })
   if (!saved) throw new ActionFailureError('runInvalid')
-  if (input.botId) await admitDirectTurn(client, runId, input.userId, input.workspaceId)
+  await admitDirectTurn(client, runId, input.userId, input.workspaceId)
   return runId
 }
 
@@ -144,29 +144,27 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
 }
 
 export async function continueStandaloneThread(previous: Run, text: string, message: string, eventId: string = randomUUID(), afterRun = false) {
-  const { userId, workspaceId, threadId } = previous
-  if (!workspaceId || !threadId) throw new ActionFailureError('threadCannotContinue')
+  const { userId, workspaceId, threadId, botId } = previous
+  if (!workspaceId || !threadId || !botId) throw new ActionFailureError('threadCannotContinue')
   const result = await withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
     const tx = drizzle(client)
     // Lock bots FOR SHARE before threads FOR UPDATE to match deleteOwnedBot lock order.
-    const boundBot = previous.botId !== null
-      ? await readOwnedBotEnvironment(client, { ownerId: userId, workspaceId }, previous.botId, 'share')
-      : null
-    if (previous.botId !== null && !boundBot) throw new ActionFailureError('threadCannotContinue')
+    const boundBot = await readOwnedBotEnvironment(client, { ownerId: userId, workspaceId }, botId, 'share')
+    if (!boundBot?.environmentId) throw new ActionFailureError('threadCannotContinue')
+    const { environmentId } = boundBot
     const [thread] = await tx.select().from(threads).where(and(
       eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId),
-      eq(threads.kind, 'work'), previous.botId === null ? isNull(threads.botId) : eq(threads.botId, previous.botId),
+      eq(threads.kind, 'work'), eq(threads.botId, botId), eq(threads.environmentId, environmentId),
       isNull(threads.issueId), isNull(threads.archivedAt),
     )).for('update')
     if (!thread) throw new ActionFailureError('threadCannotContinue')
-    if (boundBot && boundBot.environmentId !== thread.environmentId) throw new ActionFailureError('threadCannotContinue')
     const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, runId: threadId })
     if (chain?.latestRunId !== previous.id) throw new ActionFailureError('threadReplaced')
     const [current] = await tx.select({ run: agentRuns, kind: devices.kind }).from(agentRuns)
       .innerJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, userId), eq(devices.enabled, true)))
       .where(and(eq(agentRuns.id, previous.id), eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId),
         eq(agentRuns.workspaceId, workspaceId), isNull(agentRuns.deletedAt), isNull(agentRuns.issueId),
-        thread.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, thread.botId)))
+        eq(agentRuns.botId, botId)))
       .for('update', { of: agentRuns })
     if (!current || !current.run.deviceId || UNFINISHED_RUN_STATUSES.some(status => status === current.run.status))
       throw new ActionFailureError('threadCannotContinue')
@@ -189,7 +187,7 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
     }
     const key = `thread:${previous.id}:${eventId}`
     const runId = await enqueue(client, {
-      userId, workspaceId, threadId, botId: thread.botId, message, sourceRun: current.run, environmentId: thread.environmentId,
+      userId, workspaceId, threadId, botId, message, sourceRun: current.run, environmentId,
       machine: cloud ? { kind: 'cloud' } : { kind: 'device', deviceId: current.run.deviceId, agentId: current.run.agentId },
     }, key, createHash('sha256').update(text).digest('hex'))
     await tx.insert(runMessages).values({ id: eventId, runId, userId, text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })
