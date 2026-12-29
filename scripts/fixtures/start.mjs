@@ -10,7 +10,6 @@ import { startExternalServices } from '../../tests/fakes/external-services.mjs'
 import { githubFixture } from '../../tests/fakes/github-fixture.mjs'
 import { startFakeLiteLlm, FAKE_LITELLM_KEY } from '../../tests/fakes/litellm.mjs'
 import { localModelAnswer, localDecision } from '../dev-local/model.mjs'
-import { grantLocalCredits } from '../dev-local/services.mjs'
 import { assertFixtureRuntime } from './guard.mjs'
 import { readCompiledBuild } from '../start-app.mjs'
 import { seedFixture } from './seed.mjs'
@@ -40,7 +39,6 @@ export async function startFixture({ root = process.cwd(), env = process.env, sc
   const close = async () => { if (stopping) return; stopping = true; for (const closer of closers.reverse()) await closer() }
   try {
     for (const name of names) fixtures.set(name, await seedFixture(pool, name, runtimeEnv))
-    await grantLocalCredits(pool)
     const external = await startExternalServices(); closers.push(() => external.close())
     const github = await githubFixture({ githubAccountId: 4242 }); closers.push(() => github.close())
     const models = await startFakeLiteLlm({ answer: localModelAnswer, decision: localDecision }); closers.push(() => models.close())
