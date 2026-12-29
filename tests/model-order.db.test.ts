@@ -5,6 +5,7 @@
 // device that takes part (参与调度) and supports credential injection, or says why nothing can.
 // Model ids are fixtures standing for what an account or CLI reported.
 import { gatewayCatalog } from './support/gateway-catalog'
+import { measured } from './helpers/read-metrics'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
@@ -341,21 +342,51 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
 
-  await t.test('a refresh follows reported order, availability and explicit opt-outs', async () => {
-    const { ExecutionSettings } = await import('../lib/execution-settings')
+  await t.test('subscription refresh returns the authorized model count and follows reported order and opt-outs', async t => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { actAs } = await import('../lib/acting-user')
+    const { refreshSubscriptionModels } = await import('../app/actions/model-order')
     const { changeEnabledModels } = await import('../lib/enabled-models')
     const scope = await person('order-refresh')
     const id = await subscribe(scope, 'codex', [])
-    const settings = new ExecutionSettings(pool)
+    let reported: string[]
+    t.mock.module(new URL('../lib/subscription-runtime.ts', import.meta.url).href, { exports: {
+      subscriptionRuntime: () => ({ models: async () => reported.map(id => ({ id })) }),
+    } })
     const refresh = async (models: string[]) => {
-      await settings.refreshBotModels(scope, id, async () => models.map(id => ({ id })))
-      return (await order.readOrder(pool, scope)).entries.map(entry => entry.model)
+      reported = models
+      const request = createRequestScope(new Request('http://localhost/mikka/api/rpc'))
+      try {
+        const result = await runRequestScope(request, () => actAs(scope.ownerId, () => refreshSubscriptionModels(id, scope.workspaceId)))
+        assert.equal(result.error, undefined)
+        return { count: result.models, entries: result.view.entries.map(entry => entry.model) }
+      } finally { await request.after.finish() }
     }
-    assert.deepEqual(await refresh(['gpt-5', 'gpt-6', 'unknown-tier']), ['gpt-5'])
-    assert.deepEqual(await refresh(['unknown-tier', 'gpt-6', 'gpt-5']), ['unknown-tier'])
+    assert.deepEqual(await refresh(['first', 'second', 'first', 'unknown-tier']), { count: 3, entries: ['first'] })
+    assert.deepEqual(await refresh(['unknown-tier', 'second', 'first']), { count: 3, entries: ['unknown-tier'] })
     await changeEnabledModels(pool, scope, id, { kind: 'model', modelId: 'unknown-tier', enabled: false })
-    assert.deepEqual(await refresh(['unknown-tier', 'gpt-5']), ['gpt-5'])
-    assert.deepEqual(await refresh(['unknown-tier']), [], 'a stale binding offers no model')
+    assert.deepEqual(await refresh(['unknown-tier', 'first']), { count: 1, entries: ['first'] })
+    assert.deepEqual(await refresh(['unknown-tier']), { count: 0, entries: [] }, 'a stale binding offers no model')
+    await subscribe(scope, 'claude', ['unknown-tier'])
+    assert.deepEqual(await refresh(['unknown-tier']), { count: 0, entries: ['unknown-tier'] }, 'another account cannot increase the count')
+    await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [scope.workspaceId])
+    assert.deepEqual(await refresh(['first', 'second']), { count: 0, entries: [] })
+  })
+
+  await t.test('search refreshes missing capabilities and rechecks the saved binding without listing other models', async () => {
+    const { SubscriptionService } = await import('../lib/subscription-service')
+    const scope = await person('order-search')
+    const connection = await subscribe(scope, 'claude', ['searchable'])
+    const { rows: [binding] } = await pool.query('SELECT id AS "bindingId","consumerId" FROM byos_bindings WHERE "connectionId"=$1', [connection])
+    const worker = { call: async () => [{ id: 'searchable', name: 'Searchable', webSearchSupported: true }] }
+    const service = new SubscriptionService(new SubscriptionRepository(pool), () => worker as never, { ready: () => true, nativeIsolation: 'none' })
+    const search = () => service.modelSearchBackend({ ...scope, ...binding, execution: 'model' }, true)
+    const cold = await measured(search)
+    const cached = await measured(search)
+    assert.equal(cold.value, 'anthropic')
+    assert.equal(cached.value, 'anthropic')
+    assert.equal(cached.statements, 1)
+    assert.ok(cold.statements <= 10, `search refresh issued ${cold.statements} statements`)
   })
 
   await t.test('an untouched list is each Agent\'s default, with no extra models, whatever the old routing column says; nothing is stored', async () => {
