@@ -141,7 +141,7 @@ test('resolveWorkerExecutionRoute reuses #3081 matrix and refuses eve_factory on
   )
 })
 
-test('Eve Factory plan/session schemas and addressing enforce isolated reviewer invariants', () => {
+test('Eve keeps sessions per attempt and rejects reviewer requests for persistent access', () => {
   const basePlan = {
     version: EVE_FACTORY_CONTRACT_VERSION,
     role: 'implementer' as const,
@@ -203,68 +203,15 @@ test('Eve Factory plan/session schemas and addressing enforce isolated reviewer 
     null,
   )
 
-  // Session address: persistent implementer shares address across attempts on the same task.
+  // Stored plans can express native continuity. The Eve session itself
+  // must always identify a single attempt, including for implementers.
   const taskId = randomUUID()
   const attempt1 = randomUUID()
-  const attempt2 = randomUUID()
-  const addr1 = eveFactoryConversationAddress({
-    ownerId: 'owner-1',
-    workspaceId: 'ws-1',
-    taskId,
-    attemptId: attempt1,
-    role: 'implementer',
-    workerId: 'implementer',
-    conversationMode: 'persistent',
-  })
-  const addr2 = eveFactoryConversationAddress({
-    ownerId: 'owner-1',
-    workspaceId: 'ws-1',
-    taskId,
-    attemptId: attempt2,
-    role: 'implementer',
-    workerId: 'implementer',
-    conversationMode: 'persistent',
-  })
-  assert.equal(addr1, JSON.stringify(['mikka-factory-worker', 'owner-1', 'ws-1', taskId, 'implementer']))
-  assert.equal(addr1, addr2)
+  const address = { ownerId: 'owner-1', workspaceId: 'ws-1', taskId, attemptId: attempt1 }
+  const first = eveFactoryConversationAddress(address)
+  assert.equal(first, JSON.stringify(['mikka-factory', 'owner-1', 'ws-1', taskId, attempt1]))
+  assert.notEqual(first, eveFactoryConversationAddress({ ...address, attemptId: randomUUID() }))
 
-  // Session address: reviewer ALWAYS stays isolated per attempt even if persistent is passed!
-  const revAddr1 = eveFactoryConversationAddress({
-    ownerId: 'owner-1',
-    workspaceId: 'ws-1',
-    taskId,
-    attemptId: attempt1,
-    role: 'reviewer',
-    workerId: 'reviewer',
-    conversationMode: 'persistent',
-  })
-  const revAddr2 = eveFactoryConversationAddress({
-    ownerId: 'owner-1',
-    workspaceId: 'ws-1',
-    taskId,
-    attemptId: attempt2,
-    role: 'reviewer',
-    workerId: 'reviewer',
-    conversationMode: 'persistent',
-  })
-  assert.equal(revAddr1, JSON.stringify(['mikka-factory', 'owner-1', 'ws-1', taskId, attempt1]))
-  assert.notEqual(revAddr1, revAddr2)
-
-  // Isolated mode or missing workerId preserves per-attempt address.
-  assert.equal(
-    eveFactoryConversationAddress({
-      ownerId: 'owner-1',
-      workspaceId: 'ws-1',
-      taskId,
-      attemptId: attempt1,
-      role: 'implementer',
-      workerId: '',
-      conversationMode: 'persistent',
-    }),
-    JSON.stringify(['mikka-factory', 'owner-1', 'ws-1', taskId, attempt1]),
-  )
-
-  // Scope auth forces reviewer to isolated and preserves persistent implementer metadata.
   const implAuth = eveFactoryScopeAuth('owner-1', { botId: randomUUID(), workspaceId: randomUUID() }, {
     ...parsedPersistent,
     runId: randomUUID(),
@@ -273,7 +220,7 @@ test('Eve Factory plan/session schemas and addressing enforce isolated reviewer 
     readOnly: false,
   })
   assert.equal(eveFactorySessionAuth(implAuth)?.workerId, 'implementer')
-  assert.equal(eveFactorySessionAuth(implAuth)?.conversationMode, 'persistent')
+  assert.equal(eveFactorySessionAuth(implAuth)?.conversationMode, 'isolated')
 
   const reviewerAuth = eveFactoryScopeAuth('owner-1', { botId: randomUUID(), workspaceId: randomUUID() }, {
     ...parsedDefault,

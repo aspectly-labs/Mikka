@@ -40,7 +40,6 @@ export function eveFactorySessionAuth(auth: AuthResult | null | undefined): EveF
 export function eveFactoryScopeAuth(ownerId: string, scope: { botId: string; workspaceId: string }, plan: EveFactoryPlan & {
   runId: string; taskId: string; attemptId: string; readOnly: boolean
 }): AuthResult {
-  const conversationMode = plan.role === 'reviewer' ? 'isolated' : (plan.conversationMode ?? 'isolated')
   return {
     authenticator: 'mikka', principalType: 'user', principalId: ownerId,
     attributes: {
@@ -49,29 +48,20 @@ export function eveFactoryScopeAuth(ownerId: string, scope: { botId: string; wor
         version: EVE_FACTORY_CONTRACT_VERSION, runId: plan.runId, taskId: plan.taskId, attemptId: plan.attemptId,
         role: plan.role, provider: plan.provider, model: plan.model, effort: plan.effort, readOnly: plan.readOnly,
         ...(plan.workerId ? { workerId: plan.workerId } : {}),
-        conversationMode,
+        conversationMode: 'isolated',
       }),
     },
   }
 }
 
-/** Per-attempt conversation space by default; persistent same-worker address
- * is allowed only for non-reviewer workers explicitly configured as `persistent`. */
+/** Eve sandbox sessions bind one run. Unlike a native CLI continuation, a
+ * Worker preference cannot reuse the previous attempt's sandbox or auth. */
 export const eveFactoryConversationAddress = (input: {
   ownerId: string
   workspaceId: string
   taskId: string
   attemptId: string
-  role?: EveFactoryDispatchRole | 'classifier'
-  workerId?: string | null
-  conversationMode?: 'isolated' | 'persistent'
-}) => {
-  const workerId = typeof input.workerId === 'string' ? input.workerId.trim() : ''
-  if (input.conversationMode === 'persistent' && workerId && input.role !== 'reviewer') {
-    return JSON.stringify(['mikka-factory-worker', input.ownerId, input.workspaceId, input.taskId, workerId])
-  }
-  return JSON.stringify(['mikka-factory', input.ownerId, input.workspaceId, input.taskId, input.attemptId])
-}
+}) => JSON.stringify(['mikka-factory', input.ownerId, input.workspaceId, input.taskId, input.attemptId])
 
 const ROLE_POLICY: Record<EveFactoryDispatchRole, string> = {
   analyst: [
