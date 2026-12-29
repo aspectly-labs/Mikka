@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ComposioActionClient } from '../composio-actions'
 import { composioSlackDelivery, SLACK_DELIVERY_CONTRACT } from './slack-delivery'
-import { composioSlackConversationReader } from './slack-conversation-read'
 import { composioWriteProvider } from './write-provider'
 import { snapshotDigest } from './write-target'
 
@@ -20,7 +19,7 @@ test('Slack sends one account-pinned request with correlation metadata after the
     if (request.endpoint === '/chat.getPermalink') return { status: 200, data: { ok: true, channel: payload.channel, permalink: 'https://fixture.slack.com/archives/C12345678/p123456' } }
     return { status: 200, data: { ok: true, channel: payload.channel, ts: '123.456' } }
   } } } as unknown as ComposioActionClient
-  const delivery = composioSlackDelivery(client)!
+  const delivery = composioSlackDelivery(client)
   const receipt = await delivery.send({ ...input, approvalContext: null, signal: new AbortController().signal, beforeSend: async () => { checked = true } })
   assert.equal(receipt.providerObjectId, '123.456')
   assert.equal(receipt.providerObjectUrl, 'https://fixture.slack.com/archives/C12345678/p123456')
@@ -49,14 +48,14 @@ test('readback requires exact operation and approved payload metadata, follows t
     assert.equal(request.parameters.find(p => p.name === 'cursor')?.value, 'second-page')
     return { status: 200, data: { ok: true, messages: [{ ts: '123.456', metadata }] } }
   } } } as unknown as ComposioActionClient
-  assert.equal((await composioSlackDelivery(client)!.lookup(input))?.providerObjectId, '123.456')
+  assert.equal((await composioSlackDelivery(client).lookup(input))?.providerObjectId, '123.456')
   assert.equal(reads, 2)
 })
 
 test('missing metadata, unreadable history and old uncorrelated writes stay unknown', async () => {
   let reads = 0, result = { status: 200, data: { ok: true, messages: [{ ts: '123.456', text: payload.text }] } }
   const client = { tools: { proxyExecute: async () => { reads++; return result } } } as unknown as ComposioActionClient
-  const delivery = composioSlackDelivery(client)!
+  const delivery = composioSlackDelivery(client)
   assert.equal(await delivery.lookup(input), null)
   assert.equal(await delivery.lookup({ ...input, version: 'legacy-native-version' }), null)
   assert.equal(reads, 1)
@@ -64,30 +63,45 @@ test('missing metadata, unreadable history and old uncorrelated writes stay unkn
   await assert.rejects(delivery.lookup(input), /operationUncertain/)
 })
 
-test('the product provider pins its proxy contract and checks the current owner connection before readback', async () => {
-  let active = true, historyReads = 0
+test('Slack sends require one active owner connection, but readback follows the recorded account across pages', async () => {
+  const account = { id: 'account', toolkit: { slug: 'slack' }, status: 'ACTIVE', isDisabled: false }
+  const second = { ...account, id: 'second' }
+  let accounts = [account], historyReads = 0
   const client = {
-    connectedAccounts: { list: async ({ userIds }: { userIds: string[] }) => {
-      assert.deepEqual(userIds, ['owner'])
-      return { items: active ? [{ id: 'account', toolkit: { slug: 'slack' }, status: 'ACTIVE', isDisabled: false }] : [] }
+    connectedAccounts: { list: async ({ userIds, toolkitSlugs, statuses, cursor }: { userIds: string[]; toolkitSlugs: string[]; statuses: string[]; cursor?: string }) => {
+      assert.deepEqual([userIds, toolkitSlugs, statuses], [['owner'], ['slack'], ['ACTIVE']])
+      if (cursor) {
+        assert.equal(cursor, 'more')
+        return { items: accounts.slice(1) }
+      }
+      return { items: accounts.slice(0, 1), nextCursor: accounts.length > 1 ? 'more' : null }
     } },
     tools: { getRawComposioToolBySlug: async (slug: string) => {
       assert.equal(slug, 'SLACK_SEND_MESSAGE')
-      // SLACK_SEND_MESSAGE's tags as Composio returned them on 2026-10-31.
-      return { version: '00000000_00', tags: ['chat', 'important', 'openWorldHint'] }
-    }, proxyExecute: async ({ endpoint }: { endpoint: string }) => {
+      // The Slack write tool supplies the judgment tags even though delivery has its own version.
+      return { version: 'latest', tags: ['chat', 'important', 'openWorldHint'] }
+    }, proxyExecute: async ({ endpoint, connectedAccountId }: { endpoint: string; connectedAccountId: string }) => {
+      assert.equal(connectedAccountId, 'account')
       if (endpoint === '/conversations.info') return { status: 200, data: { ok: true, channel: { id: payload.channel, is_member: true } } }
       if (endpoint === '/chat.getPermalink') return { status: 200, data: { ok: false, error: 'message_not_found' } }
-      assert.equal(endpoint, '/conversations.history'); historyReads++
+      assert.equal(endpoint, '/conversations.history')
+      historyReads++
       return { status: 200, data: { ok: true, messages: [{ ts: '123.456', metadata }] } }
     } },
   } as unknown as ComposioActionClient
-  const provider = composioWriteProvider(client, 'send_slack_message', undefined, undefined, composioSlackConversationReader(client), composioSlackDelivery(client))
+  const provider = composioWriteProvider(client, 'send_slack_message')
   const prepared = await provider.prepare('owner', payload)
   assert.equal(prepared.version, SLACK_DELIVERY_CONTRACT)
   assert.deepEqual([prepared.tool, prepared.annotations], ['SLACK_SEND_MESSAGE', ['chat', 'important', 'openWorldHint']])
+  const args = { ...input, approvalContext: prepared.context ?? null, signal: new AbortController().signal, beforeSend: async () => {} }
+  accounts = [second, account]
+  await assert.rejects(provider.prepare('owner', payload), /integrationAccountUnavailable/)
+  await assert.rejects(provider.execute(args), /integrationAccountUnavailable/)
   assert.equal((await provider.lookup(input))?.providerObjectId, '123.456')
-  active = false
-  await assert.rejects(provider.lookup(input), /integrationAccountUnavailable/)
+  for (const remaining of [[], [second], [{ ...account, isDisabled: true }], [{ ...account, status: 'EXPIRED' }], [{ ...account, toolkit: { slug: 'notion' } }]]) {
+    accounts = remaining
+    await assert.rejects(provider.execute(args), /integrationAccountUnavailable/)
+    await assert.rejects(provider.lookup(input), /integrationAccountUnavailable/)
+  }
   assert.equal(historyReads, 1)
 })

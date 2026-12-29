@@ -39,9 +39,7 @@ export async function recoverySlackProvider(origin: string, afterEffect?: () => 
 } = {}): Promise<WriteProvider> {
   const base = new URL(origin)
   if (base.protocol !== 'http:' || base.hostname !== '127.0.0.1') throw Error('loopback effect fixture required')
-  const [{ composioWriteProvider }, { composioSlackConversationReader }, { composioSlackDelivery }] = await Promise.all([
-    import('../../lib/operations/write-provider'), import('../../lib/operations/slack-conversation-read'), import('../../lib/operations/slack-delivery'),
-  ])
+  const { composioWriteProvider } = await import('../../lib/operations/write-provider')
   const client = {
     connectedAccounts: { list: async ({ userIds, toolkitSlugs }: { userIds: string[]; toolkitSlugs: string[] }) => ({
       items: userIds.length === 1 && ['owner', 'recovery-owner'].includes(userIds[0]) && toolkitSlugs[0] === 'slack' ? (fixture.accounts ?? ['fixture-slack-account']).map(id => ({ id, toolkit: { slug: 'slack' }, status: 'ACTIVE', isDisabled: false })) : [],
@@ -61,7 +59,7 @@ export async function recoverySlackProvider(origin: string, afterEffect?: () => 
       return result
     } },
   } as unknown as ComposioActionClient
-  return composioWriteProvider(client, 'send_slack_message', undefined, undefined, composioSlackConversationReader(client), composioSlackDelivery(client))
+  return composioWriteProvider(client, 'send_slack_message')
 }
 
 async function main() {
