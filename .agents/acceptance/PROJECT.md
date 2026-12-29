@@ -36,6 +36,13 @@ artifacts remain in the disposable database. Dedicated object-storage tests must
 use their own explicit loopback fixture; a real bucket is never part of
 `dev:local` acceptance.
 
+Startup and signup leave accounts unseeded. For manual scripted runs, follow
+[Set up one local fixture](../../docs/local-runtime.md#set-up-one-local-fixture)
+for the active account and a workspace it owns. In local-loop scenarios, use
+`setupLocalAccount(runtime, account, signal)` from `scripts/dev-local/setup.mjs`
+after creating Bots for each leased account that needs model access. The
+owning stack handles setup for both fresh and `--existing` runs.
+
 For automatic API/CLI acceptance, the existing runner starts and stops its own
 environment, leases accounts, and runs the selected items:
 
@@ -148,7 +155,7 @@ and account APIs.
 | Service | The affected application API route through its Request/Response handler or HTTP listener, Worker in workerd over HTTP, or application CLI process in isolated Linux | Exact source, command, exit status, execution mode, actual entry points, responses and required durable readback; name real application owners, external fixtures and untested scope in the linked report |
 | Device | Local-loop with the real daemon and scripted LiteLLM | Device/run IDs, daemon claim and terminal state, persisted chunks/messages, expected tool or artifact, and a readback from the owning API/DB; repository changes also require the bare-origin commit and publication projection |
 | E2B | Select the application's E2B path with the official SDK directed at the HTTP fake | E2B path selected rather than device fallback; create/connect/process response, real application run/session persistence, resulting chunks or artifact, cancellation/failure readback when affected |
-| Readiness | `GET /api/version`; local `POST http://127.0.0.1:3191/refresh` after account/Bot creation; `/observations` on that fixture | Serving source/version, completed setup, or recorded fake API calls; these are setup/protocol probes, not completed execution |
+| Readiness | `GET /api/version`, explicit local fixture setup and `/observations` on the loopback fake | Serving source/version, completed setup or recorded fake API calls. Verify execution separately. |
 | PR admission | `node scripts/ci/pr-acceptance-github.mjs --repo alexj11324/Mikka --pr <number>` | Current PR head, declared mode, deterministic errors; a publish rehearsal separately reads back the GitHub status and label |
 
 For service acceptance, keep the affected product handler/process, authorization
