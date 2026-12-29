@@ -15,6 +15,11 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
   const fixture = new Pool({ connectionString: dbUrl })
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
+  let cleanupDrive: (() => Promise<void>) | undefined
+  t.after(async () => {
+    try { await cleanupDrive?.() }
+    finally { await Promise.all([fixture.end(), pool.end(), workspacePool.end()]) }
+  })
   const tokens = await import('../tokens/store')
   const { artifactStorage } = await import('../artifacts/storage')
   assert.equal(artifactStorage(), 'inline', 'this test must not use any external object storage')
@@ -61,16 +66,14 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
   const team = await seedWorkspace(fixture, owner, [{ userId: owner, role: 'admin' }, { userId: peer, role: 'member' }])
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  cleanupDrive = async () => {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     const workspaces = [personal, team.id]
-    try {
-      server.closeAllConnections()
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-      await fixture.query('DELETE FROM drive_volumes WHERE "workspaceId"=ANY($1)', [workspaces])
-      await fixture.query('DELETE FROM drive_blobs WHERE "workspaceId"=ANY($1) OR "ownerId"=ANY($2)', [workspaces, [owner, peer]])
-      await fixture.query('DELETE FROM workspace_storage_uploads WHERE "workspaceId"=ANY($1)', [workspaces])
-    } finally { await Promise.all([fixture.end(), pool.end(), workspacePool.end()]) }
-  })
+    await fixture.query('DELETE FROM drive_volumes WHERE "workspaceId"=ANY($1)', [workspaces])
+    await fixture.query('DELETE FROM drive_blobs WHERE "workspaceId"=ANY($1) OR "ownerId"=ANY($2)', [workspaces, [owner, peer]])
+    await fixture.query('DELETE FROM workspace_storage_uploads WHERE "workspaceId"=ANY($1)', [workspaces])
+  }
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   const ownerToken = (await tokens.createLegacyPersonalAccessToken(owner, personal, { name: 'Drive HTTP personal' })).token
   const sharedToken = (await tokens.createLegacyPersonalAccessToken(owner, team.id, { name: 'Drive HTTP other tenant' })).token
