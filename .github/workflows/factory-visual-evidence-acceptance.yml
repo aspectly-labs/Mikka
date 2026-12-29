@@ -1,12 +1,6 @@
 name: Factory visual evidence production acceptance
-# One finite #1783 acceptance, not a paid task on every main deployment.
-# E2B's completion enters the selector after the exact runtime is published;
-# a Web release is per service and has no run to follow, so dispatch after it.
-# No credentials are read while a release is busy.
+# Historical #1783 acceptance requires the exact #1789 merge on current main.
 on:
-  workflow_run:
-    workflows: [E2B additive runtime release]
-    types: [completed]
   workflow_dispatch:
     inputs:
       application_sha:
@@ -28,12 +22,7 @@ jobs:
   authorize:
     if: >-
       (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.repository.id == 1427517699 &&
-        github.event.workflow_run.head_repository.id == 1427517699 &&
-        (github.event.workflow_run.repository.full_name == 'alexj11324/Mikka' || github.event.workflow_run.repository.full_name == 'aspectly-labs/Mikka') &&
-        (github.event.workflow_run.head_repository.full_name == 'alexj11324/Mikka' || github.event.workflow_run.head_repository.full_name == 'aspectly-labs/Mikka')))
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -43,18 +32,15 @@ jobs:
       pull-requests: read
     env:
       GITHUB_TOKEN: ${{ github.token }}
-      APPLICATION_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.application_sha }}
+      APPLICATION_SHA: ${{ inputs.application_sha }}
       WINDOW_COMMENT_ID: ${{ inputs.window_comment_id }}
-      FACTORY_VISUAL_MODEL_CASE: ${{ github.event_name == 'workflow_run' && 'all' || inputs.model_case }}
+      FACTORY_VISUAL_MODEL_CASE: ${{ inputs.model_case }}
     outputs:
       selected: ${{ steps.select.outputs.selected }}
       source-sha: ${{ steps.select.outputs.source-sha }}
       window-id: ${{ steps.select.outputs.window-id }}
       window-digest: ${{ steps.select.outputs.window-digest }}
     steps:
-      # For workflow_run, github.sha is the trusted default branch commit, not
-      # an arbitrary upstream checkout. The selector then requires equality to
-      # the PR merge, current main, public build and authenticated release.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
@@ -95,7 +81,7 @@ jobs:
       APPLICATION_SHA: ${{ needs.authorize.outputs.source-sha }}
       WINDOW_COMMENT_ID: ${{ needs.authorize.outputs.window-id }}
       WINDOW_MARKER_SHA256: ${{ needs.authorize.outputs.window-digest }}
-      FACTORY_VISUAL_MODEL_CASE: ${{ github.event_name == 'workflow_run' && 'all' || inputs.model_case }}
+      FACTORY_VISUAL_MODEL_CASE: ${{ inputs.model_case }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
