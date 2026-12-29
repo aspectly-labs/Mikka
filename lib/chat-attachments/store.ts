@@ -1,7 +1,9 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, getTableName, inArray, isNull, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 import {
   CHAT_FILE_BUFFERED_MAX_BYTES, CHAT_FILE_CHUNK_BYTES, CHAT_FILE_MAX_COUNT, CHAT_FILE_MAX_TEXT,
   chatFileContentDisposition, chatFileScopeSchema, isChatInlineMediaType, splitChatFiles, type ChatFileScope,
@@ -29,14 +31,32 @@ export {
   type FileRow,
 }
 
-const chatFileColumns =
-  'id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"'
+// The lock projections share the uploader and chat scope. Only completion of a
+// buffered draft can return bytes. Full reads have separate group access rules.
+const attachment = pgTable('chat_attachments', {
+  id: uuid().notNull(), userId: text().notNull(),
+  botId: uuid(), conversationId: uuid(), runId: uuid(),
+  name: text().notNull(), mediaType: text().notNull(), size: integer().notNull(),
+  state: text().$type<FileRow['state']>().notNull(),
+  uploadKey: text(), storageKey: text(), textContent: text(),
+  uploadExpiresAt: timestamp({ withTimezone: true }),
+  usedAt: timestamp({ withTimezone: true }), removedAt: timestamp({ withTimezone: true }),
+})
+const scopeFields = {
+  botId: attachment.botId, conversationId: attachment.conversationId, runId: attachment.runId,
+}
+const draftFields = {
+  ...scopeFields, size: attachment.size, state: attachment.state, uploadKey: attachment.uploadKey,
+  uploadExpiresAt: attachment.uploadExpiresAt, removedAt: attachment.removedAt,
+}
+const ownedFile = (userId: string, id: string) => and(eq(attachment.id, id), eq(attachment.userId, userId))
 
 /** Live membership/ownership is checked at upload, completion and every read. */
 export async function authorizeFileScope(
   userId: string,
   scope: ChatFileScope,
   database: Pick<PoolClient, 'query'> = pool,
+  expectedWorkspaceId?: string,
 ): Promise<string> {
   const { kind, id } = chatFileScopeSchema.parse(scope)
   let threadWorkspace: string | undefined
@@ -80,7 +100,7 @@ export async function authorizeFileScope(
     'SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status=\'active\'',
     [workspace, userId],
   )
-  if (!active.rowCount) throw new ChatFileError('notFound')
+  if (!active.rowCount || (expectedWorkspaceId && workspace !== expectedWorkspaceId)) throw new ChatFileError('notFound')
   return workspace
 }
 
@@ -116,16 +136,12 @@ export async function uploadChatFilePart(
   if (!Number.isSafeInteger(part) || part < 0 || part >= Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / CHAT_FILE_CHUNK_BYTES))
     throw new ChatFileError('unreadable')
   return storageTransaction(pool, async client => {
-    const row = (
-      await client.query<FileRow & { received: number }>(
-        `SELECT ${chatFileColumns.replace('"inlineData",', '')},coalesce(octet_length("inlineData"),0) AS received FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
-        [id, userId],
-      )
-    ).rows[0]
+    const [row] = await drizzle(client).select({
+      ...draftFields, received: sql<number>`coalesce(octet_length("inlineData"), 0)`,
+    }).from(attachment).where(ownedFile(userId, id)).for('update')
     if (!row || row.removedAt || row.state !== 'uploading' || row.uploadKey || !row.uploadExpiresAt || row.uploadExpiresAt.getTime() < Date.now())
       throw new ChatFileError('notFound')
-    const workspace = await authorizeFileScope(userId, fileScope(row), client)
-    if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
+    await authorizeFileScope(userId, fileScope(row), client, tokenWorkspaceId)
     await client.query('SELECT mikka_account_assert_writable($1)', [userId])
     const offset = part * CHAT_FILE_CHUNK_BYTES
     const expected = Math.min(CHAT_FILE_CHUNK_BYTES, row.size - offset)
@@ -155,15 +171,14 @@ export async function lockChatFileForCompletion(
   id: string,
   tokenWorkspaceId?: string,
 ) {
-  const row = (
-    await client.query<FileRow>(
-      `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
-      [id, userId],
-    )
-  ).rows[0]
+  const [row] = await drizzle(client).select({
+    ...draftFields, id: attachment.id, name: attachment.name, mediaType: attachment.mediaType,
+    storageKey: attachment.storageKey,
+    inlineData: sql<Buffer | null>`CASE WHEN ${attachment.state}='uploading'
+      AND ${attachment.uploadKey} IS NULL AND ${attachment.removedAt} IS NULL THEN "inlineData" END`,
+  }).from(attachment).where(ownedFile(userId, id)).for('update')
   if (!row || row.removedAt) throw new ChatFileError('notFound')
-  const workspaceId = await authorizeFileScope(userId, fileScope(row), client)
-  if (tokenWorkspaceId && workspaceId !== tokenWorkspaceId) throw new ChatFileError('notFound')
+  const workspaceId = await authorizeFileScope(userId, fileScope(row), client, tokenWorkspaceId)
   await client.query('SELECT mikka_account_assert_writable($1)', [userId])
   if (row.state !== 'ready' && (!row.uploadExpiresAt || row.uploadExpiresAt.getTime() < Date.now()))
     throw new ChatFileError('unavailable')
@@ -187,7 +202,8 @@ export async function publishChatFileDraft(client: PoolClient, id: string, userI
 export async function readChatFile(userId: string, id: string): Promise<FileRow> {
   let row = (
     await pool.query<FileRow>(
-      `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND state='ready' AND "removedAt" IS NULL`,
+      `SELECT id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"
+       FROM chat_attachments WHERE id=$1 AND state='ready' AND "removedAt" IS NULL`,
       [id],
     )
   ).rows[0]
@@ -219,15 +235,10 @@ export async function chatFileDownloadBody(file: FileRow, signal: AbortSignal) {
 
 export async function removeChatFile(userId: string, id: string, tokenWorkspaceId?: string) {
   await storageTransaction(pool, async client => {
-    const row = (
-      await client.query<FileRow>(
-        `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND "userId"=$2 AND "usedAt" IS NULL FOR UPDATE`,
-        [id, userId],
-      )
-    ).rows[0]
+    const [row] = await drizzle(client).select(scopeFields).from(attachment)
+      .where(and(ownedFile(userId, id), isNull(attachment.usedAt))).for('update')
     if (!row) return
-    const workspace = await authorizeFileScope(userId, fileScope(row), client)
-    if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
+    const workspace = await authorizeFileScope(userId, fileScope(row), client, tokenWorkspaceId)
     await client.query('UPDATE chat_attachments SET "removedAt"=now() WHERE id=$1 AND "usedAt" IS NULL', [id])
     await workspaceListChanged(client, workspace, ['workspace_settings'])
     // A removed draft is cleaned up once its upload grant expires (#1371).
@@ -249,14 +260,14 @@ export async function validateChatFileIds(
   if (!ids.length) return
   if (ids.length > CHAT_FILE_MAX_COUNT) throw new ChatFileError('tooMany')
   const run = async (client: PoolClient) => {
-    const workspaceId = await authorizeFileScope(userId, scope, client)
-    if (expectedWorkspaceId && workspaceId !== expectedWorkspaceId) throw new ChatFileError('notFound')
-    const files = (
-      await client.query<FileRow>(
-        `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL ORDER BY id FOR UPDATE`,
-        [ids, userId],
-      )
-    ).rows
+    const workspaceId = await authorizeFileScope(userId, scope, client, expectedWorkspaceId)
+    const files = await drizzle(client).select({
+      ...scopeFields, id: attachment.id, userId: attachment.userId, usedAt: attachment.usedAt,
+      size: attachment.size, textContent: attachment.textContent,
+    }).from(attachment).where(and(
+      inArray(attachment.id, [...ids]), eq(attachment.userId, userId),
+      eq(attachment.state, 'ready'), isNull(attachment.removedAt),
+    )).orderBy(attachment.id).for('update')
     if (files.length !== ids.length) throw new ChatFileError('notFound')
     let textSize = 0
     for (const file of files) {
@@ -283,7 +294,7 @@ export async function validateChatFileIds(
 export async function cleanupChatFiles() {
   // Removing an inline task file queues its object below, in the same pass.
   const taskInlineFiles = await (await import('@/lib/task-attachments/store')).cleanupTaskInlineFiles()
-  const availableDraft = chatStorageCleanupOwner('chat_attachments')
+  const availableDraft = chatStorageCleanupOwner(getTableName(attachment))
   const availableRetirement = chatStorageCleanupOwner('chat_attachment_retirements')
   await storageTransaction(pool, async client => {
     await client.query(
