@@ -1,26 +1,28 @@
 import 'server-only'
-import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { jsonbSafeInt } from '../primitives/jsonb-predicates'
-import { db, pool } from '@/lib/db'
+import { db } from '@/lib/db'
 import { agentRuns, agents, artifactShares, artifactVersions, artifacts, bots, issues, type ArtifactKind } from '@/lib/db/schema'
 import { runAgentName, runBotArtifactAuthors } from '@/lib/run-bot-name'
 import type { ArtifactDetail, ArtifactListItem, ArtifactMedia, ArtifactSummary } from './types'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { getArtifactObject } from './storage'
 import { artifactAccess, artifactReadAccess, type ArtifactReader } from './access'
-import { taskReaderScope } from '@/lib/task-workspace'
 import { openArtifactEmbedUrl } from './open-artifact-config'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const LIST_LIMIT = 200
 
-/** The Factory task whose acceptance report this artifact is (#1276), so a card can show the PR's state; null for any other artifact. */
-export const acceptanceTask = sql<string | null>`(SELECT f."taskId" FROM factory_acceptance_artifacts f WHERE f."artifactId"=${artifacts.id} LIMIT 1)`
+/** The Factory index has at most one report per artifact. Cards need only its task id. */
+const reportFrom = sql`from factory_acceptance_artifacts f where f."artifactId" = ${artifacts.id}`
+export const acceptanceTask = sql<string | null>`(select f."taskId" ${reportFrom})`
 
-const listColumns = {
+const summaryColumns = {
   id: artifacts.id, kind: artifacts.kind, engine: artifacts.engine, externalId: artifacts.externalId,
   artifactType: artifacts.artifactType, title: artifacts.title, latestVersion: artifacts.latestVersion,
-  acceptanceTaskId: acceptanceTask, runId: artifacts.runId, issueId: artifacts.issueId,
+}
+const listColumns = {
+  ...summaryColumns, acceptanceTaskId: acceptanceTask, runId: artifacts.runId, issueId: artifacts.issueId,
   botId: agentRuns.botId, updatedAt: artifacts.updatedAt, authorName: artifactVersions.authorName,
 }
 /** The run that made it, for its bot (a run is the person's own, as the artifact is). */
@@ -32,54 +34,57 @@ const issueNumber = jsonbSafeInt(sql`coalesce(${issues.content}->'attrs'->'mikka
 /** Titles and latest versions of the person's artifacts among `ids`, for cards in the chat. */
 export async function artifactSummaries(reader: ArtifactReader, ids: readonly string[]): Promise<Record<string, ArtifactSummary>> {
   if (!ids.length) return {}
-  const rows = await db.select({
-    id: artifacts.id, kind: artifacts.kind, engine: artifacts.engine, externalId: artifacts.externalId,
-    artifactType: artifacts.artifactType, title: artifacts.title, latestVersion: artifacts.latestVersion, acceptanceTaskId: acceptanceTask,
-  })
+  const rows = await db.select({ ...summaryColumns, acceptanceTaskId: acceptanceTask })
     .from(artifacts).where(and(await artifactAccess(reader), inArray(artifacts.id, [...new Set(ids)])))
   return Object.fromEntries(rows.map(row => [row.id, { ...row, embedUrl: openArtifactEmbedUrl(row.engine, row.externalId, { artifactType: row.artifactType }) }]))
 }
 
-export async function detail(where: ReturnType<typeof and>, options: { shareToken?: string } = {}): Promise<ArtifactDetail | null> {
-  const [row] = await db.select({
-    id: artifacts.id, userId: artifacts.userId, workspaceId: artifacts.workspaceId,
-    kind: artifacts.kind, engine: artifacts.engine, externalId: artifacts.externalId, artifactType: artifacts.artifactType,
-    title: artifacts.title, latestVersion: artifacts.latestVersion, runId: artifacts.runId, issueId: artifacts.issueId,
-  })
+// Read the pointer and history in one snapshot, without repeating the header or reading file bytes.
+const detailColumns = {
+  summary: { ...summaryColumns, runId: artifacts.runId, issueId: artifacts.issueId },
+  userId: artifacts.userId, workspaceId: artifacts.workspaceId,
+  versions: sql<{ version: number; authorName: string; createdAt: string }[]>`(
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'version', ${artifactVersions.version}, 'authorName', ${artifactVersions.authorName}, 'createdAt', ${artifactVersions.createdAt}
+    ) order by ${artifactVersions.version}), '[]'::jsonb)
+    from ${artifactVersions} where ${eq(artifactVersions.artifactId, artifacts.id)}
+  )`,
+}
+type Report = { taskId: string; media: unknown }
+const ownerColumns = {
+  botId: sql<string | null>`(select ${agentRuns.botId} from ${agentRuns} where ${madeBy})`,
+  shared: sql<boolean>`exists (select 1 from ${artifactShares} where ${eq(artifactShares.artifactId, artifacts.id)} and ${isNull(artifactShares.revokedAt)})`,
+  report: sql<Report | null>`(select jsonb_build_object('taskId', f."taskId", 'media', f.media) ${reportFrom})`,
+}
+
+export async function detail(where: ReturnType<typeof and>, options: { shareToken: string } | { owner: true }): Promise<ArtifactDetail | null> {
+  const [row] = await db.select({ ...detailColumns, ...('owner' in options ? { owner: ownerColumns } : {}) })
     .from(artifacts).where(where).limit(1)
   if (!row) return null
-  const versions = await db.select({ version: artifactVersions.version, authorName: artifactVersions.authorName, createdAt: artifactVersions.createdAt })
-    .from(artifactVersions).where(eq(artifactVersions.artifactId, row.id)).orderBy(asc(artifactVersions.version))
+  const { summary, versions, owner } = row
   // A version the run handed over is the run's Agent's (R-78), also when an older row stored the dispatching Bot's name.
-  const agent = row.runId ? (await runAgents([row.runId])).get(row.runId) : undefined
+  const agent = summary.runId ? (await runAgents([summary.runId])).get(summary.runId) : undefined
   // Named bots keep their own bloub; human editors have no bot match and keep authorColor/authorShape/authorHarness null.
   const names = [...new Set(versions.map(version => version.authorName.toLowerCase()))]
   const named = names.length ? await db.select({ name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
     .where(and(eq(bots.ownerId, row.userId), row.workspaceId ? eq(bots.workspaceId, row.workspaceId) : sql`false`, inArray(sql`lower(${bots.name})`, names))) : []
   const look = (name: string) => named.find(bot => bot.name.toLowerCase() === name.toLowerCase()) ?? null
-  const { userId: _owner, workspaceId: _workspace, ...summary } = row
   return {
     ...summary,
-    embedUrl: openArtifactEmbedUrl(row.engine, row.externalId, { artifactType: row.artifactType, shareToken: options.shareToken }),
+    ...(owner ? { botId: owner.botId, shared: owner.shared, ...acceptanceReport(owner.report) } : {}),
+    embedUrl: openArtifactEmbedUrl(summary.engine, summary.externalId, { artifactType: summary.artifactType, shareToken: 'shareToken' in options ? options.shareToken : undefined }),
     versions: versions.map(version => {
-      if (agent?.wrote(version.authorName)) return { ...version, authorName: agent.name, createdAt: version.createdAt.toISOString(), authorColor: null, authorShape: null, authorHarness: agent.harness }
+      const createdAt = new Date(version.createdAt).toISOString()
+      if (agent?.wrote(version.authorName)) return { ...version, authorName: agent.name, createdAt, authorColor: null, authorShape: null, authorHarness: agent.harness }
       const bot = look(version.authorName)
-      return { ...version, createdAt: version.createdAt.toISOString(), authorColor: bot?.color ?? null, authorShape: bot?.shape ?? null, authorHarness: null }
+      return { ...version, createdAt, authorColor: bot?.color ?? null, authorShape: bot?.shape ?? null, authorHarness: null }
     }),
   }
 }
 
 /** One of the person's artifacts with every version, oldest first. */
 export async function readArtifact(reader: ArtifactReader, artifactId: string): Promise<ArtifactDetail | null> {
-  const { userId } = taskReaderScope(reader)
-  const found = await detail(and(eq(artifacts.id, artifactId), await artifactAccess(reader)))
-  if (!found) return null
-  const [live] = await db.select({ id: artifactShares.id }).from(artifactShares)
-    .where(and(eq(artifactShares.artifactId, artifactId), isNull(artifactShares.revokedAt))).limit(1)
-  // The bot whose run made it, so its window sits beside that bot's chat (as on the Artifact page); only the person's own run counts.
-  const [run] = found.runId ? await db.select({ botId: agentRuns.botId }).from(agentRuns)
-    .where(and(eq(agentRuns.id, found.runId), eq(agentRuns.userId, userId))).limit(1) : []
-  return { ...found, botId: run?.botId ?? null, shared: Boolean(live), ...await acceptanceReport(artifactId) }
+  return detail(and(eq(artifacts.id, artifactId), await artifactAccess(reader)), { owner: true })
 }
 
 /** A PR report's task id (「ALEX-84」) for its window title; null for any other artifact or a task the person no longer sees. */
@@ -96,8 +101,7 @@ export async function reportIssueKey(reader: ArtifactReader, found: ArtifactDeta
  * row belongs to the artifact the caller already read as its owner; captures
  * are still served only through the owner-checked capture route.
  */
-async function acceptanceReport(artifactId: string): Promise<Pick<ArtifactDetail, 'media' | 'acceptanceTaskId'>> {
-  const { rows: [row] } = await pool.query<{ taskId: string; media: unknown }>('SELECT "taskId",media FROM factory_acceptance_artifacts WHERE "artifactId"=$1 LIMIT 1', [artifactId])
+function acceptanceReport(row: Report | null): Pick<ArtifactDetail, 'media' | 'acceptanceTaskId'> {
   const media = (Array.isArray(row?.media) ? row.media : []).flatMap((item): ArtifactMedia[] => {
     const entry = item as { captureId?: unknown; kind?: unknown; title?: unknown }
     return typeof entry.captureId === 'string' && UUID.test(entry.captureId) && (entry.kind === 'video' || entry.kind === 'image')
