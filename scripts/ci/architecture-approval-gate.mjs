@@ -14,7 +14,6 @@ const GIT_BIN =
 
 export const REQUIRED_CODEOWNERS_PATHS = Object.freeze([
   '/AGENTS.md',
-  '/.specify/',
   '/docs/engineering/HANDBOOK.md',
   '/lib/db/schema.ts',
   '/drizzle/',
@@ -140,7 +139,6 @@ export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) 
       path === 'AGENTS.md' ||
       path === 'docs/engineering/HANDBOOK.md' ||
       path === '.github/CODEOWNERS' ||
-      path.startsWith('.specify/') ||
       path.startsWith('.github/workflows/') ||
       (path.startsWith('scripts/ci/') && !isTest)
     ) {

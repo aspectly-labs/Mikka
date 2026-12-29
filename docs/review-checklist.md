@@ -74,10 +74,10 @@ what they came for. A reviewer who did not build the screen runs this.
 
 ### Action coverage and honest completion (before visual polish)
 
-- [ ] For changed business capabilities, the authoritative `command × permission × business transition × promised UI entry` is traced **both ways**; each authorized user job has a discoverable path and every visible action reaches a real command and durable result. Use [mikka-action-coverage](../.claude/skills/mikka-action-coverage/SKILL.md).
+- [ ] For changed business capabilities, the authoritative `command × permission × business transition × promised UI entry` is traced **both ways**; each authorized user job has a discoverable path and every visible action reaches a real command and durable result.
 - [ ] Do not confuse derived Task run/Factory states such as `running` with writable Task business status; a compact/read-only view may link to the canonical editor instead of duplicating every action.
 - [ ] A real action has immediate pending/error feedback, an ACK or explicit error, persisted readback/retry and appropriate permission denial. A Toast or callable handler alone is not acceptance.
-- [ ] Every audit labels source-only, runtime-verified, not-tested and intentionally-unavailable states and attaches the exact public/hosted source pair. Follow [UX audit baseline](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/ux-quality-audit.md) and [mikka-ux-quality-audit](../.claude/skills/mikka-ux-quality-audit/SKILL.md); do not revive retired browser E2E CI.
+- [ ] Every audit labels source-only, runtime-verified, not-tested and intentionally-unavailable states and attaches the exact backend and `Mikka-frontend` source pair; follow [Mikka-frontend quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md) and do not revive retired browser E2E CI.
 
 ### Model
 

@@ -76,14 +76,13 @@ The automation scene also captures its editor. Output belongs under
 `.cache/screenshots/<default|official>/`, with a PNG per scene and a
 `manifest.json` that identifies the source, scene, build variant, and comparison.
 
-For the official appearance, use a separately checked-out private
-`alexj11324/mikka-hosted-ui` overlay and supply its directory through
+For the official appearance, use a separately checked-out
+`aspectly-labs/Mikka-frontend` build and supply its directory through
 `MIKKA_UI_OVERLAY_DIR`, with its exact revision recorded. Run the same scene
-set for both variants. Keep private source in that private checkout; screenshots
-and a source revision are sufficient public evidence. A default public-only
-fixture proves its own behavior and compilation; it does not prove that the
-official paid slot still matches the public props. Review the official capture
-before accepting a visual change.
+set for both variants. Screenshots and a source revision are sufficient public
+evidence. A default headless fixture proves its own behavior and compilation;
+it does not prove that the official frontend still matches the public props.
+Review the official capture before accepting a visual change.
 
 Some public default slots deliberately reject unsupported rendering. A scene
 that reaches such a guard is blocked for that build variant; preserve the real
