@@ -667,12 +667,6 @@ describe("mock runs", () => {
 // (ADR ORV-205). Real CLIs get there through the `mikka` submit tool
 // (test/real-agents.test.ts, opt-in); the fixture keeps the emission itself
 // — the step that puts the cards in front of a person — covered every run.
-//
-// The fixture's `submit` is the report as the daemon holds it *after*
-// `planFromHandoff` parsed it, so the zod defaults of plan.ts are spelled
-// out (`blockedBy: []` rather than absent). The mock adapter replays a
-// hand-in verbatim and runs no parse, so a fixture that leaned on a default
-// would hand `emitPlanCards` a shape no real run can produce.
 describe("plan runs", () => {
   const SPEC_ID = "0f2a1c9e-6b1d-4a53-9d2f-8c7e5b0a4d31"
 
@@ -772,7 +766,8 @@ describe("plan runs", () => {
         verify: { status: "not_run" },
         plan: {
           specId: SPEC_ID,
-          split: { issues: [{ key: "schema" }, { key: "gate" }] },
+          // The fixture omits the first issue’s blockers. The report and cards use the same protocol default.
+          split: { issues: [{ key: "schema", blockedBy: [] }, { key: "gate", blockedBy: ["schema"] }] },
         },
       },
     })
