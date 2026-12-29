@@ -27,7 +27,7 @@ import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
-import { bundledProtocol } from './bundled-protocol'
+import { bundledProtocol, registerBundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
@@ -229,17 +229,14 @@ function registerSession(): void {
     callback(permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
   })
   appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
-  appSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    try {
-      if (!BUNDLED && new URL(details.url).origin === APP_ORIGIN) {
-        details.requestHeaders['x-mikka-client'] = 'desktop'
-        details.requestHeaders['x-mikka-client-version'] = APP_VERSION
-        Object.assign(details.requestHeaders, HOSTED_API_HEADERS)
-      }
-    } catch {
-      // A malformed request URL is left untouched; the request still goes out.
+  if (BUNDLED) return
+  appSession.webRequest.onBeforeSendHeaders(({ url, requestHeaders }, callback) => {
+    if (URL.parse(url)?.origin === APP_ORIGIN) {
+      requestHeaders['x-mikka-client'] = 'desktop'
+      requestHeaders['x-mikka-client-version'] = APP_VERSION
+      Object.assign(requestHeaders, HOSTED_API_HEADERS)
     }
-    callback({ requestHeaders: details.requestHeaders })
+    callback({ requestHeaders })
   })
 }
 
@@ -755,7 +752,7 @@ async function start(): Promise<void> {
       appVersion: APP_VERSION,
       enforceMinimum: app.isPackaged && FLAVOR === 'prod',
     }), telemetry)
-    session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
+    registerBundledProtocol(session.fromPartition(PARTITION), bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
