@@ -47,14 +47,17 @@ type CurrentTurn = {
   createdAt: Date; finishedAt: Date | null
 }
 
-function turnStatus(run: CurrentTurn, { stopReason, question }: ThreadTurnEvidence, outcome?: TurnOutcome): FactoryStatus {
-  if (run.status === 'cancelled' || (run.finishedAt && run.stopRequestedAt)) return 'cancelled'
+type TurnSignals = Pick<CurrentTurn, 'status' | 'outcome' | 'pauseReason'> & { finished: boolean; stopRequested: boolean }
+
+/** Directory counts and thread detail consume the same evidence. No prompt or reply text is needed. */
+export function turnStatus(run: TurnSignals, { stopReason, question, outcome }: ThreadTurnEvidence): FactoryStatus {
+  if (run.status === 'cancelled' || (run.finished && run.stopRequested)) return 'cancelled'
   if (run.status === 'failed' || run.outcome === 'failed') return 'failed'
   if (stopReason === 'blocked' || run.outcome === 'blocked' || run.pauseReason === 'quota_exhausted') return 'blocked'
   if (run.status === 'waiting_input' || run.pauseReason === 'human_control' || stopReason === 'asked_human' ||
     run.outcome === 'needs_input' || question) return 'waiting'
   if (run.status === 'stopped') return 'cancelled'
-  if (run.status === 'succeeded') return run.finishedAt && outcome && run.outcome !== 'idle' ? 'passed' : 'blocked'
+  if (run.status === 'succeeded') return run.finished && (outcome === 'answer' || outcome === 'deliverable') && run.outcome !== 'idle' ? 'passed' : 'blocked'
   return run.status === 'queued' ? 'pending' : 'running'
 }
 
@@ -62,7 +65,7 @@ function turnStatus(run: CurrentTurn, { stopReason, question }: ThreadTurnEviden
  * triage. Producing a file also visits implementation, without Task acceptance. */
 export function publicThreadTurn(run: CurrentTurn, evidence: ThreadTurnEvidence): ThreadFactoryFlow {
   const outcome = evidence.outcome === 'answer' || evidence.outcome === 'deliverable' ? evidence.outcome : undefined
-  const status = turnStatus(run, evidence, outcome)
+  const status = turnStatus({ ...run, finished: Boolean(run.finishedAt), stopRequested: Boolean(run.stopRequestedAt) }, evidence)
   const stage = status === 'passed' ? 'execute' : 'clarify'
   if (status === 'passed' && outcome === 'deliverable') {
     return { stage: 'completed', stages: ['triage', 'implement', 'completed'],

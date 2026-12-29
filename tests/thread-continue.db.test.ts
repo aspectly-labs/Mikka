@@ -301,12 +301,24 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { threadActionSession } = await import('./support/thread-action-request')
     const { getIssueThread } = await import('../app/actions/agents')
-    const { id, ws, threadId, run, deviceId, start, finish } = await standaloneQueue()
+    const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
+    const { id, ws, botId, threadId, run, deviceId, start, finish } = await standaloneQueue()
+    const blueprint = (bot = botId) => readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId: bot })
+    const checkTurn = async (stage: 'triage' | 'implement', status: string) => {
+      const { stageCounts, recentRuns, humanReviewCount } = await blueprint()
+      assert.equal(stageCounts[stage].total, 1)
+      assert.equal(stageCounts[stage].active, Number(status === 'working'))
+      assert.equal(humanReviewCount, 0)
+      assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
+        [[threadId, threadId, null, stage, status, null]])
+      assert.equal((await blueprint(a.botId)).recentRuns.length, 0)
+    }
     const session = await threadActionSession(id, ws.id)
     const detail = () => session.run(() => getIssueThread(null, threadId, { kind: 'history' }))
     const flow = async () => (await detail()).thread.factoryFlow
     const answered = { stage: 'completed', stages: ['triage', 'completed'], workStatus: 'done', completion: 'answered' }
     assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
+    await checkTurn('triage', 'working')
     await persistRunEventBatch(run, 0, [
       { type: 'tool-input-start', toolCallId: 'read', toolName: 'read_file' },
       { type: 'tool-output-available', toolCallId: 'read', output: 'Read only' },
@@ -316,9 +328,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const first = await detail()
     assert.equal(first.thread.factoryTaskId, null)
     assert.deepEqual(first.thread.factoryFlow, answered)
+    await checkTurn('triage', 'done')
     assert.equal((await readRunChain(pool, a.id, run)), null)
     const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
     assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'waiting' })
+    await checkTurn('triage', 'waiting')
     await start(next.runId)
     await finish(next.runId)
     assert.deepEqual(await flow(), answered)
@@ -328,6 +342,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
     await finish(change.runId)
     assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+    await checkTurn('implement', 'done')
     const silent = await sendThreadMessage(id, change.runId, 'Continue', 'user', randomUUID())
     await start(silent.runId)
     await persistRunEventBatch(silent.runId, 0, [{ type: 'text-delta', id: 'blank', delta: ' ' }], identityMasker)
@@ -336,6 +351,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const missing = await flow()
     assert.equal(missing?.completion, undefined)
     assert.equal(missing?.workStatus, 'blocked')
+    await checkTurn('triage', 'blocked')
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadId])
+    assert.deepEqual((await blueprint()).recentRuns, [])
   })
 
   for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {

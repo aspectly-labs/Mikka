@@ -15,7 +15,7 @@ export async function standaloneRunBound(q: Query, userId: string, workspaceId: 
   return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
 }
 
-export function standaloneRunBinding(userId: string, workspaceId: string | { workspaceFrom: 'target' }, id: string, lock = false) {
+export function standaloneRunBinding(userId: string, workspaceId: string | { workspaceFrom: 'target' }, id: string | SQLWrapper, lock = false) {
   const workspace = typeof workspaceId === 'string' ? workspaceId : sql`target."workspaceId"`
   return sql`
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id

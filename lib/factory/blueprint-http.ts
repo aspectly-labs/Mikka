@@ -17,7 +17,8 @@ import {
   type factoryBlueprintSchema,
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
-import { factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
+import { directBlueprintTurns, directTurnFacts } from './blueprint-turns'
+import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
 type BlueprintQuery = Pick<Pool, 'query'>
@@ -52,11 +53,15 @@ const flowFacts = z.object({
   threadOnly: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
   merged: z.boolean(), accepted: z.boolean(),
 })
-const stageAggRowSchema = flowFacts.extend({ cnt: z.number().int().positive() })
-const recentRunRowSchema = flowFacts.extend({
+const count = { cnt: z.number().int().positive() }
+const stageAggRowSchema = z.union([flowFacts.extend(count),
+  z.object({ turn: directTurnFacts, ...count }).transform(({ turn, cnt }) => ({ ...turn, cnt }))])
+const recentFields = {
   id: z.uuid(), issueId: z.uuid().nullable(), threadId: z.uuid().nullable(), title: z.string(),
   workerId: z.string().max(64).nullable(), updatedAt: timestamp,
-})
+}
+const recentRunRowSchema = z.union([flowFacts.extend(recentFields),
+  z.object({ turn: directTurnFacts, ...recentFields }).transform(({ turn, ...row }) => ({ ...turn, ...row, direct: true }))])
 
 const dialect = new PgDialect()
 
@@ -64,7 +69,7 @@ const dialect = new PgDialect()
 // or cancelled task must never expose a previous task on the same issue.
 function blueprintQuery({ ownerId, workspaceId, botId }: BlueprintScope) {
   return dialect.sqlToQuery(sql`
-WITH latest AS (
+WITH latest_tasks AS (
   SELECT DISTINCT ON ("issueId", CASE WHEN "issueId" IS NULL THEN "threadId" END)
     id, "userId", "workspaceId", "botId", "issueId", "threadId", "sourceEventId", "attemptId", "candidateId",
     stage, status, "updatedAt", ${jsonbText(sql`route`, 'outcome')} AS outcome,
@@ -79,13 +84,10 @@ scoped_tasks AS (
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
     (SELECT min(q."updatedAt") FROM factory_questions q
       WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q."issueId" = t."issueId"
-        AND q.status IN ('open','waiting_user','blocked')
-        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId"
-        AND q."answerId" IS NULL
-        AND (q."expiresAt" IS NULL OR q."expiresAt" > now())
+        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${sql.raw(activeFactoryQuestion)}
     ) AS "questionSince",
     ${sql.raw(factoryMerged)} AS merged, ${sql.raw(factoryAccepted)} AS accepted
-  FROM latest t
+  FROM latest_tasks t
   LEFT JOIN ${issues} i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   LEFT JOIN ${threads} th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
     AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
@@ -134,8 +136,19 @@ recent AS (
     ORDER BY previous.position DESC LIMIT 1
   ) work ON true
 )
-SELECT (SELECT COALESCE(json_agg(stage_agg), '[]'::json) FROM stage_agg) AS "stageRows",
-  (SELECT COALESCE(json_agg(recent ORDER BY "updatedAt" DESC, id DESC), '[]'::json) FROM recent) AS "recentRows"`)
+, direct AS (${directBlueprintTurns({ ownerId, workspaceId, botId })}),
+all_counts AS (
+  SELECT to_jsonb(stage_agg) AS facts FROM stage_agg
+  UNION ALL
+  SELECT jsonb_build_object('turn', turn, 'cnt', count(*)::integer) FROM direct GROUP BY turn
+), all_recent AS (
+  SELECT id, "updatedAt", to_jsonb(recent) AS facts FROM recent
+  UNION ALL
+  SELECT id, "updatedAt", to_jsonb(direct) || jsonb_build_object('threadId',id,'issueId',null,'workerId',null) FROM direct
+  ORDER BY "updatedAt" DESC, id DESC LIMIT ${MAX_RECENT_RUNS}
+)
+SELECT (SELECT COALESCE(jsonb_agg(facts), '[]'::jsonb) FROM all_counts) AS "stageRows",
+  (SELECT COALESCE(jsonb_agg(facts ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM all_recent) AS "recentRows"`)
 }
 
 const CORE_BLUEPRINT_VIEW: BlueprintDocumentView = {
@@ -192,7 +205,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
     return {
       id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
-      workerId: row.workerId ?? (workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
+      workerId: row.workerId ?? (!('direct' in row) && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
       updatedAt: new Date(row.updatedAt).toISOString(),
     }
   })
