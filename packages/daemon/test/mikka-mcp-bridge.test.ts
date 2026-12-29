@@ -52,11 +52,13 @@ it('binds once through a real isolated worker and uses the original handoff hand
 })
 it('failed context validation permanently consumes binding and drains its worker', async () => {
   const f = fixture(), bridge = prepareMikkaMcpBridge({ repositorySelection: true })
-  await connect(bridge)
-  await expect(bridge.bind({ ...f.config, repositoryRoot: join(f.root, 'missing') }, f.authority)).rejects.toThrow()
+  const client = await connect(bridge)
+  await expect(bridge.bind({ ...f.config, repositoryRoot: join(f.root, 'missing') }, f.authority)).rejects.toThrow(/^Mikka MCP binding unavailable$/)
   expect(bridge.bound).toBe(false)
-  await expect(bridge.bind(f.config, f.authority)).rejects.toThrow()
+  await expect(bridge.bind({ ...f.config, repositoryRoot: f.root }, f.authority)).rejects.toThrow('Mikka MCP binding unavailable')
   await bridge.close()
+  await expect(client.callTool({ name: 'submit', arguments: { summary: 'refused' } })).rejects.toMatchObject({ code: -32603 })
+  expect(existsSync(f.config.handoffFile)).toBe(false)
 })
 it('revokes an in-flight business call without blocking the SDK event loop', async () => {
   const f = fixture(), bridge = prepareMikkaMcpBridge({ decisionCatalogue: catalogue })
