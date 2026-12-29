@@ -283,9 +283,13 @@ export class TestAccountPool {
       suggestionId: 'suggestions', matterId: 'attention_matters', computerId: 'cloud_computers',
     }
     const ownerColumns = new Set(['userId', 'ownerId', 'memberId', 'createdBy', 'invitedBy', 'authorId', 'authorUserId', 'user_id', 'owner_id', 'created_by'])
-    const catalog = (await client.query(`SELECT c.table_name, array_agg(c.column_name::text ORDER BY c.column_name) AS columns
-      FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
-      WHERE c.table_schema='public' AND t.table_type='BASE TABLE' AND c.table_name NOT IN ('session','verification')
+    // Resolve visible base tables once per query so PostgreSQL doesn't repeat visibility checks for every column.
+    const catalog = (await client.query(`WITH visible_tables AS MATERIALIZED (
+        SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'
+      )
+      SELECT c.table_name, array_agg(c.column_name::text ORDER BY c.column_name) AS columns
+      FROM information_schema.columns c JOIN visible_tables USING (table_name)
+      WHERE c.table_schema='public' AND c.table_name NOT IN ('session','verification')
       GROUP BY c.table_name ORDER BY c.table_name`)).rows
     const tables = new Map(catalog.map(table => [table.table_name, new Set(table.columns)]))
     const edges = (await client.query(`SELECT child.relname AS child, parent.relname AS parent,
