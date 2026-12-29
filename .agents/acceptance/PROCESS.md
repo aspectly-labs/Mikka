@@ -14,7 +14,7 @@ acceptance use scripted models or sanitized recordings at the LiteLLM
 boundary. No real model call or Neon branch is part of this procedure.
 
 Use API/Worker/CLI acceptance for behavior. UI evidence comes from a local production
-build of the official public/private pair. Public-only builds prove compilation,
+build of the official `Mikka` + `Mikka-frontend` pair. Headless-only builds prove compilation,
 not the official appearance. CI, packaged clients, serving production, and
 external provider installation remain distinct evidence scopes.
 
@@ -33,7 +33,7 @@ Use this handoff format:
 
 ```text
 Issue / PR:
-Public source SHA / private UI SHA if applicable:
+Backend SHA / Mikka-frontend SHA if applicable:
 Runner / checker:
 Affected user action or contract:
 Required scope: API / Worker / CLI / UI / device / E2B / production-only exception
@@ -47,7 +47,7 @@ Give every check an explicit contract:
 | --- | --- | --- | --- | --- |
 | A1 | Perform the changed API/Worker/CLI operation | Name the durable result and readback | device, E2B, or service with the actual entry point | Exact command, exit status, request/run IDs, persisted readback |
 | A2 | Exercise the relevant refusal or failure | Name the rejected operation and preserved state | Same affected runtime | Refusal response and independent unchanged-state observation |
-| A3 | Capture the changed official screen | Name the scenario, state, and viewport | Official local production build | Public/private SHAs, scenario, screenshot link |
+| A3 | Capture the changed official screen | Name the scenario, state, and viewport | Official local production build | Backend + `Mikka-frontend` SHAs, scenario, screenshot link |
 
 Replace these example rows with only the checks the change needs. List what
 each fake controls and what real product owner still executes. Do not use a

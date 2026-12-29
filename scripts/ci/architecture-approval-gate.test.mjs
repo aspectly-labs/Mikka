@@ -171,6 +171,14 @@ test('fails closed when major architectural changes lack ADR/Spec/Issue authorit
   assert.equal(templateOnly.ok, false)
   assert.match(templateOnly.missingReason, /ADR, Spec, or Issue/)
   assert.equal(stripHtmlComments('a <!-- #123 --> b'), 'a  b')
+
+  const retiredSpecifyRef = evaluateArchitectureApprovalGate({
+    files: [{ path: 'AGENTS.md', status: 'M' }],
+    prTitle: 'chore: edit governance',
+    prBody: 'Retires .specify/memory/constitution.md without an ADR or Issue.',
+  })
+  assert.equal(retiredSpecifyRef.requiresApproval, true)
+  assert.equal(retiredSpecifyRef.ok, false)
 })
 
 test('accepts ADR reference, Spec path, Issue ID, commit evidence, or new ADR file in PR', () => {

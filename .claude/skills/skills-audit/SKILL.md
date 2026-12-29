@@ -26,7 +26,7 @@ Record and check:
 
 ## 2. Overlap, Duplicate & Router Check
 
-Group all active skills by user job and trigger domain (for example: UI provenance/craft/UX audits, iOS/Expo, browser QA/testing, PR/code review, debugging/COE, docs/ADRs, PostgreSQL, security, Git workflows).
+Group all active skills by user job and trigger domain (for example: product framing, architecture subtraction, testing/local-first, PR/code review, debugging/incidents, docs/ADRs, Cloudflare, billing).
 
 Flag:
 1. **Competing entry points**: two or more model-invoked skills claiming overlapping trigger phrases without an explicit **Canonical Entry Point vs Subordinate Reference** row in `.claude/skills/README.md`.
@@ -55,7 +55,7 @@ Check every `SKILL.md` frontmatter and body against `writing-for-agents` and Mik
 2. **Invocation budget (`disable-model-invocation`)**:
    - Model-invoked skills (omitting `disable-model-invocation`) load their `description` into context on every turn. Flag bloated descriptions, duplicate synonym branches, or hand-only workflows that should set `disable-model-invocation: true`.
    - User-invoked skills (`disable-model-invocation: true`) carry a one-line human summary with trigger lists stripped.
-3. **Policy conflicts**: flag any skill instructing behavior forbidden by `AGENTS.md` — such as interactive rebase/force-push/squash merges, unpinned `npx skills add` installs, re-theming paid blocks away from top-product references, permission/consent approval prompts, or reviving retired repo-wide browser E2E CI.
+3. **Policy conflicts**: flag any skill instructing behavior forbidden by `AGENTS.md` — such as interactive rebase/force-push/squash merges, unpinned `npx skills add` installs, introducing paid/proprietary UI assets into public repos, permission/consent approval prompts, or reviving retired repo-wide browser E2E CI.
 4. **Public/private split**: verify zero UI source/tokens (`scripts/no-public-ui.test.mjs`) and zero competitor source internals, bundle names, or offsets (`scripts/no-competitor-source.test.mjs`) appear in public skills.
 
 *Done when*: every frontmatter mismatch, context-load bloat, policy conflict, and split violation is recorded with `file:line`.

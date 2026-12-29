@@ -3,7 +3,7 @@
 Follow [PROCESS.md](PROCESS.md) for the runner/checker handoffs. This file maps
 that process to Mikka's actual entry points. Commands below run from the public
 repository root in an isolated cloud Linux checkout. Record its full Git SHA;
-an official UI run also records the private overlay SHA.
+an official UI run also records the `Mikka-frontend` SHA.
 
 ## Start the local application
 

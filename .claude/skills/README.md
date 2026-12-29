@@ -25,7 +25,7 @@ branch table.
 | Source | Commit | License | Skills |
 | --- | --- | --- | --- |
 | [AllThingsSmitty/proven-skills](https://github.com/AllThingsSmitty/proven-skills) | `5b74885f7e0568565c04534831cb73eaffd4c0e4` | MIT, (c) 2026 Matt Smith | `incident` *(user-invoked; referenced by `mikka-cloud/docs/operations/observability.md`)* |
-| [mattpocock/skills](https://github.com/mattpocock/skills) | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | MIT, (c) 2026 Matt Pocock | `codebase-design`, `diagnosing-bugs`, `domain-modeling`, `improve-codebase-architecture`, `tdd`, `writing-for-agents` (`diagnosing-bugs/scripts/hitl-loop.template.sh` omitted under the no-scripts rule) |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | MIT, (c) 2026 Matt Pocock | `codebase-design`, `diagnosing-bugs`, `domain-modeling`, `improve-codebase-architecture` *(user-invoked)*, `tdd`, `writing-for-agents` (`diagnosing-bugs/scripts/hitl-loop.template.sh` omitted under the no-scripts rule) |
 | [obra/superpowers](https://github.com/obra/superpowers) | `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b` | MIT, (c) 2025 Jesse Vincent | `verification-before-completion` |
 | [warpdotdev/common-skills](https://github.com/warpdotdev/common-skills) | `8792394ff1b655e0af451b8fabb68ef0cfcbd208` | MIT, (c) 2026 Denver Technologies, Inc. | `merge-risk` |
 | [gannonh/skills](https://github.com/gannonh/skills) | `2ef000341d4e60af00e8934ba1d4cfef82b63b13` | MIT, (c) 2026 Gannon Hall | `update-docs` *(user-invoked)* |

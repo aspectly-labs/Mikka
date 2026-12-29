@@ -59,7 +59,7 @@ const EVIDENCE_PATTERNS = Object.freeze([
   },
   {
     kind: 'spec',
-    regex: /\.specify\/[A-Za-z0-9._/-]+|\b(?:Spec|RFC|Design\s+Doc)\s*[:#]\s*[A-Za-z0-9._/#-]+/i,
+    regex: /\b(?:Spec|RFC|Design\s+Doc)\s*[:#]\s*[A-Za-z0-9._/#-]+/i,
   },
   {
     kind: 'issue',
