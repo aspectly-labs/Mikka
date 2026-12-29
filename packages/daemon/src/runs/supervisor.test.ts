@@ -172,7 +172,7 @@ describe("supervisor structured terminal failures", () => {
     console.info("Revoked Run completion", { mode, terminalReason })
   })
   it("does not accept failure details from a model handoff", async () => {
-    const f = await fixture({ outcome: "failed", report: { summary: "Tool failed", failureDetails: failure } as unknown as ExitEvent["report"] })
+    const f = await fixture({ outcome: "failed", report: { summary: "Tool failed", failureDetails: failure } })
     f.supervisor.start(f.assignment)
     await f.supervisor.idle(); await f.outbox.flushAll()
     const completion = f.server.runs.get(f.runId)?.completion
@@ -189,7 +189,7 @@ describe("supervisor structured terminal failures", () => {
   it("drops malformed sharing declarations without automatically marking them safe", async () => {
     const f = await fixture({ outcome: "succeeded", stopReason: "submitted", report: {
       summary: "A private recording", visualEvidence: [{ captureId: "10000000-0000-4000-8000-000000000001", publicSafe: false }],
-    } as unknown as ExitEvent["report"] })
+    } })
     f.supervisor.start(f.assignment)
     await f.supervisor.idle(); await f.outbox.flushAll()
     expect(f.server.runs.get(f.runId)?.completion?.report).not.toHaveProperty("visualEvidence")

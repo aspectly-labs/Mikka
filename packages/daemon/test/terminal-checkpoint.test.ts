@@ -62,9 +62,8 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
 const stops: StopReason[] = ['asked_human', 'blocked', 'submitted', 'turn_ended', 'error']
 it.each(stops)('uploads the final workspace before %s releases its lease', async stopReason => {
   const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason, report: {
-    // Runtime input can contain fields excluded by the TypeScript contract.
     safePoint: { session: 'exited', checkpoint: 'ready', checkpointTakenAt: '2020-01-01T00:00:00.000Z', observedAt: '2020-01-01T00:00:00.000Z' },
-  } as ExitEvent['report'] })
+  } })
   try {
     const start = await f.entered.promise
     writeFileSync(join(start.cwd, 'draft.txt'), 'final work before waiting\n')
