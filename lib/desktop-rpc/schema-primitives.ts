@@ -27,7 +27,7 @@ import { addApiKeyInput as apiKey, testApiKeyInput, detectProtocolInput, updateA
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
-import { MAX_READ_BATCH, READ_BATCH_ACTIONS } from './read-batch-contract'
+import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-batch-contract'
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
 import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
@@ -131,20 +131,23 @@ const createBotInput = tuple(object({
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
 
-export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
+export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>) {
   const call = object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) })
-  return z.tuple([z.array(call).min(1).max(MAX_READ_BATCH)]).transform(([calls], context) => {
+  const batch = z.array(call).min(1).max(MAX_READ_BATCH).transform<ReadBatchCall[]>((calls, context) => {
     const schemas = getSchemas()
-    return [calls.map(({ action, args }, index) => {
+    return calls.map(({ action, args }, index) => {
       const parsed = schemas[action].safeParse(args)
       if (!parsed.success || !Array.isArray(parsed.data)) {
-        context.addIssue({ code: 'custom', path: [0, index, 'args'], message: 'desktop_rpc_request_invalid' })
+        context.addIssue({ code: 'custom', path: [index, 'args'], message: 'desktop_rpc_request_invalid' })
         return z.NEVER
       }
       return { action, args: parsed.data }
-    })]
-  })
+    })
+  }).brand<'ParsedReadBatch'>()
+  return z.tuple([batch])
 }
+
+export type ParsedReadBatch = z.output<ReturnType<typeof createReadBatchSchema>>[0]
 
 const threadReplyFields = {
   expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(),

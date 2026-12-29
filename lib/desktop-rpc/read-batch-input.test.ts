@@ -3,7 +3,12 @@ import test from 'node:test'
 import { z } from 'zod'
 import { createDesktopRpc, type DesktopActions } from './handler'
 import { createReadBatch } from './read-batch'
+import type { ReadBatchCall } from './read-batch-contract'
 import { createReadBatchSchema } from './schema-primitives'
+
+type BatchInput = Parameters<ReturnType<typeof createReadBatch>>[0]
+type ExpectFalse<T extends false> = T
+export type RejectsRawBatch = ExpectFalse<ReadBatchCall[] extends BatchInput ? true : false>
 
 function fixture() {
   const counts = { transforms: 0, invocations: 0 }
