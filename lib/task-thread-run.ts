@@ -3,7 +3,7 @@
  * user-visible threads on a Task. */
 export function taskThreadRunPredicate(alias: 'r' | 'newer') {
   return `${alias}.kind<>'group_chat'
-    AND NOT EXISTS (SELECT 1 FROM factory_attempts fa WHERE fa."runId"=${alias}.id AND fa.stage IN ('review','verify','monitor'))`
+    AND NOT EXISTS (SELECT 1 FROM factory_attempts fa WHERE fa."runId"=${alias}.id AND fa.stage IN ('review','monitor'))`
 }
 
 /** Primary Task thread predicate: excludes independent `fork` sibling threads

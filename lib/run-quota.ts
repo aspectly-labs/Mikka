@@ -232,7 +232,7 @@ async function quotaAttempt(client: PoolClient, run: Run) {
         AND COALESCE(prior.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text AS current
     FROM factory_attempts prior JOIN factory_tasks t ON t.id=prior."taskId"
     LEFT JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$5 AND e.request->>'priorRunId'=prior."runId"::text
-      AND prior.stage IN ('review','verify')
+      AND prior.stage='review'
     LEFT JOIN factory_attempts adopted ON adopted."taskId"=t.id AND adopted.stage=prior.stage
       AND adopted."candidateId" IS NOT DISTINCT FROM prior."candidateId" AND e.result->>'runId'=adopted."runId"::text
     WHERE prior."runId"=$1 AND t."userId"=$2 AND t."workspaceId"=$3 AND t."issueId"=$4`,

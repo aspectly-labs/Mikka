@@ -18,7 +18,7 @@ type StageConsumer = (tx: PoolClient, store: FactoryStore, task: FactoryTask, ru
 type DispatchNext = (tx: PoolClient, store: FactoryStore, task: FactoryTask, run: Record<string, any>) => Promise<(() => Promise<void>) | undefined>;
 type ReconcileItem = { id: string; attemptId?: string; completedRunId?: string };
 type ReconcileState = { pendingStart?: () => Promise<void>; recoveredItem: number; recovering: boolean };
-type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: Partial<Record<"review" | "verify" | "monitor", StageConsumer>>; dispatchNext?: DispatchNext };
+type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: Partial<Record<"review" | "monitor", StageConsumer>>; dispatchNext?: DispatchNext };
 
 /** A failed run or a failed verify gate is a visible failed attempt that
  * re-enters the existing repair loop (retry at execute, repair from
@@ -28,7 +28,7 @@ async function failIntoRepairLoop(
   tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask,
   eventKey: string, reason: string, reasonCode: string, output: Record<string, unknown> = {},
 ) {
-  const loop = task.stage === "execute" ? "retry" : ["review", "verify", "monitor"].includes(task.stage) ? "repair" : null;
+  const loop = task.stage === "execute" ? "retry" : ["review", "monitor"].includes(task.stage) ? "repair" : null;
   let exhausted = false;
   if (loop) {
     try { await checkFactoryRepairBudget(tx, task); }
@@ -52,7 +52,7 @@ async function failIntoRepairLoop(
 export function observeFactoryProfileDispatch(dispatch: FactoryCompletionDispatch): FactoryCompletionDispatch {
   return async (tx, store, prior, run, checkStart) => {
     const before = await store.lockTask(tx, prior.userId, prior.id);
-    if (before.status !== 'pending' || !['review', 'verify'].includes(before.stage)) return dispatch(tx, store, before, run, checkStart);
+    if (before.status !== 'pending' || before.stage !== 'review') return dispatch(tx, store, before, run, checkStart);
     const restoreAuthority = factoryAuthorizationCheckpoint(tx);
     await tx.query('SAVEPOINT factory_profile_dispatch');
     try {
@@ -112,7 +112,7 @@ async function adoptRetryChain(tx: PoolClient, store: FactoryStore, userId: stri
   let run = initialRun;
   const seen = new Set<string>();
   let transportRetries = 1;
-  while (["spec", "execute", "review", "verify"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
+  while (["spec", "execute", "review"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
     const provider = run.stopReason === "provider_failure";
     const fallback = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
     if (provider ? !fallback.success || fallback.data.state !== "switched" || !fallback.data.retryRunId
@@ -333,7 +333,7 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   }
   if (task.stage === 'execute' && run.status === 'succeeded' && run.report?.awaitingCi && !run.stopRequestedAt)
     return { recovered: false };
-  if (task.stage === "review" || task.stage === "verify" || task.stage === "monitor") {
+  if (task.stage === "review" || task.stage === "monitor") {
     const consumer = consumers[task.stage];
     if (!consumer) throw new FactoryError("factoryDispatchAdapterRequired");
     await consumer(tx, store, task, run);
@@ -400,7 +400,7 @@ export function createFactoryReconciler(
   pool: Pool,
   store: FactoryStore,
   questions?: FactoryQuestions,
-  consumers: Partial<Record<"review" | "verify" | "monitor", StageConsumer>> = {},
+  consumers: Partial<Record<"review" | "monitor", StageConsumer>> = {},
   botId: string | null = null,
   dispatchNext?: DispatchNext,
   withWorkspace?: FactoryWorkspaceBoundary,

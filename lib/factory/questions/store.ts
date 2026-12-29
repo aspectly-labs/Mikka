@@ -154,7 +154,7 @@ async function record(tx: PoolClient, store: Store, userId: string, runId: strin
       throw new FactoryError('factoryReplayMismatch')
     return replay(tx, task, prior, prior.request, request)
   }
-  if (task.status !== 'running' || !['spec', 'execute', 'review', 'verify', 'monitor'].includes(task.stage))
+  if (task.status !== 'running' || !['spec', 'execute', 'review', 'monitor'].includes(task.stage))
     throw new FactoryError('factoryTransition')
   const { rows: [attempt] } = await tx.query(
     'SELECT "candidateId",output FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3',

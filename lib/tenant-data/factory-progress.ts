@@ -74,7 +74,7 @@ export async function readFactoryProgress(tx: PoolClient, task: { id: string; us
     FROM ${factoryTasks} t JOIN ${factoryAttempts} a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
     LEFT JOIN LATERAL (SELECT source.id FROM ${factoryEvents} e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
-      WHERE e."taskId"=t.id AND e.result->>'runId'=r.id::text AND t.stage IN ('review','verify','monitor')
+      WHERE e."taskId"=t.id AND e.result->>'runId'=r.id::text AND t.stage IN ('review','monitor')
         AND source.report->'modelFallback'->>'retryRunId'=r.id::text LIMIT 1) provider_check ON r."retryOf" IS NULL
     LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(r."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     LEFT JOIN ${factoryCandidates} c ON c.id=t."candidateId" AND c."taskId"=t.id

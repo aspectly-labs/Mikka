@@ -40,7 +40,7 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
     dispatch: ((...args:Parameters<typeof observedDispatch>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>observedDispatch(...args),args[2])),
     questions,
     recoverCheck: ((...args:Parameters<typeof recoverCheck>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>recoverCheck(...args))),
-    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,verify:reconcileFactoryCheck,...consumers},botId,dispatchCompletedFactoryTask,workspace),
+    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,...consumers},botId,dispatchCompletedFactoryTask,workspace),
     claim: ((...args:Parameters<typeof claim>) => withFactoryBackgroundWorkspace(pool,args[1],{kind:'run',id:args[3]},()=>claim(...args),args[0]))};
 }
 

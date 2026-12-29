@@ -18,7 +18,7 @@ interface FactoryCheckCriterion {
 }
 interface FactoryCheckResult {
   attemptId: string;
-  stage: "review" | "verify" | "monitor";
+  stage: "review" | "monitor";
   /** Closed union, same values as the factory_attempts CHECK constraint. Rows with any other value are dropped. */
   status: FactoryStatus;
   /** The candidate this check ran against (factory_attempts.candidateId); null = not bound to a candidate. */
@@ -111,7 +111,7 @@ export async function factoryTaskDetail(
             a.output->'check' AS check FROM factory_attempts a
        LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
        LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2
-      WHERE a."taskId"=$1 AND a.stage IN ('review','verify','monitor') ORDER BY a.position`,
+      WHERE a."taskId"=$1 AND a.stage IN ('review','monitor') ORDER BY a.position`,
     [task.id, task.userId],
   );
   const checks: FactoryCheckResult[] = [];

@@ -131,12 +131,12 @@ export const factoryBlueprintSchema = z.strictObject({
 }).superRefine(validateBlueprintTopology)
 export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
 
-/** Canonical Option A v2 blueprint: work [triage -> spec -> implement -> review] -> handoff -> completed. */
+/** The runtime and the read-only workflow explorer consume this same definition. */
 export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.parse({
   specVersion: OPEN_FACTORY_SPEC_VERSION,
   id: 'core',
   name: 'Core Factory',
-  description: 'Unified Warp Factory lifecycle with visited-only stage skipping and human gates.',
+  description: 'Answer questions, deliver files, or prepare a reviewed change for approval.',
   entry: 'work',
   stages: [
     {
@@ -144,7 +144,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       internalStage: 'clarify', scopeId: 'work', workerId: 'triager', skippable: true,
       to: [
         { to: 'completed', when: 'Question answered directly without code changes', rule: { outcomeIn: ['answer'], directAnswer: true } },
-        { to: 'implement', when: 'Answer outcome skips planning', rule: { outcomeIn: ['answer'] } },
+        { to: 'implement', when: 'Answer needs research or a tool', rule: { outcomeIn: ['answer'] } },
         { to: 'implement', when: 'Direct request needs no plan', rule: { outcomeNotIn: ['answer'], needsSpec: false } },
         { to: 'spec', when: 'Engineering work requires a plan' },
       ],
@@ -153,7 +153,6 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       id: 'spec', name: 'Plan', description: 'Author a concrete plan and acceptance criteria.',
       internalStage: 'spec', scopeId: 'work', workerId: 'planner', gate: 'spec_approval', skippable: true,
       to: [
-        { to: 'implement', when: 'Answer outcome skips specification approval', rule: { outcomeIn: ['answer'] } },
         { to: 'implement', when: 'Specification approved and ready to implement' },
       ],
     },
@@ -161,8 +160,8 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       id: 'implement', name: 'Implement', description: 'Execute the requested change or produce the answer.',
       internalStage: 'execute', scopeId: 'work', workerId: 'implementer',
       to: [
-        { to: 'completed', when: 'Answer outcome completes directly without review or handoff', rule: { outcomeIn: ['answer'] } },
-        { to: 'completed', when: 'A direct thread delivered its result without an approval request', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
+        { to: 'completed', when: 'Answer is ready to send', rule: { outcomeIn: ['answer'] } },
+        { to: 'completed', when: 'Requested files delivered directly in the thread', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
         { to: 'handoff', when: 'Repair after an earlier independent review goes straight to handoff', rule: { outcomeNotIn: ['answer'], reviewed: true } },
         { to: 'review', when: 'Candidate ready for independent review', rule: { outcomeNotIn: ['answer'], reviewed: false } },
       ],
@@ -171,7 +170,6 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       id: 'review', name: 'Review', description: 'Independently verify acceptance criteria on the immutable candidate.',
       internalStage: 'review', scopeId: 'work', workerId: 'reviewer', skippable: true,
       to: [
-        { to: 'completed', when: 'Answer outcome terminates without handoff', rule: { outcomeIn: ['answer'] } },
         { to: 'implement', when: 'Independent review requested changes', rule: { repair: true } },
         { to: 'handoff', when: 'Independent review completed and ready for human handoff' },
       ],
@@ -180,8 +178,8 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       id: 'handoff', name: 'Handoff', description: 'Human review, approval, and publication or acceptance of the candidate.',
       internalStage: 'approval', internalStages: ['approval', 'publish', 'monitor'], gate: 'human_review', skippable: true,
       to: [
-        { to: 'completed', when: 'Answer outcome skips human handoff', rule: { outcomeIn: ['answer'] } },
-        { to: 'completed', when: 'Human approved and changes published or accepted' },
+        { to: 'implement', when: 'Owner requested changes to the candidate', rule: { repair: true } },
+        { to: 'completed', when: 'Report accepted or changes published' },
       ],
     },
   ],
@@ -190,7 +188,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     entry: 'triage', stageIds: ['triage', 'spec', 'implement', 'review'],
     to: [
       { to: 'completed', when: 'Question answered directly without human handoff', rule: { outcomeIn: ['answer'] } },
-      { to: 'completed', when: 'A direct thread delivered its result without an approval request', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
+      { to: 'completed', when: 'Requested files delivered directly in the thread', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
       { to: 'handoff', when: 'Work scope completed with a candidate for human review' },
     ],
   }],
@@ -198,33 +196,6 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     { id: 'spec_approval', kind: 'spec_approval', name: 'Spec approval', description: 'Human approval required before implementation starts.', stageId: 'spec' },
     { id: 'human_review', kind: 'human_review', name: 'Human review', description: 'Human review and approval required before publication or merge.', stageId: 'handoff' },
   ],
-})
-
-/** Compatibility projection for historical flowVersion 1 tasks (with explicit verify and publish stages). */
-export const LEGACY_V1_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.parse({
-  specVersion: OPEN_FACTORY_SPEC_VERSION,
-  id: 'legacy-v1',
-  name: 'Legacy Factory (v1)',
-  description: 'Compatibility blueprint for flowVersion 1 tasks retaining explicit verify and publish stages.',
-  entry: 'triage',
-  stages: [
-    {
-      id: 'triage', name: 'Triage', internalStage: 'clarify', workerId: 'triager', skippable: true,
-      to: [
-        { to: 'implement', when: 'Answer outcome skips specification', rule: { outcomeIn: ['answer'] } },
-        { to: 'implement', when: 'Direct request needs no specification', rule: { needsSpec: false } },
-        { to: 'spec', when: 'Proceed to specification' },
-      ],
-    },
-    { id: 'spec', name: 'Spec', internalStage: 'spec', workerId: 'planner', skippable: true, to: [{ to: 'implement', when: 'Proceed to implementation' }] },
-    { id: 'implement', name: 'Implement', internalStage: 'execute', workerId: 'implementer', to: [{ to: 'completed', when: 'Answer outcome completes directly', rule: { outcomeIn: ['answer'] } }, { to: 'review', when: 'Candidate ready for review' }] },
-    { id: 'review', name: 'Review', internalStage: 'review', workerId: 'reviewer', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'verify', when: 'Proceed to verification' }] },
-    { id: 'verify', name: 'Verify', internalStage: 'verify', workerId: 'reviewer', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'handoff', when: 'Verification passed and ready for approval' }] },
-    { id: 'handoff', name: 'Handoff', internalStage: 'approval', gate: 'human_review', to: [{ to: 'completed', when: 'Answer outcome terminates', rule: { outcomeIn: ['answer'] } }, { to: 'publish', when: 'Human approval granted' }] },
-    { id: 'publish', name: 'Publish', internalStage: 'publish', internalStages: ['publish', 'monitor'], to: [{ to: 'completed', when: 'Publication completed' }] },
-  ],
-  scopes: [],
-  gates: [{ id: 'human_review', kind: 'human_review', name: 'Human review', description: 'Human approval required before publication.', stageId: 'handoff' }],
 })
 
 export function blueprintDigest(bp: FactoryBlueprint): string {

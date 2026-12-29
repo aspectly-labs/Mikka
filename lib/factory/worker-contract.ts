@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { AGENT_PROFILE_SKILL_ID } from './agent-profile-definition'
 import { PROFILE_COLORS, PROFILE_GLYPHS, profileMarkInputSchema } from './agent-profile-mark'
-import { blueprintIdentifierSchema } from './blueprint-spec'
+import { blueprintIdentifierSchema, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
+import { resolveBlueprintStageId } from './blueprint-engine'
 import { FactoryError, type FactoryStage } from './contract'
 import { resolveExecutionRoute, type ExecutionRoute } from './execution-route'
 
@@ -139,39 +140,37 @@ export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
 export const workerArchiveInputSchema = z.strictObject({ version: z.number().int().positive().optional() })
 
+function assignedStages(workerId: string) {
+  return CORE_FACTORY_BLUEPRINT.stages.filter(stage => stage.workerId === workerId).map(stage => stage.id)
+}
+
 /** Built-in stage workers matching the Core Factory work stages and Eve capability roles. */
 export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
   factoryWorkerSchema.parse({
     id: 'triager', name: 'Triager', description: 'Classifies requests, answers direct questions, and clarifies missing context or permissions.',
-    kind: 'builtin', capabilityRole: 'classifier', stageIds: ['triage'], conversationMode: 'isolated', icon: 'stairs', color: 'teal',
+    kind: 'builtin', capabilityRole: 'classifier', stageIds: assignedStages('triager'), conversationMode: 'isolated', icon: 'stairs', color: 'teal',
   }),
   factoryWorkerSchema.parse({
     id: 'planner', name: 'Planner', description: 'Authors concrete, reviewable plans and acceptance criteria.',
-    kind: 'builtin', capabilityRole: 'analyst', stageIds: ['spec'], conversationMode: 'isolated', icon: 'lines', color: 'violet',
+    kind: 'builtin', capabilityRole: 'analyst', stageIds: assignedStages('planner'), conversationMode: 'isolated', icon: 'lines', color: 'violet',
   }),
   factoryWorkerSchema.parse({
     id: 'implementer', name: 'Implementer', description: 'Implements changes and repairs in the task workspace. Eve opens an isolated session for each attempt.',
-    kind: 'builtin', capabilityRole: 'implementer', stageIds: ['implement'], conversationMode: 'persistent', icon: 'chevrons', color: 'emerald',
+    kind: 'builtin', capabilityRole: 'implementer', stageIds: assignedStages('implementer'), conversationMode: 'persistent', icon: 'chevrons', color: 'emerald',
   }),
   factoryWorkerSchema.parse({
     id: 'reviewer', name: 'Reviewer', description: 'Independently inspects candidates in an isolated read-only session.',
-    kind: 'builtin', capabilityRole: 'reviewer', stageIds: ['review', 'verify'], conversationMode: 'isolated', icon: 'check', color: 'pink',
+    kind: 'builtin', capabilityRole: 'reviewer', stageIds: assignedStages('reviewer'), conversationMode: 'isolated', icon: 'check', color: 'pink',
   }),
 ])
-
-const INTERNAL_TO_BLUEPRINT_STAGE: Partial<Record<FactoryStage, string>> = {
-  clarify: 'triage', spec: 'spec', execute: 'implement', review: 'review', verify: 'verify',
-}
 
 /** Resolve the authoritative enabled worker assigned to a blueprint or internal FactoryStage. */
 export function resolveWorkerForStage(
   stage: FactoryStage | string,
   workers: readonly FactoryWorker[] = BUILTIN_FACTORY_WORKERS,
 ): FactoryWorker | null {
-  const targetStageId = INTERNAL_TO_BLUEPRINT_STAGE[stage as FactoryStage] ?? stage
-  if (targetStageId === 'approval' || targetStageId === 'publish' || targetStageId === 'monitor' || targetStageId === 'handoff') {
-    return null
-  }
+  const targetStageId = resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, stage as FactoryStage) ?? stage
+  if (targetStageId === 'handoff') return null
   return workers.find(worker => worker.enabled && !worker.archivedAt && worker.stageIds.includes(targetStageId)) ?? null
 }
 

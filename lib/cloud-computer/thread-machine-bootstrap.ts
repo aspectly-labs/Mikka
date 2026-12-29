@@ -338,7 +338,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   definition = await rebindExecutionDevice(client, { ...current, agentDefinition: definition }, deviceId)
   await client.query(THREAD_MACHINE_SQL.updateQueuedRunBinding, [runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null])
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
-    WHERE "runId"=$1 AND stage IN ('review','verify') AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
+    WHERE "runId"=$1 AND stage='review' AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
   return { alreadyRunning: false as const, current, handoffStartedAt: issuedCredential.now as Date }
 }

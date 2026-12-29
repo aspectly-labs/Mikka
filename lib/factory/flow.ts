@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
-import { FactoryError, factoryFlowVersion, factoryOutcome } from './contract'
-import { evaluateBlueprintNextStage, resolveTaskBlueprint } from './blueprint-engine'
+import { FactoryError, factoryOutcome } from './contract'
+import { evaluateBlueprintNextStage, stageRequiresGate } from './blueprint-engine'
+import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import type { FactoryTask } from './store'
 
 /** The task lock serializes this read with every review/repair transition.
@@ -13,25 +14,26 @@ export async function factoryReviewPerformed(tx: Pick<PoolClient, 'query'>, task
   return row?.reviewed === true
 }
 
-/** The caller has already checked the repair budget, custody and mutable status.
- * Legacy verification and explicit owner interventions are separate recovery actions. */
-export function factoryRepairStage(task: Pick<FactoryTask, 'stage' | 'route'>) {
-  if (task.stage === 'review' && factoryFlowVersion(task) === 2) {
-    const repair = evaluateBlueprintNextStage(resolveTaskBlueprint(task), {
-      currentInternalStage: task.stage, outcome: factoryOutcome(task), repair: true,
-    })
-    if (repair.nextInternalStage !== 'execute') throw new FactoryError('factoryTransition')
-    return repair.nextInternalStage
-  }
-  return 'execute' as const
+type RoutedTask = Pick<FactoryTask, 'stage' | 'route'>
+
+export function requiresSpecApproval(task: RoutedTask) {
+  return stageRequiresGate(CORE_FACTORY_BLUEPRINT, task.stage, factoryOutcome(task)) === 'spec_approval'
+}
+
+/** Repair eligibility and custody are checked under the task lock. */
+export function factoryRepairStage(task: RoutedTask) {
+  if (factoryOutcome(task) === 'answer') throw new FactoryError('factoryTransition')
+  const repair = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: task.stage, outcome: factoryOutcome(task), repair: true,
+  })
+  if (repair.nextInternalStage !== 'execute') throw new FactoryError('factoryTransition')
+  return repair.nextInternalStage
 }
 
 export async function factoryNextStage(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id' | 'stage' | 'route'>) {
-  const flowVersion = factoryFlowVersion(task)
   const outcome = factoryOutcome(task)
-  const reviewed = flowVersion === 2 && outcome !== 'answer' && task.stage === 'execute' && await factoryReviewPerformed(tx, task)
-  const blueprint = resolveTaskBlueprint(task)
-  return evaluateBlueprintNextStage(blueprint, {
+  const reviewed = outcome !== 'answer' && task.stage === 'execute' && await factoryReviewPerformed(tx, task)
+  return evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
     currentInternalStage: task.stage,
     outcome,
     reviewed,

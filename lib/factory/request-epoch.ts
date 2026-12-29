@@ -7,7 +7,8 @@ import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { fenceFactoryRuns } from '../tenant-data/thread-bindings'
-import { FactoryError, factoryFlowVersion } from './contract'
+import { requiresSpecApproval } from './flow'
+import { FactoryError } from './contract'
 import { factoryEventId } from './event-id'
 import { factoryDispatchDatabase } from './transaction'
 import type { FactoryTask } from './store'
@@ -68,7 +69,7 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
     return task
   }
   if (['cancelled', 'revoked'].includes(task.status)) throw new FactoryError('factoryStopped')
-  if (factoryFlowVersion(task) === 2 && task.stage === 'spec') throw new FactoryError('factoryTransition')
+  if (requiresSpecApproval(task)) throw new FactoryError('factoryTransition')
   const { rows: [used] } = await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId])
   if (used) throw new FactoryError('factoryStale')
   const { rows: [source] } = await tx.query(`SELECT e.payload FROM coordinator_events e
@@ -135,7 +136,7 @@ export async function continueActiveFactoryRequest(pool: Pool, userId: string, r
     const task = await store.lockTask(tx, userId, identity.id)
     // The caller uses ordinary owner-message delivery for a planner. A plan
     // clarification must neither acknowledge an unread message nor approve it.
-    if (factoryFlowVersion(task) === 2 && task.stage === 'spec') return false
+    if (requiresSpecApproval(task)) return false
     // Coordinator handoff can forward the dispatch's already accepted owner
     // event. It adds no new request and must not stop its current executor.
     if (sourceEventId === task.sourceEventId && !['cancelled', 'revoked'].includes(task.status)) {

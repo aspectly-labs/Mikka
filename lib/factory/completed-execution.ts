@@ -1,5 +1,5 @@
-import { factoryNextStage } from './flow'
-import { factoryBinding, factoryFlowVersion, factoryOutcome, type FactoryEvidence } from './contract'
+import { factoryNextStage, requiresSpecApproval } from './flow'
+import { factoryBinding, factoryOutcome, type FactoryEvidence } from './contract'
 import type { PoolClient } from 'pg'
 import { runCaptureEvidence } from './evidence'
 import { factoryEventId } from './event-id'
@@ -89,7 +89,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
       },
       tx,
     );
-    if (next.task.status !== 'passed' || (task.stage === 'spec' && factoryFlowVersion(task) === 2 && !isAnswer)) return next.task;
+    if (next.task.status !== 'passed' || requiresSpecApproval(task)) return next.task;
     const stage = await factoryNextStage(tx, next.task);
     if (!stage) return next.task;
     const advanced = await store.apply(

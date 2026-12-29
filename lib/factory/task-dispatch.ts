@@ -242,7 +242,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
       }
       if (task.stage === 'execute' && ['failed','blocked','waiting'].includes(task.status))
         task = (await runtime.store.apply(userId, factoryBinding(task), factoryEventId('continue-retry', key), { action: 'retry', reason: input.note?.slice(0, 4000) || 'Continue the task.' }, tx)).task
-      else if (['review','verify','monitor','approval'].includes(task.stage) && ['failed','blocked','waiting','pending'].includes(task.status)) {
+      else if (['review','monitor','approval'].includes(task.stage) && ['failed','blocked','waiting','pending'].includes(task.status)) {
         // Generic thread dispatch shares the host lifecycle's repair budget.
         // An authenticated new owner epoch already advanced to execute above.
         task = await runtime.store.lockTask(tx, userId, task.id)

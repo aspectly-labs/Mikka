@@ -101,7 +101,7 @@ export async function readHumanControlTarget(
     independentCheck: boolean; subagent: boolean; kind: string; threadRelation: string | null; repositoryAvailable: boolean
     harness: Harness; issueId: string | null; stopRequestedAt: Date | null; status: string
   }>(sql`SELECT EXISTS (
-    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
+    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','monitor')
     ) AS "independentCheck", coalesce(r."threadRelation", root."threadRelation") AS "threadRelation",
     coalesce(r."threadRelation"='subagent' OR root."threadRelation"='subagent',false) AS subagent,
     coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,r."issueId",r."stopRequestedAt",r.status,

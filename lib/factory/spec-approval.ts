@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { FactoryHuman } from './approval-contract';
-import { factoryBinding, FactoryError, factoryFlowVersion, revisionBindingSchema } from './contract';
+import { requiresSpecApproval } from './flow'
+import { factoryBinding, FactoryError, revisionBindingSchema } from './contract';
 import { factoryEventId } from './event-id';
 import type { createFactoryStore, FactoryCompletionDispatch } from './store';
 import { withFactoryTransaction } from './transaction';
@@ -23,7 +24,7 @@ export function createFactorySpecApproval(pool: Pool, store: ReturnType<typeof c
         return { result: { ...prior.result, replayed: true }, start: undefined };
       }
       if (task.revision !== input.binding.revision) throw new FactoryError('factoryStale');
-      if (factoryFlowVersion(task) !== 2 || task.stage !== 'spec' || task.status !== 'passed') throw new FactoryError('factoryTransition');
+      if (!requiresSpecApproval(task) || task.status !== 'passed') throw new FactoryError('factoryTransition');
       const { rows: [run] } = await tx.query(`SELECT r.id FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$3 AND r."issueId"=$4 WHERE a.id=$1 AND a."taskId"=$2 AND r.status='succeeded' AND r."stopReason"='submitted' AND r."sessionId" IS NOT NULL`,
         [task.attemptId, task.id, actor.userId, task.issueId]);
       if (!run) throw new FactoryError('factoryEvidenceRequired');

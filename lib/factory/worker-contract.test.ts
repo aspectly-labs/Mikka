@@ -104,7 +104,7 @@ test('resolveWorkerForStage maps internal and blueprint stages and leaves human 
   assert.equal(resolveWorkerForStage('execute')?.id, 'implementer')
   assert.equal(resolveWorkerForStage('implement')?.id, 'implementer')
   assert.equal(resolveWorkerForStage('review')?.id, 'reviewer')
-  assert.equal(resolveWorkerForStage('verify')?.id, 'reviewer')
+  assert.equal(resolveWorkerForStage('verify'), null)
 
   for (const humanStage of ['approval', 'publish', 'monitor', 'handoff']) {
     assert.equal(resolveWorkerForStage(humanStage), null)

@@ -42,7 +42,7 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
   const id = current?.id ?? randomUUID()
   const attemptId = randomUUID()
   const position = (current?.position ?? 0) + 1
-  const route = sql`jsonb_build_object('flowVersion', 2, 'outcome', 'deliverable',
+  const route = sql`jsonb_build_object('outcome', 'deliverable',
     'factoryExecution',(SELECT "agentDefinition"->'factoryExecution' FROM ${agentRuns} WHERE id=${runId}))`
   if (current) {
     // The previous run may have ended through stop, quota or machine recovery.

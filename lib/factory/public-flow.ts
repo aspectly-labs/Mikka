@@ -80,7 +80,6 @@ export function publicFactoryStage(stage: FactoryTaskRecord['stage'], status: Fa
   if (status === 'cancelled' || status === 'revoked') return 'cancelled';
   if (completed) return 'completed';
   if (stage === 'clarify' || (stage === 'execute' && outcome === 'answer')) return 'triage';
-  if (stage === 'verify') return 'review';
   return stage === 'execute' ? 'implement' : isHandoffStage(stage) ? 'handoff' : stage;
 }
 const iso = (value: Date | string) => new Date(value).toISOString();

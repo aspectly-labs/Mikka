@@ -10,7 +10,7 @@ import { factoryChanged } from '../live/factory';
 import type { FactoryTask, FactoryTaskRecord, ThreadFactoryTask } from './store';
 
 const dialect = new PgDialect();
-const CONTINUATION_STAGES = new Set(['spec', 'execute', 'review', 'verify']);
+const CONTINUATION_STAGES = new Set(['spec', 'execute', 'review']);
 
 /** Validates owner, Bot match, active workspace membership, and unarchived thread/Bot rows for thread-only flow reads. */
 async function readOwnedThreadFlowTask(

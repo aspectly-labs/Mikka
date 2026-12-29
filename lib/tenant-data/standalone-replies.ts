@@ -29,7 +29,7 @@ export const standaloneReplyDueSql = new PgDialect().sqlToQuery(sql`
   ${standaloneReplyCandidates}`).sql
 
 export const queueSupported = sql`(target."issueId" IS NOT NULL AND target."deviceRepoId" IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM factory_attempts f WHERE f."runId"=target.id AND f.stage IN ('review','verify','monitor')))`
+  SELECT 1 FROM factory_attempts f WHERE f."runId"=target.id AND f.stage IN ('review','monitor')))`
 
 export function replyCapabilities(ownerId: string, latestRunId: string) {
   return sql`SELECT target."workspaceId",target.status,target."stopRequestedAt",coalesce(target."agentDefinition"->>'harness',a.harness) AS harness,
@@ -38,7 +38,7 @@ export function replyCapabilities(ownerId: string, latestRunId: string) {
          ${standaloneRunBinding(ownerId, { workspaceFrom: 'target' }, latestRunId)}))) AS continuable,
        EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=target.id
          AND t."userId"=target."userId" AND t."workspaceId"=target."workspaceId" AND t."issueId"=target."issueId"
-         AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND NOT (t.stage='spec' AND coalesce(t.route->'flowVersion','1'::jsonb)='2'::jsonb)) AS interrupt
+         AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND t.stage<>'spec') AS interrupt
        FROM ${agentRuns} target JOIN agents a ON a.id=target."agentId" WHERE target.id=${latestRunId} AND target."userId"=${ownerId}`
 }
 

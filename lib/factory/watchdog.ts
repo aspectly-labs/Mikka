@@ -36,7 +36,7 @@ export function factoryWatchdogDecision(value: Progress, now: Date) {
     return 'wait' as const
   }
   if (value.runStatus && TERMINAL.includes(value.runStatus) && value.task.status === 'running') return 'reconcile' as const
-  if (value.task.status === 'pending' && !value.activeRun && ['execute', 'review', 'verify'].includes(value.task.stage)) return 'dispatch' as const
+  if (value.task.status === 'pending' && !value.activeRun && ['execute', 'review'].includes(value.task.stage)) return 'dispatch' as const
   if (['pending', 'running'].includes(value.task.status) && now.getTime() >= factoryProgressDeadline(value.task.stage, value.progressAt)) return 'stalled' as const
   return 'wait' as const
 }
@@ -97,12 +97,12 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} live ON live.id=a."runId"
     LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
-      WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','verify','monitor')
+      WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','monitor')
         AND source.report->'modelFallback'->>'retryRunId'=live.id::text LIMIT 1) provider_check ON live."retryOf" IS NULL
     LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     WHERE t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
-      AND t.stage IN ('spec','execute','review','verify','monitor')
+      AND t.stage IN ('spec','execute','review','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
       AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
@@ -190,7 +190,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       const recoveryTries = (previous?.result?.recoveryTries ?? 0) + (action === 'recover_stall' ? 1 : 0)
       const handoff = await persistFactoryHandoff(tx, task)
       const exhausted = tries > WATCHDOG_MAX_RECOVERIES || (action === 'recover_stall' && budget.count >= WATCHDOG_MAX_RECOVERIES)
-      const recoverable = action === 'stalled' && !preservedRunId && !state.originalSessionOnly && ['execute','review','verify'].includes(task.stage)
+      const recoverable = action === 'stalled' && !preservedRunId && !state.originalSessionOnly && ['execute','review'].includes(task.stage)
       const blocked = action === 'stalled' || action === 'external_effect' || action === 'stop_timeout' || exhausted
       const reason = action === 'external_effect' ? 'An external action has an uncertain receipt. Reconcile it before any replay.'
         : preservedRunId ? 'The task machine may still hold the workspace. Finish restoring it before resuming.'

@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { FactoryError, factoryFlowVersion } from './contract'
+import { FactoryError } from './contract'
 import { factoryEventId } from './event-id'
 import { questionFingerprint } from './questions/contract'
 import type { RetainedDeliverableScope, RetainedDeliverableSnapshot } from './deliverable-recovery'
@@ -43,9 +43,8 @@ export async function completedRecoveryEvidence(tx: Query, task: Scope, candidat
       AND receipt.request#>>'{input,binding,taskId}'=t.id::text AND receipt.request#>>'{input,change,action}'='retry'
       AND receipt.result#>>'{task,id}'=t.id::text AND receipt.result#>>'{task,userId}'=t."userId" AND receipt.result#>>'{task,issueId}'=t."issueId"::text
       AND receipt.result#>>'{task,sourceEventId}'=t."sourceEventId"::text AND receipt.result#>>'{task,candidateId}'=c.id::text
-      AND (receipt.result#>>'{task,stage}'='review' OR (t.route->>'flowVersion'='2' AND receipt.result#>>'{task,route,flowVersion}'='2'
-        AND (receipt.result#>>'{task,stage}'='approval' OR (receipt.result#>>'{task,stage}'='execute'
-          AND receipt.result#>>'{task,status}'='blocked' AND receipt.result#>>'{refusal,code}'='factory_public_evidence_required'))))
+      AND (receipt.result#>>'{task,stage}' IN ('review','approval') OR (receipt.result#>>'{task,stage}'='execute'
+        AND receipt.result#>>'{task,status}'='blocked' AND receipt.result#>>'{refusal,code}'='factory_public_evidence_required'))
       AND (receipt.result#>>'{task,status}' IN ('pending','running')
         OR (receipt.result#>>'{task,stage}'='review' AND receipt.result#>>'{task,status}'='blocked')
         OR (receipt.result#>>'{task,stage}'='execute' AND receipt.result#>>'{task,status}'='blocked' AND receipt.result#>>'{refusal,code}'='factory_public_evidence_required'))
@@ -116,7 +115,7 @@ export async function readDeliverableSnapshotReceipt(tx: Query, task: Scope, can
     !Number.isInteger(scope!.revision) || scope!.revision < 1 ||
     result.task?.id !== task.id || result.task?.userId !== task.userId || result.task?.issueId !== task.issueId ||
     result.task?.sourceEventId !== scope!.sourceEventId || result.task?.candidateId !== candidate.id ||
-    !(result.task?.stage === 'review' || (factoryFlowVersion(row) === 2 && factoryFlowVersion(result.task) === 2 && result.task?.stage === 'approval')) ||
+    (result.task?.stage !== 'review' && result.task?.stage !== 'approval') ||
     !['pending', 'running'].includes(result.task?.status) || result.task?.revision <= scope!.revision ||
     result.task?.attemptId === scope!.attemptId ||
     !savedCandidate || (['id', 'taskId', 'sha', 'repository', 'environment', 'scope', 'runId', 'kind'] as const).some(key => savedCandidate[key] !== candidate[key]) ||

@@ -53,7 +53,7 @@ export interface FactoryDispatchAdapters {
 export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
   configure: {
     spec: async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]);},
-    execute: factoryRepairBrief, review: configureFactoryCheck, verify: configureFactoryCheck,
+    execute: factoryRepairBrief, review: configureFactoryCheck,
   },
   freeze: async(tx,task,id)=>{
     const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
@@ -115,7 +115,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
         return { ...receipt.result, replayed: true };
       }
       if (task.revision !== binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
-      if (task.status !== 'pending' || !['spec','execute','review','verify'].includes(task.stage)) fail('factoryTransition');
+      if (task.status !== 'pending' || !['spec','execute','review'].includes(task.stage)) fail('factoryTransition');
       const configure = adapters.configure[task.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);

@@ -246,7 +246,7 @@ export async function providerContinuationPolicy(tx: PoolClient, userId: string,
   const { rows: assignments } = await tx.query<{ stage: string; policy: unknown }>(`SELECT a.stage,a.output->'check'->'policy' AS policy
     FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
     JOIN agent_runs r ON r.id=a."runId" AND r."issueId"=t."issueId" AND r."userId"=t."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND a.stage IN ('review','verify','monitor')`, [sourceRunId, userId])
+    WHERE r.id=$1 AND r."userId"=$2 AND a.stage IN ('review','monitor')`, [sourceRunId, userId])
   for (const assignment of assignments) {
     if (assignment.stage !== 'monitor') policy = intersectRunPolicy(policy, runPolicySchema.parse(assignment.policy))
     policy = readOnlyRunPolicy(policy)

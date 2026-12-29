@@ -1,7 +1,5 @@
-import { FactoryError, factoryFlowVersion, type FactoryOutcome, type FactoryStage } from './contract'
+import { FactoryError, type FactoryOutcome, type FactoryStage } from './contract'
 import {
-  CORE_FACTORY_BLUEPRINT,
-  LEGACY_V1_FACTORY_BLUEPRINT,
   flattenBlueprintStages,
   type BlueprintGateKind,
   type BlueprintTransition,
@@ -11,16 +9,7 @@ import {
 
 interface BlueprintTransitionResult {
   nextInternalStage: FactoryStage | undefined
-  matchedTransition: BlueprintTransition | null
-}
-
-/** Select the authoritative blueprint for a task from its frozen route metadata. */
-export function resolveTaskBlueprint(task: { route?: unknown }): FactoryBlueprint {
-  if (factoryFlowVersion(task) === 2) return CORE_FACTORY_BLUEPRINT
-  if (task.route && typeof task.route === 'object' && 'blueprintId' in task.route && task.route.blueprintId === CORE_FACTORY_BLUEPRINT.id) {
-    return CORE_FACTORY_BLUEPRINT
-  }
-  return LEGACY_V1_FACTORY_BLUEPRINT
+  matchedTransition: BlueprintTransition
 }
 
 function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], internalStage: FactoryStage): FlattenedBlueprintStage | null {
@@ -87,10 +76,11 @@ export function stageRequiresGate(
   outcome: FactoryOutcome = 'detect',
 ): BlueprintGateKind | null {
   if (outcome === 'answer') return null
-  return findEntryForInternalStage(flattenBlueprintStages(blueprint), internalStage)?.gate?.kind ?? null
+  const entry = findEntryForInternalStage(flattenBlueprintStages(blueprint), internalStage)
+  return entry?.stage.internalStage === internalStage ? entry.gate?.kind ?? null : null
 }
 
-/** Evaluate ordered transitions declared by a blueprint with 100% parity across v1, v2, and answer outcomes. */
+/** Select the first matching route. Leaving a scope must also satisfy its ordered exit rules. */
 export function evaluateBlueprintNextStage(
   blueprint: FactoryBlueprint,
   input: {
@@ -113,10 +103,15 @@ export function evaluateBlueprintNextStage(
   if (!current) throw new FactoryError('factoryTransition')
   const matched = firstMatch(current.stage.to, ctx)
 
-  // Advance inside multi-step internal progression (e.g. handoff: approval -> publish), keeping publish terminal.
-  const subIndex = current.ownedInternalStages.indexOf(input.currentInternalStage)
-  if (outcome !== 'answer' && input.currentInternalStage !== 'publish' && subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
-    return { nextInternalStage: current.ownedInternalStages[subIndex + 1], matchedTransition: matched }
+  // A handoff needs the owner's decision before publication. A change request
+  // leaves it immediately. Monitoring is entered only by publication events.
+  if (input.currentInternalStage === 'approval' && !ctx.repair && current.ownedInternalStages.includes('publish')) {
+    return { nextInternalStage: 'publish', matchedTransition: matched }
+  }
+  const scope = current.scope
+  if (scope && !scope.stageIds.includes(matched.to) && scope.to.length) {
+    const exit = firstMatch(scope.to, ctx)
+    if (exit.to !== matched.to) throw new FactoryError('factoryTransition')
   }
 
   return {
@@ -125,7 +120,7 @@ export function evaluateBlueprintNextStage(
   }
 }
 
-/** Resolve the initial internal FactoryStage from the blueprint's entry point (matching `routeStage` semantics). */
+/** Resolve the initial internal FactoryStage from the blueprint's entry point. */
 export function resolveBlueprintInitialStage(
   blueprint: FactoryBlueprint,
   input: { missingInformation?: readonly string[]; missingPermissions?: readonly string[]; needsSpec?: boolean; outcome?: FactoryOutcome },

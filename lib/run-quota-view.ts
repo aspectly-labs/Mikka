@@ -80,7 +80,7 @@ export async function threadModelFallbackState(userId: string, runIds: readonly 
     SELECT source.id AS "sourceId",child.id AS "childId" FROM wanted w
     JOIN agent_runs source ON source.id=w."sourceId" AND source."userId"=$1
     JOIN agent_runs child ON child.id=w."childId" AND child."userId"=source."userId" AND child."issueId"=source."issueId"
-    JOIN factory_attempts prior ON prior."runId"=source.id AND prior.stage IN ('review','verify','monitor')
+    JOIN factory_attempts prior ON prior."runId"=source.id AND prior.stage IN ('review','monitor')
     JOIN factory_attempts adopted ON adopted."runId"=child.id AND adopted."taskId"=prior."taskId" AND adopted.stage=prior.stage
       AND adopted."candidateId" IS NOT DISTINCT FROM prior."candidateId"
     JOIN factory_tasks task ON task.id=prior."taskId" AND task."userId"=source."userId" AND task."issueId"=source."issueId"
