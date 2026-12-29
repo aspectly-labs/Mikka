@@ -477,7 +477,7 @@ describe("HttpServerLink", () => {
   it.each(["redirect", "protection401"] as const)("preserves the saved credential on %s and removes it only for the app's 401", async protection => {
     let directRejection = false
     // Default Fetch follows the deployment's 302 and receives the SSO endpoint's 401.
-    const { fetch } = scripted(call => directRejection
+    const { fetch, calls } = scripted(call => directRejection
       ? json({ error: "Unauthorized" }, 401)
       : protection === "protection401" ? json(PROTECTION_401, 401)
       : call.redirect === "manual"
@@ -488,8 +488,10 @@ describe("HttpServerLink", () => {
     const device = { credential: "valid-device-session" }
     // Exercise the sync boundary without starting the daemon's local RPC server.
     Reflect.set(daemon, "device", device)
+    Reflect.set(daemon, "inventory", { harnesses: [] })
     writeJsonAtomic(daemon.paths.device, device)
     await daemon.syncWithServer()
+    expect(calls).toHaveLength(1)
     expect(readJson(daemon.paths.device)).toEqual(device)
     expect(Reflect.get(daemon, "device").credential).toBe(device.credential)
     directRejection = true
