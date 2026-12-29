@@ -16,7 +16,8 @@ test('bot settings', { skip: !dbUrl }, async t => {
   const { botRepository } = await import('../lib/bot-environment')
   const { backfillBotEnvironments, MIGRATION_ACTOR } = await import('../scripts/bot-environment-backfill.mjs')
   const { pool: appPool } = await import('../lib/db')
-  t.after(async () => { await Promise.all([pool.end(), appPool.end()]) })
+  const { workspacePool } = await import('../lib/workspace-db')
+  t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
   const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => error instanceof ActionFailureError && error.code === code)
   const environment = async (workspaceId: string, name: string, repositoryKeys: string[], archived = false) => {
     const id = randomUUID()
@@ -25,6 +26,13 @@ test('bot settings', { skip: !dbUrl }, async t => {
     return id
   }
   const row = async (id: string) => (await pool.query('select * from bots where id=$1', [id])).rows[0]
+  const waitForBotWrite = async (pid: number) => {
+    const until = Date.now() + 5_000
+    while (!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))', [pid])).rowCount) {
+      assert.ok(Date.now() < until, 'the conditional update must be waiting for the row')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
 
   const owner = await seedUser(pool, 'owner'), member = await seedUser(pool, 'member'), outsider = await seedUser(pool, 'outsider')
   const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: member, role: 'member' }])
@@ -148,6 +156,80 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.deepEqual((await row(bot)).crewTarget, { kind: 'cloud', provider: 'cloudflare' })
     await updateOwnedBot(me, { botId: bot, crewTarget: null, defaultAgent: null, runsOn: null })
     assert.deepEqual(await store.botDispatchDefaults(pool, bot), { crewTarget: null, defaultAgent: null, defaultProfileId: null, repository: 'v2/github.com/acme/web' })
+  })
+
+  await t.test('each Bot dispatches with its saved profile unless the task chooses one', async () => {
+    const { PATCH } = await import('../app/api/bots/[botId]/route')
+    const { inRequest, threadActionSession } = await import('./support/thread-action-request')
+    const { withBotDispatchDefaults } = await import('../lib/bot-settings')
+    const { setOwnedBotArchived } = await import('../lib/bot-lifecycle')
+    const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
+    const profiles = new AgentProfileStore(pool)
+    const writer = await profiles.create(me, { name: 'Writer' })
+    const reviewer = await profiles.create(me, { name: 'Reviewer' })
+    const first = await createOwnedBot(me, { name: 'Drafts', shape: 'cercle', environmentId: defaultEnv })
+    const second = await createOwnedBot(me, { name: 'Reviews', shape: 'cercle', environmentId: apiEnv })
+    const session = await threadActionSession(owner, ws.id)
+    const assign = async (botId: string, defaultProfileId: string | null, status = 200) => {
+      const request = new Request(`${session.headers.origin}/api/bots/${botId}?workspaceId=${ws.id}`, {
+        method: 'PATCH', headers: { ...session.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ defaultProfileId }),
+      })
+      const response = await inRequest(request, () => PATCH(request, { params: Promise.resolve({ botId }) }))
+      const body = await response.json()
+      assert.equal(response.status, status, JSON.stringify(body))
+      if (status === 200) assert.deepEqual([body.id, body.defaultProfileId], [botId, defaultProfileId])
+      else assert.deepEqual(body, { error: status === 404 ? 'botNotFound' : 'botTargetUnavailable' })
+    }
+    const dispatched = async (botId: string, profileId?: string) =>
+      withBotDispatchDefaults({ profileId }, await store.botDispatchDefaults(pool, botId)).profileId
+    await assign(first.id, writer.id)
+    await assign(second.id, reviewer.id)
+    assert.equal(await dispatched(first.id), writer.id)
+    assert.equal(await dispatched(second.id), reviewer.id)
+    assert.equal(await dispatched(first.id, reviewer.id), reviewer.id)
+    assert.equal(await dispatched(second.id, 'default'), 'default')
+
+    const disabled = await profiles.create(me, { name: 'Disabled', enabled: false })
+    const retired = await profiles.create(me, { name: 'Retired' })
+    await profiles.archive(me, retired.id, retired.version)
+    const teammate = await profiles.create({ ...me, ownerId: member }, { name: 'Teammate' })
+    const elsewhere = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+    const external = await profiles.create({ ...me, workspaceId: elsewhere.id }, { name: 'Elsewhere' })
+    for (const profile of [disabled, retired, teammate, external]) await assign(first.id, profile.id, 400)
+    await rejects(updateOwnedBot({ ...me, ownerId: member }, { botId: first.id, defaultProfileId: teammate.id }), 'botNotFound')
+    await rejects(updateOwnedBot({ ...me, workspaceId: elsewhere.id }, { botId: first.id, defaultProfileId: external.id }), 'botNotFound')
+    assert.equal((await store.readOwnedBotSettings(pool, me, first.id))?.defaultProfileId, writer.id)
+
+    await setOwnedBotArchived(me, first.id, true)
+    await assign(first.id, reviewer.id, 404)
+    await assign(first.id, null, 404)
+    await assign(first.id, disabled.id, 404)
+    await setOwnedBotArchived(me, first.id, false)
+    assert.equal(await dispatched(first.id), writer.id)
+    await assign(first.id, null)
+    assert.equal(await dispatched(first.id), undefined)
+    assert.equal(await dispatched(first.id, writer.id), writer.id)
+    assert.equal(await dispatched(second.id), reviewer.id)
+  })
+
+  await t.test('a profile assignment waiting on a concurrent Bot archive cannot change the restored Bot', async () => {
+    const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
+    const { archiveBotInScope } = await import('../lib/tenant-data/bot-ownership')
+    const profile = await new AgentProfileStore(pool).create(me, { name: 'Pending assignment' })
+    const bot = await createOwnedBot(me, { name: 'Concurrent archive', shape: 'cercle', environmentId: defaultEnv })
+    const writer = await pool.connect()
+    try {
+      await writer.query('BEGIN')
+      const { rows: [{ pid }] } = await writer.query('SELECT pg_backend_pid() AS pid')
+      await archiveBotInScope(writer, me, bot.id, true)
+      const change = rejects(updateOwnedBot(me, { botId: bot.id, defaultProfileId: profile.id }), 'botNotFound')
+      await waitForBotWrite(pid)
+      await writer.query('COMMIT')
+      await change
+    } finally { await writer.query('ROLLBACK'); writer.release() }
+    await archiveBotInScope(pool, me, bot.id, false)
+    assert.equal((await row(bot.id)).defaultProfileId, null)
   })
 
   await t.test('effort sits beside the model choice and keeps it', async () => {
@@ -311,11 +393,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
       const {rows: [{pid}]} = await writer.query('SELECT pg_backend_pid() AS pid')
       await writer.query('DELETE FROM bots WHERE id=$1', [id])
       const change = rejects(updateOwnedBot(me, {botId: id, environmentId: apiEnv}), 'botNotFound')
-      const until = Date.now() + 5_000
-      while (!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))', [pid])).rowCount) {
-        assert.ok(Date.now() < until, 'the conditional update must be waiting for the row')
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
+      await waitForBotWrite(pid)
       await writer.query('COMMIT')
       await change
     } finally { await writer.query('ROLLBACK'); writer.release() }

@@ -40,7 +40,10 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   const patch = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined))
   const settings = botSettingsColumns(parseBotSettings(rest))
   if (!Object.keys(patch).length && !Object.keys(settings).length) throw new ActionFailureError('validationGeneric')
-  const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))
+  // A stale profile assignment or clear must also lose to an archive that
+  // commits between the ownership check and the write.
+  const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId),
+    settings.defaultProfileId !== undefined ? isNull(bots.archivedAt) : undefined)
   const findMine = () => db.select({ id: bots.id }).from(bots).where(owned).limit(1)
   let binding: SQL | undefined
   if (Object.keys(settings).length) {
