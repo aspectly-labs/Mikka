@@ -79,7 +79,7 @@ const directoryWorkMetaSql = `jsonb_build_object(
         'pauseReason',f."pauseReason",'stopReason',f."stopReason",
         'replaced',(root."threadReplacedBy" IS NOT NULL OR f."runReplaced"),
         'fork',(COALESCE(root."threadRelation", '')='fork' OR f."runFork"),
-        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'directTurn',${directEvidenceSql('agent_runs')},
+        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'directTurn',${directEvidenceSql()},
         'factory',CASE WHEN factory.allowed AND factory.matches THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
           'merged',factory.merged,'accepted',factory.accepted,'questionSince',factory."questionSince",

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { issues } from '@/lib/db/schema'
+import { agentRuns, issues } from '@/lib/db/schema'
+import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
 import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
 import { publicThreadTurn, type ThreadFactoryFlow, type ThreadTurnEvidence } from '../factory/thread-turn'
 import { directEvidenceSql } from '../factory/direct-turn-sql'
@@ -73,14 +74,17 @@ export interface RunChain {
   attempts: RunAttempt[]
 }
 
-// Chain lists must not transfer the private response text from any attempt.
-const COMPACT_FAILURE = dialect.sqlToQuery(runFailureBrief).sql
 const DEVICE_OFFLINE = dialect.sqlToQuery(runDeviceOffline).sql
-const selectAttempts = (ownerDetail = false) => `a.root::text AS "rootRunId", agent_runs.id::text AS "runId", agent_runs.status, agent_runs.outcome, agent_runs."pauseReason",
-  a.thread_id AS "threadId", agent_runs."stopRequestedAt", agent_runs."createdAt", agent_runs."finishedAt", ${ownerDetail ? 'agent_runs."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
-  (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = agent_runs.id) AS "factoryStage"${ownerDetail ? `,
-  jsonb_build_object('harness', agent_runs."agentDefinition"->'harness', 'followUpControl', agent_runs."agentDefinition"->'followUpControl',
-    'codexGoal', agent_runs."agentDefinition"->>'codexGoal' IS NOT NULL) AS "goalDefinition"` : ''}`
+
+// Chain lists must not transfer the private response text from any attempt.
+const selectAttempts = (ownerDetail = false) => dialect.sqlToQuery(sql`
+  a.root::text AS "rootRunId", ${agentRuns.id}::text AS "runId", ${agentRuns.status}, ${agentRuns.outcome}, ${agentRuns.pauseReason},
+  a.thread_id AS "threadId", ${agentRuns.stopRequestedAt}, ${agentRuns.createdAt}, ${agentRuns.finishedAt},
+  ${ownerDetail ? agentRuns.failureDetails : runFailureBrief} AS "failureDetails",
+  (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId"=${agentRuns.id}) AS "factoryStage"${ownerDetail ? sql`,
+  jsonb_build_object('harness', ${jsonbPath(agentRuns.agentDefinition, 'harness')},
+    'followUpControl', ${jsonbPath(agentRuns.agentDefinition, 'followUpControl')},
+    'codexGoal', ${jsonbText(agentRuns.agentDefinition, 'codexGoal')} IS NOT NULL) AS "goalDefinition"` : sql``}`).sql
 
 /**
  * The newest `limit` chains on an issue among `userIds`' runs. Runs are folded by root
@@ -142,7 +146,7 @@ export async function readRunChain(q: ThreadQueryable, userId: string, runId: st
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT ${selectAttempts(true)}, root."codexPlanEnabled",
-      ${directEvidenceSql('agent_runs')} AS "directTurn", (${DEVICE_OFFLINE}) AS "deviceOffline"
+      ${directEvidenceSql()} AS "directTurn", (${DEVICE_OFFLINE}) AS "deviceOffline"
     FROM assigned a JOIN agent_runs ON agent_runs.id = a.id JOIN agent_runs root ON root.id = a.root
     ORDER BY (a.id=a.root) DESC,agent_runs."createdAt",agent_runs.id`, [runId, userId])
   const [chain] = foldChains(rows)

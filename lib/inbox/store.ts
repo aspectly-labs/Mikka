@@ -170,7 +170,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0,
         r.thread_id,coalesce(t.bot_id,r."botId"),NULL::uuid,NULL::integer,NULL::jsonb
       FROM (
-        SELECT ${runFacts}, ${directEvidenceSql('agent_runs','work.standalone')} AS turn,
+        SELECT ${runFacts}, ${directEvidenceSql('work.standalone')} AS turn,
           work.archived, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
         FROM agent_runs JOIN (
           WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}

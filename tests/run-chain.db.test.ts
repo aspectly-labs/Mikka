@@ -121,14 +121,19 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     const a = await run(me, issueId, 'failed'), b = await run(me, issueId, 'failed', cont(a))
     const failure: RunFailure = { schemaVersion: 1, code: 'run_api_key_invalid', category: 'api_key', provider: 'openai', status: 401,
       providerMessage: 'Private provider reply for this attempt', causes: [{ name: 'APIError' }], runId: b, appVersion: 'test', occurredAt: '2026-11-07T12:00:00.000Z' }
-    await pool.query('UPDATE agent_runs SET "failureDetails"=$2 WHERE id=$1', [b, JSON.stringify(failure)])
+    const goal = { id: randomUUID(), objective: 'Private worker goal', tokenBudget: null }
+    await pool.query('UPDATE agent_runs SET "failureDetails"=$2,"agentDefinition"=$3 WHERE id=$1',
+      [b, JSON.stringify(failure), JSON.stringify({ harness: 'codex', codexGoal: goal })])
     const listed = await measured(() => listIssueRunChains(pool, issueId, [me.userId], 20))
     assert.equal(listed.statements, 1)
     assert.equal(listed.value[0].attempts[1].failureDetails?.code, 'run_api_key_invalid')
-    assert.doesNotMatch(JSON.stringify(listed.value), /Private provider reply|APIError/)
+    assert.doesNotMatch(JSON.stringify(listed.value), /Private provider reply|APIError|Private worker goal/)
+    assert.equal(listed.value[0].attempts[1].nativeGoal, undefined)
     const detail = await measured(() => readRunChain(pool, me.userId, a))
     assert.equal(detail.statements, 1)
     assert.deepEqual(detail.value?.attempts[1].failureDetails, failure)
+    assert.deepEqual(detail.value?.attempts.map(item => item.nativeGoal), [undefined, true])
+    assert.doesNotMatch(JSON.stringify(detail.value), /Private worker goal/)
     assert.equal(await readRunChain(pool, 'unrelated-owner', b), null)
     assert.equal(detail.value?.attempts[0].failureDetails, undefined, 'historical attempts remain compatible')
   })

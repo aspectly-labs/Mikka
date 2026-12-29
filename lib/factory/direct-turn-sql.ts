@@ -1,12 +1,14 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, factoryAttempts } from '../db/schema'
-import { jsonbTextSql } from '../primitives/jsonb-predicates'
+import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
 import { runDeviceOffline } from '../task-state-query'
+
+const dialect = new PgDialect()
 
 // Read device presence for the authorized task's current queued turn. A
 // reconnect can clear this block without a task revision or a run event.
-export const directTurnOffline = new PgDialect().sqlToQuery(sql`t."issueId" IS NULL AND t.reason='direct_turn'
+export const directTurnOffline = dialect.sqlToQuery(sql`t."issueId" IS NULL AND t.reason='direct_turn'
   AND t.status='pending' AND EXISTS (
     SELECT 1 FROM ${factoryAttempts} active JOIN ${agentRuns} ON agent_runs.id=active."runId"
     WHERE active.id=t."attemptId" AND active."taskId"=t.id AND agent_runs.thread_id=t."threadId"
@@ -18,10 +20,12 @@ export const directTurnOffline = new PgDialect().sqlToQuery(sql`t."issueId" IS N
 // cleared) is not a direct turn. Its root must have a standalone receipt.
 export const standaloneReceipt = `root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL`
 
-export function directEvidenceSql(run: 'x' | 'agent_runs', receipt: typeof standaloneReceipt | 'work.standalone' = standaloneReceipt) {
-  return `CASE WHEN ${run}."issueId" IS NULL AND ${receipt}
-      AND ${run}."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
-    THEN jsonb_build_object('outcome', ${jsonbTextSql(run + '.report', 'factoryOutcome')}, 'stopReason', ${run}."stopReason",
-      'finished',${run}."finishedAt" IS NOT NULL, 'stopRequested',${run}."stopRequestedAt" IS NOT NULL,
-      'question', ${run}.report ? 'question' OR ${run}.report->'openQuestions' <> '[]'::jsonb) END`
+// All three projections join the current run without an alias. Use its typed
+// columns even when a second copy of the table supplies the root receipt.
+export function directEvidenceSql(receipt: typeof standaloneReceipt | 'work.standalone' = standaloneReceipt) {
+  return dialect.sqlToQuery(sql`CASE WHEN ${agentRuns.issueId} IS NULL AND ${sql.raw(receipt)}
+      AND ${jsonbText(jsonbPath(agentRuns.agentDefinition, 'factoryExecution'), 'entrypoint')}='thread'
+    THEN jsonb_build_object('outcome', ${jsonbText(agentRuns.report, 'factoryOutcome')}, 'stopReason', ${agentRuns.stopReason},
+      'finished',${agentRuns.finishedAt} IS NOT NULL, 'stopRequested',${agentRuns.stopRequestedAt} IS NOT NULL,
+      'question', ${agentRuns.report} ? 'question' OR ${jsonbPath(agentRuns.report, 'openQuestions')} <> '[]'::jsonb) END`).sql
 }
