@@ -50,17 +50,15 @@ export async function setAttentionEnabled(userId: string, enabled: boolean, exec
   })
 }
 
-/** What a judgment or a handoff brief reads of a matter. Its evidence and assessment (often tens of KB each) stay
- * in the database: ingest reads up to 11 matters per notification (#1212). */
-const briefColumns = {
+/** Ingest reads up to 11 matters per notification. Evidence and assessment stay in the database (#1212). */
+const judgmentColumns = {
   id: attentionMatters.id, title: attentionMatters.title, level: attentionMatters.level, state: attentionMatters.state, reason: attentionMatters.reason,
+}
+const briefColumns = {
+  ...judgmentColumns,
   personAsked: attentionMatters.personAsked, recheck: attentionMatters.recheck, updatedAt: attentionMatters.updatedAt,
 }
 type MatterSummary = Pick<Matter, keyof typeof briefColumns>
-
-function context(matter: MatterSummary, id = matter.id): MatterContext {
-  return { id, title: matter.title, level: matter.level, state: matter.state, reason: matter.reason }
-}
 
 const byKey = (userId: string, key: string) => and(eq(attentionMatters.userId, userId),
   or(eq(attentionMatters.matterKey, key), sql`${attentionMatters.evidence}->'keys' @> ${JSON.stringify([key])}::jsonb`))
@@ -71,12 +69,17 @@ const byKey = (userId: string, key: string) => and(eq(attentionMatters.userId, u
  * (m1, m2…) for the `continues` question. `ids` maps a short id back.
  */
 export async function judgmentContext(userId: string, key: string, now = new Date()): Promise<{ same: MatterContext | null; matters: MatterContext[]; ids: Map<string, string> }> {
-  const [same] = await db.select(briefColumns).from(attentionMatters).where(byKey(userId, key)).limit(1)
-  const recent = await db.select(briefColumns).from(attentionMatters)
+  const [same] = await db.select(judgmentColumns).from(attentionMatters).where(byKey(userId, key)).limit(1)
+  const recent = await db.select(judgmentColumns).from(attentionMatters)
     .where(and(eq(attentionMatters.userId, userId), gte(attentionMatters.updatedAt, new Date(now.getTime() - MATTERS_DAYS * 86_400_000)), ...(same ? [ne(attentionMatters.id, same.id)] : [])))
     .orderBy(desc(attentionMatters.updatedAt)).limit(MATTERS_FOR_JUDGMENT)
-  const ids = new Map(recent.map((matter, index) => [`m${index + 1}`, matter.id]))
-  return { same: same ? context(same) : null, matters: recent.map((matter, index) => context(matter, `m${index + 1}`)), ids }
+  const ids = new Map<string, string>()
+  const matters = recent.map((matter, index) => {
+    const id = `m${index + 1}`
+    ids.set(id, matter.id)
+    return { ...matter, id }
+  })
+  return { same: same ?? null, matters, ids }
 }
 
 /**
