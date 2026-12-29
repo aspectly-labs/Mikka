@@ -116,6 +116,18 @@ describe("safe diagnostic boundaries", () => {
     expect(failure.providerMessage).toBeUndefined()
   })
 
+  it("removes prompt echoes when a sensitive array reports its length only once", () => {
+    let reads = 0
+    const sensitiveText = new Proxy(["calico7"], {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "length" && ++reads > 1) throw new Error("length unavailable")
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      },
+    })
+    const error = api(400, "invalid_request_error", "The provider rejected calico7.")
+    expect(captureRunFailure(error, { ...context, sensitiveText }).providerMessage).toBeUndefined()
+  })
+
   it("inspects context request input beyond the old 256-string cutoff", () => {
     const messages = Array.from({ length: 257 }, (_, index) => ({ role: "user", content: index === 256 ? "late private canary" : `Synthetic input ${index}` }))
     const failure = captureRunFailure(api(400, "invalid_request_error", "Request rejected: late private canary"), { ...context, requestBodyValues: { messages } })
@@ -156,6 +168,7 @@ describe("safe diagnostic boundaries", () => {
       { ...context, requestBodyValues: { prompt: "p".repeat(2_097_153) } },
       { ...context, requestBodyValues: deep },
       { ...context, requestBodyValues: { prompt: Array.from({ length: 257 }, (_, index) => `input ${index}`) } },
+      { ...context, sensitiveText: Array<string>(2_049).fill("unrelated") },
     ]
     for (const input of contexts) {
       const failure = captureRunFailure(api(400, "invalid_request_error", "The requested operation is not supported."), input)
@@ -233,6 +246,14 @@ describe("safe diagnostic boundaries", () => {
     expect(captureRunFailure(cycle, context).causes).toHaveLength(1)
   })
 
+  it("retains the first three aggregate errors in order and checks them for prompt echoes", () => {
+    const error = api(400, "invalid_request_error", "The provider rejected calico7.")
+    const errors = [error, { name: "TypeError" }, { name: "Error", prompt: "calico7" }, { name: "TimeoutError" }]
+    const failure = captureRunFailure({ name: "AggregateError", errors }, context)
+    expect(failure.causes.map((cause) => cause.name)).toEqual(["AggregateError", "AI_APICallError", "TypeError", "Error"])
+    expect(failure.providerMessage).toBeUndefined()
+  })
+
   it("drops freeform provider names and unsafe identity fields", () => {
     const failure = captureRunFailure(api(500, "server_error"), { provider: "https://private.example/api", runId: "private@example.com", appVersion: "secret/value" })
     expect(failure.provider).toBeUndefined()
@@ -277,7 +298,7 @@ describe("transport and legacy compatibility", () => {
     const failure = captureRunFailure(api(400, "invalid_request_error"), context)
     const invalid = [
       { ...failure, schemaVersion: 2 }, { ...failure, provider: "private-provider" }, { ...failure, providerMessage: "x".repeat(513) },
-      { ...failure, causes: Array(9).fill({ name: "Error" }) }, { ...failure, causes: { length: 0 } },
+      { ...failure, causes: Array(9).fill({ name: "Error" }) }, { ...failure, causes: { length: 0 } }, { ...failure, causes: Array(1) },
       { ...failure, causes: [{ name: "private-cause" }] }, { ...failure, causes: [{ name: "Error", code: "private-code" }] },
       { ...failure, raw: "private" }, { ...failure, status: 200 }, { ...failure, detail: "cli_missing" },
       { ...failure, occurredAt: "today" }, { ...failure, code: "unregistered" },
