@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -9,7 +9,6 @@ import { resolveSettingValue } from '@/lib/settings/registry'
 import { personalSettingValues } from '@/lib/settings/schema'
 import { personLocale } from '@/lib/suggestions/action-title-server'
 import { localClock, safeTimeZone } from '@/lib/suggestions/briefing'
-import type { UserFactKind } from './kinds'
 import { clampSubject, EVIDENCE_MAX, mergedEvidence, mergedValue, planConsolidation, raisedConfidence, subjectKey, type ConsolidationDecider, type FactInput } from './facts'
 import { foldRepository } from './repository'
 
@@ -153,36 +152,9 @@ export async function recordFacts(userId: string, facts: readonly FactInput[], {
   return written
 }
 
-const shownColumns = { id: userFacts.id, kind: userFacts.kind, subject: userFacts.subject, repository: userFacts.repository, value: userFacts.value, confidence: userFacts.confidence, lastSeenAt: userFacts.lastSeenAt, expiresAt: userFacts.expiresAt, userEdited: userFacts.userEdited }
-type ShownFact = { id: string; kind: UserFactKind; subject: string; repository: string | null; value: Record<string, unknown>; confidence: number; lastSeenAt: Date; expiresAt: Date | null; userEdited: boolean }
-
 /**
- * The person's active facts for 记忆, most certain first within each kind.
- * Every repository's facts are here: 记忆 is the person's whole profile, so
- * they can see and correct what Mikka believes about them anywhere.
- */
-export async function listFacts(userId: string): Promise<ShownFact[]> {
-  return db.select(shownColumns).from(userFacts).where(and(eq(userFacts.userId, userId), eq(userFacts.state, 'active')))
-    .orderBy(asc(userFacts.kind), desc(userFacts.confidence), desc(userFacts.lastSeenAt)).limit(500)
-}
-
-/**
- * Removes a fact from 记忆. The row stays as `deleted` with its details and
- * evidence cleared, so the same fact is not learnt again. False when it is
- * not the person's.
- */
-export async function deleteFact(userId: string, id: string): Promise<boolean> {
-  return db.transaction(async tx => {
-    const rows = await tx.update(userFacts).set({ state: 'deleted', value: {}, evidence: [], sourceKind: null, sourceId: null, sourceUrl: null, updatedAt: new Date() })
-      .where(and(eq(userFacts.id, id), eq(userFacts.userId, userId), ne(userFacts.state, 'deleted'))).returning({ id: userFacts.id })
-    if (rows.length) await tx.delete(userFactDecisions).where(and(eq(userFactDecisions.userId, userId), eq(userFactDecisions.factId, id)))
-    return rows.length > 0
-  })
-}
-
-/**
- * Removes every fact from 记忆 the way deleteFact removes one: rows stay as
- * `deleted` with details and evidence cleared, so they are not learnt again.
+ * Removes every fact from 记忆. Rows stay as `deleted` with details and
+ * evidence cleared, so they are not learnt again.
  * Expired and dismissed facts are cleared too. Returns how many of the
  * removed facts were active, the count 记忆 showed.
  */
