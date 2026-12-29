@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { head, targetHash, retainedDeliverySuite, url } from '../../tests/helpers/factory-retained-delivery'
+import { head, targetHash, nativeReviewSuite, url } from '../../tests/helpers/factory-native-review'
 import { configureFactoryCheck, producerCommandObservations } from './checks'
 
 test('isolated PG: direct question recovery exposes historical native observations without rewriting or passing the producer', { skip: !url, timeout: 180_000 }, async t => {
-  await retainedDeliverySuite(t, async ({ pool, nativeReview }) => {
-    const f = await nativeReview(t)
+  await nativeReviewSuite(t, async ({ pool, nativeReview }) => {
+    const f = await nativeReview()
     const result = await f.store.read('owner', f.task.id)
     assert.equal(result.task.stage, 'review')
     assert.equal(result.task.status, 'running')
@@ -114,6 +114,8 @@ test('isolated PG: direct question recovery exposes historical native observatio
       ['wrong original execute attempt', `UPDATE factory_events SET result=jsonb_set(result,'{task,attemptId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.recoveryEventId, result.task.attemptId]],
       ['wrong explicit epoch', `UPDATE factory_events SET result=jsonb_set(result,'{task,sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.recoveryEventId, randomUUID()]],
       ['wrong producer attempt status', `UPDATE factory_attempts SET status='failed' WHERE id=$1`, [f.producerAttemptId]],
+      ['missing delivery commit', `UPDATE agent_runs SET report=report-'deliverableCommit' WHERE id=$1`, [f.producerRunId]],
+      ['missing source commit', `UPDATE agent_runs SET report=report-'sourceCommit' WHERE id=$1`, [f.producerRunId]],
       ['changed delivered commit', `UPDATE agent_runs SET report=jsonb_set(report,'{deliverableCommit}',to_jsonb($2::text)) WHERE id=$1`, [f.producerRunId, 'd'.repeat(40)]],
       ['wrong source attempt stage', `UPDATE factory_attempts SET stage='spec' WHERE id=$1`, [f.historyAttemptId]],
       ['wrong source attempt status', `UPDATE factory_attempts SET status='passed' WHERE id=$1`, [f.historyAttemptId]],

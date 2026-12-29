@@ -19,7 +19,7 @@ import type { FactoryAttempt, FactoryGate, FactoryTask } from "./store";
 import { digest, redactArtifact } from "./evidence";
 import { humanQuestionAnswerSchema, questionFingerprint } from './questions/contract';
 import { factoryEventId } from './event-id';
-import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot';
+import { reportedCandidateShaSql } from './execution-receipt';
 import { completedQuestionExecution, observationTime, type ObservationTask, type ObservedCandidate } from './resumed-command-observations';
 import { inheritedCommandObservations } from './inherited-command-observations';
 import { intersectRunPolicy } from '../run-assignment-policy';
@@ -41,7 +41,7 @@ function reviewPolicy(host: RunPolicy): RunPolicy {
 async function readCheckRepair(tx: Query, task: FactoryTask, attemptId: string, childRunId: string | null) {
   const { rows } = await tx.query(`SELECT a.*,e."eventId" AS "repairEventId",e.request,e.result AS repair,to_jsonb(f) AS previous,
       to_jsonb(c) AS candidate,r.id AS "checkRunId",r."botId",r.status AS "runStatus",r."stopReason",r."stopRequestedAt",r."retryOf",r."sessionId" AS "runSessionId",r.kind,r."baseBranch",r."deviceRepoId",r.report,r.error,
-      child."continuesRunId",${reportedCandidateShaSql()} AS sha
+      child."continuesRunId",${reportedCandidateShaSql} AS sha
     FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id AND a.id=$6
     LEFT JOIN factory_events e ON e."taskId"=t.id AND e.request->'change'->>'action'='repair' AND e.result->'task'->>'attemptId'=a.id::text
     LEFT JOIN factory_attempts f ON f."taskId"=t.id AND f.position=a.position-1
@@ -69,7 +69,6 @@ async function readCheckRepair(tx: Query, task: FactoryTask, attemptId: string, 
   // A known check-repair edge with a missing receipt must never restore old targets.
   if (!modelSelected && !failedCheck(previous) && !failedCheck(recorded)) return null;
   if (!repair || !failedCheck(previous)) throw new FactoryError('factorySourceMismatch');
-  if (candidate) row.sha = await resolveFactoryCandidateSha(tx, task, candidate, row.sha);
   const { rows: [finish] } = await tx.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
     [task.id, factoryEventId('check-completion', previous.runId ?? '')]);
   const receipt = finish?.result?.task, check = previous.output?.check, completion = previous.output?.completion;
@@ -185,12 +184,12 @@ export async function currentFactoryRequest(tx: Query, task: FactoryTask) {
 export async function producerCommandObservations(tx: Query, task: ObservationTask,
   candidate: ObservedCandidate, watermark?: ExecutionObservationWatermark) {
   const producer = candidate.producerExecution
-  const { rows: [bound] } = await tx.query(`SELECT c.id,c.kind,${reportedCandidateShaSql('c', 'r')} AS "reportedSha"
+  const { rows: [bound] } = await tx.query(`SELECT c.id,c.kind,${reportedCandidateShaSql} AS "reportedSha"
     FROM factory_candidates c JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id
-    JOIN agent_runs r ON r.id=c."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    WHERE r.id=$1 AND r."sessionId"=$2 AND r.status='succeeded' AND t."userId"=$3 AND t."issueId"=$4 AND c.id=$5 AND t.id=$6`,
+    JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
+    WHERE producer.id=$1 AND producer."sessionId"=$2 AND producer.status='succeeded' AND t."userId"=$3 AND t."issueId"=$4 AND c.id=$5 AND t.id=$6`,
   [producer.runId, producer.sessionId, task.userId, task.issueId, candidate.id, task.id])
-  const fixedSha = bound ? await resolveFactoryCandidateSha(tx, task, bound, bound.reportedSha) : null
+  const fixedSha = bound?.reportedSha
   const { rows } = fixedSha === candidate.executionSha ? await tx.query(...executionObservations(task, candidate.id, producer)) : { rows: [] }
   const records = rows.slice(0, 32).reverse().map(({ inputJson, outputJson, ...record }) => ({ ...record,
     input: record.inputTruncated ? null : redactArtifact(JSON.parse(inputJson ?? 'null')),
@@ -327,7 +326,7 @@ export async function configureFactoryCheck(
   if (task.stage !== "review" || task.status !== "pending" || !task.candidateId)
     throw new FactoryError("factoryCheckBindingMismatch");
   const { rows: [row] } = await tx.query(
-    `SELECT c.*,EXISTS(SELECT 1 FROM project_decisions pd WHERE (pd."runId"=producer.id OR pd."factoryTaskId"=c."taskId") AND pd."recordStatus"='active' AND NOT EXISTS(SELECT 1 FROM project_decisions replacement WHERE replacement."supersedesId"=pd.id)) AS "hasProjectDecision",producer.report AS "producerReport",(SELECT json_build_object('status',p.status,'pullRequest',p."pullRequest",'branch',p.branch,'baseBranch',p."baseBranch") FROM run_publications p WHERE p."runId"=producer.id AND p."userId"=$4) AS "publicationReceipt",${reportedCandidateShaSql()} AS "executionSha",r."deviceId",r."deviceRepoId",repo."remoteUrl",repo."repoPath",d.enabled,d.kind AS "deviceKind",d."lastSeenAt",d."sessionOpenedAt",d."sessionClosedAt",d.harnesses,a.harness,
+    `SELECT c.*,EXISTS(SELECT 1 FROM project_decisions pd WHERE (pd."runId"=producer.id OR pd."factoryTaskId"=c."taskId") AND pd."recordStatus"='active' AND NOT EXISTS(SELECT 1 FROM project_decisions replacement WHERE replacement."supersedesId"=pd.id)) AS "hasProjectDecision",producer.report AS "producerReport",(SELECT json_build_object('status',p.status,'pullRequest',p."pullRequest",'branch',p.branch,'baseBranch',p."baseBranch") FROM run_publications p WHERE p."runId"=producer.id AND p."userId"=$4) AS "publicationReceipt",${reportedCandidateShaSql} AS "executionSha",r."deviceId",r."deviceRepoId",repo."remoteUrl",repo."repoPath",d.enabled,d.kind AS "deviceKind",d."lastSeenAt",d."sessionOpenedAt",d."sessionClosedAt",d.harnesses,a.harness,
        json_build_object('runId',producer.id,'sessionId',producer."sessionId",'status',producer.status,
          'model',producer."agentDefinition"->>'model','harness',producer."agentDefinition"->>'harness',
          'observedModel',producer.report->'runtime'->>'observedModel',
@@ -353,7 +352,6 @@ export async function configureFactoryCheck(
      AND repo."userId"=$4 AND repo."deviceId"=r."deviceId" FOR SHARE OF repo,d,a`,
     [task.candidateId, task.id, runId, task.userId, task.issueId],
   );
-  if (row) row.executionSha = await resolveFactoryCandidateSha(tx, task, row, row.executionSha);
   if (
     !row ||
     !/^[a-f0-9]{40}$/.test(row.executionSha) ||
@@ -424,7 +422,7 @@ async function readFactoryCheckAssignment(
   const {
     rows: [row],
   } = await tx.query(
-    `SELECT t.id AS "taskId",t."issueId",t.stage,t.status,t."sourceEventId",t."candidateId",a.output,r."baseBranch",r.kind,r."deviceRepoId",r."deviceId",r."retryOf",r."stopRequestedAt",r."botId",t."botId" AS "taskBotId",a.status AS "attemptStatus",a."candidateId" AS "attemptCandidateId",c.repository,c.kind AS "candidateKind",${reportedCandidateShaSql()} AS sha,c.environment,repo."remoteUrl",repo."repoPath"
+    `SELECT t.stage,t.status,t."sourceEventId",t."candidateId",a.output,r."baseBranch",r.kind,r."deviceRepoId",r."deviceId",r."retryOf",r."stopRequestedAt",r."botId",t."botId" AS "taskBotId",a.status AS "attemptStatus",a."candidateId" AS "attemptCandidateId",c.repository,${reportedCandidateShaSql} AS sha,c.environment,repo."remoteUrl",repo."repoPath"
      FROM factory_attempts a JOIN factory_tasks t ON t."attemptId"=a.id AND t.id=a."taskId" AND a.stage=t.stage
      JOIN agent_runs r ON r.id=a."runId" JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
      JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=$2 AND producer."issueId"=t."issueId"
@@ -432,7 +430,6 @@ async function readFactoryCheckAssignment(
      WHERE r.id=$1 AND t."userId"=$2 AND r."userId"=$2 AND r."issueId"=t."issueId"`,
     [runId, userId],
   );
-  if (row) row.sha = await resolveFactoryCandidateSha(tx, { id: row.taskId, userId, issueId: row.issueId }, { id: row.candidateId, kind: row.candidateKind }, row.sha);
   const check = row?.output?.check;
   const policy = runPolicySchema.safeParse(check?.policy);
   if (
@@ -522,8 +519,8 @@ Failure output: ${JSON.stringify(failed.output)}`;
   if (!recovery) {
     const { rows: [context] } = await tx.query(
       `SELECT r.id,r."botId",r.prompt,COALESCE(repo."remoteUrl",repo."repoPath") AS repository,
-          c.repository AS "candidateRepository",producer.id AS "producerRunId",c.kind AS "candidateKind",
-          ${reportedCandidateShaSql()} AS "candidateSha"
+          c.repository AS "candidateRepository",producer.id AS "producerRunId",
+          ${reportedCandidateShaSql} AS "candidateSha"
         FROM factory_candidates c JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=$4 AND producer."issueId"=$5
         JOIN agent_runs r ON r.id=$3 AND r."userId"=$4 AND r."issueId"=$5 AND r.status='queued' AND r."stopRequestedAt" IS NULL
         JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$4 AND repo."deviceId"=r."deviceId"
@@ -531,7 +528,6 @@ Failure output: ${JSON.stringify(failed.output)}`;
         WHERE c.id=$1 AND c."taskId"=$2`,
       [failed.candidateId, task.id, runId, task.userId, task.issueId],
     );
-    if (context) context.candidateSha = await resolveFactoryCandidateSha(tx, task, { id: failed.candidateId, kind: context.candidateKind }, context.candidateSha);
     if (!context || !/^[a-f0-9]{40}$/.test(context.candidateSha) ||
       context.repository !== context.candidateRepository || !(await factoryRunBotMatches(tx, task, context)))
       throw new FactoryError("factoryCheckBindingMismatch");

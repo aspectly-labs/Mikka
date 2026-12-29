@@ -16,7 +16,6 @@ import { factoryWorkspaceReader } from './workspace-reader';
 import { lockCliAgentPolicy, prelockCliRunPolicy } from "@/lib/agent-tool-approval/policy-store";
 import { createFactoryStore } from "./store";
 import { createFactoryHumanStore } from './human-store';
-import { createRetainedDeliverableObserver } from '../cloud-computer/retained-deliverable';
 import { automaticFactoryDispatch } from './automatic-dispatch';
 import { factoryCheckIndependent } from './check-independence';
 import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
@@ -54,8 +53,7 @@ export const factoryGates = {
 const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: factoryGates, onTransition: syncFactoryPresentation });
 export const dispatchCompletedFactoryTask = automaticFactoryDispatch(pool);
 export const factoryStore = bindFactoryStoreWorkspace(pool, humanStoreForBot(null), null);
-export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, dispatchCompletedFactoryTask,
-  createRetainedDeliverableObserver(pool, (tx, scope) => humanStoreForBot(scope.botId).lockTask(tx, scope.ownerId, scope.taskId)));
+export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, dispatchCompletedFactoryTask);
 // #528: a code candidate is accepted by the person's merge of its PR
 // (factoryMerges); deploy_preview/deploy_production are not Factory steps. Only a
 // skill candidate, which has no PR, is still approved and activated here.

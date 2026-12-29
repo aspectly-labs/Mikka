@@ -20,7 +20,6 @@ export const analyticsPaths = ['/mikka', '/mikka/sign-in', '/mikka/en/sign-in']
 export const requiredRuntimeResources = [
   'packages/daemon/scripts/official-e2b-instance-bootstrap.sh',
   'packages/daemon/scripts/refresh-cloud-worker.py',
-  'scripts/e2b/inspect-retained-deliverable.mjs',
 ]
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const decompress = promisify(gunzip)

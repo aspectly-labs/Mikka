@@ -1,7 +1,7 @@
 import { resumedExecution } from '../tenant-data/factory-observations'
 import type { PoolClient } from 'pg'
 import type { FactoryTask } from './store'
-import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot'
+import { reportedCandidateShaSql } from './execution-receipt'
 import { questionExecutionContinuation } from './questions/execution-continuation'
 
 export type ObservedCandidate = {
@@ -18,17 +18,17 @@ export const observationTime = (value: unknown) => value instanceof Date ? value
 export async function completedQuestionExecution(tx: Query, task: ObservationTask, candidate: ObservedCandidate) {
   const producer = candidate.producerExecution
   // Only a run linked to a question can have a host continuation receipt.
-  const { rows: [bound] } = await tx.query(`SELECT c.id,c.kind,${reportedCandidateShaSql('c', 'p')} AS "reportedSha",
+  const { rows: [bound] } = await tx.query(`SELECT c.id,c.kind,${reportedCandidateShaSql} AS "reportedSha",
       t."sourceEventId",t."botId",pa.id AS "producerAttemptId"
     FROM factory_tasks t JOIN factory_candidates c ON c."taskId"=t.id AND c.id=t."candidateId"
-    JOIN agent_runs p ON p.id=c."runId" AND p."userId"=t."userId" AND p."issueId"=t."issueId"
-    JOIN factory_attempts pa ON pa."taskId"=t.id AND pa."runId"=p.id AND pa.stage='execute'
-      AND pa."sessionId"=p."sessionId" AND pa.status IN ('passed','blocked')
-    WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND c.id=$4 AND p.id=$5 AND p."sessionId"=$6
-      AND p."questionContinuation"->>'questionId' IS NOT NULL
+    JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
+    JOIN factory_attempts pa ON pa."taskId"=t.id AND pa."runId"=producer.id AND pa.stage='execute'
+      AND pa."sessionId"=producer."sessionId" AND pa.status IN ('passed','blocked')
+    WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND c.id=$4 AND producer.id=$5 AND producer."sessionId"=$6
+      AND producer."questionContinuation"->>'questionId' IS NOT NULL
       AND t.stage='review' AND c.kind='deliverable'`,
   [task.id, task.userId, task.issueId, candidate.id, producer.runId, producer.sessionId])
-  if (!bound || await resolveFactoryCandidateSha(tx, task, bound, bound.reportedSha) !== candidate.executionSha) return null
+  if (!bound || bound.reportedSha !== candidate.executionSha) return null
   const edge = await questionExecutionContinuation(tx, { ...task, sourceEventId: bound.sourceEventId, botId: bound.botId }, bound.producerAttemptId)
   if (!edge || edge.continuationRunId !== producer.runId || edge.originSessionId !== producer.sessionId) return null
   const { rows: [row] } = await tx.query(...resumedExecution(task, producer, edge))

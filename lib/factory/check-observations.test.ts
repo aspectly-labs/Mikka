@@ -20,10 +20,10 @@ test('independent delivery prompt carries host execution observations and usable
       assert.deepEqual(args, ['agent', 'repo', 'bot', 'owner', 'workspace'])
       return { rows: [{ deviceId: 'device', harness: 'claude_code' }] }
     }
-    if (sql.includes(`p."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++
+    if (sql.includes(`producer."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++
     if (sql.startsWith('SELECT c.id,c.kind')) return { rows: [{ id: 'candidate', kind: 'deliverable', reportedSha: sha }] }
-    if (sql.includes('FROM run_chunks i JOIN run_chunks o')) {
-      assert.deepEqual(args, ['producer', 'native-session', 'owner', 'issue', 'candidate', 'task'])
+    if (sql.includes('i.id AS "inputChunkId",o.id AS "outputChunkId"')) {
+      assert.deepEqual(args, ['producer', 'native-session', 'owner', 'issue', 'candidate', 'task', 'owner', 'issue'])
       return { rows: [{ inputChunkId: 'input-id', outputChunkId: 'output-id', seq: 1, toolName: 'bash', inputJson: JSON.stringify({ command: 'git diff --check && git status --short' }), outputType: 'tool-output-available', outputJson: JSON.stringify({ exitCode: 0, output: ' M DELIVERY.txt' }), inputTruncated: false, outputTruncated: false }] }
     }
     if (sql.includes("UPDATE agent_runs SET kind='acceptance'")) prompt = args[2] as string

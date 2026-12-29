@@ -1,5 +1,5 @@
 import { repairAttempts } from '../tenant-data/factory-attempts'
-import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot';
+import { reportedCandidateShaSql } from './execution-receipt';
 import { questionExecutionContinuation } from './questions/execution-continuation';
 import type { PoolClient } from "pg";
 import { isDeepStrictEqual } from "node:util";
@@ -41,12 +41,12 @@ export async function readFactoryCheckFailure(
   const {
     rows: [candidate],
   } = await tx.query(
-    `SELECT c.*,${reportedCandidateShaSql()} AS "executionSha" FROM factory_candidates c
+    `SELECT c.*,${reportedCandidateShaSql} AS "executionSha" FROM factory_candidates c
       JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=$3 AND producer."issueId"=$4
       WHERE c.id=$1 AND c."taskId"=$2`,
     [task.candidateId, task.id, task.userId, task.issueId],
   );
-  const sha = candidate ? await resolveFactoryCandidateSha(tx, task, candidate, candidate.executionSha) : null;
+  const sha = candidate?.executionSha;
   const check = attempt?.output?.check,
     report = run?.report,
     receipt = finish?.result?.task;
@@ -65,7 +65,7 @@ export async function readFactoryCheckFailure(
     run.botId !== task.botId ||
     !run.sessionId ||
     run.sessionId !== attempt.sessionId ||
-    !candidate ||
+    !sha ||
     receipt?.id !== task.id ||
     receipt.attemptId !== attempt.id ||
     receipt.candidateId !== candidate.id ||

@@ -666,6 +666,8 @@ test("run completion enters review without the Coordinator; replays do not advan
 
       const corruptions: [string, unknown[]][] = [
         [`UPDATE agent_runs SET status='failed' WHERE id=$1`, [exhausted.runId]],
+        [`UPDATE agent_runs SET report=report-'deliverableCommit' WHERE id=$1`, [exhausted.runId]],
+        [`UPDATE agent_runs SET report=report-'sourceCommit' WHERE id=$1`, [exhausted.runId]],
         [`UPDATE factory_events SET request=jsonb_set(request,'{sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId, randomUUID()]],
         [`UPDATE factory_events SET result=jsonb_set(result,'{task,candidateId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId, randomUUID()]],
         [`UPDATE factory_events SET result=jsonb_set(result,'{task,status}','"failed"') WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId]],
@@ -767,8 +769,9 @@ test("run completion enters review without the Coordinator; replays do not advan
     });
 
     await t.test('completion recovery rejects stale/foreign/forged epoch authority and does not fall through to a producer retry', async () => {
-      for (const fault of ['owner', 'revision', 'epoch', 'receipt', 'candidate', 'publication']) {
+      for (const fault of ['owner', 'revision', 'epoch', 'missing epoch', 'receipt', 'candidate', 'publication']) {
         const f = await exhaustedCompletion();
+        if (fault === 'missing epoch') await pool.query(`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId]);
         if (fault === 'epoch') await pool.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [f.task.attemptId, randomUUID()]);
         if (fault === 'receipt') await pool.query(`DELETE FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [f.task.id]);
         if (fault === 'candidate') await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{verify,status}','"failed"') WHERE id=$1`, [f.runId]);
@@ -782,6 +785,30 @@ test("run completion enters review without the Coordinator; replays do not advan
         assert.deepEqual(await history(f.task.id, f.runId, f.task.attemptId), before, fault);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_candidates WHERE "taskId"=$1', [f.task.id])).rows[0].n, 0, fault);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1', [f.task.id])).rows[0].n, 1, fault);
+      }
+    });
+
+    await t.test('delivery completion and watchdog retry require both daemon commits before creating a candidate', async () => {
+      const repo = randomUUID();
+      await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath") VALUES($1,$2,'owner','/home/user/.mikka/bot-workspaces/incomplete')`, [repo, deviceId]);
+      const sourceCommit = 'a'.repeat(40), deliverableCommit = 'b'.repeat(40);
+      for (const report of [{ sourceCommit }, { deliverableCommit }, { sourceCommit, deliverableCommit: 'main' }, { sourceCommit: [sourceCommit], deliverableCommit }]) {
+        const current = await runningTask();
+        await succeed(current.runId);
+        await pool.query(`UPDATE agent_runs SET "deviceRepoId"=$2,report=$3 WHERE id=$1`, [current.runId, repo, report]);
+        await sweep.run('owner', current.runId);
+        const blocked = await store.read('owner', current.task.id);
+        assert.equal(blocked.task.status, 'blocked');
+        assert.equal(blocked.task.stage, 'execute');
+        assert.deepEqual(blocked.candidates, []);
+
+        const exhausted = await exhaustedCompletion();
+        await pool.query(`UPDATE agent_runs SET "deviceRepoId"=$2,report=$3 WHERE id=$1`, [exhausted.runId, repo, report]);
+        const before = await store.read('owner', exhausted.task.id);
+        assert.equal(before.completionRecovery, undefined);
+        const human = createFactoryHumanStore(pool, () => store, async () => assert.fail('incomplete delivery dispatched'));
+        assert.equal((await handleFactory(human, exhausted.request)).status, 409);
+        assert.deepEqual(await store.read('owner', exhausted.task.id), before);
       }
     });
 

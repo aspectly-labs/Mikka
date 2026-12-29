@@ -4,7 +4,7 @@ import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
 import { runVisualEvidence } from '@mikka/protocol/run'
 import { withBasePath } from '../base-path'
 import { factoryEventId } from '../factory/event-id'
-import { completedRecoveryEvidence } from '../factory/deliverable-snapshot'
+import { completedRecoveryEvidence } from '../factory/completion-recovery'
 import { PublicationError } from '../run-publication-result'
 import { publicationEvidenceDigest, publicCaptureToken, validPublicationEvidence, type PublicationEvidence, type PublicCapture } from './publication-contract'
 

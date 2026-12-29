@@ -1,27 +1,17 @@
 // Actual adapters / Claude Agent SDK, local protocol CLI processes and Git.
 // No provider, subscription credentials or external requests.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
-import { gunzipSync } from 'node:zlib'
+import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { runAssignmentSchema, type RunAssignment } from '@mikka/protocol'
 import { createHostedBotRunner } from '../src/subscription-hosted-runner'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
-import { CodexAdapter } from '../src/adapters/codex'
-import { spawnCli } from '../src/agents/child'
-import { takeCheckpoint } from '../src/agents/checkpoint'
-import { retainDeliverable, snapshotTree } from '../src/agents/publish'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
 import { RunJournal } from '../src/runs/journal'
-import { RunSupervisor } from '../src/runs/supervisor'
-import { Outbox } from '../src/outbox'
 import { MemoryServer } from './memory-server'
 import { Daemon } from '../src/main'
-import { WorktreeManager } from '../src/worktrees'
 import { runPaths } from '../src/agents/run-context'
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
@@ -194,127 +184,6 @@ for (const harness of ['codex', 'claude_code'] as const) {
     } finally { await daemon.stop() }
   }, 45000)
 }
-
-it('codex: a real legacy submitted journal accepts an explicitly retained fixture worktree without rewriting history', async () => {
-  vi.stubEnv('HOME', tempDir()); vi.stubEnv('CODEX_HOME', join(process.env.HOME!, '.codex')); vi.stubEnv('FIXTURE_MACHINE_AUTH', '1')
-  const root = tempDir('question-journal-')
-  const roots = { botWorkspaces: join(root, 'bot-workspaces'), worker: join(root, 'worker') }
-  const repoPath = join(roots.botWorkspaces, randomUUID()), stateDir = join(roots.worker, 'adapters')
-  mkdirSync(roots.botWorkspaces, { recursive: true }); mkdirSync(stateDir, { recursive: true })
-  renameSync(await makeRepo(), repoPath)
-  const artifact = 'factory retained delivery\n7 - 4 = 3\nverified artifact\n'
-  const binary = join(root, 'fake-codex-legacy-submission.mjs')
-  const source = readFileSync(resolve(import.meta.dirname, 'fakes/fake-codex-subscription.mjs'), 'utf8')
-  const marker = "    if (prompt === 'ORIGINAL_QUESTION') {"
-  expect(source.split(marker)).toHaveLength(2)
-  // Extend only this disposable CLI process. It writes the file and calls the
-  // real MCP submit tool; no test code writes a journal state.
-  writeFileSync(binary, source.replace(marker, `
-    if (prompt === 'LEGACY_OWNER_ANSWER') {
-      writeFileSync('artifact.txt', ${JSON.stringify(artifact)})
-      const args = JSON.parse(process.argv.find(value => value.startsWith('mcp_servers.mikka.args=')).slice('mcp_servers.mikka.args='.length))
-      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'submit', arguments: { summary: 'Synthetic answered delivery' } } }) + '\\n', stdio: ['pipe', 'pipe', 'pipe'] })
-    }
-${marker}`))
-  chmodSync(binary, 0o700)
-  const deviceId = randomUUID(), repoId = randomUUID(), issueId = randomUUID()
-  const server = new MemoryServer(deviceId), log = createLogger({ level: 'silent' })
-  const link = server.link()
-  const journalPath = join(roots.worker, 'runs.json'), journal = new RunJournal(journalPath)
-  const outbox = new Outbox(join(roots.worker, 'outbox'), link, log)
-  const runner = await createHostedBotRunner({ stateDir, link, journal, binaries: { codex: binary } })
-  const supervisor = new RunSupervisor({ journal, adapterStateDir: stateDir, outbox, log,
-    worktrees: new WorktreeManager(join(roots.worker, 'worktrees')),
-    adapters: new Map([['codex', new CodexAdapter({ stateDir, binary, spawnCli })]]),
-    startSubscription: runner.start,
-    prepareRunToolApproval: async assignment => new ToolApprovalGate(assignment.runId, { isLive: () => true }),
-    repository: () => ({ repoId, name: 'Retained question fixture', path: repoPath }),
-    prepareRepository: async () => {}, baseRef: async () => 'main',
-    publisher: { snapshot: ({ worktree, repo }) => snapshotTree(repo.path, worktree),
-      publish: async () => { throw new Error('This unverified fixture must not publish') } },
-  })
-  const firstInput = runAssignmentSchema.parse({ runId: randomUUID(), deviceId, issueId, repoId,
-    baseBranch: 'main', kind: 'implement', harness: 'codex', model: 'fixture-model', prompt: 'ORIGINAL_QUESTION',
-    modelCredential: gatewayCredential('codex'), subscriptionContext: subscriptionContext('codex'),
-    preserveQuestionWorktree: true, subscriptionBinding: { bindingId: randomUUID(), ownerId: 'fixture-owner',
-      workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' } })
-  const finish = async (assignment: RunAssignment) => {
-    server.queueRun(deviceId, assignment)
-    // The real daemon claims before starting. Its tool gate requires the live
-    // server lease; queueing alone supplies no authority to launch the CLI.
-    const claimed = runAssignmentSchema.parse(await link.claimRun(deviceId, assignment.runId))
-    supervisor.start(claimed)
-    await supervisor.idle()
-    await outbox.flushAll()
-    return new RunJournal(journalPath).get(assignment.runId)!
-  }
-  try {
-    const original = await finish(firstInput)
-    const originalCompletion = server.runs.get(firstInput.runId)!.completion!
-    expect({ state: original.state, error: original.error, completion: originalCompletion },
-      `Synthetic question startup: ${JSON.stringify({ original, completion: originalCompletion })}`)
-      .toMatchObject({ state: 'stopped', completion: { stopReason: 'asked_human', report: { question: { questionId: expect.any(String) } } } })
-    const questionId = originalCompletion.report.question!.questionId
-    expect(original).toMatchObject({ state: 'stopped', stopReason: 'asked_human', waitingQuestionId: questionId })
-    expect(original.sessionId).toBeTruthy()
-    // Reproduce the old claim's omission, without using the newer deliverable
-    // flag or granting read-only/report-only treatment to the assignment.
-    const answer = runAssignmentSchema.parse({ ...firstInput, runId: randomUUID(), questionId,
-      prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'LEGACY_OWNER_ANSWER',
-      continuesRunId: firstInput.runId, resumeSessionId: original.sessionId, requireSessionResume: true })
-    const resumed = await finish(answer), completion = server.runs.get(answer.runId)!.completion!
-    expect(resumed).toMatchObject({ state: 'stopped', stopReason: 'submitted', questionResumeState: 'accepted',
-      sessionId: original.sessionId, worktree: original.worktree, baseCommit: original.baseCommit,
-      error: 'Submitted, but no verify command ran; the work is unverified' })
-    expect(resumed.assignment.factoryExecuteKind).toBeUndefined()
-    expect(resumed.assignment.factoryCheck).toBeUndefined()
-    expect(resumed.assignment.policy?.readOnly).not.toBe(true)
-    expect(resumed.assignment.verifyCommand).toBeUndefined()
-    expect(resumed.deliverableCommit).toBeUndefined()
-    expect(completion).toMatchObject({ stopReason: 'submitted', report: { verify: { status: 'not_run' }, sourceCommit: original.baseCommit } })
-    expect(completion.report.publish).toBeUndefined()
-    expect(completion.report.deliverableCommit).toBeUndefined()
-    expect(new RunJournal(journalPath).get(firstInput.runId)).toEqual(original)
-    const historyPath = join(process.env.HOME!, '.codex', 'sessions', 'fixture-subscription-thread.json')
-    const historyBefore = readFileSync(historyPath)
-    expect(JSON.parse(historyBefore.toString()).messages).toEqual(['ORIGINAL_QUESTION', 'LEGACY_OWNER_ANSWER'])
-    const worktreePath = resumed.worktree!, git = (...args: string[]) => execFileSync('git', args, { cwd: worktreePath })
-    // This fixture wrote an uncommitted artifact into the actual worktree.
-    // The real legacy run above produces the journal and artifact, not a retained
-    // commit. Prepare that separate physical precondition explicitly with the
-    // existing host function; this is not a replay of an old production history.
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(resumed.baseCommit)
-    expect(readFileSync(join(worktreePath, 'artifact.txt'), 'utf8')).toBe(artifact)
-    const journalBefore = readFileSync(journalPath), completionBefore = structuredClone(completion)
-    const head = await retainDeliverable(repoPath, worktreePath, answer.runId)
-    expect(readFileSync(journalPath)).toEqual(journalBefore)
-    expect(server.runs.get(answer.runId)!.completion).toEqual(completionBefore)
-    expect(readFileSync(historyPath)).toEqual(historyBefore)
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(head)
-    expect(head).not.toBe(resumed.baseCommit)
-    expect(git('status', '--porcelain').toString()).toBe('')
-    expect(readFileSync(join(worktreePath, 'artifact.txt'), 'utf8')).toBe(artifact)
-    const taken = (await takeCheckpoint({ repoPath, worktree: worktreePath, baseCommit: resumed.baseCommit! }))!
-    const patch = gunzipSync(Buffer.from(taken.checkpoint.patch, 'base64'))
-    const input = { producerRunId: answer.runId, producerSessionId: resumed.sessionId!, deviceId, deviceRepoId: repoId, issueId,
-      repoPath, worktreePath, sourceCommit: resumed.baseCommit!,
-      checkpoint: { patchSha256: createHash('sha256').update(patch).digest('hex'), patchBytes: patch.length, files: taken.checkpoint.files },
-      legacyQuestionSubmission: { questionId, continuesRunId: firstInput.runId } }
-    const indexPath = join(git('rev-parse', '--git-dir').toString().trim(), 'index'), indexBefore = readFileSync(indexPath)
-    // Import the unchanged standalone production probe, including its path,
-    // journal, Git and checkpoint checks, over the Supervisor's actual files.
-    const { inspectRetainedDeliverable } = await import(pathToFileURL(resolve(import.meta.dirname, '../../../scripts/e2b/inspect-retained-deliverable.mjs')).href)
-    const observed = await inspectRetainedDeliverable(input, roots)
-    expect(observed).toMatchObject({ producerRunId: answer.runId, sessionId: original.sessionId, worktreePath,
-      head, tree: taken.tree, clean: true, diffSha256: input.checkpoint.patchSha256, diffBytes: patch.length })
-    await expect(inspectRetainedDeliverable({ ...input, legacyQuestionSubmission: undefined }, roots))
-      .rejects.toThrow('retained_delivery_journal_state_mismatch')
-    expect(readFileSync(journalPath)).toEqual(journalBefore)
-    expect(readFileSync(indexPath)).toEqual(indexBefore)
-    expect(readFileSync(historyPath)).toEqual(historyBefore)
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(head)
-  } finally { await supervisor.stop(); await outbox.close() }
-}, 45000)
 
 it.each(['latest-history', 'stale-ledger-run', 'missing-latest-history'] as const)(
   'codex: explicit recovery of an accepted failed continuation preserves exact SID and scope: %s',

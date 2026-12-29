@@ -13,29 +13,6 @@ interface ThreadMachineSessionScope {
 const scopeValues = (scope: ThreadMachineSessionScope) =>
   [scope.runId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.operationId]
 
-/** The retained-delivery observer must keep custody state=paused while it
- * briefly resumes the VM. Record provider-confirmed observations separately,
- * inside its existing bounded custody transaction, without changing that row. */
-export async function recordThreadMaintenanceSession(tx: Pick<PoolClient, 'query'>,
-  scope: ThreadMachineSessionScope, leaseId: string, observation: 'running' | 'paused'): Promise<boolean> {
-  const held = `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR KEY SHARE),
-    held AS MATERIALIZED (SELECT m.* FROM thread_machines m JOIN parent ON parent.id=m."runId"
-    WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."operationId"=$5
-      AND m."workerLeaseId"=$6 AND m."workerLeaseUntil">clock_timestamp() AND m.state='paused' AND m."runningSince" IS NULL
-    FOR UPDATE OF m)`
-  const write = observation === 'running'
-    ? `INSERT INTO thread_machine_sessions("runId","ownerId","workspaceId","botId","sandboxId","startedAt",source)
-       SELECT "runId","ownerId","workspaceId","botId","sandboxId",clock_timestamp(),'observed' FROM held
-       ON CONFLICT ("runId") WHERE "endedAt" IS NULL DO NOTHING RETURNING id`
-    : `UPDATE thread_machine_sessions s SET "endedAt"=GREATEST(s."startedAt",clock_timestamp()),reason='paused'
-       FROM held m WHERE s."runId"=m."runId" AND s."ownerId"=m."ownerId" AND s."workspaceId"=m."workspaceId"
-         AND s."botId" IS NOT DISTINCT FROM m."botId" AND s."sandboxId"=m."sandboxId" AND s."endedAt" IS NULL RETURNING s.id`
-  const { rows: [result] } = await tx.query<{ held: boolean; changed: boolean }>(`${held}, changed AS (${write})
-    SELECT EXISTS(SELECT 1 FROM held) AS held,EXISTS(SELECT 1 FROM changed) AS changed`, [...scopeValues(scope),leaseId])
-  if (result.changed) taskActivityChanged(tx, scope.runId)
-  return result.held
-}
-
 /** A late create can finish after cancellation. Preserve the existing cleanup
  * owner and row while closing its interval only after this exact VM's kill ACK. */
 export async function recordCancelledThreadSessionEnd(tx: Pick<PoolClient, 'query'>, scope: ThreadMachineSessionScope) {

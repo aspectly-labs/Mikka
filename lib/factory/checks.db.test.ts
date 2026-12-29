@@ -3174,7 +3174,7 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     const task = { id: randomUUID(), userId: 'fixture-owner', issueId: randomUUID() }
     const producer = { runId: randomUUID(), sessionId: 'native-fixture-session' }
     const candidate = { id: randomUUID(), executionSha: 'b'.repeat(40), producerExecution: producer }
-    await db.query(`INSERT INTO agent_runs VALUES ($1,$2,$3,$4,'succeeded',now()-interval '20 seconds',now()-interval '2 seconds',$5)`, [producer.runId, task.userId, task.issueId, producer.sessionId, JSON.stringify({ deliverableCommit: candidate.executionSha })])
+    await db.query(`INSERT INTO agent_runs VALUES ($1,$2,$3,$4,'succeeded',now()-interval '20 seconds',now()-interval '2 seconds',$5)`, [producer.runId, task.userId, task.issueId, producer.sessionId, JSON.stringify({ sourceCommit: 'a'.repeat(40), deliverableCommit: candidate.executionSha })])
     await db.query('INSERT INTO factory_tasks (id,"userId","issueId","candidateId") VALUES ($1,$2,$3,$4)', [task.id, task.userId, task.issueId, candidate.id])
     await db.query(`INSERT INTO factory_candidates VALUES ($1,$2,$3,'deliverable',NULL)`, [candidate.id, task.id, producer.runId])
     const insert = async (seq: number, chunk: unknown, timing = "now()-interval '10 seconds'") => db.query(`INSERT INTO run_chunks VALUES ($1,$2,$3,$4,${timing})`, [randomUUID(), producer.runId, seq, JSON.stringify(chunk)])
