@@ -684,10 +684,9 @@
     "mode": "built-in",
     "environment": [
       "MIKKA_UI_OVERLAY_DIR",
-      "MIKKA_LOCAL_TEST_ACCOUNTS",
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "The development server uses Nitro’s native drain during worker replacement so admitted requests can finish with their original worker, and before it listens it prepares a loopback database, the official UI overlay’s dependencies and one local development account.",
+    "behavior": "The development server prepares the database and official UI overlay before listening. It uses Nitro’s native drain during worker replacement so admitted requests can finish with their original worker.",
     "test": "apps/api/runtime/dev-tracing.test.mjs"
   },
   "apps/api/scripts/finalize-build.mjs": {
@@ -3344,7 +3343,7 @@
       "MIKKA_UI_OVERLAY_DIR",
       "MIKKA_LOCAL_TEST_ACCOUNTS"
     ],
-    "behavior": "Prepares what pnpm dev needs before anything listens: a loopback PostgreSQL database created and migrated, the official UI overlay’s own dependencies installed when missing, and one development account whose password is generated on the machine and kept in a gitignored file. Refuses to create a database anywhere but this machine.",
+    "behavior": "Checks PostgreSQL before pnpm dev starts, creates missing databases only on loopback and migrates only databases it creates. Installs the official UI overlay’s dependencies when missing.",
     "test": "apps/api/scripts/dev-preflight.test.mjs"
   },
   "lib/pull-request-diff.ts": {
