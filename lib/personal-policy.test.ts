@@ -63,7 +63,8 @@ function batchConsumers(query: Pick<Pool, 'query'>) {
   const batch = createReadBatch(() => ({ 'coordinator.syncCoordinatorChat': {
     args: desktopActionSchemas['coordinator.syncCoordinatorChat'], invoke: () => readPolicyConsumers(query),
   } }))
-  return batch([{ action: 'coordinator.syncCoordinatorChat', args: [null] }])
+  const [calls] = desktopActionSchemas['desktop.readBatch'].parse([[{ action: 'coordinator.syncCoordinatorChat', args: [null] }]])
+  return batch(calls)
 }
 
 test('a Native read batch shares its workspace policy across the real key and subscription readers', async () => {
