@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
+import { answeredFactoryQuestion, issueFactorySubject } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
@@ -42,12 +43,13 @@ const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHE
   (${offlineFact}) AS offline, (${approvalFact}) AS "awaitingApproval", (${failureFact}) AS failure`
 
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
-        SELECT t.id,t."botId",t."threadId",fa."runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
+        SELECT t.id,t."botId",subject.id AS "runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
                (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,(${factoryMerged} OR ${factoryAccepted}) AS completed,
                fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
         FROM factory_tasks t
         LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
         LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+        ${issueFactorySubject}
         WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
         ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
       ) factory ON true`
@@ -110,11 +112,8 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         FROM agent_runs
         WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
           AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
-          AND (factory.allowed IS NOT TRUE OR ("botId" IS NOT DISTINCT FROM factory."botId"
-            AND (factory."threadId" IS NULL OR thread_id=factory."threadId")
-            AND NOT EXISTS (SELECT 1 FROM factory_attempts checker
-              WHERE checker."runId"=agent_runs.id AND checker.stage IN ('review','verify','monitor'))))
-        ORDER BY (factory.allowed AND agent_runs.id=factory."runId") DESC NULLS LAST,"createdAt" DESC,id DESC LIMIT 1
+          AND (factory.allowed IS NOT TRUE OR agent_runs.id=factory."runId")
+        ORDER BY "createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
       -- existence cannot replace the current reader's Task state or grant
@@ -135,11 +134,13 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       CROSS JOIN LATERAL (SELECT coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo') AS metadata) issue
       CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(issue.metadata->'pullRequests')='array'
         THEN issue.metadata->'pullRequests' ELSE '[]'::jsonb END AS items) pull_requests
-      CROSS JOIN LATERAL (SELECT count(*)::integer AS total, min(q."updatedAt") AS "questionSince" FROM factory_questions q
+      CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE ${activeFactoryQuestion})::integer AS total,
+              min(q."updatedAt") FILTER (WHERE ${activeFactoryQuestion}) AS "questionSince",
+              bool_or(q."originRunId"=r.id AND ${answeredFactoryQuestion}) AS answered
+        FROM factory_questions q
         WHERE q."taskId"=factory.id AND q."issueId"=i.id AND q."userId"=$1
               AND factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
-              AND q."candidateId" IS NOT DISTINCT FROM factory."candidateId"
-              AND ${activeFactoryQuestion}) questions
+              AND q."candidateId" IS NOT DISTINCT FROM factory."candidateId") questions
       CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       CROSS JOIN LATERAL (SELECT CASE
         WHEN i.status IN ('done','canceled','duplicate') THEN NULL
@@ -149,6 +150,8 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
              AND factory.stage='clarify' AND factory.status='waiting' THEN 'needsReply'
         WHEN factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
              AND ((factory.stage='approval' AND factory.status IN ('pending','waiting')) OR (factory.stage='spec' AND factory.status='passed')) THEN 'review'
+        WHEN request.reason='needsReply' AND questions.answered THEN
+          CASE WHEN r.status='failed' OR r.outcome='failed' THEN 'failed' END
         WHEN request.reason IS NOT NULL THEN request.reason
         WHEN r."threadReplacedBy" IS NULL AND r.status IN ('queued','preparing','running','finishing') THEN NULL
         WHEN factory.allowed AND (factory.completed OR factory.stage=ANY($8::text[])) THEN NULL

@@ -65,6 +65,12 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
   check({ ...base, runStatus: 'queued', factory: { stage: 'execute', status: 'pending', hasAnsweredQuestion: true, createdAt: now } }, { workStatus: 'waiting', attentionKind: 'answered_question', factoryStage: 'implement' })
   check({ ...base, runStatus: 'running', factory: { stage: 'execute', status: 'running', hasAnsweredQuestion: true, createdAt: now } }, { workStatus: 'working', attentionKind: 'answered_question', factoryStage: 'implement' })
   check({ ...base, runStatus: 'failed', factory: { stage: 'execute', status: 'running', hasAnsweredQuestion: true, createdAt: now } }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: 'implement' })
+  const answered = { stage: 'execute', status: 'pending', hasAnsweredQuestion: true, createdAt: now } as const
+  check({ ...base, runStatus: 'stopped', runOutcome: 'needs_input', factory: answered }, { workStatus: 'waiting', attentionKind: 'answered_question', factoryStage: 'implement' })
+  check({ ...base, runStatus: 'waiting_input', factory: answered }, { workStatus: 'waiting', attentionKind: 'answered_question', factoryStage: 'implement' })
+  check({ ...base, runStatus: 'failed', runOutcome: 'needs_input', factory: answered }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: 'implement' })
+  check({ ...base, runStatus: 'waiting_input', factory: { ...answered, questionSince: now } }, { workStatus: 'needs_you', attentionKind: 'question', factoryStage: 'implement' })
+  check({ ...base, runStatus: 'running', approval: true, factory: answered }, { workStatus: 'needs_you', attentionKind: 'question', factoryStage: 'implement' })
 
   // 6. direct & run-level states (reusing attemptBlockReason via CompactRunFailure)
   check({ ...base, state: 'working', runStatus: 'running' }, { workStatus: 'working', attentionKind: null, factoryStage: null })

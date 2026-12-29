@@ -1,11 +1,13 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { db, pool } from './db'
-import { agentRuns, bots, threads } from './db/schema'
+import { agentRuns, bots, issues, threads } from './db/schema'
+import { jsonbText } from './primitives/jsonb-predicates'
 import type { FactoryTaskRecord } from './factory/store'
 import { namedOutsideToken } from './tokens/scope'
 import { tokenWorkspace } from './tokens/principal'
-import { readFactoryFlowStates } from './factory/public-flow'
+import { factorySourceAllowed, readFactoryFlowStates } from './factory/public-flow'
+import { issueFactorySubject } from './factory/issue-subject-sql'
 
 /**
  * One needs-you projection over the live sources (issue #2935): questions from
@@ -40,15 +42,16 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
     sql`SELECT t.id, t."issueId", t.stage, t.status, th.id AS "threadId"
      FROM factory_tasks t
-     LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-     LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r.kind<>'group_chat' AND r."userId"=t."userId"
-       AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId" AND r."deletedAt" IS NULL
-       AND r."botId" IS NOT DISTINCT FROM t."botId"
-     LEFT JOIN ${threads} th ON th.id=coalesce(t."threadId",r.thread_id)
+     ${sql.raw(issueFactorySubject)}
+     LEFT JOIN ${threads} th ON th.id=coalesce(t."threadId",CASE WHEN subject."attemptId" IS NOT NULL THEN subject.thread_id END)
        AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
        AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
      WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')
-       AND (t."issueId" IS NOT NULL OR th.id IS NOT NULL)
+       AND ((t."issueId" IS NULL AND th.id IS NOT NULL) OR (t."issueId" IS NOT NULL AND ${sql.raw(factorySourceAllowed)}
+         AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=t."issueId" AND i."workspaceId"=t."workspaceId"
+           AND i."ownershipState"='bound' AND i.status NOT IN ('done','canceled','duplicate')
+           AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
+           AND mikka_resource_acl_allowed('account', t."userId", i."workspaceId", 'task', i.id, 'canReadContent'))))
        AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
          AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))`)
   const states = await readFactoryFlowStates(pool, rows)

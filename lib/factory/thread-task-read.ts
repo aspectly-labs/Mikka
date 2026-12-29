@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
 import { factorySourceAllowed } from './public-flow'
+import { issueFactorySubject } from './issue-subject-sql'
 import { factoryScopeAllows, type FactoryIssueScope } from './scope'
 
 export interface ThreadFactoryTaskInput {
@@ -27,15 +28,21 @@ export async function readThreadFactoryTaskId(database: Pick<PoolClient, 'query'
   if (!subjectId) return null
   if (byIssue && !factoryScopeAllows({ userId: viewerId, workspaceId }, issue ?? undefined)) return null
   const fork = threadRelation === 'fork'
+  const primary = byIssue && !fork && Boolean(threadId || chainRunIds)
   const subjectFilter = byIssue ? 't."issueId"=$1' : 't."threadId"=$1 AND t."issueId" IS NULL'
+  // Check the selected task's subject alongside its source. Filtering by the
+  // Thread before LIMIT would let an old task resurface on an unrelated chain.
+  const matches = primary ? 'AND ($4::uuid IS NULL OR subject.thread_id=$4) AND ($5::uuid[] IS NULL OR subject.id=ANY($5))' : ''
+  const links = primary ? [threadId ?? null, chainRunIds ?? null] : fork ? [chainRunIds] : []
   const { rows: [task] } = await database.query<ThreadFactoryTaskRow>(
     `SELECT t.id, t."issueId", t."threadId", t."userId", t."workspaceId",
-       ${factorySourceAllowed} AS "sourceAllowed"
+       (${factorySourceAllowed} ${matches}) AS "sourceAllowed"
      FROM factory_tasks t
+     ${primary ? issueFactorySubject : ''}
      WHERE ${subjectFilter} AND t."userId"=$2 AND t."workspaceId"=$3${fork ? ' AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=ANY($4::uuid[]))' : ''}
      ORDER BY t."updatedAt" DESC, t.id DESC
      LIMIT 1`,
-    fork ? [subjectId, viewerId, workspaceId, chainRunIds] : [subjectId, viewerId, workspaceId],
+    [subjectId, viewerId, workspaceId, ...links],
   )
   if (!task || task.sourceAllowed !== true || task.userId !== viewerId || task.workspaceId !== workspaceId) return null
   if (byIssue) return task.issueId === issueId && factoryScopeAllows(task, issue ?? undefined) ? task.id : null

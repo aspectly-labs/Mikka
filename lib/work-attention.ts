@@ -107,15 +107,6 @@ function resolveFactoryFlow(factory: Omit<WorkFactoryEvidence, 'hasAnsweredQuest
   )
 }
 
-function isRunNeedsYou(row: DirectoryWorkStatusMeta): boolean {
-  return Boolean(
-    row.approval
-    || row.runStatus === 'waiting_input'
-    || (row.runStatus === 'paused' && row.pauseReason === 'human_control')
-    || row.runOutcome === 'needs_input',
-  )
-}
-
 function projectRunWorkStatus(
   row: DirectoryWorkStatusRow,
   factoryStage: FactoryPublicStage | null,
@@ -131,8 +122,11 @@ function projectRunWorkStatus(
     deviceOffline: Boolean(row.offline),
   })
   if (blocked) return { workStatus: 'blocked', attentionKind: 'blocked', factoryStage }
-  if (isRunNeedsYou(row)) return { workStatus: 'needs_you', attentionKind: 'question', factoryStage }
   const answered = !row.fork && row.factory?.hasAnsweredQuestion ? 'answered_question' : null
+  if (row.approval || (row.runStatus === 'paused' && row.pauseReason === 'human_control')
+    || (!answered && (row.runStatus === 'waiting_input' || row.runOutcome === 'needs_input'))) {
+    return { workStatus: 'needs_you', attentionKind: 'question', factoryStage }
+  }
   if (ACTIVE_RUN_STATUSES.has(row.runStatus)) return { workStatus: 'working', attentionKind: answered, factoryStage }
   if (row.runStatus === 'queued') return { workStatus: 'waiting', attentionKind: answered, factoryStage }
   if (row.runStatus === 'failed' || row.runStatus === 'timed_out' || row.runOutcome === 'failed') {

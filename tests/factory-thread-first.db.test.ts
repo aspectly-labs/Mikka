@@ -11,6 +11,10 @@ import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorks
 import { inRequest, threadActionSession } from './support/thread-action-request'
 import { AgentProfileStore } from '../lib/factory/agent-profile-store'
 import { readWorkspaceBlueprints } from '../lib/factory/blueprint-http'
+import { conversationDirectory } from '../lib/conversation-directory'
+import { inbox } from '../lib/inbox/runtime'
+import { listNeedsYou } from '../lib/needs-you'
+import { tokenWorkspace } from '../lib/tokens/principal'
 import { createThread } from '../lib/threads/store'
 import { withPoolTransaction } from '../lib/db/pool-transaction'
 import { adoptProviderContinuation, createFactoryStore } from '../lib/factory/store'
@@ -653,7 +657,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal((await request(botB)).status, 403)
   })
 
-  await t.test('Blueprint retains the primary Thread across review and handoff, without reviving hidden task history', async () => {
+  await t.test('Blueprint, Inbox and Threads retain the primary Thread across review and handoff without reviving hidden task history', async () => {
     const workspaceId = wsA.id
     const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId: envA })
     const scope = { workspaceId, ownerId, botId }
@@ -724,19 +728,65 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     const handoff = await read()
     assert.equal(handoff.recentRuns[0].threadId, thread.id)
     assert.equal(handoff.humanReviewCount, 1)
+    // Approval has no run of its own. A later independent Thread on this Bot and issue cannot claim it.
+    const sibling = await createThread(db, { ...scope, issueId, environmentId: envA, title: 'Separate work' })
+    const siblingRun = await seedRun(pool, { ...run, threadId: sibling.id, status: 'succeeded', createdAt: new Date(Date.now() + 1000) })
+    const pending = async (viewer = ownerId, filter = botId) => (await inbox().list(viewer, workspaceId, 'pending', 50, undefined, filter)).items
+    const directory = async () => (await conversationDirectory(pool, ownerId, workspaceId, { botId })).items
+    const reviews = async (workspace = workspaceId) => (await listNeedsYou({ id: ownerId, [tokenWorkspace]: workspace }))
+      .filter(row => row.issueId === issueId && row.detail === 'pr_review').map(row => row.threadId)
+    const detail = (runId: string, threadId?: string) => readThreadFactoryTaskId(pool, {
+      viewerId: ownerId, ownerId, issueId, workspaceId, threadId, chainRunIds: [runId],
+      issue: { userId: ownerId, scope: 'workspace', scopeVersion: 1, workspaceId, ownershipState: 'bound' },
+    })
+    const checkSubject = async (threadId: string, runId: string) => {
+      const entries = await pending(), threads = await directory()
+      assert.deepEqual({
+        inbox: entries.map(row => [row.factoryTaskId, row.threadId, row.runId, row.attentionKind]),
+        directory: threads.filter(row => row.factoryStage || row.needsYouKind).map(row => [row.threadId, row.id, row.attentionKind]),
+        reviews: await reviews(),
+        detail: [await detail(producer), await detail(reviewer), await detail(siblingRun, sibling.id)],
+      }, {
+        inbox: [[task.id, threadId, runId, 'pr_review']],
+        directory: [[threadId, runId, 'pr_review']],
+        reviews: [threadId],
+        detail: [runId === producer ? task.id : null, null, runId === siblingRun ? task.id : null],
+      })
+      assert.equal(JSON.stringify([entries, threads]).includes('Private information'), false)
+    }
+    await checkSubject(thread.id, producer)
+    assert.deepEqual(await reviews(wsB.id), [])
+    assert.deepEqual(await inbox().pendingCounts(ownerId, workspaceId, botId), { count: 1, suggestionCount: 0 })
+    assert.deepEqual(await pending(otherUserId), [])
+    assert.deepEqual(await pending(ownerId, botA2), [])
+    await pool.query('UPDATE factory_tasks SET "threadId"=$2 WHERE id=$1', [task.id, sibling.id])
+    await pool.query(`UPDATE issues SET status='review' WHERE id=$1`, [issueId])
+    await checkSubject(sibling.id, siblingRun)
+    await pool.query(`UPDATE issues SET status='todo' WHERE id=$1`, [issueId])
+    await pool.query('UPDATE factory_tasks SET "threadId"=NULL WHERE id=$1', [task.id])
     await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [producer])
     assert.equal((await read()).recentRuns[0].threadId, null)
+    assert.deepEqual((await pending()).map(row => [row.threadId, row.runId]), [[null, null]])
+    assert.deepEqual((await directory()).filter(row => row.factoryStage || row.needsYouKind), [])
+    assert.deepEqual(await reviews(), [null])
+    assert.equal(await detail(siblingRun), null)
     await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-12-28"}}}' WHERE id=$1`, [issueId])
     assert.deepEqual((await read()).recentRuns, [])
+    assert.deepEqual(await reviews(), [])
     await pool.query(`UPDATE issues SET content='{"type":"doc"}',status='done' WHERE id=$1`, [issueId])
     assert.deepEqual((await read()).recentRuns, [])
+    assert.deepEqual(await reviews(), [])
     await pool.query(`UPDATE issues SET status='todo' WHERE id=$1`, [issueId])
     await pool.query(`UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='task' AND id=$1`, [issueId])
     assert.deepEqual((await read()).recentRuns, [])
+    assert.deepEqual(await pending(), [])
+    assert.deepEqual(await directory(), [])
+    assert.deepEqual(await reviews(), [])
     await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [issueId])
     assert.equal((await read()).recentRuns.length, 1)
     await pool.query(`UPDATE factory_tasks SET "sourceEventId"=$1 WHERE id=$2`, [randomUUID(), task.id])
     assert.deepEqual((await read()).recentRuns, [])
+    assert.deepEqual(await reviews(), [])
     await create('cancelled')
     assert.deepEqual((await read()).recentRuns, [])
   })

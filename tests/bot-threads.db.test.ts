@@ -6,6 +6,7 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { conversationDirectory } = await import('../lib/conversation-directory')
+  const { inbox } = await import('../lib/inbox/runtime')
   const { botDefaultOptions } = await import('../lib/workspace-admin/bots')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -116,15 +117,44 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     }
 
     // Answered Factory question waiting to resume -> workStatus='waiting', attentionKind='answered_question' (never leaked into needsYouKind)
-    await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending' WHERE id=$1`, [factoryTask])
-    await pool.query(`UPDATE agent_runs SET status='stopped' WHERE id=$1`, [statusRun])
+    const threadId = (await readOne())?.threadId
+    assert.ok(threadId)
+    const thread = { workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, threadId }
+    const origin = await seedWorkRun(pool, { ...thread, continuesRunId: statusRun, status: 'stopped', outcome: 'needs_input' })
+    const asking = randomUUID()
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES($1,$2,'execute',1,2,'waiting',$3,'Asked a question')`, [asking, factoryTask, origin])
+    await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending',"attemptId"=$2 WHERE id=$1`, [factoryTask, asking])
     await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","answerId","answerSource","answeredAt")
       VALUES($1,$2,$3,$4,$5,'execute',$6,'synthetic',1,'{}','context','Question','{}','answered','Answered',$7,$8,'human',now())`,
-      [question, owner, statusIssue, factoryTask, attempt, statusRun, randomUUID(), randomUUID()])
-    assert.deepEqual(
-      { workStatus: (await readOne())?.workStatus, attentionKind: (await readOne())?.attentionKind, needsYouKind: (await readOne())?.needsYouKind },
-      { workStatus: 'waiting', attentionKind: 'answered_question', needsYouKind: undefined },
-    )
+      [question, owner, statusIssue, factoryTask, asking, origin, sourceEvent, randomUUID()])
+    const attention = async () => {
+      const row = await readOne()
+      const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
+      return [row?.workStatus, row?.attentionKind, row?.needsYouKind, pending.items.map(item => item.reason)]
+    }
+    assert.deepEqual(await attention(), ['waiting', 'answered_question', undefined, []])
+    await pool.query(`UPDATE agent_runs SET status='waiting_input',outcome=NULL WHERE id=$1`, [origin])
+    assert.deepEqual(await attention(), ['waiting', 'answered_question', undefined, []])
+
+    // The answer follows its own continuation. That continuation can still ask a different question or fail.
+    await pool.query(`UPDATE agent_runs SET status='stopped',outcome='needs_input' WHERE id=$1`, [origin])
+    const resumed = await seedWorkRun(pool, {
+      ...thread, status: 'running',
+      questionContinuation: { questionId: question, originRunId: origin, originSessionId: 'synthetic', followUp: 'Answer', requireSessionResume: true },
+    })
+    const next = randomUUID()
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES($1,$2,'execute',2,3,'running',$3,'Resuming')`, [next, factoryTask, resumed])
+    await pool.query(`UPDATE factory_tasks SET status='running',"attemptId"=$2 WHERE id=$1`, [factoryTask, next])
+    await pool.query(`UPDATE factory_questions SET status='resuming',"continuationRunId"=$2 WHERE id=$1`, [question, resumed])
+    assert.deepEqual(await attention(), ['working', 'answered_question', undefined, []])
+    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [resumed])
+    assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']])
+    await pool.query(`UPDATE agent_runs SET status='failed',outcome='failed' WHERE id=$1`, [resumed])
+    assert.deepEqual(await attention(), ['blocked', 'failed', 'failed', ['failed']])
+    await seedWorkRun(pool, { ...thread, continuesRunId: resumed, status: 'running' })
+    assert.equal((await readOne())?.attentionKind, null, 'a later follow-up has no answer of its own')
 
     // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
     const directRun = await seedWorkRun(pool, {

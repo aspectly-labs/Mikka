@@ -502,7 +502,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
       await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
         VALUES('task',$1,$2,$3,'private','created')`, [id, workspace, owner])
     }
-    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id) VALUES($1,$2,$3,$4),($5,$2,$3,$6)', [threadA, workspace, owner, botA, threadConv, botB])
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$7),($5,$2,$3,$6,NULL)', [threadA, workspace, owner, botA, threadConv, botB, issueA])
     await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id)
       VALUES($1,$2,$3,$4,$5,$6,'running',$7)`, [runA, owner, issueA, botA, randomUUID(), workspace, threadA])
     await pool.query(`INSERT INTO agent_runs(id,"userId","botId","agentId","workspaceId",status,outcome,thread_id,prompt,"promptTaskStart","promptTaskLength")
@@ -533,6 +533,15 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal(listA.items[0].factoryRevision, 3)
     assert.equal(listA.items[0].factoryStage, 'spec')
     assert.deepEqual(await store.pendingCounts(owner, workspace, botA), { count: 1, suggestionCount: 0 })
+
+    // A historical issue-only task can still open the owner's work, but a detached Thread cannot become its link.
+    await pool.query('UPDATE factory_attempts SET "runId"=NULL WHERE id=$1', [attemptA])
+    const links = async () => (await store.list(owner, workspace, 'pending', 50, undefined, botA)).items.map(i => [i.threadId, i.runId])
+    assert.deepEqual(await links(), [[threadA, runA]])
+    await pool.query('UPDATE factory_attempts SET "runId"=$2 WHERE id=$1', [attemptA, runA])
+    await pool.query('UPDATE threads SET issue_id=NULL WHERE id=$1', [threadA])
+    assert.deepEqual(await links(), [[null, null]])
+    await pool.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [threadA, issueA])
 
     // Filter by botB via HTTP GET (list + count): returns only botB failed conversation
     const httpListB = await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=${botB}`), { id: owner }, store)
