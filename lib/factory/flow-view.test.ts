@@ -200,4 +200,27 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
   const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
   assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
+
+  // Thread-only deliverable (factoryExecution.entrypoint === 'thread', issueId === null, passed) completes without Task acceptance.
+  assert.deepEqual(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
+    { stage: 'completed', workStatus: 'done' },
+  );
+  // Missing canonical factoryExecution.entrypoint or non-null issueId does not auto-complete.
+  assert.equal(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, outcome: 'deliverable' } }, { finishedAt: now }).stage,
+    'implement',
+  );
+  const issueDeliverable = publicFactoryState({ stage: 'execute', status: 'passed', issueId: randomUUID(), route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now });
+  assert.equal(issueDeliverable.stage, 'implement');
+});
+
+test('syncFactoryPresentation returns immediately for thread-only tasks without touching Postgres', async () => {
+  const { syncFactoryPresentation } = await import('./stage-progress');
+  const noDatabase = new Proxy({}, { get() { assert.fail('thread-only presentation sync must not touch SQL'); } }) as never;
+  await syncFactoryPresentation(noDatabase, {
+    id: randomUUID(), userId: 'owner', botId: null, issueId: null, threadId: randomUUID(),
+    scopeVersion: null, sourceEventId: null, route: { flowVersion: 2 },
+    stage: 'execute', status: 'running', revision: 1, attemptId: randomUUID(), candidateId: null, reason: 'Direct thread',
+  });
 });

@@ -24,7 +24,7 @@ export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof cre
     const tx = await pool.connect();
     try {
       await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-      const task = await store.readTask(tx,req.actor.userId,req.taskId);
+      const task = await store.readFlowTask(tx,req.actor.userId,req.taskId);
       const flow = await readFactoryFlow(tx,task);
       await tx.query('COMMIT');
       return { status: 200, body: flow };

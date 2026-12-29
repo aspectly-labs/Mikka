@@ -100,7 +100,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','verify','monitor')
         AND source.report->'modelFallback'->>'retryRunId'=live.id::text LIMIT 1) provider_check ON live."retryOf" IS NULL
     LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
-    WHERE (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
+    WHERE t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
       AND t.stage IN ('spec','execute','review','verify','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))

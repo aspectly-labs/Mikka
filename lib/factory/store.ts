@@ -1,4 +1,5 @@
 import { registerFactoryProfile, withFactoryTransaction } from './transaction'
+import { adoptThreadProviderContinuation, readFlowTaskRecord } from './thread-flow-task'
 import { withDatabaseClient } from '../db'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -97,27 +98,27 @@ async function providerRepositoryRetryMatches(tx: PoolClient, prior: ProviderRun
 }
 
 type TaskRow = typeof factoryTasks.$inferSelect;
-export type FactoryTask = Omit<TaskRow, 'createdAt' | 'updatedAt' | 'workspaceId' | 'route'> & {
-  workspaceId?: TaskRow['workspaceId'];
-  route: TaskRow['route'] & { flowVersion?: 2 };
+export type FactoryTaskRecord = Omit<TaskRow, 'createdAt' | 'updatedAt' | 'workspaceId' | 'threadId' | 'route'> & {
+  workspaceId?: TaskRow['workspaceId']; threadId?: TaskRow['threadId'];
+  route: Partial<TaskRow['route']> & { flowVersion?: 2; factoryExecution?: { entrypoint?: import('./contract').FactoryOutcomeResolutionInput['entrypoint'] } };
 };
+export type FactoryTask = FactoryTaskRecord & { issueId: string; sourceEventId: string; route: TaskRow['route'] & { flowVersion?: 2 } };
+export type ThreadFactoryTask = FactoryTaskRecord & { threadId: string };
 
-/** Bind a host-created provider continuation before its queue transaction is
- * committed. Otherwise a polling daemon could claim it as a non-Factory run
- * between queue publication and completion reconciliation. */
+/** Bind a host-created provider continuation before its queue transaction is committed. */
 export async function adoptProviderContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string,
   storeFor?: (botId: string | null) => ReturnType<typeof createFactoryStore>) {
-  const { rows: bindings } = await tx.query<FactoryTask & { sourceAttemptId: string; requestEpoch: string }>(`SELECT t.*,a.id AS "sourceAttemptId",
-    COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text) AS "requestEpoch"
-    FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-    WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY t.id FOR UPDATE OF t`, [sourceRunId, userId])
+  const { rows: bindings } = await tx.query<FactoryTaskRecord & { sourceAttemptId: string; requestEpoch: string | null }>(
+    `SELECT t.*,a.id AS "sourceAttemptId",COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text) AS "requestEpoch"
+     FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY t.id FOR UPDATE OF t`, [sourceRunId, userId])
   if (!bindings.length) return 0
-  const runtime = storeFor ? null : await import('./runtime')
+  const runtime = !storeFor && bindings.some(bound => Boolean(bound.issueId)) ? await import('./runtime') : null
   const stores = storeFor ?? ((botId: string | null) => runtime!.factoryRuntimeForBot(botId).store)
   for (const bound of bindings) {
-    if (bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId || bound.requestEpoch !== bound.sourceEventId)
+    if (!bound.issueId && bound.threadId) { await adoptThreadProviderContinuation(tx, { ...bound, threadId: bound.threadId }, sourceRunId, retryRunId); continue }
+    if (!bound.issueId || !bound.sourceEventId || bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId || bound.requestEpoch !== bound.sourceEventId)
       throw new FactoryError('factoryStale')
-    await stores(bound.botId).apply(userId, factoryBinding(bound),
+    await stores(bound.botId).apply(userId, factoryBinding({ ...bound, issueId: bound.issueId }),
       factoryEventId('adopt-retry', retryRunId), { action: 'adopt_retry', runId: retryRunId, reason: 'Continue with the next preferred model after the provider failed' }, tx)
   }
   return bindings.length
@@ -665,26 +666,19 @@ export function createFactoryStore(
   const transaction = <T>(fn: (tx: PoolClient) => Promise<T>, existing?: PoolClient) =>
     withFactoryTransaction(pool, fn, existing);
   /** lock=false is the read-only variant for GETs: same ownership/scope checks, no row locks. */
-  async function owned(tx: PoolClient, userId: string, taskId: string, lock = true, readScope: "bot" | "user" = "bot") {
+  async function owned(tx: PoolClient, userId: string, taskId: string, lock = true, readScope: "bot" | "user" = "bot", prefetched?: FactoryTaskRecord): Promise<FactoryTask> {
     uuid(taskId);
-    const {
-      rows: [task],
-    } = await tx.query<FactoryTask>(
-      lock
-        ? 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE'
-        : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
+    const task = !lock && prefetched ? prefetched : (await tx.query<FactoryTaskRecord>(
+      lock ? 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE' : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
       [taskId, userId],
-    );
-    const issue = task ? await lockedIssue(tx, task.issueId, lock && answering(task)) : undefined;
-    if (
-      !task ||
-      (task.botId !== botId && (lock || readScope === "bot")) ||
-      !factoryScopeAllows(task, issue) ||
-      !(await authorize(userId, task.issueId, tx)) ||
-      !(await allowedSource(tx, userId, task.sourceEventId, task, { lock }))
-    )
+    )).rows[0];
+    if (!task || !task.issueId || !task.sourceEventId) fail("factoryNotFound");
+    const issueTask = task as FactoryTask;
+    const issue = await lockedIssue(tx, issueTask.issueId, lock && answering(issueTask));
+    if ((issueTask.botId !== botId && (lock || readScope === "bot")) || !factoryScopeAllows(issueTask, issue)
+      || !(await authorize(userId, issueTask.issueId, tx)) || !(await allowedSource(tx, userId, issueTask.sourceEventId, issueTask, { lock })))
       fail("factoryNotFound");
-    return task;
+    return issueTask;
   }
   async function lockedIssue(tx: PoolClient, issueId: string, forUpdate = false) {
     // Answer completion takes task → issue → run before checking successors.
@@ -885,6 +879,9 @@ export function createFactoryStore(
     lockTask: (tx: PoolClient, userId: string, taskId: string) => owned(tx, userId, taskId),
     /** Read-only GET paths: ownership/scope checked, nothing locked. */
     readTask: (tx: PoolClient, userId: string, taskId: string) => owned(tx, userId, taskId, false),
+    /** Read-only flow projection path: supports both issue-bound and thread-only tasks fail-closed. */
+    readFlowTask: (tx: PoolClient, userId: string, taskId: string) =>
+      readFlowTaskRecord(tx, userId, botId, taskId, task => owned(tx, userId, taskId, false, "bot", task)),
     /** Human question collections span the user's Bots; the actual task's source and issue ACL still apply. */
     readTaskForUser: (tx: PoolClient, userId: string, taskId: string) => owned(tx, userId, taskId, false, "user"),
     async route(userId: string, input: unknown, existing?: PoolClient) {
@@ -936,6 +933,7 @@ export function createFactoryStore(
           userId,
           botId,
           issueId: route.issueId,
+          threadId: null,
           workspaceId: issue.workspaceId,
           scopeVersion: issue.scopeVersion,
           sourceEventId: route.sourceEventId,

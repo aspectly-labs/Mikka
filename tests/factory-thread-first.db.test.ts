@@ -1,0 +1,589 @@
+// Option A Phase 1A PG17 regression suite:
+// Decoupled thread-first factory_tasks schema, workspace trigger invariants,
+// partial unique index, readFlowTask/handleFactoryFlow, readThreadFactoryTaskId,
+// provider continuation adoption, scanner guards, and legacy issue cascade parity.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test, { after } from 'node:test'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { Pool, PoolClient } from 'pg'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { createThread } from '../lib/threads/store'
+import { withPoolTransaction } from '../lib/db/pool-transaction'
+import { adoptProviderContinuation, createFactoryStore } from '../lib/factory/store'
+import { createFactoryHumanStore } from '../lib/factory/human-store'
+import { handleFactoryFlow } from '../lib/factory/flow-http'
+import { createFactorySpecApproval } from '../lib/factory/spec-approval'
+import { readThreadFactoryTaskId } from '../lib/factory/thread-task-read'
+import { factoryClaimTask } from '../lib/factory/claim'
+import { pendingFactoryReconciliation } from '../lib/factory/reconcile-pending'
+import { lockFactoryCompletionTasks, reconcileFactoryAfterCompletion } from '../lib/run-completion-effects'
+import { sweepFactoryWatchdog } from '../lib/factory/watchdog'
+import { continueActiveFactoryRequest } from '../lib/factory/request-epoch'
+import { backfillCoordinatorChat } from '../lib/coordinator/coordinator-bot'
+
+after(async () => {
+  if (!dbUrl) return
+  const { pool: appPool } = await import('../lib/db')
+  const { workspacePool } = await import('../lib/workspace-db')
+  await Promise.all([appPool.end(), workspacePool.end()])
+})
+
+async function insertThreadTask(
+  tx: PoolClient,
+  input: {
+    userId: string
+    threadId: string | null
+    issueId?: string | null
+    botId?: string | null
+    workspaceId?: string | null
+    sourceEventId?: string | null
+    route?: Record<string, unknown>
+    stage?: string
+    status?: string
+    runId?: string | null
+  },
+) {
+  const taskId = randomUUID()
+  const attemptId = randomUUID()
+  const stage = input.stage ?? 'execute'
+  const status = input.status ?? 'running'
+  const route = input.route ?? { flowVersion: 2, outcome: 'answer', factoryExecution: { entrypoint: 'thread' } }
+  const { rows: [inserted] } = await tx.query<{ id: string; workspaceId: string | null; botId: string | null; attemptId: string }>(
+    `INSERT INTO factory_tasks (id, "userId", "workspaceId", "botId", "issueId", "threadId", "sourceEventId", route, stage, status, "attemptId", reason)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, 'Thread-first factory fixture')
+     RETURNING id, "workspaceId", "botId", "attemptId"`,
+    [
+      taskId,
+      input.userId,
+      input.workspaceId ?? null,
+      input.botId ?? null,
+      input.issueId ?? null,
+      input.threadId,
+      input.sourceEventId ?? null,
+      JSON.stringify(route),
+      stage,
+      status,
+      attemptId,
+    ],
+  )
+  await tx.query(
+    `INSERT INTO factory_attempts (id, "taskId", stage, ordinal, position, status, "runId", reason, output)
+     VALUES ($1, $2, $3, 1, 1, $4, $5, 'Thread-first attempt', '{}'::jsonb)`,
+    [attemptId, taskId, stage, status, input.runId ?? null],
+  )
+  return inserted
+}
+
+test('thread-first factory_tasks schema invariants, triggers, flow readers, and legacy issue parity', { skip: !dbUrl }, async t => {
+  const { pool } = await import('../lib/db')
+  const db = drizzle(pool)
+  const ownerId = await seedUser(pool, 'factory-thread-owner')
+  const otherUserId = await seedUser(pool, 'factory-thread-other')
+  const wsA = await seedWorkspace(pool, ownerId, [
+    { userId: ownerId, role: 'admin' },
+    { userId: otherUserId, role: 'member' },
+  ], 'Factory-WS-A')
+  const wsB = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }], 'Factory-WS-B')
+
+  const envA = randomUUID()
+  const envB = randomUUID()
+  await pool.query(
+    `INSERT INTO workspace_environments (id, "workspaceId", name, configuration, "createdBy", "updatedBy")
+     VALUES ($1, $3, 'Env A', '{}', $5, $5), ($2, $4, 'Env B', '{}', $5, $5)`,
+    [envA, envB, wsA.id, wsB.id, ownerId],
+  )
+  const botA = await seedBoundBot(pool, wsA.id, ownerId, { environmentId: envA })
+  const botA2 = await seedBoundBot(pool, wsA.id, ownerId, { environmentId: envA })
+  const botB = await seedBoundBot(pool, wsB.id, ownerId, { environmentId: envB })
+  const agentId = await seedAgent(pool, ownerId)
+
+  t.after(async () => {
+    await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM threads WHERE workspace_id = ANY($1::uuid[])', [[wsA.id, wsB.id]])
+    await pool.query('DELETE FROM issues WHERE "userId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM coordinator_bots WHERE "ownerId" = ANY($1)', [[ownerId, otherUserId]])
+    await pool.query('DELETE FROM bots WHERE "workspaceId" = ANY($1::uuid[])', [[wsA.id, wsB.id]])
+    await pool.query('DELETE FROM workspace_environments WHERE "workspaceId" = ANY($1::uuid[])', [[wsA.id, wsB.id]])
+    await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId" = ANY($1::uuid[])', [[wsA.id, wsB.id]])
+    await pool.query('DELETE FROM mikka_workspaces WHERE id = ANY($1::uuid[])', [[wsA.id, wsB.id]])
+    await pool.query('DELETE FROM "user" WHERE id = ANY($1)', [[ownerId, otherUserId]])
+  })
+
+  const makeStore = (targetPool: Pool) => {
+    const authorize = async (userId: string, issueId: string, tx: PoolClient) => {
+      const { rows } = await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issueId, userId])
+      return rows.length === 1
+    }
+    return createFactoryHumanStore(targetPool, botId => createFactoryStore(targetPool, authorize, botId))
+  }
+
+  await t.test('1. INSERT with issueId=NULL and valid threadId succeeds and auto-populates workspaceId', async () => {
+    const botThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Bot thread',
+    })
+    const botlessThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: null, environmentId: null, title: 'Botless thread',
+    })
+    const createdWithBot = await withPoolTransaction(pool, tx =>
+      insertThreadTask(tx, { userId: ownerId, threadId: botThread.id, botId: botA, workspaceId: null }))
+    assert.equal(createdWithBot.workspaceId, wsA.id)
+    assert.equal(createdWithBot.botId, botA)
+
+    const createdBotless = await withPoolTransaction(pool, tx =>
+      insertThreadTask(tx, { userId: ownerId, threadId: botlessThread.id, botId: null, workspaceId: null }))
+    assert.equal(createdBotless.workspaceId, wsA.id)
+    assert.equal(createdBotless.botId, null)
+
+    // Coordinator-bot legacy backfill must NOT overwrite botId=NULL on thread-only factory_tasks rows.
+    await pool.query(
+      'INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [ownerId, wsA.id, botA],
+    )
+    await backfillCoordinatorChat(pool, ownerId, { botId: botA, workspaceId: wsA.id })
+    const { rows: [afterBackfill] } = await pool.query<{ botId: string | null }>(
+      'SELECT "botId" FROM factory_tasks WHERE id = $1',
+      [createdBotless.id],
+    )
+    assert.equal(afterBackfill.botId, null)
+  })
+
+  await t.test('2. INSERT with both issueId=NULL and threadId=NULL fails factory_tasks_subject_check', async () => {
+    await assert.rejects(
+      withPoolTransaction(pool, tx =>
+        insertThreadTask(tx, { userId: ownerId, threadId: null, issueId: null, workspaceId: wsA.id })),
+      (err: { code?: string; constraint?: string }) =>
+        err.code === '23514' && err.constraint === 'factory_tasks_subject_check',
+    )
+  })
+
+  await t.test('3. require_factory_task_workspace rejects cross-workspace threadId/botId, transfer, unresolved thread, and cascades thread delete', async () => {
+    const threadA = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Thread A',
+    })
+    const threadB = await createThread(db, {
+      workspaceId: wsB.id, ownerId, kind: 'work', botId: botB, environmentId: envB, title: 'Thread B',
+    })
+    const issueA = await seedIssue(pool, ownerId, wsA.id)
+
+    await assert.rejects(
+      withPoolTransaction(pool, tx =>
+        insertThreadTask(tx, { userId: ownerId, threadId: threadA.id, workspaceId: wsB.id, botId: botA })),
+      /taskWorkspaceMismatch/,
+    )
+    await assert.rejects(
+      withPoolTransaction(pool, tx =>
+        insertThreadTask(tx, { userId: ownerId, threadId: threadA.id, workspaceId: wsA.id, botId: botB })),
+      /taskWorkspaceMismatch/,
+    )
+    await assert.rejects(
+      withPoolTransaction(pool, tx =>
+        insertThreadTask(tx, { userId: ownerId, issueId: issueA, threadId: threadB.id, sourceEventId: randomUUID() })),
+      /taskWorkspaceMismatch/,
+    )
+    await assert.rejects(
+      withPoolTransaction(pool, tx =>
+        insertThreadTask(tx, { userId: ownerId, threadId: randomUUID(), workspaceId: wsA.id })),
+      /taskWorkspaceUnresolved/,
+    )
+
+    const valid = await withPoolTransaction(pool, tx =>
+      insertThreadTask(tx, { userId: ownerId, threadId: threadA.id, botId: botA }))
+    await assert.rejects(
+      pool.query('UPDATE factory_tasks SET "workspaceId" = $2 WHERE id = $1', [valid.id, wsB.id]),
+      /taskWorkspaceTransferDenied/,
+    )
+
+    // Deleting the thread cascades its thread-only factory_tasks row.
+    await pool.query('DELETE FROM threads WHERE id = $1', [threadA.id])
+    const remaining = await pool.query('SELECT 1 FROM factory_tasks WHERE id = $1', [valid.id])
+    assert.equal(remaining.rowCount, 0)
+  })
+
+  await t.test('4. duplicate thread-only factory_tasks for same threadId fails factory_tasks_thread_only_uidx', async () => {
+    const thread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Unique thread',
+    })
+    await withPoolTransaction(pool, tx => insertThreadTask(tx, { userId: ownerId, threadId: thread.id, botId: botA }))
+    await assert.rejects(
+      withPoolTransaction(pool, tx => insertThreadTask(tx, { userId: ownerId, threadId: thread.id, botId: botA })),
+      (err: { code?: string; constraint?: string }) =>
+        err.code === '23505' && err.constraint === 'factory_tasks_thread_only_uidx',
+    )
+
+    // An issue-linked task referencing the same threadId is outside the partial unique predicate.
+    const issueId = await seedIssue(pool, ownerId, wsA.id)
+    const issueTask = await withPoolTransaction(pool, tx =>
+      insertThreadTask(tx, { userId: ownerId, issueId, threadId: thread.id, botId: botA, sourceEventId: randomUUID() }))
+    assert.equal(issueTask.workspaceId, wsA.id)
+  })
+
+  await t.test('5. GET /api/factory/tasks/:id/flow projects answer, deliverable, and working thread-only tasks and enforces 404 boundaries', async () => {
+    const humanStore = makeStore(pool)
+    const approveSpec = createFactorySpecApproval(pool, humanStore)
+    const getFlow = (actorUserId: string, taskId: string) => handleFactoryFlow(pool, humanStore, approveSpec, {
+      actor: { userId: actorUserId, sessionId: 'test-session' },
+      authorization: null,
+      method: 'GET',
+      taskId,
+      origin: null,
+      url: `https://app.invalid/api/factory/tasks/${taskId}/flow`,
+    })
+
+    // 5a. Passed answer thread-only task
+    const answerThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Answer thread',
+    })
+    const answerTask = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId,
+      threadId: answerThread.id,
+      botId: botA,
+      stage: 'execute',
+      status: 'passed',
+      route: { flowVersion: 2, outcome: 'answer', factoryExecution: { entrypoint: 'thread' } },
+    }))
+    const answerRes = await getFlow(ownerId, answerTask.id)
+    assert.equal(answerRes.status, 200)
+    assert.deepEqual(
+      {
+        id: (answerRes.body as { id: string }).id,
+        issueId: (answerRes.body as { issueId: string | null }).issueId,
+        threadId: (answerRes.body as { threadId?: string | null }).threadId,
+        stage: (answerRes.body as { stage: string }).stage,
+        stages: (answerRes.body as { stages: string[] }).stages,
+        completion: (answerRes.body as { completion?: string }).completion,
+        workStatus: (answerRes.body as { workStatus: string }).workStatus,
+      },
+      {
+        id: answerTask.id,
+        issueId: null,
+        threadId: answerThread.id,
+        stage: 'completed',
+        stages: ['triage', 'completed'],
+        completion: 'answered',
+        workStatus: 'done',
+      },
+    )
+
+    // 5b. Passed deliverable thread-only task
+    const deliverableThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Deliverable thread',
+    })
+    const deliverableTask = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId,
+      threadId: deliverableThread.id,
+      botId: botA,
+      stage: 'execute',
+      status: 'passed',
+      route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
+    }))
+    const deliverableRes = await getFlow(ownerId, deliverableTask.id)
+    assert.equal(deliverableRes.status, 200)
+    assert.equal((deliverableRes.body as { issueId: string | null }).issueId, null)
+    assert.equal((deliverableRes.body as { threadId?: string | null }).threadId, deliverableThread.id)
+    assert.equal((deliverableRes.body as { stage: string }).stage, 'completed')
+    assert.equal((deliverableRes.body as { completion?: string }).completion, undefined)
+    assert.equal((deliverableRes.body as { workStatus: string }).workStatus, 'done')
+
+    // 5c. Active working thread-only task
+    const workingThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Working thread',
+    })
+    const workingTask = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId,
+      threadId: workingThread.id,
+      botId: botA,
+      stage: 'execute',
+      status: 'running',
+      route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } },
+    }))
+    const workingRes = await getFlow(ownerId, workingTask.id)
+    assert.equal(workingRes.status, 200)
+    assert.equal((workingRes.body as { stage: string }).stage, 'implement')
+    assert.equal((workingRes.body as { workStatus: string }).workStatus, 'working')
+
+    // 5d. Fail-closed boundaries: non-owner -> 404; issue-bound readTask & POST approve_spec -> 404
+    assert.equal((await getFlow(otherUserId, workingTask.id)).status, 404)
+    await assert.rejects(
+      withPoolTransaction(pool, tx => humanStore.readTask(tx, ownerId, workingTask.id)),
+      { code: 'factoryNotFound' },
+    )
+    const approveRes = await handleFactoryFlow(pool, humanStore, approveSpec, {
+      actor: { userId: ownerId, sessionId: 'test-session' },
+      authorization: null,
+      method: 'POST',
+      taskId: workingTask.id,
+      origin: 'https://app.invalid',
+      url: `https://app.invalid/api/factory/tasks/${workingTask.id}/flow`,
+      body: { operation: 'approve_spec', input: { binding: { taskId: workingTask.id, revision: 1 }, eventId: randomUUID() } },
+    })
+    assert.equal(approveRes.status, 404)
+
+    // 5e. Archived thread -> 404
+    await pool.query('UPDATE threads SET archived_at = now() WHERE id = $1', [workingThread.id])
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 404)
+    await pool.query('UPDATE threads SET archived_at = NULL WHERE id = $1', [workingThread.id])
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 200)
+
+    // 5f. Archived bot -> 404
+    await pool.query('UPDATE bots SET "archivedAt" = now() WHERE id = $1', [botA])
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 404)
+    await pool.query('UPDATE bots SET "archivedAt" = NULL WHERE id = $1', [botA])
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 200)
+
+    // 5g. Suspended workspace membership -> 404
+    await pool.query(
+      `UPDATE mikka_workspace_members SET status = 'suspended' WHERE "workspaceId" = $1 AND "userId" = $2`,
+      [wsA.id, ownerId],
+    )
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 404)
+    await pool.query(
+      `UPDATE mikka_workspace_members SET status = 'active' WHERE "workspaceId" = $1 AND "userId" = $2`,
+      [wsA.id, ownerId],
+    )
+    assert.equal((await getFlow(ownerId, workingTask.id)).status, 200)
+  })
+
+  await t.test('6. readThreadFactoryTaskId resolves thread-only tasks by threadId and fails closed on archived/foreign/side', async () => {
+    const thread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Lookup thread',
+    })
+    const runId = await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null, status: 'running',
+    })
+    const task = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId, threadId: thread.id, botId: botA, runId, stage: 'execute', status: 'running',
+    }))
+
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null,
+      }),
+      task.id,
+    )
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: otherUserId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null,
+      }),
+      null,
+    )
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsB.id, issue: null,
+      }),
+      null,
+    )
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null, threadRelation: 'side',
+      }),
+      null,
+    )
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null, threadRelation: 'fork', chainRunIds: [runId],
+      }),
+      task.id,
+    )
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null, threadRelation: 'fork', chainRunIds: [randomUUID()],
+      }),
+      null,
+    )
+
+    await pool.query('UPDATE threads SET archived_at = now() WHERE id = $1', [thread.id])
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId, ownerId, issueId: null, threadId: thread.id, workspaceId: wsA.id, issue: null,
+      }),
+      null,
+    )
+    await pool.query('UPDATE threads SET archived_at = NULL WHERE id = $1', [thread.id])
+  })
+
+  await t.test('7. adoptProviderContinuation enforces custody guards and issue scanners/request-epoch ignore thread-only tasks', async () => {
+    const thread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Fallback thread',
+    })
+    const priorRunId = await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
+      status: 'failed', stopReason: 'provider_failure', error: 'Upstream 503',
+    })
+    const retryRunId = await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
+      status: 'queued', retryOf: priorRunId,
+    })
+    const wrongBotRetryId = await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA2, threadId: thread.id, issueId: null,
+      status: 'queued', retryOf: priorRunId,
+    })
+    const runningRetryId = await seedRun(pool, {
+      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
+      status: 'running', retryOf: priorRunId,
+    })
+    const task = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
+      userId: ownerId, threadId: thread.id, botId: botA, runId: priorRunId, stage: 'execute', status: 'running',
+    }))
+
+    // Issue-only scanners and active request-epoch continuation must ignore thread-only tasks.
+    assert.equal(await continueActiveFactoryRequest(pool, ownerId, priorRunId, 'Follow-up on thread-only run'), false)
+    assert.equal(await withPoolTransaction(pool, tx => factoryClaimTask(tx, priorRunId)), undefined)
+    assert.deepEqual(
+      (await pendingFactoryReconciliation(pool, ownerId, botA)).filter(row => row.id === task.id),
+      [],
+    )
+    assert.equal(await withPoolTransaction(pool, tx => lockFactoryCompletionTasks(tx, ownerId, priorRunId)), false)
+    assert.equal(
+      await reconcileFactoryAfterCompletion(pool, ownerId, priorRunId, () => async () => {
+        assert.fail('thread-only task must not invoke issue reconciler')
+      }),
+      0,
+    )
+    const watchdog = await sweepFactoryWatchdog(pool, {
+      runtime: () => { assert.fail('thread-only task must not enter issue watchdog') },
+      dispatch: async () => { assert.fail('thread-only task must not dispatch in issue watchdog') },
+      wake: async () => { assert.fail('thread-only task must not wake in issue watchdog') },
+    }, new Date(Date.now() + 120_000), Date.now() + 10_000, { userId: ownerId, runId: priorRunId })
+    assert.equal(watchdog.scanned, 0)
+
+    // Negative custody checks on adoptProviderContinuation for thread-only tasks.
+    await assert.rejects(
+      withPoolTransaction(pool, tx => adoptProviderContinuation(tx, ownerId, priorRunId, wrongBotRetryId)),
+      { code: 'factoryRunMismatch' },
+    )
+    await assert.rejects(
+      withPoolTransaction(pool, tx => adoptProviderContinuation(tx, ownerId, priorRunId, runningRetryId)),
+      { code: 'factoryRunMismatch' },
+    )
+    await pool.query('UPDATE agent_runs SET "stopRequestedAt" = now() WHERE id = $1', [priorRunId])
+    await assert.rejects(
+      withPoolTransaction(pool, tx => adoptProviderContinuation(tx, ownerId, priorRunId, retryRunId)),
+      { code: 'factoryRunMismatch' },
+    )
+    await pool.query('UPDATE agent_runs SET "stopRequestedAt" = NULL WHERE id = $1', [priorRunId])
+    await pool.query(`UPDATE factory_tasks SET stage = 'approval' WHERE id = $1`, [task.id])
+    await assert.rejects(
+      withPoolTransaction(pool, tx => adoptProviderContinuation(tx, ownerId, priorRunId, retryRunId)),
+      { code: 'factoryTransition' },
+    )
+    await pool.query(`UPDATE factory_tasks SET stage = 'execute' WHERE id = $1`, [task.id])
+
+    // Valid adoption binds the retry run in-place without calling issue store.apply.
+    const adopted = await withPoolTransaction(pool, tx =>
+      adoptProviderContinuation(tx, ownerId, priorRunId, retryRunId, () => {
+        assert.fail('thread-only continuation must not enter issue-bound store.apply')
+      }))
+    assert.equal(adopted, 1)
+
+    const { rows: [updated] } = await pool.query<{ revision: number; attemptId: string; status: string }>(
+      'SELECT revision, "attemptId", status FROM factory_tasks WHERE id = $1',
+      [task.id],
+    )
+    assert.equal(updated.revision, 2)
+    assert.equal(updated.status, 'running')
+    assert.notEqual(updated.attemptId, task.attemptId)
+
+    const { rows: attempts } = await pool.query<{ id: string; runId: string | null; status: string; output: Record<string, unknown> }>(
+      'SELECT id, "runId", status, output FROM factory_attempts WHERE "taskId" = $1 ORDER BY position ASC',
+      [task.id],
+    )
+    assert.equal(attempts.length, 2)
+    assert.equal(attempts[0].id, task.attemptId)
+    assert.equal(attempts[0].status, 'failed')
+    assert.equal(attempts[0].output.recovery, 'provider_failure')
+    assert.equal(attempts[1].id, updated.attemptId)
+    assert.equal(attempts[1].runId, retryRunId)
+    assert.equal(attempts[1].status, 'running')
+    assert.deepEqual(attempts[1].output, {})
+
+    // Replaying adoption against the superseded sourceRunId fails closed with factoryStale.
+    await assert.rejects(
+      withPoolTransaction(pool, tx => adoptProviderContinuation(tx, ownerId, priorRunId, randomUUID())),
+      { code: 'factoryStale' },
+    )
+  })
+
+  await t.test('8. legacy issue-linked tasks use single-query readFlowTask and DELETE FROM issues cascade remains 100% green', async () => {
+    const issueId = await seedIssue(pool, ownerId, wsA.id)
+    const sourceEventId = randomUUID()
+    await pool.query(
+      `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload)
+       VALUES ($1, $2, $3, $4, 'user_message', $5, '{"text":"Run legacy issue flow"}')`,
+      [sourceEventId, ownerId, botA, issueId, `legacy-issue-source:${sourceEventId}`],
+    )
+    const authorize = async (userId: string, id: string, tx: PoolClient) => {
+      const { rows } = await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [id, userId])
+      return rows.length === 1
+    }
+    const botStore = createFactoryStore(pool, authorize, botA)
+    const humanStore = makeStore(pool)
+    const routed = await botStore.route(ownerId, {
+      issueId,
+      eventId: randomUUID(),
+      sourceEventId,
+      rationale: 'Legacy issue task',
+      needsSpec: false,
+    })
+    assert.equal(routed.task.issueId, issueId)
+    assert.equal(routed.task.threadId, null)
+    assert.equal(routed.task.workspaceId, wsA.id)
+
+    // Verify readFlowTask executes a single factory_tasks SELECT (no duplicate lookup when delegating to owned).
+    await withPoolTransaction(pool, async tx => {
+      let taskSelects = 0
+      const observedTx = new Proxy(tx, {
+        get(target, prop) {
+          if (prop === 'query') {
+            return (...args: unknown[]) => {
+              if (typeof args[0] === 'string' && args[0].includes('FROM factory_tasks')) taskSelects++
+              return (target.query as (...a: unknown[]) => unknown)(...args)
+            }
+          }
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+      const loaded = await botStore.readFlowTask(observedTx, ownerId, routed.task.id)
+      assert.equal(loaded.id, routed.task.id)
+      assert.equal(taskSelects, 1)
+    })
+
+    const flowRes = await handleFactoryFlow(pool, humanStore, createFactorySpecApproval(pool, humanStore), {
+      actor: { userId: ownerId, sessionId: 'test-session' },
+      authorization: null,
+      method: 'GET',
+      taskId: routed.task.id,
+      origin: null,
+      url: `https://app.invalid/api/factory/tasks/${routed.task.id}/flow`,
+    })
+    assert.equal(flowRes.status, 200)
+    assert.equal((flowRes.body as { issueId: string | null }).issueId, issueId)
+    assert.equal('threadId' in (flowRes.body as Record<string, unknown>), false)
+
+    assert.equal(
+      await readThreadFactoryTaskId(pool, {
+        viewerId: ownerId,
+        ownerId,
+        issueId,
+        workspaceId: wsA.id,
+        issue: { userId: ownerId, scope: 'workspace', scopeVersion: 1, workspaceId: wsA.id, ownershipState: 'bound' },
+      }),
+      routed.task.id,
+    )
+
+    // Keep an unrelated thread-only task alive while cascading issue deletion.
+    const survivingThread = await createThread(db, {
+      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Surviving thread',
+    })
+    const survivingTask = await withPoolTransaction(pool, tx =>
+      insertThreadTask(tx, { userId: ownerId, threadId: survivingThread.id, botId: botA }))
+
+    await pool.query('DELETE FROM issues WHERE id = $1', [issueId])
+    assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE id = $1', [routed.task.id])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE id = $1', [survivingTask.id])).rowCount, 1)
+  })
+})

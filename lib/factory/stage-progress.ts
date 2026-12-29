@@ -12,15 +12,17 @@ import { factoryFlowVersion } from './contract';
 import { redactFactoryCheckText } from './checks';
 import { syncFactoryAcceptanceArtifact } from './acceptance-report';
 import { syncFactorySpecArtifact } from './spec-artifact';
-import type { FactoryTask } from './store';
+import type { FactoryTask, FactoryTaskRecord } from './store';
 
 /** Same task transaction and existing comment document; no worker, timer or new chat speaker. */
-export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTask) {
-  const specArtifact = await syncFactorySpecArtifact(tx,task);
-  if (factoryFlowVersion(task) !== 2) return;
-  await syncFactoryAcceptanceArtifact(tx,task);
-  if (!task.botId) return; // Legacy tasks have no mentioned Bot to impersonate.
-  const flow = await readFactoryFlow(tx,task);
+export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTaskRecord) {
+  if (!task.issueId || !task.sourceEventId) return;
+  const issueTask = task as FactoryTask;
+  const specArtifact = await syncFactorySpecArtifact(tx,issueTask);
+  if (factoryFlowVersion(issueTask) !== 2) return;
+  await syncFactoryAcceptanceArtifact(tx,issueTask);
+  if (!issueTask.botId) return; // Legacy tasks have no mentioned Bot to impersonate.
+  const flow = await readFactoryFlow(tx,issueTask);
   const { rows: [bot] } = await tx.query<{ name: string; locale: string }>(`SELECT left(b.name,200) AS name,COALESCE(s.locale,'zh-CN') AS locale FROM bots b
     LEFT JOIN attention_settings s ON s."userId"=$2 WHERE b.id=$1 AND b."ownerId"=$2 LIMIT 1`,[task.botId,task.userId]);
   if (!bot) return;
