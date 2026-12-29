@@ -119,7 +119,7 @@ it("drains a stop pushed during a pending read and revokes the running session w
   vi.spyOn(link, 'fetchCommands').mockImplementationOnce(async () => {
     reading.resolve()
     await release.promise
-    return []
+    return { commands: [] }
   })
   server.pushWork(DEVICE)
   await reading.promise
