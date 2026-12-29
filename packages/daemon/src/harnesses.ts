@@ -82,7 +82,7 @@ export class HarnessInventory {
   private nextScan = 0
   private nextProbe = 0
   private refreshing?: Promise<boolean>
-  private redetect = false
+  private redetect?: { scan?: Promise<boolean> }
 
   constructor(private readonly options: HarnessOptions, private readonly host: HarnessHost) {
     this.probeEnabled = options.modelProbe ?? (!daemonTestMode(process.env) && (host.hosted !== undefined || !options.harnesses))
@@ -185,52 +185,48 @@ export class HarnessInventory {
   /** Startup and local ticks share one schedule. A redetect joins any probe
    * in progress and takes responsibility for reporting with its receipt. */
   refresh(trigger: "scheduled" | "redetect"): Promise<boolean> | undefined {
-    if (trigger === "redetect") this.redetect = true
     const now = Date.now()
-    let scan: Installs | undefined
-    if (trigger === "scheduled" && this.installs && now >= this.nextScan) {
+    let installs: Installs | undefined
+    if (trigger === "redetect" && !this.host.hosted) {
+      installs = managedHarnessReport(this.host.store)
+    } else if (this.installs && now >= this.nextScan) {
       this.nextScan = now + HARNESS_RESCAN_MS
-      scan = this.changedInstalls()
+      installs = this.changedInstalls()
     }
-    if (this.refreshing) {
-      if (scan) return this.scanLocal(scan)
-      return trigger === "redetect" ? this.refreshing : undefined
-    }
+    // Withdraw lost readiness even if another probe is waiting on a download.
+    const scan = installs && this.scanLocal(installs)
+    if (trigger === "redetect") this.redetect = { scan }
+    if (this.refreshing) return trigger === "redetect" ? this.refreshing : scan
     if (!this.redetect && !scan && (!this.probeEnabled || now < this.nextProbe)) return
     this.refreshing = this.update(scan).finally(() => {
       this.refreshing = undefined
-      this.redetect = false
+      this.redetect = undefined
     })
     return this.refreshing
   }
 
-  private async update(scan?: Installs) {
+  private async update(scan?: Promise<boolean>) {
     const reports = new Map(this.reports)
     const probed = new Set<Harness>()
-    const probeOffers = async (offers: HarnessFacts[]) => {
-      if (!this.probeEnabled) return
-      this.nextProbe = Date.now() + MODEL_PROBE_MS
-      await Promise.all(offers.map(({ harness, installed }) => {
-        if (!installed || probed.has(harness)) return
-        probed.add(harness)
-        return this.probe(harness, reports)
-      }))
-    }
-
-    // Withdraw lost readiness before a probe can wait on a reinstall.
-    let changed = scan ? await this.scanLocal(scan) : false
-    if (!this.redetect || this.host.hosted) {
-      await probeOffers(this.facts)
-      // A first install changes readiness even when a probe returns no models.
-      const installed = this.changedInstalls()
-      if (installed && !this.redetect) changed = await this.scanLocal(installed)
-    }
-    // A command can arrive while the earlier preflight is already in progress.
-    // Reuse its model work, but sample local readiness after the command.
-    if (this.redetect && !this.host.hosted) {
-      await probeOffers(this.localOffers(managedHarnessReport(this.host.store)))
-      await this.scanLocal(managedHarnessReport(this.host.store))
-    }
+    let changed = false
+    let command: typeof this.redetect
+    do {
+      command = this.redetect
+      if (scan) changed = await scan
+      if (this.probeEnabled) {
+        this.nextProbe = Date.now() + MODEL_PROBE_MS
+        await Promise.all(this.facts.map(({ harness, installed }) => {
+          if (!installed || probed.has(harness)) return
+          probed.add(harness)
+          return this.probe(harness, reports)
+        }))
+        // A first install changes readiness even when a probe returns no models.
+        const installed = this.changedInstalls()
+        if (installed) changed = await this.scanLocal(installed)
+      }
+      // A command arriving mid-refresh may expose new CLIs. Probe only those.
+      scan = this.redetect?.scan
+    } while (command !== this.redetect)
     changed ||= !isDeepStrictEqual(this.reports, reports)
     this.reports = reports
     return !this.redetect && changed

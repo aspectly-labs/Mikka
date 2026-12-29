@@ -233,7 +233,7 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     return device
   }
 
-  it("withdraws missing brokers on each scheduled scan while a reinstall is pending", async () => {
+  it.each(["scheduled", "redetect"] as const)("%s withdraws missing brokers while a reinstall is pending", async trigger => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(0)
     const store = { root: tempDir() }, codex = fakeCli("codex")
     const binary = installFake(store, "codex", codex)
@@ -253,7 +253,7 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     const read = vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
     rmSync(binary)
     clock.mockReturnValue(5 * 60_000)
-    const refresh = device.refresh("scheduled")
+    const refresh = device.refresh(trigger)
     await started
     const pending = device.harnesses
     rmSync(claude)
