@@ -275,6 +275,19 @@ export async function deleteAllThreads(input: { workspaceId: string; confirm: tr
   return deleteOwnedWorkspaceThreads(ownerId, workspaceId)
 }
 
+/** Restore labels in a single workspace-authorized batch without reading
+ * history or persisting titles in browser storage. Omit inaccessible tabs. */
+export async function readThreadTitles(threadIds: string[]) {
+  const ids = z.array(z.uuid()).min(1).max(100).safeParse(threadIds)
+  if (!ids.success) throw new ActionFailureError('validationGeneric')
+  const { reader, workspaceId } = await conversationActor()
+  const [{ directoryThreadReferences }, { pool }] = await Promise.all([
+    import('@/lib/conversation-directory'), import('@/lib/db'),
+  ])
+  const titles = await directoryThreadReferences(pool, reader, workspaceId, [...new Set(ids.data)])
+  return Array.from(titles, ([threadId, { title }]) => ({ threadId, title }))
+}
+
 export async function listConversations(input: DirectoryInput) {
   const { reader, workspaceId } = await conversationActor()
   const { conversationDirectory } = await import('@/lib/conversation-directory')

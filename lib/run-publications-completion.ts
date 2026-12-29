@@ -35,6 +35,7 @@ import {
 import { completionFailureDetails } from './run-failure-details'
 import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
 import type { QuotaPlan } from './run-quota'
+import { turnFiles } from './thread-turn-patch'
 import { readStandaloneCompletion, standaloneRunBound } from './tenant-data/thread-bindings'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
 
@@ -162,7 +163,7 @@ async function applyFirstRunCompletion(
     publication: Publication | undefined
     completion: RunCompleteRequest
     factoryBound: boolean
-    standalone?: { hasArtifact: boolean }
+    standalone?: Awaited<ReturnType<typeof readStandaloneCompletion>>
   },
 ): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: CloudQuota } | null> {
   const { userId, runId, deviceKind, publication, factoryBound } = args
@@ -190,9 +191,13 @@ async function applyFirstRunCompletion(
     }
   }
   const status = await resolveCompletedStatus(client, userId, runId, args.run, completion, report, publication, factoryBound, paused, !!args.standalone)
-  // Both receipts are host-owned even if an internal caller bypassed runReport parsing.
+  const files = args.standalone && report && status === 'succeeded'
+    ? turnFiles(args.standalone.turnSummary, report.filesChanged) : undefined
+  if (files && report) report.filesChanged = files.filesChanged
+  // Only the host writes preview metadata and outcome, including for internal callers.
   const persistedReport = report && {
     ...report,
+    turnSummary: files?.turnSummary,
     // Only issue-backed dispatch can choose the next provider. A direct Thread
     // pins its model and machine and can continue on the user's next message.
     modelFallback: args.run.issueId && report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
@@ -304,8 +309,10 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
     // The stop committed under this same run lock. Keep the exit evidence,
     // but do not turn a late result into success or a new quota attempt.
+    const point = runSafePoint.safeParse(completion.report?.safePoint)
+    const checkpointAt = point.success && point.data.checkpoint === 'ready' ? point.data.checkpointTakenAt ?? null : null
     const standalone = completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' ||
-      (run.stopRequestedAt && completion.stopReason === 'quota_exhausted') ? await readStandaloneCompletion(tx, run) : undefined
+      (run.stopRequestedAt && completion.stopReason === 'quota_exhausted') ? await readStandaloneCompletion(tx, run, checkpointAt) : undefined
     if (run.stopRequestedAt && standalone) completion = { ...completion, stopReason: 'cancelled' }
     const applied = await applyFirstRunCompletion(tx, client, { userId, runId, run, deviceKind: owned.deviceKind, publication, completion, factoryBound, standalone })
     if (!applied) return null

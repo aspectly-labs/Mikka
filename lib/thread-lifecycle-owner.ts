@@ -243,7 +243,7 @@ async function retarget(client: PoolClient, t: Locked, taskId: string | null) {
   const { rowCount } = await tx.execute(sql`UPDATE ${agentRuns} SET "issueId"=${taskId}
     WHERE ${members(t)} AND NOT EXISTS (
       SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks f ON f.id=a."taskId"
-      WHERE a."runId"=ANY(${ids}) AND (a.stage IN ('review','monitor') OR (f."attemptId"=a.id
+      WHERE a."runId"=ANY(${ids}) AND (a.stage IN ('review','verify','monitor') OR (f."attemptId"=a.id
         AND (a.status IN ('pending','running','waiting') OR f.status IN ('pending','running','waiting'))))
     )`)
   if (!rowCount) return false

@@ -880,6 +880,10 @@ test('wave 4 Thread read-only output fixtures pass frozen schemas and reject mal
     branch: 'feat/rpc-freeze-wave4',
     context: { estimated: true, used: 12_345, max: 200_000, model: 'claude-sonnet-4-6' },
   }
+  const tab = { threadId: '219d7424-b74a-4162-833b-09aa876fdb72', title: 'Open work' }
+  assert.equal(schema('task-runs.readThreadTitles').safeParse([tab]).success, true)
+  assert.equal(schema('task-runs.readThreadTitles').safeParse([{ ...tab, prompt: 'private' }]).success, false)
+  assert.equal(schema('task-runs.readThreadTitles').safeParse(Array(101).fill(tab)).success, false)
   assert.equal(schema('task-runs.readThreadSummary').safeParse(validSummary).success, true)
   assert.equal(schema('task-runs.readThreadSummary').safeParse({
     ...validSummary,

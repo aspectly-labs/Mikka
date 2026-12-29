@@ -245,7 +245,13 @@ async function resolveSubscriptionAndPolicy(ctx: QueuedClaim) {
         await assertLiteLLMModelTransport(scope, model, endpoint, request.signal)
       } else await assertUnmanagedModelTransport(scope, model, request.signal)
     }
-  } catch (error) { return conflict(error instanceof ModelAdmissionError ? error.code : 'Agent policy unavailable.') }
+  } catch (error) {
+    if (!(error instanceof ModelAdmissionError)) return conflict('Agent policy unavailable.')
+    // Retrying the same frozen target cannot satisfy a denied model policy.
+    // End this attempt before the lease, while preserving concurrent stops and requeues.
+    await failClaim(ctx, { stopReason: 'blocked', error: error.code })
+    return conflict(error.code, error.code)
+  }
   const snapshotCapability = request.headers.get(POLICY_SNAPSHOT_HEADER)
   if (snapshotCapability !== POLICY_SNAPSHOT_VERSION && (snapshotCapability !== null || cliPolicy.policySnapshotRequired))
     return conflict('Signed policy consumer required.', 'policyConsumerUpgradeRequired')

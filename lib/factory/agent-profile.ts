@@ -212,7 +212,7 @@ async function assertFrozenModelCandidates(query: ProfileQuery, scope: AgentProf
   else await query.query('SELECT id FROM model_api_keys WHERE id=$1 FOR SHARE', [entry.source.keyId])
   const state = (await credentialStates(query, scope, [entry], candidates, undefined, { probe: false })).get(entry.id)
   if (!state?.credential.usable) {
-    const details = { checking: 'checking', quota: 'quota', expired: 'expired', paused: 'paused', missing: 'missing', removed: 'removed', modelGone: 'model_gone', keyRefused: 'key_refused', balance: 'balance', providerUnavailable: 'provider_unavailable' } as const
+    const details = { checking: 'checking', quota: 'quota', expired: 'expired', paused: 'paused', missing: 'missing', removed: 'removed', modelGone: 'model_gone', keyRefused: 'key_refused', balance: 'balance', providerUnavailable: 'provider_unavailable', gatewayNotConfigured: 'provider_unavailable' } as const
     const credential = state?.credential
     throw new AgentProfileError('agentProfileModelUnavailable', 409, { detail: credential?.usable === false ? details[credential.reason] : 'missing' })
   }

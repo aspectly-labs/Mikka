@@ -2,11 +2,13 @@
 // model-order suite. All provider requests below are local function fixtures.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { test } from 'node:test'
 import type { EntrySource, OrderEntry, OrderHarness, StoredEntry } from '../lib/model-order-plan'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('provider health persists across dispatches without changing credential ownership', { skip: !dbUrl }, async t => {
+  gatewayCatalog(t)
   const savedKey = process.env.WORKSPACE_SECRETS_KEY
   process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
   const { Pool } = await import('pg')

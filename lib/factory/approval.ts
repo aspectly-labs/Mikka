@@ -28,6 +28,7 @@ import type {
 import { skillReceipt, checkedSkillReceipt } from "./publication-receipt";
 import { activateSkill, type SkillActivationDependencies } from "../self-improvement/activation";
 import { mergedFor } from "./merge";
+import { candidateMergeTarget, currentMerge } from './candidate-pull'
 import { acceptedDeliverableFor } from "./acceptance";
 
 const principalId = (actor: FactoryActor) =>
@@ -358,7 +359,8 @@ export function createFactoryApprovals(
           merges,
           // Availability only: reject still rechecks the live human, revision,
           // exact candidate and repair budget inside its locked transaction.
-          capabilities: { reject: Boolean(task.candidateId) && awaitingApproval(task) },
+          capabilities: { reject: Boolean(task.candidateId) && awaitingApproval(task)
+            && !merges.some(row => row.candidateId === task.candidateId && row.status !== 'failed') },
         };
       }, true);
     },
@@ -401,8 +403,9 @@ export function createFactoryApprovals(
             !["pending", "waiting", "passed"].includes(task.status))
         )
           fail("factoryTransition");
-        const { view, evidenceDigest, evidence } = await approvalEvidence(tx, task);
-        return { binding: factoryBinding(task), manifest: view, evidenceDigest, evidence };
+        const { view, evidenceDigest, evidence, candidateKind } = await approvalEvidence(tx, task);
+        const mergeTarget = awaitingApproval(task) && candidateKind === 'repository' ? await candidateMergeTarget(tx, task) : null;
+        return { binding: factoryBinding(task), manifest: view, evidenceDigest, evidence, ...(mergeTarget ? { mergeTarget } : {}) };
       });
     },
     async approve(actor: FactoryActor, input: unknown) {
@@ -428,7 +431,7 @@ export function createFactoryApprovals(
           };
         }
         fence(task, req.binding);
-        if (!awaitingApproval(task) || task.candidateId !== req.candidateId)
+        if (!awaitingApproval(task) || task.candidateId !== req.candidateId || await currentMerge(tx, task))
           fail("factoryTransition");
         await humanApproval(tx, actor);
         if (req.failedEvidence?.length) {

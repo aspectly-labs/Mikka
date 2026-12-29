@@ -29,7 +29,7 @@ export const standaloneReplyDueSql = new PgDialect().sqlToQuery(sql`
   ${standaloneReplyCandidates}`).sql
 
 export const queueSupported = sql`(target."issueId" IS NOT NULL AND target."deviceRepoId" IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM factory_attempts f WHERE f."runId"=target.id AND f.stage IN ('review','monitor')))`
+  SELECT 1 FROM factory_attempts f WHERE f."runId"=target.id AND f.stage IN ('review','verify','monitor')))`
 
 export function replyCapabilities(ownerId: string, latestRunId: string) {
   return sql`SELECT target."workspaceId",target.status,target."stopRequestedAt",coalesce(target."agentDefinition"->>'harness',a.harness) AS harness,

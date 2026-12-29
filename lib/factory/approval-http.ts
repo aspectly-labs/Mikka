@@ -45,15 +45,18 @@ export async function handleFactoryApproval(
     }
     // The operation owns its strict payload. Bind the envelope to the validated path.
     const parsed = z.strictObject({
-      operation: z.enum(["accept", "merge", "approve", "reject", "reconcile"]),
+      operation: z.enum(["accept", "merge", "check_merge", "approve", "reject", "reconcile"]),
       input: z.looseObject({ binding: z.looseObject({ taskId: z.literal(req.taskId) }) }),
     }).safeParse(req.body);
     if (!parsed.success) return { status: 422, body: { error: "factoryInvalid" } };
     const { operation, input } = parsed.data;
-    if (operation === "accept" || operation === "merge") {
+    if (operation === "accept" || operation === "merge" || operation === "check_merge") {
       if (!merges) return { status: 409, body: { error: "factoryAcceptanceUnavailable" } };
       if (operation === "accept") return { status: 200, body: await merges.accept(req.actor, input) };
-      const result = await merges.merge(req.actor, input, async () => (await req.githubToken?.()) ?? null);
+      const readToken = async () => (await req.githubToken?.()) ?? null
+      const result = operation === 'check_merge'
+        ? await merges.checkMerge(req.actor, input, readToken)
+        : await merges.merge(req.actor, input, readToken);
       return { status: result.status === "merging" ? 202 : 200, body: result };
     }
     return { status: 200, body: await service[operation](req.actor, input) };

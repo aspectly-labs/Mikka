@@ -68,6 +68,8 @@ export interface FactoryFlowView {
   version: 2; id: string; issueId: string | null; threadId?: string | null; botId: string | null; revision: number;
   stage: FactoryPublicStage; stages: FactoryPublicStage[]; needsYou?: FactoryNeedsYou;
   completion?: FactoryCompletion;
+  /** Identifies the pending decision, including a repair handed off without a second review. */
+  approvalTarget?: { candidateId: string; attemptId: string };
   workStatus: UserWorkStatus;
   review: { verdict: ReviewVerdict | null; candidateId: string | null; currentCandidateReviewed: boolean; summary: FactoryReviewSummary | null } | null;
   acceptance: { artifactId: string; version: number; runId: string; candidateId: string; counts: Record<string, number>; media: FactoryAcceptanceMedia[] } | null;
@@ -252,6 +254,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   const verdict = ['passed','changes_requested','needs_judgment'].includes(row?.verdict) ? row.verdict as ReviewVerdict : null;
   const summary = publicReviewSummary(row?.reviewPublication, row?.publicationBranch);
   return { ...identity, ...state, stages,
+    ...(state.needsYou?.kind === 'pr_review' && task.stage === 'approval' && task.candidateId
+      ? { approvalTarget: { candidateId: task.candidateId, attemptId: task.attemptId } } : {}),
     review: row?.reviewCandidateId || summary ? { verdict, candidateId: row?.reviewCandidateId ?? null, currentCandidateReviewed: Boolean(row?.reviewCandidateId && row.reviewCandidateId === task.candidateId), summary } : null,
     acceptance: row?.artifactId && row.latestVersion ? { artifactId: row.artifactId, version: row.latestVersion, runId: row.reportRunId,
       candidateId: row.reportCandidateId, counts: row.counts, media: row.media } : null,

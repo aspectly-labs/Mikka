@@ -104,7 +104,6 @@ before(async () => {
   stub('../lib/deployment-switches.ts', { deploymentSwitch: () => factoryEnabled })
   stub('../lib/issue-access.ts', { requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE, userId: OWNER, workspaceId: WORKSPACE }, user: { id: viewer } }) })
   stub('../lib/device-link.ts', { issueDeviceToken: () => assert.fail('no device token') })
-  stub('../lib/device-presence.ts', { deviceOnlineStates: () => assert.fail('no device selection') })
   stub('../lib/device-removal.ts', {
     removeOwnedDevice: () => assert.fail('no device removal'),
     renameOwnedDevice: () => assert.fail('no rename'),
@@ -237,6 +236,8 @@ test('the owner detail reads only the current queued question child failure, pre
   assert.equal(detail.thread.replyAvailable, true, 'the existing resuming state, not ordinary continuation, controls Send')
   assert.equal(detail.thread.error, failure.error)
   assert.equal(detail.thread.continuation?.status, 'queued')
+  assert.equal(detail.thread.status, 'queued')
+  assert.equal(detail.thread.stopping, false)
   assert.equal(detail.thread.question, 'resuming')
   assert.deepEqual(wakes, [])
 })

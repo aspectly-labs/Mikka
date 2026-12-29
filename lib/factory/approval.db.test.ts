@@ -46,7 +46,8 @@ test(
         const save = (refs: unknown[]) => pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE "taskId"=$1 AND stage='execute'`, [task.id, JSON.stringify(refs)]);
         await save([log, report, { ...log, recordedAt: "2100-01-01T00:00:00.000Z" }]);
         const page = await service.evidence(actor, task.id);
-        assert.deepEqual(Object.keys(page).sort(), ["binding", "evidence", "evidenceDigest", "manifest"]);
+        assert.deepEqual(Object.keys(page).sort(), ["binding", "evidence", "evidenceDigest", "manifest", "mergeTarget"]);
+        assert.deepEqual(page.mergeTarget, { status: 'ready', sha: page.manifest.candidate.sha, url: 'https://github.com/alexj11324/Mikka/pull/1' });
         assert.doesNotMatch(JSON.stringify(page), /synthetic-private/);
         assert.deepEqual(page.manifest.artifacts.map(a => a.artifact), [log.artifact, report.artifact, log.artifact, review.artifact]);
         const read = () => service.artifact(actor, task.id, log.artifact);

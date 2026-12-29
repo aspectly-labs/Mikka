@@ -1,11 +1,12 @@
 import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
+import type { TurnSummary } from '../thread-turn-patch'
 import type { Harness } from '@mikka/protocol/harness'
 import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { currentTaskThreadRunSql } from '../task-thread-run'
-import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, factoryTasks, issues, runPublications, threads } from '../db/schema'
+import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, factoryTasks, issues, runCheckpoints, runPublications, threads } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
 /** Only the current Factory attempt on the originally admitted standalone
@@ -63,12 +64,15 @@ const dialect = new PgDialect()
 
 /** Called under the completion lock. The submission receipt belongs to this
  * exact turn, even when it delivered a new version of an older artifact. */
-export async function readStandaloneCompletion(db: Pick<typeof import('../db').db, 'execute'>, run: typeof agentRuns.$inferSelect) {
+export async function readStandaloneCompletion(db: Pick<typeof import('../db').db, 'execute'>, run: typeof agentRuns.$inferSelect, checkpointAt: string | null) {
   if (run.issueId || !run.threadId || !run.workspaceId) return
-  const { rows: [bound] } = await db.execute<{ hasArtifact: boolean }>(sql`
-    SELECT EXISTS (SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=${run.userId}
+  const { rows: [bound] } = await db.execute<{ hasArtifact: boolean; turnSummary: TurnSummary | null }>(sql`
+    SELECT cp."turnSummary", EXISTS (SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=${run.userId}
       AND e."runId"=${run.id} AND e."issueId" IS NULL AND e.kind='artifact_submitted') AS "hasArtifact"
-    FROM (${standaloneRunBinding(run.userId, run.workspaceId, run.id)}) t WHERE t.id=${run.threadId}`)
+    FROM (${standaloneRunBinding(run.userId, run.workspaceId, run.id)}) t
+    LEFT JOIN ${runCheckpoints} cp ON cp."runId"=${run.id} AND cp."userId"=${run.userId}
+      AND date_trunc('milliseconds',cp."takenAt")=${checkpointAt}::timestamptz
+    WHERE t.id=${run.threadId}`)
   return bound
 }
 
@@ -101,7 +105,7 @@ export async function readHumanControlTarget(
     independentCheck: boolean; subagent: boolean; kind: string; threadRelation: string | null; repositoryAvailable: boolean
     harness: Harness; issueId: string | null; stopRequestedAt: Date | null; status: string
   }>(sql`SELECT EXISTS (
-    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','monitor')
+    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
     ) AS "independentCheck", coalesce(r."threadRelation", root."threadRelation") AS "threadRelation",
     coalesce(r."threadRelation"='subagent' OR root."threadRelation"='subagent',false) AS subagent,
     coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,r."issueId",r."stopRequestedAt",r.status,

@@ -4,6 +4,7 @@
 // get a new run that continues the last one, the chain's latestRunId moves to
 // it, and the words show in the thread without being delivered twice. A working
 // thread still gets a message; nobody but the thread's owner can send.
+import { gatewayCatalog } from './support/gateway-catalog'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { observePoolCommits } from '../lib/db/commit-effects'
@@ -338,6 +339,25 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     return { id, ws, botId, threadId, run, deviceId, start, finish, chain, enqueue, messages }
   }
 
+  const filePatch = 'diff --git a/notes.txt b/notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1 @@\n+From this reply\n'
+  async function uploadCheckpoint(id: string, runId: string, turnText: string | null, workspaceText = filePatch) {
+    const { gzipSync } = await import('node:zlib')
+    const { issueDeviceToken } = await import('../lib/device-link')
+    const { SOURCE_DAEMON_VERSION, DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION } = await import('@mikka/protocol/device')
+    const { CLIENT_VERSION_HEADER } = await import('@mikka/protocol/version')
+    const { POST } = await import('../app/v1/runs/[runId]/checkpoint/route')
+    const token = await issueDeviceToken(id)
+    const turn = turnText === null ? { state: 'tooLarge' } : { state: 'ready', patch: gzipSync(turnText).toString('base64') }
+    const response = await POST(new Request(`http://localhost/v1/runs/${runId}/checkpoint`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, [CLIENT_VERSION_HEADER]: SOURCE_DAEMON_VERSION, [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION), 'content-type': 'application/json' },
+      body: JSON.stringify({ baseCommit: 'b'.repeat(40), patch: gzipSync(workspaceText).toString('base64'),
+        files: 1, takenAt: new Date().toISOString(), turn }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal(response.status, 200, await response.clone().text())
+    const { takenAt } = await response.json()
+    return { session: 'exited' as const, checkpoint: 'ready' as const, checkpointTakenAt: takenAt, observedAt: takenAt }
+  }
+
   const { conversationDirectory } = await import('../lib/conversation-directory')
   const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
   const { listNeedsYou } = await import('../lib/needs-you')
@@ -349,7 +369,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { threadActionSession } = await import('./support/thread-action-request')
     const { getIssueThread, getThreadTurnChanges } = await import('../app/actions/agents')
-    const { gzipSync } = await import('node:zlib')
     const { id, ws, botId, threadId, run, deviceId, start, finish } = await standaloneQueue()
     const tasks = () => pool.query(`SELECT id,"userId","botId","issueId","sourceEventId","candidateId",status,revision,route->>'outcome' AS outcome
       FROM factory_tasks WHERE "threadId"=$1`, [threadId])
@@ -447,8 +466,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const queuedChange = await detail()
     const cursor = queuedChange.historyPage!
     assert.deepEqual(queuedChange.chunks.filter(event => event.chunk.type === 'text').map(event => event.chunk.text), ['Inspected'])
+    const safePoint = await uploadCheckpoint(id, change.runId, filePatch)
     await persistRunCompletion(id, change.runId, { stopReason: 'turn_ended',
-      report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
+      report: { ...emptyRunReport('Saved'), safePoint, filesChanged: ['from-an-older-reply.txt'] } }, deviceId)
     await finish(change.runId)
     assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], completion: 'delivered', workStatus: 'done' })
     await checkTurn('implement', 'done')
@@ -457,13 +477,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(appended.historyPage?.append, true)
     assert.equal(appended.chunks.length, 1, 'a summary-only file delivery appends once, including on completion replay')
     assert.equal(appended.chunks[0].chunk.text, 'Saved')
-    const fileReceipt = { turnRunId: change.runId, fileCount: 1, files: ['notes.txt'] }
-    assert.deepEqual(appended.chunks[0].delivery, { ...fileReceipt, hasSavedChanges: false })
-    const patch = gzipSync('diff --git a/notes.txt b/notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1 @@\n+From this reply\n')
-    await pool.query(`INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt")
-      VALUES ($1,$2,$3,$4,1,now())`, [change.runId, id, 'b'.repeat(40), patch])
+    const fileReceipt = { turnRunId: change.runId, fileCount: 1, files: ['notes.txt'], state: 'ready', additions: 1, deletions: 0 }
+    assert.deepEqual(appended.chunks[0].delivery, fileReceipt)
     const delivery = (await detail()).chunks.find(event => event.delivery)?.delivery
-    assert.deepEqual(delivery, { ...fileReceipt, hasSavedChanges: true })
+    assert.deepEqual(delivery, fileReceipt)
     const preview = await session.run(() => getThreadTurnChanges(null, threadId, delivery.turnRunId))
     assert.equal(preview.state, 'ready')
     if (preview.state === 'ready') assert.deepEqual(preview.changes.files.map(file => file.path), ['notes.txt'])
@@ -502,6 +519,54 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual((await blueprint()).recentRuns, [])
     assert.equal((await getFlow(id)).status, 404)
     assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, 0)
+  })
+
+  await t.test('per-turn file changes survive follow-ups, stale receipts and a no-op in a dirty workspace', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getIssueThread, getThreadChanges, getThreadTurnChanges } = await import('../app/actions/agents')
+    const { id, ws, threadId, run, deviceId, start } = await standaloneQueue()
+    const session = await threadActionSession(id, ws.id)
+    const detail = () => session.run(() => getIssueThread(null, threadId, { kind: 'history' }))
+    const preview = (turnId: string) => session.run(() => getThreadTurnChanges(null, threadId, turnId))
+    const update = 'diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-From this reply\n+Second reply\n'
+    const workspace = filePatch.replace('From this reply', 'Second reply')
+    let previous = run
+    const complete = async (prompt: string, text: string | null, stale = false) => {
+      const current = prompt ? (await sendThreadMessage(id, previous, prompt, 'user', randomUUID())).runId : run
+      await start(current)
+      const point = await uploadCheckpoint(id, current, text, prompt ? workspace : filePatch)
+      if (stale) point.checkpointTakenAt = new Date(Date.parse(point.checkpointTakenAt) - 1000).toISOString()
+      const report = { ...emptyRunReport('Answer'), safePoint: point, filesChanged: ['notes.txt', '.env', 'notes.txt'],
+        turnSummary: { state: 'ready', additions: 1234, deletions: 0 } }
+      await persistRunCompletion(id, current, { stopReason: 'turn_ended', report }, deviceId)
+      previous = current
+      return current
+    }
+    await complete('', filePatch)
+    const second = await complete('Revise the first line', update)
+    const followUp = await complete('What does it say?', '')
+    assert.equal((await detail()).thread.factoryFlow?.completion, 'answered')
+    assert.deepEqual(await preview(followUp), { state: 'none' })
+    const all = await session.run(() => getThreadChanges(null, threadId))
+    assert.equal(all.state, 'ready')
+    if (all.state === 'ready') assert.equal(all.changes.deletions, 0)
+    const stale = await complete('Try another change', update, true)
+    const large = await complete('Make a large change', null)
+    const delivery = (await detail()).chunks.flatMap(event => event.delivery ?? [])
+    const file = { fileCount: 1, files: ['notes.txt'] }
+    assert.deepEqual(delivery, [
+      { ...file, turnRunId: run, state: 'ready', additions: 1, deletions: 0 },
+      { ...file, turnRunId: second, state: 'ready', additions: 1, deletions: 1 },
+      { ...file, turnRunId: stale, state: 'reported' }, { ...file, turnRunId: large, state: 'tooLarge' },
+    ])
+    const change = await preview(second)
+    assert.equal(change.state, 'ready')
+    if (change.state === 'ready') assert.deepEqual(change.changes.files[0].blocks.map(block =>
+      block.kind === 'line' && [block.line.kind, block.line.text]), [['removed', 'From this reply'], ['added', 'Second reply']])
+    assert.deepEqual(await preview(stale), { state: 'none' })
+    assert.deepEqual(await preview(large), { state: 'tooLarge' })
   })
 
   await t.test('a direct API key failure blocks attention and keeps the failed attempt after a new message', async () => {
@@ -636,13 +701,30 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('Factory distinguishes a submitted artifact from a text answer without relying on changed paths', async t => {
     const { submitArtifact } = await import('../lib/artifacts/store')
-    const { id, run, finish, chain } = await standaloneQueue()
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getIssueThread } = await import('../app/actions/agents')
+    const { id, ws, run, threadId, start, finish, chain } = await standaloneQueue()
+    const session = await threadActionSession(id, ws.id)
+    const documents = async () => (await session.run(() => getIssueThread(null, threadId, { kind: 'history' }))).chunks.flatMap(event => event.documents ?? [])
     const artifact = await submitArtifact({ userId: id, runId: run, issueId: null, authorName: 'Worker' },
       { title: 'Notes', kind: 'markdown', content: 'Delivery notes' })
     assert.ok('artifactId' in artifact)
     t.after(async () => { await pool.query('DELETE FROM artifacts WHERE id=$1', [artifact.artifactId]) })
     await finish(run)
     assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], completion: 'delivered', workStatus: 'done' })
+    const first = { id: artifact.artifactId, version: 1, title: 'Notes' }
+    assert.deepEqual(await documents(), [first])
+    const next = await sendThreadMessage(id, run, 'Revise notes', 'user', randomUUID())
+    await start(next.runId)
+    for (const title of ['Draft', 'Revised notes']) {
+      const edit = await submitArtifact({ userId: id, runId: next.runId, issueId: null, authorName: 'Worker' },
+        { artifactId: artifact.artifactId, title, kind: 'markdown', content: title })
+      assert.ok('artifactId' in edit)
+    }
+    await finish(next.runId)
+    assert.deepEqual(await documents(), [first, { ...first, version: 3, title: 'Revised notes' }])
+    await pool.query('DELETE FROM artifacts WHERE id=$1', [artifact.artifactId])
+    assert.deepEqual(await documents(), [])
   })
 
   await t.test('Factory withholds an answer on failed checks, a blocker or an outstanding question', async () => {
@@ -1063,6 +1145,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   })
 
   await t.test('an explicit owner Goal is committed with the original device and does not replay as a plain reply', async goalTest => {
+    gatewayCatalog(goalTest)
     const owner = await person()
     const keyId = randomUUID()
     await pool.query(`INSERT INTO model_api_keys(id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi")

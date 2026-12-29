@@ -74,7 +74,7 @@ export interface IssueThreadDetail {
   thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
-  chunks: { chunk: Record<string, unknown>; at: Date; delivery?: import('@/lib/thread-history-read').ThreadDelivery }[]
+  chunks: import('@/lib/thread-history-read').HistoryChunk[]
   messages: { id: string; sourceRunId?: string | null; editable?: boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
   chunkCursor: ThreadChunkCursor | null
   chunksAppend: boolean

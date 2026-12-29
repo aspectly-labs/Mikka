@@ -353,6 +353,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
   };
   return {
     manifest,
+    candidateKind: candidate.kind,
     evidenceDigest: digest(manifest),
     /** What the reviewer sees: the manifest's entries plus the run-capture ones, in order. */
     view: { ...manifest, artifacts: shown },

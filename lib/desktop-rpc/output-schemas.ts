@@ -135,5 +135,6 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'artifacts.getArtifactText': z.string().nullable(),
   'task-runs.readThreadMachineMetrics': threadMachineMetricsOutput,
   'task-runs.readThreadSummary': threadReadSummaryOutput,
+  'task-runs.readThreadTitles': z.array(object({ threadId: uuid, title: z.string() })).max(100),
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }

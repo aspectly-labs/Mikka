@@ -6,6 +6,7 @@ import { pool } from '../lib/db'
 import { remoteKey } from '@mikka/protocol/repository'
 import { ownLiveRuntime } from './support/live-runtime'
 import { seedAgent, seedBoundBot, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db.js'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { tokenWorkspace } from '../lib/tokens/principal.js'
 
 const owner = { id: '', [tokenWorkspace]: '' }
@@ -502,6 +503,7 @@ test('slack binding attaches a Slack thread to this thread only for its owner', 
 })
 
 test('continuing a completed side thread preserves its side chain and leaves the primary Factory task unchanged', async t => {
+  gatewayCatalog(t)
   const previousByos = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   t.after(() => { if (previousByos === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = previousByos })

@@ -53,10 +53,6 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
   const f = await factory194Fixture(db!);
   const { pool, actor } = f;
   try {
-    // The candidate's run opened the PR (run_publications); skill candidates have their own table.
-    await pool.query(`
-      CREATE TABLE improvement_skill_candidates ("factoryTaskId" uuid,"candidateId" uuid,"userId" text);
-    `);
     for (const name of ['20261101121000_factory_merges.sql', '20261103060000_factory_deliverables.sql', '20261105170000_live_revisions.sql'])
       await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
     await pool.query(`
@@ -517,6 +513,11 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           assert.equal(result.status, 'merging');
           if (result.status !== 'merging') assert.fail('the provider outcome is still unknown');
           await pending(x, result.mergeId, eventId);
+          const pendingProof = await f.service.evidence(actor, x.task.id);
+          assert.deepEqual(pendingProof.mergeTarget, { url: x.pr, sha: x.candidate.sha, status: 'merging' });
+          assert.equal((await f.service.ledger(actor, x.task.id)).capabilities.reject, false);
+          await assert.rejects(f.service.reject(actor, { binding: x.approval.binding, candidateId: x.task.candidateId, eventId: randomUUID(), note: 'stale browser' }),
+            (error: unknown) => error instanceof FactoryError && error.code === 'factoryTransition');
           assert.deepEqual(x.github.calls.map(call => call.op), ['pull', 'methods', 'merge', 'pull']);
           const calls = x.github.calls.length;
           for (const replayId of [eventId, randomUUID()]) assert.deepEqual(await accept(x, g.boundary, replayId), result);
@@ -651,6 +652,30 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal(x.github.calls.filter((c) => c.op === "merge").length, 1);
       assert.equal((await x.rows()).length, 1);
     });
+
+    await t.test('checking status never reserves a new merge and only observes the existing candidate', async () => {
+      const x = await prepared()
+      const check = () => handleFactoryApproval(f.service, {
+        actor, authorization: null, method: 'POST', taskId: x.task.id,
+        origin: 'https://mikka.test', url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval`,
+        body: { operation: 'check_merge', input: { binding: x.approval.binding, eventId: randomUUID() } },
+        githubToken: async () => TOKEN,
+      }, x.merges)
+      assert.equal((await check()).status, 409)
+      assert.equal(x.github.calls.length, 0)
+      assert.deepEqual(await x.rows(), [])
+      x.github.state.merge = async () => { throw new FactoryMergeRefused('githubUnavailable', x.pr) }
+      const pending = await x.accept()
+      assert.equal(pending.status, 'merging')
+      assert.deepEqual(await check(), { status: 202, body: pending })
+      await pool.query(`UPDATE factory_merges SET "createdAt" = now() - interval '90 seconds' WHERE "taskId"=$1`, [x.task.id])
+      x.github.state.view = () => ({ state: 'closed', merged: true, headSha: x.candidate.sha, mergeableState: null, mergeCommitSha: 'e'.repeat(40) })
+      const checked = await check()
+      assert.equal(checked.status, 200)
+      assert.equal((checked.body as {status: string}).status, 'merged')
+      assert.deepEqual(await check(), checked)
+      assert.equal(x.github.calls.filter(call => call.op === 'merge').length, 1)
+    })
 
     await t.test("merged webhook completes a merge whose outcome was unknown", async () => {
       const x = await prepared();

@@ -24,7 +24,9 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     if (edition === undefined) delete process.env.MIKKA_EDITION
     else process.env.MIKKA_EDITION = edition
   })
-  const saved = { key: process.env.WORKSPACE_SECRETS_KEY, byos: process.env.MIKKA_BYOS_ENABLED }
+  const saved = { key: process.env.WORKSPACE_SECRETS_KEY, byos: process.env.MIKKA_BYOS_ENABLED, url: process.env.MIKKA_LITELLM_URL, master: process.env.MIKKA_LITELLM_MASTER_KEY }
+  process.env.MIKKA_LITELLM_URL = 'https://models.example.test/v1'
+  process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-routing-only'
   process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { Pool } = await import('pg')
@@ -40,7 +42,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   const keys = await import('../lib/model-api-keys')
   const users: string[] = []
   t.after(async () => {
-    for (const [name, value] of [['WORKSPACE_SECRETS_KEY', saved.key], ['MIKKA_BYOS_ENABLED', saved.byos]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
+    for (const [name, value] of [['WORKSPACE_SECRETS_KEY', saved.key], ['MIKKA_BYOS_ENABLED', saved.byos], ['MIKKA_LITELLM_URL', saved.url], ['MIKKA_LITELLM_MASTER_KEY', saved.master]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
     await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
@@ -825,6 +827,47 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     // Nothing can run: no 会先用.
     await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [mac.id])
     assert.equal(firstName(await order.orderView(pool, scope)), null)
+  })
+
+  await t.test('API keys require a configured gateway for Settings, the thread picker and dispatch; subscriptions stay independent', async t => {
+    const scope = await person('order-gateway')
+    const { id: keyId } = await keys.addApiKey(pool, scope.ownerId, { provider: 'openai', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
+      fetch: (async () => Response.json({ data: [{ id: 'gpt-5' }] })) as unknown as typeof fetch,
+    })
+    await order.changeOrder(pool, scope, { kind: 'add', at: 0, entries: [{ model: 'gpt-5', harness: 'codex', source: { kind: 'api_key', keyId } }] })
+    const local = await device(scope.ownerId, [{ harness: 'codex', installed: true }])
+    t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_MASTER_KEY: '' })
+    const blocked = await order.orderView(pool, scope)
+    assert.equal(blocked.entries[0].block?.reason, 'gatewayNotConfigured')
+    assert.equal(blocked.first, null)
+    assert.deepEqual(blocked.threadDevices, [])
+    const dispatch = () => resolveModelDispatch(pool, { ...scope, botId: null }, null, 'local', local.id, { agentId: local.agents.codex, harness: 'codex', skipCatalogueRefresh: true })
+    assert.equal((await dispatch()).kind, 'none')
+    const connectionId = await subscribe(scope, 'codex', ['subscription-only'])
+    await order.changeOrder(pool, scope, { kind: 'add', at: 1, entries: [{ model: 'subscription-only', harness: 'codex', source: { kind: 'subscription', connectionId } }] })
+    const { threadDevices, entries } = await order.orderView(pool, scope)
+    assert.equal(entries[1].block, null)
+    assert.deepEqual(threadDevices.map(row => row.id), [local.id])
+    const result = await dispatch()
+    assert.equal(result.kind === 'device' && result.model, 'subscription-only')
+    process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-restored'
+    assert.equal((await order.orderView(pool, scope)).entries[0].block, null)
+  })
+
+  await t.test('a local thread can select an installed non-default Agent without changing automatic dispatch', async () => {
+    const scope = await person('explicit-thread-target')
+    await subscribe(scope, 'claude', ['claude-work'])
+    await subscribe(scope, 'codex', ['codex-work'])
+    await order.changeOrder(pool, scope, { kind: 'preferred', harness: 'claude_code' })
+    const cli = { harness: 'codex', installed: true, subscriptionBroker: true }
+    const local = await device(scope.ownerId, [cli], true, { name: 'Codex workstation' })
+    await device(scope.ownerId, [cli], false)
+    await device(scope.ownerId, [cli], true, { online: false })
+    await device(scope.ownerId, [{ ...cli, subscriptionBroker: false }])
+    const view = await order.orderView(pool, scope)
+    assert.equal(view.preferredHarness, 'claude_code')
+    assert.equal(view.places.devices.find(d => d.id === local.id)?.stage, 'notInstalled')
+    assert.deepEqual(view.threadDevices, [{ id: local.id, name: 'Codex workstation', harnesses: ['codex'] }])
   })
 
   await t.test('移出列表 then 撤销 restores order; device readiness has no per-model catalogue', async () => {

@@ -84,6 +84,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
     const plain = await createOwnedBot(me, { name: 'Plain', color: 'encre', shape: 'cercle' })
     assert.equal((await row(plain.id)).environmentId, defaultEnv, 'no choice: the workspace default')
     assert.equal((await row(plain.id)).repository, null)
+    assert.equal(plain.factoryName, 'Plain')
     const picked = await createOwnedBot(me, { name: 'Picked', color: 'encre', shape: 'cercle', environmentId: apiEnv })
     assert.equal((await row(picked.id)).environmentId, apiEnv)
     assert.equal(await botRepository({ workspaceId: ws.id, environmentId: apiEnv, repository: 'acme/legacy' }), 'v2/github.com/acme/api', 'the Environment wins over the retired value')

@@ -377,13 +377,19 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     const { input, target: { runId }, detail, threadId } = await thread('stopped')
     const child = await seedRun(pool, { ...input, threadId, continuesRunId: runId, status: 'failed', error: 'Latest failure' })
     assert.partialDeepStrictEqual((await detail()).thread, {
-      id: runId, rootRunId: runId, latestRunId: child, prompt: 'Private thread', status: 'stopped',
+      id: runId, rootRunId: runId, latestRunId: child, prompt: 'Private thread', status: 'failed',
       continuation: { id: child, status: 'failed' }, error: 'Latest failure',
     })
     await pool.query("UPDATE agent_runs SET status='failed',error='Historical failure' WHERE id=$1", [runId])
     for (const status of ['running', 'succeeded']) {
       await pool.query('UPDATE agent_runs SET status=$2,error=NULL WHERE id=$1', [child, status])
-      assert.equal((await detail()).thread.error, null)
+      assert.partialDeepStrictEqual((await detail()).thread, { id: runId, latestRunId: child, status, error: null })
     }
+    await pool.query('UPDATE agent_runs SET status=$2,"stopRequestedAt"=now() WHERE id=$1', [child, 'running'])
+    assert.partialDeepStrictEqual((await detail()).thread, { latestRunId: child, status: 'running', stopping: true })
+    await pool.query('UPDATE agent_runs SET status=$2 WHERE id=$1', [child, 'cancelled'])
+    const stopped = (await detail()).thread
+    assert.partialDeepStrictEqual(stopped, { latestRunId: child, status: 'cancelled', stopping: false })
+    assert.ok(stopped.stopRequestedAt instanceof Date)
   })
 })

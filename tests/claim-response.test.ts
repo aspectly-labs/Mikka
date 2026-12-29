@@ -672,8 +672,10 @@ test('native claims check both stored Bot and task workspace model limits before
   Object.assign(probe,{modelAdmissionDeniedWorkspace:'task-workspace'})
   const response=await claim(probe,['skill-preflight','policy','model-admission','model-admission'])
   assert.equal(response.status,409)
-  assert.equal((await response.json()).error,'modelRouteDenied')
-  assert.equal(probe.run.status,'queued')
+  assert.deepEqual(await response.json(), { error: 'modelRouteDenied', code: 'modelRouteDenied' })
+  assert.equal(probe.run.status, 'failed')
+  assert.equal(probe.run.stopReason, 'blocked')
+  assert.deepEqual(probe.endedRuns, [{ ownerId: 'member', runId: 'run' }])
   assert.equal(probe.run.leaseExpiresAt,null)
   assert.deepEqual((probe as typeof probe & {modelAdmissionScopes:unknown[]}).modelAdmissionScopes,[
     {workspaceId:'bot-workspace',ownerId:'member'},{workspaceId:'task-workspace',ownerId:'member'},
@@ -691,8 +693,10 @@ for (const source of ['apiKey', 'credits'] as const) test(`a frozen ${source} cl
     [source]: source === 'apiKey' ? { keyId: 'fixture-key', model: 'frozen-model' } : { model: 'frozen-model' } } })
   const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'model-admission'])
   assert.equal(response.status, 409)
-  assert.equal((await response.json()).error, 'modelRouteDenied')
-  assert.equal(probe.run.status, 'queued')
+  assert.deepEqual(await response.json(), { error: 'modelRouteDenied', code: 'modelRouteDenied' })
+  assert.equal(probe.run.status, 'failed')
+  assert.equal(probe.run.stopReason, 'blocked')
+  assert.deepEqual(probe.endedRuns, [{ ownerId: 'member', runId: 'run' }])
   assert.equal(probe.run.leaseExpiresAt, null)
   assert.deepEqual((probe as typeof probe & { liteLLMAdmissionCalls: unknown[] }).liteLLMAdmissionCalls,
     probe.cliPolicy.workspaceIds.map(workspaceId => ({ scope: { workspaceId, ownerId: 'member' }, model: 'frozen-model', endpoint: 'https://models.example.test/v1' })))

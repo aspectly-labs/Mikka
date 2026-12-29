@@ -6,7 +6,8 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { FactoryError, type FactoryActor, type FactoryBinding } from "./approval-contract";
 import type { FactoryApprovalStore, FactoryAuthorize, FactoryTask } from "./approval-dependencies";
-import { factoryBinding, factoryOutcome, factoryOutcomeAllowsGitHubWrite } from "./contract";
+import { factoryBinding } from "./contract";
+import { PULL, resolveCandidatePull, type MergeTarget } from "./candidate-pull";
 import { approvalEvidence } from "./evidence";
 import { requestBudgetSignal, type RequestBudget } from '../request-budget';
 
@@ -39,12 +40,7 @@ export interface GitHubMergePort {
     Promise<{ merged: true; mergeCommitSha: string | null } | { merged: false; status: number }>;
 }
 
-const PULL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i;
 const STALE_MERGING_MS = 60_000;
-/** `owner/repo` from a candidate's repository, given as a name or a GitHub URL. */
-const repoName = (repository: string) =>
-  repository.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
-
 function fail(code: string): never { throw new FactoryError(code); }
 /** Gate check for approval and publish: the named merge is this task's merged candidate. */
 export async function mergedFor(tx: PoolClient, task: FactoryTask, mergeId: unknown) {
@@ -132,7 +128,7 @@ export type MergeResult =
   | { status: "merged"; mergeId: string; pullRequestUrl: string; binding: FactoryBinding }
   | { status: "merging"; mergeId: string; pullRequestUrl: string };
 
-type MergeTarget = { sha: string; url: string; repo: string; number: number };
+
 /** Optional trusted host composition, never accepted from request JSON. The
  * durable Factory claim still commits before PUT, and its existing receipt
  * remains the only merge state machine. */
@@ -142,24 +138,6 @@ export type FactoryMergeBoundary = {
   existing: (tx: PoolClient, row: Record<string, any>) => Promise<void>;
   effect: (mergeId: string, pull: MergeTarget, invoke: () => ReturnType<GitHubMergePort['merge']>) => ReturnType<GitHubMergePort['merge']>;
 };
-
-/** The current candidate's PR, from the run that produced it. Returns a refusal code instead of throwing for control flow. */
-async function resolveCandidatePull(tx: PoolClient, task: FactoryTask): Promise<{ ok: true; pull: MergeTarget } | { ok: false; code: string }> {
-  if (!factoryOutcomeAllowsGitHubWrite(factoryOutcome(task))) return { ok: false, code: "factoryTransition" };
-  const { rows: [row] } = await tx.query<{ sha: string; repository: string; url: string | null; skill: boolean }>(
-    `SELECT c.sha,c.repository,p."pullRequest"->>'url' AS url,
-            EXISTS (SELECT 1 FROM improvement_skill_candidates s WHERE s."factoryTaskId"=c."taskId" AND s."candidateId"=c.id AND s."userId"=$3) AS skill
-       FROM factory_candidates c LEFT JOIN run_publications p ON p."runId"=c."runId" AND p."userId"=$3
-      WHERE c.id=$1 AND c."taskId"=$2`,
-    [task.candidateId, task.id, task.userId],
-  );
-  if (!row) return { ok: false, code: "factoryTransition" };
-  if (row.skill) return { ok: false, code: "factoryAcceptanceIsSkill" };
-  const match = row.url ? PULL.exec(row.url) : null;
-  if (!match) return { ok: false, code: "factoryPullRequestMissing" };
-  if (match[1].toLowerCase() !== repoName(row.repository)) return { ok: false, code: "factoryEvidenceMismatch" };
-  return { ok: true, pull: { sha: row.sha, url: row.url!, repo: match[1], number: Number(match[2]) } };
-}
 
 /** Approval passes, then publish passes: the task is complete. Both gates check the merged row. */
 async function finalizeMergedTask(tx: PoolClient, store: FactoryApprovalStore, task: FactoryTask, mergeId: string) {
@@ -259,8 +237,37 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
   }
 
   const { accept, decision, lockDecision, approvalRefusal } = createAcceptance(pool, authorize, store);
+  type Credential = string | null | (() => Promise<string | null>)
+  type Claim = Parameters<typeof replayMerge>[0] & { createdAt: Date }
+
+  async function checkClaim(actor: FactoryActor, task: FactoryTask, row: Claim, token: Credential): Promise<MergeResult> {
+    if (row.status !== 'merging') return replayMerge(row, task)
+    const pending = { status: 'merging' as const, mergeId: row.id, pullRequestUrl: row.pullRequestUrl }
+    if (Date.now() - new Date(row.createdAt).getTime() < STALE_MERGING_MS) return pending
+    const credential = typeof token === 'function' ? await token() : token
+    const match = PULL.exec(row.pullRequestUrl)
+    if (!credential || !match) return pending
+    return readBackUncertainMerge(actor, row.id, row.pullRequestUrl, credential, match[1], Number(match[2]))
+  }
+
   return {
     accept,
+    /** A status check may observe an existing write. It cannot reserve or submit a merge. */
+    async checkMerge(actor: FactoryActor, input: unknown, token: Credential): Promise<MergeResult> {
+      const { binding } = decision(actor, input)
+      const { task, claim } = await withFactoryTransaction(pool, async (tx) => {
+        const task = await lockDecision(tx, actor, binding, 'merge')
+        const { rows: [claim] } = await tx.query<Claim>(
+          `SELECT status,code,id,"pullRequestUrl","candidateId","headSha",sha,"createdAt"
+              FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND "userId"=$3
+                AND status IN ('merging','merged') FOR UPDATE`,
+          [task.id, task.candidateId, task.userId])
+        if (!claim || (claim.status === 'merging' && (binding.revision !== task.revision || binding.attemptId !== task.attemptId)))
+          fail('factoryStale')
+        return { task, claim }
+      })
+      return checkClaim(actor, task, claim, token)
+    },
     async merge(actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary): Promise<MergeResult> {
       const req = decision(actor, input);
       let credential = typeof token === 'string' ? token : null;
@@ -294,16 +301,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
       });
 
       if (claim instanceof FactoryError) throw claim;
-      if ("existing" in claim) {
-        const row = claim.existing;
-        if (row.status === "merged") return replayMerge(row, claim.task!);
-        // Another request is merging. Only a stale claim is re-read from GitHub, and never merged again.
-        const replayToken = typeof token === "function" ? await token() : token;
-        if (!replayToken || Date.now() - new Date(row.createdAt).getTime() < STALE_MERGING_MS)
-          return { status: "merging", mergeId: row.id, pullRequestUrl: row.pullRequestUrl };
-        const match = PULL.exec(row.pullRequestUrl)!;
-        return readBackUncertainMerge(actor, row.id, row.pullRequestUrl, replayToken, match[1], Number(match[2]));
-      }
+      if ("existing" in claim) return checkClaim(actor, claim.task!, claim.existing, token)
 
       const { id, pull } = claim;
       let view: GitHubPullRequestView;

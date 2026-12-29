@@ -12,14 +12,15 @@ import { botGroupChatsChanged } from './live/groups'
 const patchSchema = z.object({
   botId: z.uuid(),
   name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
+  factoryName: z.string().trim().min(1).max(BOT_NAME_MAX).nullable().optional(),
   color: z.string().refine(isStoredBotColor).optional(),
   shape: z.enum(ACCEPTED_BOT_SHAPES).optional(),
   publicRole: z.string().trim().max(2000).optional(),
 })
 
-export interface UpdateBotInput extends BotSettingsInput { botId: string; name?: string; color?: string; shape?: string; publicRole?: string }
+export interface UpdateBotInput extends BotSettingsInput { botId: string; name?: string; factoryName?: string | null; color?: string; shape?: string; publicRole?: string }
 
-const returned = { id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }
+const returned = { id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }
 
 /**
  * Renames a bot, changes its look, or its Captain settings (Bot Profile:
@@ -28,12 +29,12 @@ const returned = { id: bots.id, name: bots.name, color: bots.color, shape: bots.
  * as not found. Each setting's reference is checked against the owner.
  */
 export async function updateOwnedBot(owner: { ownerId: string; workspaceId: string }, input: UpdateBotInput) {
-  const { botId: id, name, color, shape, publicRole, ...rest } = input
-  const parsed = patchSchema.safeParse({ botId: id, name, color, shape, publicRole })
+  const { botId: id, name, factoryName, color, shape, publicRole, ...rest } = input
+  const parsed = patchSchema.safeParse({ botId: id, name, factoryName, color, shape, publicRole })
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
     if (issue?.path[0] === 'botId') throw new ActionFailureError('botNotFound')
-    if (issue?.path[0] === 'name') throw new ActionFailureError(issue.code === 'too_big' ? 'botNameTooLong' : 'validationNameRequired')
+    if (issue?.path[0] === 'name' || issue?.path[0] === 'factoryName') throw new ActionFailureError(issue.code === 'too_big' ? 'botNameTooLong' : 'validationNameRequired')
     throw new ActionFailureError('validationGeneric')
   }
   const { botId, ...look } = parsed.data

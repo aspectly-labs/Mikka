@@ -205,6 +205,8 @@ export const bots = pgTable('bots', {
   ownerId: text('ownerId').references(() => users.id, { onDelete: 'set null' }),
   workspaceId: uuid('workspaceId').notNull(),
   name: text('name').notNull(),
+  /** Null inherits the workspace display name. Independent of the Bot's name and alias. */
+  factoryName: text('factoryName'),
   /** Public duties visible to group participants; never populated from private instructions. */
   publicRole: text('publicRole').notNull().default(''),
   /** Private standing instructions for this Bot (≤2000 chars); never exposed to group participants or mixed with agents.instructions. */
@@ -729,6 +731,8 @@ export const runCheckpoints = pgTable('run_checkpoints', {
   runId: uuid('runId').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
   userId: text('userId').notNull(), baseCommit: text('baseCommit').notNull(),
   patch: bytea('patch').notNull(), files: integer('files').notNull(),
+  turnPatch: bytea('turnPatch'),
+  turnSummary: jsonb('turnSummary').$type<import('../thread-turn-patch').TurnSummary>(),
   unavailableReason: text('unavailableReason').$type<'too_large' | null>(),
   takenAt: timestamp('takenAt', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),

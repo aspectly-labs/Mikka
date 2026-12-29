@@ -22,6 +22,7 @@ const FORBIDDEN_BOT_ROLE_KEYS = new Set([
 
 interface RawOwnerBotRow {
   id: string
+  factoryName: string | null
   name: string
   color: string
   shape: string
@@ -84,6 +85,7 @@ export function assertCaptainOnlyBotInput(input: unknown): void {
  */
 export function projectOwnerBotRow(row: RawOwnerBotRow): {
   id: string
+  factoryName: string | null
   name: string
   color: string
   shape: string
@@ -94,6 +96,7 @@ export function projectOwnerBotRow(row: RawOwnerBotRow): {
   return {
     id: row.id,
     name: row.name,
+    factoryName: row.factoryName,
     color: row.color,
     shape: row.shape,
     coordinator: Boolean(row.coordinator),

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import { ActionFailureError } from './action-error'
 import { cloudModelSupport, type CloudModelState } from './cloud-template-models'
+import { gatewayLiteLlm } from './model-gateway/config'
 import { deviceOnlineStates } from './device-presence'
 import { deviceSchedulingView, type SchedulingNode } from './device-scheduling'
 import { providerHealthStates, providerSourceKey } from './model-provider-health'
@@ -61,7 +62,7 @@ export interface OrderRow extends Omit<OrderEntry, 'source'> {
   agents: OrderHarness[]
   /** Why it cannot run now, or null when it can. noDevice when no place of 运行位置 runs it, with what the closest computer lacks. */
   block: null
-    | { reason: 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'modelGone' | 'keyRefused' | 'balance' | 'providerUnavailable'; resetsAt?: string | null }
+    | Omit<Extract<CredentialState, { usable: false }>, 'usable'>
     | { reason: 'noDevice'; device: NoDeviceWhy }
 }
 
@@ -94,8 +95,8 @@ export interface OrderView {
   places: { cloud: 'ready' | 'noKey' | null; devices: { id: string; name: string; server: boolean; stage: DeviceStage; lastSeenAt: number | null }[] }
   /** 会先用: where a new run would go now, by the same plan as dispatch; null when nowhere. */
   first: { kind: 'cloud' } | { kind: 'device'; id: string; name: string; server: boolean } | null
-  /** Devices that can run the same list now, including credential readiness. */
-  readyDeviceIds: string[]
+  /** Explicit thread choices, independent of the account's automatic dispatch preference. */
+  threadDevices: { id: string; name: string; harnesses: OrderHarness[] }[]
 }
 
 /** The prompt's display facts; never a model admission or dispatch authority. */
@@ -158,12 +159,14 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
       JOIN unnest($1::text[],$2::text[]) AS authorized(id,owner) ON k.id::text=authorized.id AND COALESCE(k."ownerId",k."workspaceId"::text)=authorized.owner
       WHERE (k."ownerId"=$3 AND ${memberCredentialsAllowedSql('$4')}) OR k."workspaceId"::text=$4`,
     [[...keyOwners.keys()], [...keyOwners.values()], scope.ownerId, scope.workspaceId])).rows : []).map(row => [row.id, row]))
+  // Claim admission requires the same gateway for key and credits runs. Subscriptions have their own broker.
+  const gateway: CredentialState = gatewayLiteLlm() ? { usable: true } : { usable: false, reason: 'gatewayNotConfigured' }
   const health = await providerHealthStates(query, scope, authorizedCandidates, checkedAt)
   const states = new Map<string, { credential: CredentialState; provider: string; quotaCheckPending?: true }>()
   for (const entry of entries) {
     // A Mikka 额度 model runs through the model gateway, which charges or refuses
     // each request itself (decision 2026-11-15-2000).
-    if (entry.source.kind === 'credits') { states.set(entry.id, { credential: { usable: true }, provider: 'mikka' }); continue }
+    if (entry.source.kind === 'credits') { states.set(entry.id, { credential: gateway, provider: 'mikka' }); continue }
     if (entry.source.kind === 'subscription') {
       const row = connections.get(entry.source.connectionId)
       const provider = row?.provider ?? (entry.harness === 'codex' ? 'codex' : 'claude')
@@ -191,7 +194,7 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
         : row.modelsError === 'invalid' ? { usable: false, reason: 'keyRefused' }
         // The provider's /models still answers, without this one (重新获取模型): kept in the list, marked.
         : !available.has(entryKey(entry)) ? { usable: false, reason: candidates.some(candidate => candidate.source.kind === 'api_key' && candidate.source.keyId === keyId) ? 'modelGone' : 'missing' }
-          : health.get(providerSourceKey(entry.source)) ?? health.get(entryKey(entry)) ?? { usable: true }
+          : health.get(providerSourceKey(entry.source)) ?? health.get(entryKey(entry)) ?? gateway
       states.set(entry.id, { credential, provider: row?.provider ?? 'custom' })
     }
   }
@@ -245,7 +248,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     const { rows: connected } = await query.query<{ id: string }>(`SELECT id::text AS id FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
     credentials = connected.length + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
   }
-  // 会先用 and the ready devices follow single-Agent dispatch for the selected Agent (decision 2026-11-17-1800).
+  // Automatic dispatch keeps its single-Agent policy. The thread picker can also select another Agent explicitly.
   const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
   const runnable = entriesForAgent(order.entries, viewHarness)
   const ready = order.location === 'cloud' && await (await import('./rule-dispatch')).cloudReady(query, { ...scope, botId: null, harness: runnable[0]?.harness ?? viewHarness })
@@ -302,7 +305,11 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
       }),
     },
     first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: firstDevice.name, server: firstDevice.server } : null,
-    readyDeviceIds: devices.filter(device => planDispatch({ entries: runnable, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device').map(device => device.id),
+    threadDevices: devices.flatMap(device => {
+      const harnesses = [...new Set(order.entries.map(entry => entry.harness))].filter(harness =>
+        planDispatch({ entries: order.entries, harness, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device')
+      return harnesses.length ? [{ id: device.id, name: device.name, harnesses }] : []
+    }),
     entries: context.entries,
     candidates: menuCandidates,
   }

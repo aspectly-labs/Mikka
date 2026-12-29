@@ -57,6 +57,7 @@
     "task-runs.readThreadCost",
     "task-runs.readThreadMachineMetrics",
     "task-runs.readThreadSummary",
+    "task-runs.readThreadTitles",
     "task-runs.restoreThread",
     "task-runs.revokeThreadShare",
     "task-runs.shareThread",

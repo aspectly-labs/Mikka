@@ -5,7 +5,7 @@ work list is not a current implementation inventory. The repository contains
 candidate generation requests (`regression.ts`, `factory-bridge.ts`), immutable
 registration (`registry.ts`), frozen execution comparison (`evaluations.ts`,
 `comparison-collector.ts`) and Factory activation (`activation.ts`). Factory has
-[retired monitoring](../factory/1276-flow-v2.md#historical-monitor-attempts).
+[retired monitoring](../factory/flow.md#historical-monitor-attempts).
 Paths are under `lib/self-improvement/` unless
 qualified. Read [self-improvement.md](self-improvement.md) for the source map.
 

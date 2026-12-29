@@ -165,6 +165,7 @@ export async function factory194Fixture(connectionString: string) {
     CREATE TABLE ${runChunks} (id uuid PRIMARY KEY,"runId" uuid,chunk jsonb,"createdAt" timestamptz,seq integer NOT NULL DEFAULT 1);
     CREATE TABLE ${runCaptures} (id uuid PRIMARY KEY,"userId" text NOT NULL,"runId" uuid NOT NULL,"issueId" uuid,kind text NOT NULL,"contentType" text NOT NULL,source text NOT NULL DEFAULT 'local',status text NOT NULL,title text NOT NULL,size integer,sha256 text,"storageKey" text,"inlineContent" bytea,"durationMs" integer,"createdAt" timestamptz NOT NULL DEFAULT now(),"updatedAt" timestamptz NOT NULL DEFAULT now());
     CREATE TABLE run_capture_shares (id uuid PRIMARY KEY,"captureId" uuid,"tokenHash" text,"createdBy" text,"revokedAt" timestamptz);
+    CREATE TABLE improvement_skill_candidates ("factoryTaskId" uuid,"candidateId" uuid,"userId" text);
     CREATE TABLE run_publications ("runId" uuid PRIMARY KEY,"userId" text,"issueId" uuid,"remoteUrl" text,"remoteKey" text,status text,"pullRequest" jsonb);
     CREATE TABLE run_capture_steps (id uuid PRIMARY KEY,"captureId" uuid NOT NULL,"userId" text NOT NULL,"atMs" integer NOT NULL,label text NOT NULL,source text NOT NULL,"createdAt" timestamptz NOT NULL DEFAULT now());
   `));

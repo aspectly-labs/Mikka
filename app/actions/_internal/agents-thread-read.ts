@@ -174,7 +174,7 @@ async function resolveThreadFailureAndControls(args: {
 }) {
   const { row, user, chain, thread } = args
   const live = chain.attempts.find(attempt => attempt.runId === thread.latestRunId)
-  const stopRequestedAt = live && live.runId !== row.id ? live.stopRequestedAt : row.stopRequestedAt
+  const stopRequestedAt = live ? live.stopRequestedAt : row.stopRequestedAt
   let error: string | null = null
   let failureDetails = readRunFailure(live && live.runId !== row.id ? live.failureDetails : row.failureDetails)
   if ((live?.status ?? row.status) === 'failed') {
@@ -298,7 +298,9 @@ export async function readIssueThreadImpl(
     readReceipts,
     delivery: controls.planWorking && aux.delivery ? { ...aux.delivery, modes: [] } : aux.delivery,
     live: { viewerId: user.id, runs: aux.runs, issueWorkspaceId: aux.issueWorkspaceId, questionDeadline, ...(Object.keys(revisions).length ? { revisions } : {}) },
-    thread: { ...thread, issueId: row.issueId ?? null, factoryTaskId: aux.factoryTaskId ?? null,
+    // The thread keeps the original identity and prompt. Status and controls all describe latestRunId.
+    thread: { ...thread, status: controls.liveStatus, stopping: runIsActive(controls.liveStatus) && !!controls.stopRequestedAt,
+      issueId: row.issueId ?? null, factoryTaskId: aux.factoryTaskId ?? null,
       ...(chain.factoryFlow ? { factoryFlow: chain.factoryFlow } : {}), threadRelation: controls.threadRelation, failureDetails: controls.failureDetails, questionWake: controls.questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt: controls.stopRequestedAt, replyAvailable: controls.replyAvailable && !controls.planWorking, retryAvailable: controls.retryAvailable, quota: aux.quota ?? null, modelFallback: aux.modelFallback?.notices ?? null, modelFallbackPending: aux.modelFallback?.pending ?? false, error: controls.error, feedbackEligible: row.userId === user.id && ['succeeded', 'failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
     chunks,
     messages,

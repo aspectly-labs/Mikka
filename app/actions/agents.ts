@@ -1,6 +1,6 @@
 'use server'
 
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { actAs } from '@/lib/acting-user'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -11,7 +11,7 @@ import { requestRunStop } from '@/lib/agent-runs'
 import { db, pool } from '@/lib/db'
 import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
-import { agents, agentRuns, users } from '@/lib/db/schema'
+import { agents, agentRuns, runCheckpoints, users } from '@/lib/db/schema'
 import { issueDeviceToken } from '@/lib/device-link'
 import { enqueueDeviceCommand, type DeviceCommandKind } from '@/lib/device-management'
 import { removeOwnedDevice, renameOwnedDevice, setOwnedDeviceDescription, setOwnedDeviceEnabled } from '@/lib/device-removal'
@@ -22,6 +22,7 @@ import { issueThreadListText } from '@/lib/issue-thread-list-projection'
 import { ISSUE_THREAD_LIMIT, isReadOnlyForHuman, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { withDevicePresence } from '@/lib/live/presence-read'
 import { listIssueRunChains, readRunChain, readRunChainCheckpoint, readThreadRunIds } from '@/lib/threads/read'
+import { readTurnPatch } from '@/lib/thread-turn-patch'
 import type { ThreadChangesResult } from '@/lib/thread-changes'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryInput, ThreadHistoryPosition } from '@/lib/thread-history'
@@ -172,9 +173,18 @@ export async function getThreadChanges(issueId: string | null, runId: string): P
 }
 export async function getThreadTurnChanges(issueId: string | null, runId: string, turnRunId: string): Promise<ThreadChangesResult> {
   return withDatabaseOperation('/actions/threads/turn-changes', async () => {
-    const { row } = await readableThread(issueId, runId, threadIdentityColumns)
+    const { row, issue } = await readableThread(issueId, runId, threadIdentityColumns)
     const chain = await readThreadRunIds(pool, row.userId, row.id)
     if (!chain?.runIds.includes(turnRunId)) return { state: 'none' }
+    if (!issue) {
+      const [turn] = await db.select({ patch: runCheckpoints.turnPatch, state: sql<string>`${agentRuns.report}#>>'{turnSummary,state}'` })
+        .from(runCheckpoints).innerJoin(agentRuns, and(eq(agentRuns.id, runCheckpoints.runId), eq(agentRuns.userId, runCheckpoints.userId)))
+        .where(and(eq(runCheckpoints.runId, turnRunId), eq(runCheckpoints.userId, row.userId), isNull(agentRuns.issueId),
+          isNull(agentRuns.deletedAt), eq(agentRuns.status, 'succeeded'), sql`${agentRuns.report}->>'factoryOutcome'='deliverable'`,
+          sql`date_trunc('milliseconds',${runCheckpoints.takenAt})=(${agentRuns.report}#>>'{safePoint,checkpointTakenAt}')::timestamptz`))
+      if (turn?.state === 'tooLarge') return { state: 'tooLarge' }
+      return readTurnPatch(turn?.state === 'ready' ? turn.patch : null)
+    }
     const { rows: [checkpoint] } = await pool.query<{ patch: Buffer | null; unavailableReason: string | null }>(
       'SELECT patch,"unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2', [turnRunId, row.userId])
     return decodeCheckpointDiff(checkpoint, async () => (await pool.query<{ url: string }>(

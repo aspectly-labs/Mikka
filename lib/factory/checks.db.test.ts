@@ -885,6 +885,7 @@ test(
         const ready = await state(pending.task.id);
         const before = await readFactoryFlow(db, ready.task);
         assert.equal(before.stage, 'handoff'); assert.equal(before.needsYou?.kind, 'pr_review');
+        assert.deepEqual(before.approvalTarget, { candidateId: ready.task.candidateId, attemptId: ready.task.attemptId });
         assert.equal(before.review?.verdict, 'needs_judgment');
         const actor = { userId: 'owner', sessionId: randomUUID() }, eventId = randomUUID();
         await db.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,'owner',$2,now()+interval '1 hour',now(),now())`, [actor.sessionId, randomUUID()]);
@@ -906,6 +907,7 @@ test(
           [{ id: result.acceptanceId, candidateId: accepted.task.candidateId, userId: actor.userId, sessionId: actor.sessionId }]);
         assert.equal((await db.query('SELECT status FROM issues WHERE id=$1', [accepted.task.issueId])).rows[0].status, 'done');
         const flow = await readFactoryFlow(db, accepted.task);
+        assert.equal(flow.approvalTarget, undefined);
         assert.equal(flow.stage, 'completed'); assert.equal(flow.completion, 'accepted'); assert.equal(flow.needsYou, undefined);
         assert.deepEqual(flow.review, before.review, 'human acceptance does not rewrite an independent needs_judgment verdict');
         const summary = (await store.listPublicForIssue('owner', accepted.task.issueId)).tasks[0];

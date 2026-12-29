@@ -9,6 +9,7 @@ import test, { mock } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { cleanAllowedModels } from './support/allowed-model'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
@@ -557,6 +558,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   for (const harness of ['codex', 'claude_code'] as const) for (const source of ['subscription', 'api_key'])
     await t.test(`desktop registration keeps the selected ${harness} ${source} when preferences change`, async t => {
       const { templateModelsFixture } = await import('./support/template-models')
+      if (source === 'api_key') gatewayCatalog(t)
       const model = harness === 'codex' ? 'gpt-5' : 'claude-haiku-5-5'
       const templates = templateModelsFixture([model, 'another-model'])
       t.after(() => templates.restore())
