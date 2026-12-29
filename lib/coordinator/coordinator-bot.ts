@@ -297,7 +297,6 @@ async function moveExecutionRows(client: PoolClient, ownerId: string, botId: str
         OR EXISTS (SELECT 1 FROM ${factoryTasks} t WHERE t."sourceEventId"=e.id AND t."workspaceId" IS DISTINCT FROM ${workspaceId}::uuid)
       UNION ALL
       SELECT 'task',id::text FROM own_tasks WHERE "workspaceId" IS DISTINCT FROM ${workspaceId}::uuid
-        OR "sourceEventId" IS NULL
         OR NOT (id=ANY(${sql.param(tasks)}::uuid[]) AND "sourceEventId"=ANY(${sql.param(events)}::uuid[]))
     ), retained(kind,id) AS (
       SELECT kind,id FROM seeds
