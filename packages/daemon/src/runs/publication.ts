@@ -87,6 +87,7 @@ interface FinishContext {
   active?: RunStop & {
     span?: SpanHandle
     safePoint?: HandoffReport["safePoint"]
+    turnFiles?: string[]
     session: Pick<AgentSession, "runtimeModel"> | null
   }
   closeOutput(report: HandoffReport, planning: boolean): void
@@ -201,6 +202,7 @@ export function finishRun(
   const skillPrompt = entry && skillPromptOf(entry.assignment)
   report = {
     ...content,
+    ...(entry?.assignment.issueId === null ? { filesChanged: active?.turnFiles?.slice(0, MAX_REPORTED_FILES) ?? [] } : {}),
     ...(stopReason === "provider_failure" && providerFailure ? { providerFailure } : {}),
     ...((stopReason === "provider_failure" || stopReason === "quota_exhausted") && providerCheckpoint ? { providerCheckpoint } : {}),
     ...(active?.safePoint ? { safePoint: active.safePoint } : {}),
@@ -272,7 +274,9 @@ async function collectReport(
 ): Promise<{ report: HandoffReport; verifyError?: string; tree?: string }> {
   const { deps, runId, worktree, repo, assignment, signal } = context
   const profileSkills = profileSkillReport(runId, assignment, deps.adapterStateDir)
-  const files = await deps.worktrees.changedFiles(worktree, deps.journal.get(runId)?.baseCommit).catch(() => [])
+  // Standalone files come from the terminal checkpoint, after capture drains.
+  const files = assignment.issueId === null ? []
+    : await deps.worktrees.changedFiles(worktree, deps.journal.get(runId)?.baseCommit).catch(() => [])
   const report: HandoffReport = {
     ...baseReport(error), ...agent, filesChanged: files.slice(0, MAX_REPORTED_FILES),
     ...(profileSkills ? { profileSkills } : {}),

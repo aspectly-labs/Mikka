@@ -47,6 +47,7 @@ import {
   PORTABLE_TASK_WORKSPACE_HEADER,
   ENVIRONMENT_REPOSITORIES_HEADER,
   RECOVERY_WORKTREE_HEADER,
+  RUN_CHECKPOINT_MAX_BODY_BYTES,
   MODEL_CREDENTIAL_HEADER,
   MODEL_GATEWAY_LOOPBACK_HEADER,
   RUN_CREDENTIALS_HEADER,
@@ -551,6 +552,9 @@ export class HttpServerLink implements ServerLink {
   }
 
   async checkpointRun(runId: string, checkpoint: RunCheckpoint) {
+    // Check the serialized upload after masking, including the existing review.
+    if (checkpoint.turn?.state === 'ready' && Buffer.byteLength(JSON.stringify(checkpoint)) > RUN_CHECKPOINT_MAX_BODY_BYTES)
+      checkpoint = { ...checkpoint, turn: { state: 'tooLarge' } }
     return this.call("POST", devicePaths.runCheckpoint(checkId(runId)), {
       body: checkpoint,
       schema: runCheckpointReceiptSchema.refine(receipt => receipt.runId === runId, { message: 'Checkpoint receipt belongs to another run' }).optional(),

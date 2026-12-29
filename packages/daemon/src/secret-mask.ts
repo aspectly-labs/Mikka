@@ -11,10 +11,11 @@
 // or written anywhere; `dispose()` drops them when the run ends.
 import { gunzipSync, gzipSync } from "node:zlib"
 
-import type { RunCheckpoint } from "@mikka/protocol"
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunCheckpoint } from "@mikka/protocol"
 import { TASK_SECRET_CAPABILITY_PREFIX, maskTaskSecretCapabilities, taskSecretCapabilityHoldback } from '@mikka/protocol/task-secrets'
 
 import type { RunChunk } from "./chunks"
+import { encodeTurnPatch } from "./agents/checkpoint"
 
 export const MASK_MIN_LENGTH = 8
 
@@ -36,6 +37,18 @@ const DELTA_FOR_PREFIX: Record<string, string> = { text: "text-delta", reasoning
 
 /** Inflated-size cap for masking a checkpoint (the wire cap is on the gzipped bytes). */
 const CHECKPOINT_MAX_INFLATED = 64 * 1024 * 1024
+
+function maskTurn(patch: string, mask: (value: string) => string): RunCheckpoint['turn'] {
+  try {
+    const raw = gunzipSync(Buffer.from(patch, 'base64'), { maxOutputLength: RUN_CHECKPOINT_TURN_MAX_INFLATED })
+    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw)
+    return encodeTurnPatch(Buffer.from(mask(source)))
+  } catch (error) {
+    // Discard unreadable display bytes independently of the recovery patch.
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') return { state: 'tooLarge' }
+    return undefined
+  }
+}
 
 export interface RunMasker {
   /** Register a renewed run credential before it reaches a CLI. */
@@ -159,6 +172,9 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
       return [deep(input)]
     },
     checkpoint(checkpoint) {
+      // Deletions may contain secrets absent from the cumulative patch.
+      if (checkpoint.turn?.state === 'ready')
+        checkpoint = { ...checkpoint, turn: maskTurn(checkpoint.turn.patch, text) }
       const raw = Buffer.from(checkpoint.patch, "base64")
       const gzipped = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
       const body = gzipped ? gunzipSync(raw, { maxOutputLength: CHECKPOINT_MAX_INFLATED }) : raw

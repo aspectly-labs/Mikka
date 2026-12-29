@@ -155,6 +155,16 @@ describe("HttpServerLink", () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('retains recovery and review when the turn would cross the 20 MiB JSON limit', async () => {
+    const patch = 'A'.repeat(11_180_000)
+    const review = { files: ['文'.repeat(500_000)], blobs: [{ base64: 'A'.repeat(5_580_000) }] }
+    const checkpoint = { baseCommit: 'a'.repeat(40), files: 1, takenAt: '2026-01-01T00:00:00.000Z', patch, review }
+    const { fetch, calls } = scripted(() => new Response(null, { status: 204 }))
+    const link = new HttpServerLink('http://server.test', fetch)
+    await link.checkpointRun('run-1', { ...checkpoint, turn: { state: 'ready', patch: 'A'.repeat(2_780_000) } })
+    expect(calls[0]!.body).toEqual({ ...checkpoint, turn: { state: 'tooLarge' } })
+  })
+
   it.each([
     ['another run', { runId: 'other-run', takenAt: '2026-01-02T03:04:05.678Z' }],
     ['missing server time', { runId: 'run-1' }],

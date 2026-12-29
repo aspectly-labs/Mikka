@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, expect, it } from 'vitest'
-import { RUN_CHECKPOINT_MAX_BYTES } from '@mikka/protocol'
+import { RUN_CHECKPOINT_MAX_BYTES, RUN_CHECKPOINT_TURN_MAX_BYTES, RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol'
 import { applyCheckpoint, assertCheckpointFresh, headCommit, takeCheckpoint } from '../src/agents/checkpoint'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
 
@@ -57,6 +57,33 @@ it('an actual patch over eight MiB produces a small explicit unavailable snapsho
   expect(snapshot?.checkpoint.unavailableReason).toBe('too_large')
   expect(Buffer.from(snapshot!.checkpoint.patch, 'base64').length).toBeLessThan(100)
   expect(() => assertCheckpointFresh(snapshot!.checkpoint)).toThrow('size limit')
+})
+
+it.each(['compressed', 'inflated'] as const)('keeps recovery usable when the %s turn diff exceeds its limit', async limit => {
+  const repoPath = await makeRepo(), baseCommit = git(repoPath, 'rev-parse', 'HEAD')
+  const worktree = await freshWorktree(repoPath, baseCommit), turnBaseTree = git(repoPath, 'rev-parse', 'HEAD^{tree}')
+  const text = limit === 'compressed' ? randomBytes(RUN_CHECKPOINT_TURN_MAX_BYTES + 1024).toString('base64')
+    : 'a'.repeat(RUN_CHECKPOINT_TURN_MAX_INFLATED)
+  writeFileSync(join(worktree, 'large.txt'), text)
+  const snapshot = await takeCheckpoint({ repoPath, worktree, baseCommit, turnBaseTree })
+  expect(snapshot?.turnFiles).toEqual(['large.txt'])
+  expect(snapshot?.checkpoint.turn).toEqual({ state: 'tooLarge' })
+  const moved = await freshWorktree(repoPath, baseCommit)
+  expect(await applyCheckpoint({ repoPath, worktree: moved, checkpoint: snapshot!.checkpoint })).toBe(true)
+  expect(readFileSync(join(moved, 'large.txt'), 'utf8') === text).toBe(true)
+})
+
+it('omits a turn when the baseline is missing or its paths cannot be decoded as UTF-8', async () => {
+  const repoPath = await makeRepo(), baseCommit = git(repoPath, 'rev-parse', 'HEAD')
+  const worktree = await freshWorktree(repoPath, baseCommit)
+  writeFileSync(join(worktree, 'file.txt'), 'visible\n')
+  const missing = await takeCheckpoint({ repoPath, worktree, baseCommit, turnBaseTree: 'a'.repeat(40) })
+  expect(missing?.checkpoint.files).toBe(1)
+  expect(missing?.checkpoint).not.toHaveProperty('turn')
+  writeFileSync(Buffer.concat([Buffer.from(worktree + '/file-'), Buffer.from([0xff])]), 'bad path\n')
+  const invalid = await takeCheckpoint({ repoPath, worktree, baseCommit, turnBaseTree: git(repoPath, 'rev-parse', 'HEAD^{tree}') })
+  expect(invalid?.checkpoint.files).toBe(2)
+  expect(invalid?.checkpoint).not.toHaveProperty('turn')
 })
 
 it('a conflicting patch cannot be mistaken for a restored worktree', async () => {

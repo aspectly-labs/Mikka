@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -22,7 +22,7 @@ function deferred<T = void>() {
 }
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
-  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher'>,
+  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher' | 'bootstrap'>,
   issueId: string | null = 'issue', policy = runPolicy(undefined)) {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
@@ -45,19 +45,119 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
     return receipt
   }
   const save = vi.fn<NonNullable<SupervisorDeps['saveCheckpoint']>>(async (id, checkpoint) => acknowledge(id, checkpoint))
-  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), journal, log: createLogger({ level: 'silent' }),
+  const deps: SupervisorDeps = { adapterStateDir: join(root, 'adapters'), journal, log: createLogger({ level: 'silent' }),
     worktrees: new WorktreeManager(join(root, 'worktrees')), adapters: new Map([['mock', adapter]]),
     repository: () => ({ repoId: 'repo', name: 'fixture', path: repo }),
     baseRef: async () => 'main', prepareRepository: async () => {}, saveCheckpoint: save, cancelGraceMs: 10, ...finishing,
     outbox: { push(_id: string, item: OutboxItem) {
       if (item.kind === 'complete') { completion = item.completion; order.push('complete') }
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
-  })
+  }
+  const supervisor = new RunSupervisor(deps)
   supervisor.start({ runId, deviceId: 'device', issueId, policy, repoId: 'repo', harness: 'mock', prompt: 'work',
     ...(issueId === null ? { threadId: crypto.randomUUID(), acceptsPrelaunchCancellation: true as const } : {}),
     leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
-  return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion }
+  return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion,
+    deps, root, assignment: journal.get(runId)!.assignment }
 }
+
+function turnPatch(snapshot: RunCheckpoint) {
+  if (snapshot.turn?.state !== 'ready') throw new Error('Expected a terminal turn patch')
+  return gunzipSync(Buffer.from(snapshot.turn.patch, 'base64')).toString()
+}
+
+it('reports only this turn across edits, a repeated edit and an answer while retaining the full recovery patch', async () => {
+  let edit = () => {}
+  const f = await fixture(undefined, async function* () {
+    edit()
+    yield { type: 'exit', outcome: 'succeeded', report: { filesChanged: ['invented'] } }
+  }, { async bootstrap(worktree) { writeFileSync(join(worktree, 'setup.txt'), 'prepared\n'); return 'done' } }, null)
+  try {
+    const { cwd } = await f.entered.promise
+    writeFileSync(join(cwd, 'first.txt'), 'one\n')
+    writeFileSync(join(cwd, '.env'), 'private\n')
+    await f.supervisor.saveCheckpoints(f.save, Date.now() + 180_000)
+    expect(f.saved[0]).not.toHaveProperty('turn')
+    f.release.resolve()
+    await f.supervisor.idle()
+    const first = f.saved[1]!
+    expect(turnPatch(first)).toContain('+one\n')
+    expect(turnPatch(first)).not.toMatch(/setup\.txt|\.env|private/)
+    expect(f.completion()?.report.filesChanged).toEqual(['first.txt'])
+
+    let previous = f.runId
+    const followUp = async (runId: string, change: () => void, files: string[]) => {
+      edit = change
+      f.supervisor.start({ ...f.assignment, runId, continuesRunId: previous })
+      await f.supervisor.idle()
+      expect(f.supervisor.get(runId).state).toBe('succeeded')
+      expect(f.completion()?.report.filesChanged).toEqual(files)
+      previous = runId
+      const saved = f.saved.at(-1)!
+      expect(saved.baseCommit).toBe(first.baseCommit)
+      return turnPatch(saved)
+    }
+    const other = await followUp('second', () => writeFileSync(join(cwd, '说明.md'), 'two\n'), ['说明.md'])
+    expect(other).toContain('diff --git a/说明.md b/说明.md')
+    expect(other).not.toContain('first.txt')
+    const same = await followUp('third', () => writeFileSync(join(cwd, 'first.txt'), 'three\n'), ['first.txt'])
+    expect(same).toContain('-one\n+three\n')
+    expect(same).not.toContain('说明.md')
+    expect(await followUp('answer', () => {}, [])).toBe('')
+    const full = gunzipSync(Buffer.from(f.saved.at(-1)!.patch, 'base64')).toString()
+    expect(full).toContain('+prepared\n')
+    expect(full).toContain('+two\n')
+    expect(full).toContain('+three\n')
+    expect(await followUp('private', () => renameSync(join(cwd, '.env'), join(cwd, 'moved.txt')), [])).toBe('')
+
+    // A replacement machine reconstructs the worktree before establishing its baseline.
+    edit = () => {}
+    const { baseCommit, patch, files, takenAt } = first
+    f.supervisor.start({ ...f.assignment, runId: 'restored', continuesRunId: 'elsewhere', resumeFrom: { baseCommit, patch, files, takenAt } })
+    await f.supervisor.idle()
+    const restored = f.supervisor.get('restored')
+    expect(restored.state).toBe('succeeded')
+    expect(readFileSync(join(restored.worktree!, 'first.txt'), 'utf8')).toBe('one\n')
+    expect(f.completion()?.report.filesChanged).toEqual([])
+    expect(turnPatch(f.saved.at(-1)!)).toBe('')
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('keeps the pre-launch tree through a daemon restart during a standalone turn', async () => {
+  const f = await fixture({ type: 'exit', outcome: 'succeeded' }, undefined, undefined, null)
+  try {
+    const { cwd } = await f.entered.promise
+    writeFileSync(join(cwd, 'before-restart.txt'), 'already changed\n')
+    const stopping = f.supervisor.stop()
+    f.release.resolve()
+    await stopping
+    const resumed = new RunSupervisor({ ...f.deps, journal: new RunJournal(join(f.root, 'journal.json')) })
+    try {
+      await resumed.resumeAll()
+      await resumed.idle()
+      expect(turnPatch(f.saved[0]!)).toContain('+already changed\n')
+      expect(f.completion()?.report.filesChanged).toEqual(['before-restart.txt'])
+    } finally { await resumed.stop() }
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('masks deleted text even when the cumulative recovery patch is clean', async () => {
+  const value = 'fixture-credential-value'
+  const f = await fixture({ type: 'exit', outcome: 'succeeded' }, undefined, { async bootstrap(worktree) {
+    writeFileSync(join(worktree, 'generated.txt'), `${value}\n${Buffer.from(value).toString('base64')}\n`)
+    return 'done'
+  } }, null)
+  try {
+    const start = await f.entered.promise
+    start.onCredential!('FIXTURE', value)
+    rmSync(join(start.cwd, 'generated.txt'))
+    f.release.resolve()
+    await f.supervisor.idle()
+    expect(f.saved[0]?.files).toBe(0)
+    expect(turnPatch(f.saved[0]!)).toContain('-[secret:FIXTURE]\n-[secret:FIXTURE]\n')
+    expect(f.completion()?.report.filesChanged).toEqual(['generated.txt'])
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
 
 const stops: StopReason[] = ['asked_human', 'blocked', 'submitted', 'turn_ended', 'error']
 it.each(stops)('uploads the final workspace before %s releases its lease', async stopReason => {
@@ -72,6 +172,7 @@ it.each(stops)('uploads the final workspace before %s releases its lease', async
     expect(f.order).toEqual(['checkpoint confirmed', 'complete'])
     expect(f.completion()?.stopReason).toBe(stopReason)
     expect(f.saved[0]?.files).toBe(1)
+    expect(f.saved[0]).not.toHaveProperty('turn')
     expect(gunzipSync(Buffer.from(f.saved[0]!.patch, 'base64')).toString()).toContain('final work before waiting')
     expect(f.saved[0]!.takenAt).not.toBe(f.receipts[0]!.takenAt)
     expect(f.completion()?.report.safePoint).toEqual({

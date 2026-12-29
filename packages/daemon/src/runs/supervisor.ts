@@ -87,7 +87,7 @@ import type {
 } from "../adapters/types"
 import { runStageChunk, runStateChunk, type RunChunk, type RunStage } from "../chunks"
 import { buildChildEnv } from "../env"
-import { assertRunWorktree } from "../agents/publish"
+import { assertRunWorktree, snapshotTree } from "../agents/publish"
 import {
   HarnessNotSupportedError,
   InvalidIdError,
@@ -216,6 +216,7 @@ interface ActiveRun {
   /** Tree of the last checkpoint taken; unchanged trees are not sent. */
   lastCheckpointTree?: string
   lastCheckpointHead?: string | null
+  turnFiles?: string[]
 }
 
 /** A run with no tool call in this long still gets a checkpoint when it changed. */
@@ -332,12 +333,15 @@ export class RunSupervisor {
           repoPath: run.repoPath,
           worktree,
           baseCommit,
+          turnBaseTree: force && entry.assignment.issueId === null ? entry.turnBaseTree : undefined,
           // A terminal upload also refreshes an unchanged/empty snapshot. A
           // much older identical tree would fail the server's freshness gate.
           lastTree: force ? undefined : run.lastCheckpointTree,
           lastHead: force ? undefined : run.lastCheckpointHead,
           repoId: entry.assignment.repoId,
         })
+        if (run.forcedStop || run.cancelRequested || this.stopping) return false
+        if (taken?.turnFiles) run.turnFiles = taken.turnFiles
         const masker = this.maskers.get(runId)
         const checkpoint = taken?.checkpoint ? masker ? masker.checkpoint(taken.checkpoint) : taken.checkpoint : undefined
         if (checkpoint) await save(runId, checkpoint)
@@ -363,7 +367,9 @@ export class RunSupervisor {
     run.safePoint = undefined
     let receipt: RunCheckpointReceipt | undefined
     const save = this.deps.saveCheckpoint
-    const ready = save && await this.saveCheckpoint(runId, run, async (id, checkpoint) => {
+    // A standalone report still needs the final tree when uploads are disabled.
+    const ready = (save || this.deps.journal.get(runId)?.turnBaseTree) && await this.saveCheckpoint(runId, run, async (id, checkpoint) => {
+      if (!save) return
       const accepted = runCheckpointReceiptSchema.safeParse(await save(id, checkpoint))
       if (accepted.success && accepted.data.runId === id) receipt = accepted.data
     }, Date.now(), true)
@@ -1693,6 +1699,14 @@ export class RunSupervisor {
     let session: AgentSession | undefined
     if (assignment.subscriptionBinding && (!assignment.subscriptionContext || !assignment.modelCredential)) {
       throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'assignment_invalid' })
+    }
+    // A resumed adapter may already have edited this tree, even if its start
+    // was interrupted before a session ID could be recorded.
+    if (initialClaim && assignment.issueId === null) {
+      const turnBaseTree = await snapshotTree(repo.path, worktree, undefined, preparationSignal).catch(() => {
+        if (!preparationSignal.aborted) log.warn('Standalone turn baseline unavailable')
+      })
+      if (turnBaseTree) this.deps.journal.update(runId, { turnBaseTree })
     }
     if (this.stopping) return
     if (run.cancelRequested) { this.finishPreparationStop(runId, run); return }
