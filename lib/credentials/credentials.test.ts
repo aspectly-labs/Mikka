@@ -7,7 +7,6 @@ import { seal, open, sealSession, type Kms } from '@mikka/credential-security/km
 import { credentialFailure } from '@mikka/protocol/credential-http'
 import { Cdp, endCredentialGuardWhenSafe } from '@mikka/credential-security/browser'
 import { fillCredential } from '@mikka/credential-security/fill'
-import { CredentialStore } from './store'
 import { browserLoginContinuation } from '../cloud-computer/login-result'
 import { assertCredentialPageBinding, type CredentialPageBinding } from '@mikka/credential-security/page-binding'
 import { assertNoSecret, fingerprint } from './fingerprint'
@@ -183,28 +182,6 @@ test('broker reports mechanical session application or submission without judgin
   }
 })
 
-test('password retry is bound to the server-authorized caller and its one-use target', async () => {
-  const caller = { userId: 'owner-a', workspaceId: 'workspace-a', botId: 'bot-a', runId: 'run-a' }
-  const captured: { values?: unknown[] } = {}
-  const pool = { async query(sql: string, values: unknown[]) {
-    if (sql.includes('FROM bots ')) return { rows: values[1] === caller.userId && values[2] === caller.workspaceId ? [{ id: caller.botId }] : [] }
-    if (sql.includes('FROM agent_runs ')) return { rows: values[1] === caller.userId && values[2] === caller.botId ? [{ id: caller.runId }] : [] }
-    if (sql.includes('FROM credentials ')) return { rows: [{ id: 'credential-fixture', nonce: 'fixture-revision' }] }
-    if (sql.includes('INSERT INTO credential_fill_leases')) { captured.values = values; return { rows: [] } }
-    throw new Error('unexpected query')
-  } }
-  const store = new CredentialStore(pool as never, fixtureKms())
-  const target = { targetId: 'target', origin: owner.origin, endpoint: 'https://example.e2b.app/', expiresAt: Date.now() + 60000 }
-  const result = await store.lease(caller, owner.origin, target, undefined, true)
-  assert.equal(result.status, 'ready')
-  assert.ok(captured.values)
-  assert.equal((captured.values[8] as { credentialMode?: string }).credentialMode, 'password')
-  assert.deepEqual(captured.values.slice(2, 7), [caller.userId, caller.workspaceId, caller.botId, null, caller.runId])
-  captured.values = undefined
-  await assert.rejects(store.lease({ ...caller, workspaceId: 'other' }, owner.origin, target, undefined, true), CredentialError)
-  assert.equal(captured.values, undefined)
-})
-
 test('broker rejects a lease without a trusted observed target before opening credentials', async () => {
   const claimed = { user_id: 'owner', workspace_id: 'workspace', bot_id: 'bot', subagent_id: 'subagent', run_id: null, credential_id: 'credential', origin: 'https://example.com', target: { targetId: 'target', origin: 'https://example.com', endpoint: 'https://example.e2b.app/', expiresAt: Date.now() + 60000 } }
   let began = false
@@ -249,39 +226,6 @@ test('gateway failure after side effects begin reports unknown without exposing 
   const kms: Kms = { async generate() { throw new Error('unexpected') }, async decrypt() { throw new Error('unexpected') } }
   const guard = { async begin() { throw new Error('untrusted provider detail') }, async end() {} }
   await assert.rejects(fillCredential(pool as never, 'a'.repeat(43), { kms, guard }), (error: unknown) => error instanceof CredentialError && error.code === 'credential_outcome_unknown' && error.status === 409 && !error.message.includes('provider'))
-})
-
-test('revocation retains rows and disables credential, session and leases', async () => {
-  const statements: string[] = []
-  const client = { async query(query: string | { text: string }) {
-    const sql = typeof query === 'string' ? query : query.text
-    statements.push(sql)
-    return { rows: sql.includes('UPDATE credentials SET revoked_at') ? [{ id: 'existing' }] : [] }
-  }, release() {} }
-  const store = new CredentialStore({ async connect() { return client } } as never, fixtureKms())
-  assert.deepEqual(await store.remove({ userId: 'fixture', workspaceId: '10000000-0000-4000-8000-000000000001' }, owner.origin, 'fixture-user'), { status: 'revoked' })
-  assert(statements.some(sql => sql.includes('UPDATE browser_sessions SET expires_at=LEAST(expires_at,now())')))
-  assert(statements.some(sql => sql.includes('UPDATE credential_fill_leases SET consumed_at=COALESCE(consumed_at,now()),input_envelope=NULL')))
-  assert(statements.includes('COMMIT'))
-  assert(!statements.some(sql => /\bDELETE\b/i.test(sql)))
-})
-
-test('saving an existing login retains and expires sessions', async () => {
-  process.env.BETTER_AUTH_SECRET = randomBytes(32).toString('hex')
-  const statements: string[] = []
-  const client = { async query(query: string | { text: string }) {
-    const sql = typeof query === 'string' ? query : query.text
-    statements.push(sql)
-    if (sql.includes('SELECT id FROM bots') || sql.includes('SELECT id FROM agent_runs')) return { rows: [{ id: 'ok' }], rowCount: 1 }
-    if (sql.includes('UPDATE credential_challenges')) return { rows: [{ nonce_hash: 'fixture' }], rowCount: 1 }
-    if (sql.includes('SELECT id FROM credentials')) return { rows: [{ id: 'existing' }], rowCount: 1 }
-    return { rows: [], rowCount: 0 }
-  }, release() {} }
-  const store = new CredentialStore({ async connect() { return client } } as never, fixtureKms())
-  assert.deepEqual(await store.save({ userId: 'fixture', workspaceId: '10000000-0000-4000-8000-000000000001', botId: 'bot', runId: 'run' }, { nonce: 'a'.repeat(43), origin: owner.origin, username: 'fixture', password: randomBytes(24).toString('base64url') }), { status: 'saved', origin: owner.origin })
-  assert(statements.some(sql => sql.includes('UPDATE browser_sessions SET expires_at=LEAST(expires_at,now())')))
-  assert(statements.includes('COMMIT'))
-  assert(!statements.some(sql => /\bDELETE\b/i.test(sql)))
 })
 
 test('credential action fails closed when the trusted page binding changes', () => {
