@@ -15,7 +15,8 @@ const noReply = `nullif(btrim(r."lastReply",${whitespace}),'') IS NULL`
 // evidence anchored to this run, even if a later judge flags it for attention.
 // Never write a worker event or change its sequence.
 const resultKeys = `
-  SELECT r.id, r.id AS "runId", 0 AS seq, r."finishedAt" AS "createdAt", 0 AS lane, true AS result
+  SELECT r.id, r.id AS "runId", 0 AS seq, r."finishedAt" AS "createdAt", 0 AS lane, true AS result,
+    r.report, r."lastReply"
   FROM agent_runs r
   WHERE r.id = ANY($1::uuid[]) AND r."issueId" IS NULL AND r."deletedAt" IS NULL
     AND r.status='succeeded' AND r."finishedAt" IS NOT NULL
@@ -65,18 +66,18 @@ export async function readThreadHistory(runIds: string[], direction: 'latest' | 
   const boundary = compare ? `AND ("createdAt", lane, "runId", seq, id) ${compare} ($3::timestamptz,$4::integer,$5::uuid,$6::integer,$7::uuid)` : ''
   // Sort only event keys. Read the chunk JSON and message bodies for the chosen page.
   const { rows } = await pool.query<Row>(`
-    WITH candidates AS (
+    WITH ${direct ? `settled AS (${resultKeys}),` : ''} candidates AS (
       SELECT id, "runId", seq, "createdAt", 0 AS lane, false AS result FROM run_chunks WHERE "runId" = ANY($1::uuid[])
       UNION ALL
       SELECT id, "runId", 0 AS seq, "createdAt", 1 AS lane, false AS result FROM run_messages WHERE "runId" = ANY($1::uuid[])
-      ${direct ? `UNION ALL ${resultKeys}` : ''}
+      ${direct ? 'UNION ALL SELECT id, "runId", seq, "createdAt", lane, result FROM settled' : ''}
     ), page AS (
       SELECT * FROM candidates WHERE true ${boundary}
       ORDER BY "createdAt" ${order}, lane ${order}, "runId" ${order}, seq ${order}, id ${order} LIMIT $2
     )
     SELECT page.*, to_char(page."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at, c.chunk ${direct ? resultColumns : ''}
     FROM page LEFT JOIN run_chunks c ON page.lane = 0 AND NOT page.result AND c.id = page.id
-    ${direct ? 'LEFT JOIN agent_runs r ON page.result AND r.id=page.id' : ''}
+    ${direct ? 'LEFT JOIN settled r ON page.result AND r.id=page.id' : ''}
     ORDER BY page."createdAt" ${order}, page.lane ${order}, page."runId" ${order}, page.seq ${order}, page.id ${order}
   `, [runIds, THREAD_HISTORY_PAGE_SIZE + 1, ...cursor ? [cursor.at, cursor.lane, cursor.runId, cursor.seq, cursor.id] : []])
   const more = rows.length > THREAD_HISTORY_PAGE_SIZE
