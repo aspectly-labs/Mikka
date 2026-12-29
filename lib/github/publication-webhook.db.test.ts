@@ -11,6 +11,10 @@ import { readFactoryFlow } from '../factory/public-flow'
 import type { FactoryTask } from '../factory/store'
 import type { CoordinatorEventInput } from '../coordinator-events'
 import { afterDatabaseCommit, captureDatabaseQuery, observePoolCommits } from '../db/commit-effects'
+import { createRequestDatabaseScope, currentDatabasePool } from '../db/request-scope'
+import { createRequestScope, runRequestScope } from '../../apps/api/src/context'
+import { dispatchVerifiedGitHubWebhook } from './webhook-dispatch'
+import { workspaceFactorJobMatches } from '../enterprise/workspace-factor-job'
 
 const base = process.env.E2E_DATABASE_URL
 const required = process.env.REQUIRE_DB === '1' || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true')
@@ -37,6 +41,8 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
   await createTestDatabase(adminPool, name, 'template0')
   const target = new URL(admin.toString()); target.pathname = `/${name}`; guarded(target.toString())
   const pool = new Pool({ connectionString: target.toString(), max: 2 })
+  const database = createRequestDatabaseScope(target.toString())
+  const dispatch = (event: string, payload: unknown) => database.run(() => dispatchVerifiedGitHubWebhook(event, JSON.stringify(payload)))
   // The race clients are real transaction executors, just like the application
   // pool. Live invalidations must observe their COMMIT rather than a raw client.
   observePoolCommits(pool)
@@ -138,21 +144,58 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
     const check = (id: number, name: string, status = 'completed', conclusion: string | null = 'success', sha = headSha) => ({ action: status === 'completed' ? 'completed' : 'created',
       repository: { full_name: 'o/r' }, check_run: { id, name, head_sha: sha, app: { id: 1 }, check_suite: { id: 100 }, status, conclusion, started_at: at, completed_at: status === 'completed' ? '2026-11-09T14:01:00.000Z' : null } })
     await Promise.all([
-      refreshPublishedPullRequest('check_run', check(1, 'build'), pool),
-      refreshPublishedPullRequest('check_run', check(2, 'tests', 'queued', null), pool),
-      refreshPublishedPullRequest('status', { repository: { full_name: 'o/r' }, id: 3, context: 'deploy', sha: headSha, state: 'failure', updated_at: at }, pool),
+      dispatch('check_run', check(1, 'build')),
+      dispatch('check_run', check(2, 'tests', 'queued', null)),
+      dispatch('status', { repository: { full_name: 'o/r' }, id: 3, context: 'deploy', sha: headSha, state: 'failure', updated_at: at }),
     ])
     assert.deepEqual((await flow()).review?.summary, { branch: 'mikka/mik-1', additions: 25, deletions: 6, changedFiles: 2, headSha,
       checks: { passed: 1, failed: 1, pending: 1, skipped: 0 }, checksUpdatedAt: '2026-11-09T14:01:00.000Z' })
+    await t.test('each check uses one statement and wakes only the oldest matching armed intents, even without a publication change', async t => {
+      const wakes: string[] = []
+      t.mock.module(new URL('../thread-pulls.ts', import.meta.url).href, { namedExports: {
+        drainThreadPullMergeIntents: async (_pool: Pool, owner: string, runs: string[], id: string) => {
+          assert.equal(owner, 'owner')
+          assert.ok(workspaceFactorJobMatches(owner, workspaceId))
+          assert.deepEqual(runs, [runId])
+          wakes.push(id)
+        },
+      } })
+      const ids = Array.from({ length: 24 }, () => randomUUID())
+      await pool.query(`INSERT INTO thread_pull_merge_intents (id,"ownerId","workspaceId","runId",repo,number,"headSha",state,"updatedAt")
+        SELECT id,'owner',$2,$3,CASE WHEN n=1 THEN 'foreign/r' ELSE 'O/R' END,n,
+          CASE WHEN n=2 THEN $4 ELSE $5 END,CASE WHEN n=3 THEN 'cancelled' ELSE 'armed' END,now()+n*interval '1 minute'
+        FROM unnest($1::uuid[]) WITH ORDINALITY AS intents(id,n) ORDER BY n DESC`, [ids, workspaceId, runId, headSha, newHead])
+      t.after(async () => { await pool.query('DELETE FROM thread_pull_merge_intents WHERE "runId"=$1', [runId]) })
+      const queries = t.mock.method(database.run(currentDatabasePool), 'query')
+      async function deliver(event: string, payload: unknown, expected: string[]) {
+        const request = createRequestScope(new Request('https://mikka.test/api/webhooks/github'))
+        queries.mock.resetCalls()
+        const response = await runRequestScope(request, () => dispatch(event, payload))
+        assert.equal(response.status, 202)
+        assert.equal(queries.mock.callCount(), 1)
+        if (!expected.length) assert.partialDeepStrictEqual(await queries.mock.calls[0]!.result, { rowCount: 0 })
+        assert.deepEqual(wakes, [], 'no GitHub work before acknowledgment')
+        await request.after.finish()
+        assert.deepEqual(wakes.splice(0), expected)
+      }
+      const status = { repository: { full_name: 'o/r' }, id: 7, context: 'deploy', sha: newHead.toUpperCase(), updated_at: at }
+      const oldest = ids.slice(3, 23)
+      await deliver('status', { ...status, state: 'success' }, oldest)
+      await deliver('status', { ...status, repository: { full_name: 'absent/r' }, state: 'success' }, [])
+      await deliver('status', { ...status, state: 'failure' }, [])
+      await deliver('check_run', check(7, 'build', 'queued', null, newHead), [])
+      await deliver('check_run', check(7, 'build', 'completed', 'skipped', newHead), oldest)
+      await deliver('check_run', check(1, 'build'), [ids[1]])
+    })
     const beforeReplay = await snapshot()
-    await refreshPublishedPullRequest('check_run', check(1, 'build'), pool)
-    await refreshPublishedPullRequest('check_run', check(1, 'build', 'queued', null), pool)
-    await refreshPublishedPullRequest('check_run', { ...check(4, 'other'), repository: { full_name: 'foreign/r' } }, pool)
-    await refreshPublishedPullRequest('check_run', check(5, 'old-head', 'completed', 'success', newHead), pool)
+    await dispatch('check_run', check(1, 'build'))
+    await dispatch('check_run', check(1, 'build', 'queued', null))
+    await dispatch('check_run', { ...check(4, 'other'), repository: { full_name: 'foreign/r' } })
+    await dispatch('check_run', check(5, 'old-head', 'completed', 'success', newHead))
     assert.deepEqual(await snapshot(), beforeReplay, 'duplicates, stale states, other repositories and heads write nothing')
-    await refreshPublishedPullRequest('check_run', check(10, 'build', 'queued', null), pool)
+    await dispatch('check_run', check(10, 'build', 'queued', null))
     assert.deepEqual((await flow()).review?.summary?.checks, { passed: 0, failed: 1, pending: 2, skipped: 0 }, 'a newer rerun replaces the prior green check')
-    await refreshPublishedPullRequest('check_run', check(1, 'build'), pool)
+    await dispatch('check_run', check(1, 'build'))
     assert.deepEqual((await flow()).review?.summary?.checks, { passed: 0, failed: 1, pending: 2, skipped: 0 })
 
     const update = { ...event({}), action: 'synchronize', before: headSha, after: newHead,
@@ -167,7 +210,7 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
     for (const action of ['edited', 'synchronize']) await refreshPublishedPullRequest('pull_request', { ...update, action, before: 'c'.repeat(40), after: headSha,
       pull_request: { ...update.pull_request, head: { sha: headSha, ref: 'mikka/older' } } }, pool)
     assert.equal((await flow()).review?.summary?.headSha, newHead, 'same-second delayed deliveries cannot reverse an observed head transition')
-    await refreshPublishedPullRequest('check_run', check(20, 'only-one-observed', 'completed', 'success', newHead), pool)
+    await dispatch('check_run', check(20, 'only-one-observed', 'completed', 'success', newHead))
     assert.equal((await flow()).review?.summary?.checks, null, 'a partial webhook cache never claims a complete checks total')
 
     const change = (before: string, after: string, updated_at: string, additions: number) => ({ ...event({ additions, deletions: 8 }),
@@ -285,6 +328,7 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
     assert.equal(await recordWorkflowResult(pool, target, { ...result, attempt: 3 }), null, 'revocation after receipt suppresses a queued result')
   } finally {
     // Only after every client of this test's own database has closed (#913).
+    await database.close()
     await dropTestDatabase(adminPool, name, pool)
     await adminPool.end()
   }
