@@ -6,10 +6,6 @@ export interface TriageEvent {
   id?: string; userId?: string; botId?: string | null; runId?: string | null; issueId?: string | null; createdAt?: Date
   observedRun?: { id: string; status: string; finishedAt: Date | string | null } | null
 }
-/** Exact delivery of the person's input is transport, not a semantic classification. */
-export function ruleTier(event: TriageEvent): CoordinatorEventTier | null {
-  return event.kind === 'user_message' ? 'attention' : null
-}
 export function triageState(event: TriageEvent): Record<string, string> {
   const { images: _images, ...payload } = event.payload
   const text = JSON.stringify(payload)
