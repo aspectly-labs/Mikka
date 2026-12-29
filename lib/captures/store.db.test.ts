@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { measured } from '../../tests/helpers/read-metrics'
+import { measured, readMetrics } from '../../tests/helpers/read-metrics'
 import { insertHistoricalCaptureShare } from '../../tests/helpers/capture-share-fixture'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 
@@ -27,30 +27,67 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...B
 const MP4 = new Uint8Array([0, 0, 0, 0x18, ...Buffer.from('ftypisom-test-video')])
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-dbTest('capture metadata reads do not transfer the inline file', async t => {
-  const [{ createRequestDatabaseScope, pool }, { runEvidence, readCapture }] = await Promise.all([import('../db'), import('./store')])
+dbTest('capture metadata and retries transfer inline files only for verification and download', async t => {
+  const [{ createRequestDatabaseScope, pool }, store] = await Promise.all([import('../db'), import('./store')])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = 'capture-summary-' + randomUUID(), run = randomUUID(), agent = randomUUID(), id = randomUUID()
+  const local = { userId: owner, runId: run, issueId: null, botId: null }
   const at = new Date('2026-01-02T12:00:00.000Z')
   try {
     await scope.run(async () => {
       await pool.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [owner, owner + '@example.invalid'])
       await pool.query(`INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,'Capture','codex')`, [agent, owner])
-      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId",status) VALUES($1,$2,$3,'succeeded')`, [run, owner, agent])
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId",status) VALUES($1,$2,$3,'running')`, [run, owner, agent])
       await pool.query(`INSERT INTO run_captures(id,"userId","runId",kind,"contentType",source,status,title,size,"inlineContent","createdAt","storageKey",sha256)
         VALUES($1,$2,$3,'image','image/png','local','ready','Preview',$4,$5,$6,$7,$8)`, [id, owner, run, PNG.length, PNG, at, 'fixture/' + id, sha(PNG)])
-      const small = await measured(() => runEvidence(owner, run))
+      const small = await measured(() => store.runEvidence(owner, run))
       const expected = { id, kind: 'image', contentType: 'image/png', source: 'local', title: 'Preview', size: PNG.length, durationMs: null, createdAt: at.toISOString() }
       assert.deepEqual(small.value?.captures, [expected])
       const payload = Buffer.concat([PNG, Buffer.alloc(256 * 1024)])
       await pool.query('UPDATE run_captures SET "inlineContent"=$2,size=$3,sha256=$4 WHERE id=$1', [id, payload, payload.length, sha(payload)])
-      const large = await measured(() => runEvidence(owner, run))
+      const large = await measured(() => store.runEvidence(owner, run))
       assert.deepEqual(large.value?.captures, [{ ...expected, size: payload.length }])
-      assert.equal(await runEvidence('foreign-' + owner, run), null)
-      assert.deepEqual((await readCapture(owner, id))?.bytes, new Uint8Array(payload))
-      t.diagnostic(JSON.stringify({ inlineBytes: payload.length, smallResultBytes: small.resultBytes, largeResultBytes: large.resultBytes,
-        smallSocketBytes: small.bytes, largeSocketBytes: large.bytes }))
+      assert.equal(await store.runEvidence('foreign-' + owner, run), null)
+      const download = await measured(() => store.readCapture(owner, id))
+      assert.deepEqual(download.value?.bytes, new Uint8Array(payload))
+
+      const slot = await store.beginUpload(local, { title: 'Retry', contentType: 'image/png', size: payload.length, sha256: sha(payload) })
+      assert.ok(!('error' in slot))
+      const { captureId } = slot
+      assert.deepEqual(await store.receiveUpload(local, captureId, payload), { ok: true })
+      const resume = await measured(() => store.resumeUpload(local, captureId))
+      assert.deepEqual(resume.value, slot)
+      const retry = await measured(() => store.receiveUpload(local, captureId, payload))
+      assert.deepEqual(retry.value, { ok: true })
+      const complete = await measured(() => store.completeUpload(local, captureId))
+      assert.ok(!('error' in complete.value))
+      assert.equal(complete.value.size, payload.length)
+      const replay = await measured(() => store.completeUpload(local, captureId))
+      assert.deepEqual(replay.value, complete.value)
+      assert.deepEqual((await store.readCapture(owner, captureId))?.bytes, new Uint8Array(payload))
+
+      const save = await measured(() => store.saveCapture(local, { bytes: payload, title: 'Screenshot', source: 'local' }))
+      assert.ok(!('error' in save.value))
+      await store.openRecording(local, { title: 'Recording', display: 1, stopsAt: new Date(Date.now() + 60_000) })
+      const recording = await store.currentRecording(run)
+      assert.ok(recording)
+      const video = Buffer.concat([MP4, Buffer.alloc(256 * 1024)])
+      const finish = await measured(() => store.withRecordingFinalization(recording, current =>
+        store.finishRecording(current, { bytes: video, durationMs: 1000 })))
+      assert.ok(!('error' in finish.value))
+      const finished = await measured(() => store.withRecordingFinalization(recording, async () => assert.fail('already finalized')))
+      assert.deepEqual(finished.value, finish.value)
+
+      const metadata = { resume, retry, replay, save, finish, finished }
+      t.diagnostic(JSON.stringify({ inlineBytes: payload.length, small: readMetrics(small), large: readMetrics(large),
+        download: readMetrics(download), complete: readMetrics(complete),
+        ...Object.fromEntries(Object.entries(metadata).map(([name, result]) => [name, readMetrics(result)])) }))
       assert.ok(large.resultBytes < small.resultBytes + 256, 'metadata reads must not transfer the inline file')
+      for (const [name, result] of Object.entries(metadata)) {
+        assert.ok(result.resultBytes < 4096, `${name} must not transfer the inline file`)
+      }
+      assert.ok(complete.resultBytes >= payload.length && complete.resultBytes < download.resultBytes + 4096,
+        'completion reads the inline file once for verification')
     })
   } finally {
     try { await scope.run(async () => {
