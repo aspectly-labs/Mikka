@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { apiProxyOptions, developmentPages } from './dev-http.mjs'
-import { installOverlay, prepareDevelopment, provisionDevelopmentAccount } from './dev-preflight.mjs'
+import { installOverlay, prepareDevelopment } from './dev-preflight.mjs'
 import { assertApiBuildConfiguration, nodeRuntimePackages } from '../build-contract.mjs'
 import { startEveService } from '../../../scripts/eve-service.mjs'
 import { withLegacyPublicDefines } from '../../../lib/public-env.mjs'
@@ -305,9 +305,6 @@ export async function startDevelopment({ args = [], root = repository, log = con
     await developmentResponse(workerReady, options.origin, AbortSignal.timeout(30_000))
     log(`[dev] Local: ${options.origin}/mikka`)
     log(`[dev] Ready in ${Math.ceil(performance.now() - started)}ms (Vite + Nitro)`)
-    if (env.MIKKA_LOCAL_TEST_ACCOUNTS === '1') {
-      await provisionDevelopmentAccount(root, `${options.origin}/mikka`, log).catch(() => {})
-    }
     return { ...options, nitro, vite, close }
   } catch (error) {
     await close()
