@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-test('a named computer runs the named or the only fitting Agent, never a default one', async () => {
+test('a named computer honors an explicit Agent and otherwise requires one matching harness', async () => {
   const { chooseDeviceAgent } = await import('./dispatch-target')
-  const agents = [{ id: 'claude-agent', harness: 'claude_code' }, { id: 'codex-agent', harness: 'codex' }]
-  const both = new Set(['claude_code', 'codex'])
-  assert.deepEqual(chooseDeviceAgent(agents, both, 'codex-agent'), { id: 'codex-agent' })
-  assert.deepEqual(chooseDeviceAgent(agents, both, undefined, 'codex'), { id: 'codex-agent' })
-  assert.deepEqual(chooseDeviceAgent(agents, both), { error: 'agentRequired' }, 'several Agents and nothing naming one')
-  assert.deepEqual(chooseDeviceAgent(agents, both, 'codex-agent', 'claude_code'), { error: 'agentHarnessMissing' })
-  assert.deepEqual(chooseDeviceAgent(agents, new Set(['claude_code']), 'codex-agent'), { error: 'agentHarnessMissing' })
-  assert.deepEqual(chooseDeviceAgent(agents, new Set(['codex'])), { id: 'codex-agent' }, 'the only installed Agent')
-  assert.deepEqual(chooseDeviceAgent(agents, both, undefined, 'cursor'), { error: 'agentHarnessMissing' })
+  const claude = { id: 'claude-agent', harness: 'claude_code' }
+  const codex = { id: 'codex-agent', harness: 'codex' }
+  const another = { id: 'another-codex', harness: 'codex' }
+  const agents = [claude, codex, another]
+  assert.deepEqual(chooseDeviceAgent(agents, another.id), { id: another.id })
+  assert.deepEqual(chooseDeviceAgent(agents, another.id, 'codex'), { id: another.id })
+  assert.deepEqual(chooseDeviceAgent(agents, undefined, 'codex'), { id: codex.id })
+  assert.deepEqual(chooseDeviceAgent(agents), { error: 'agentRequired' })
+  assert.deepEqual(chooseDeviceAgent(agents, codex.id, 'claude_code'), { error: 'agentHarnessMissing' })
+  assert.deepEqual(chooseDeviceAgent([claude], codex.id), { error: 'agentHarnessMissing' })
+  assert.deepEqual(chooseDeviceAgent(agents, undefined, 'cursor'), { error: 'agentHarnessMissing' })
+  assert.deepEqual(chooseDeviceAgent([codex]), { id: codex.id })
+  assert.deepEqual(chooseDeviceAgent([codex, another]), { id: codex.id })
 })
