@@ -1266,14 +1266,7 @@
   "lib/server-runtime/localized-navigation.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Build locale-prefixed redirect targets for server code, agreeing with the browser helper on every application path.",
-    "test": "lib/server-runtime/runtime-entrypoints.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/server-runtime/navigation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Raise a redirect or not-found answer from nested handler code as a marker the request dispatcher turns into the matching HTTP response.",
+    "behavior": "Strip leading legacy locale prefixes from application paths while preserving the query string and fragment.",
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },

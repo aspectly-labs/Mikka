@@ -1,10 +1,8 @@
 /**
- * Locale-aware links and redirects for server code.
+ * Locale-aware links for server code.
  * URLs no longer carry `/en` or `/zh-CN` prefixes: `getPathname` normalizes
  * any legacy locale prefix away while keeping query parameters and hash.
  */
-import { redirect as navigate } from './navigation'
-
 type Href = string | { pathname: string; query?: Record<string, string | number | boolean | null | undefined | Array<string | number | boolean>>; hash?: string }
 export function getPathname({ href }: { href: Href; locale?: string; forcePrefix?: boolean }): string {
   const path = typeof href === 'string' ? href : href.pathname
@@ -22,4 +20,3 @@ export function getPathname({ href }: { href: Href; locale?: string; forcePrefix
     : target.pathname.replace(/^\/(?:en|zh-CN)(?=\/)/, '')
   return `${cleanPath}${target.search}${target.hash}`
 }
-export function redirect(input: { href: Href; locale?: string }, type?: 'push' | 'replace'): never { return navigate(getPathname(input), type) }
