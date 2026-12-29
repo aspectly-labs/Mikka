@@ -3,7 +3,6 @@ import { TrieRouter } from 'hono/router/trie-router'
 import { H3, onDispose } from 'h3'
 import { hostedApiUpgradeRequired, UPDATE_REQUIRED_STATUS } from '@mikka/protocol/version'
 import { RouteRequest } from '@/lib/server-runtime/server'
-import { NavigationResponse } from '../../../lib/server-runtime/navigation'
 import { allowedMethods, routeMatcher, routerPath, type ApiRoute, type RouteMatch } from './routes'
 import { createRequestScope, requireRequestScope, runRequestScope } from './context'
 import { trailingSlashRedirect } from '@mikka/protocol/http-policy'
@@ -96,13 +95,9 @@ export function createApiHandler(routes: ApiRoute[], beginTrace: TraceFactory = 
       const dispatch = () => runRequestScope(scope, async () => {
         try { result = await dispatchRoute(request, matched) }
         catch (error) {
-          if (error instanceof NavigationResponse) {
-            result = error.location ? new Response(null, { status: error.status, headers: { location: error.location } }) : failure(error.status)
-          } else {
-            caught = error
-            console.error('api_route_failed', { name: error instanceof Error ? error.name : 'UnknownError', route: template })
-            result = failure(500)
-          }
+          caught = error
+          console.error('api_route_failed', { name: error instanceof Error ? error.name : 'UnknownError', route: template })
+          result = failure(500)
         }
         const headers = new Headers(result.headers)
         requireRequestScope().cookies.commit(headers)
