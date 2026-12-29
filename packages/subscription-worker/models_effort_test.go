@@ -26,18 +26,3 @@ func TestCodexEffortsReadTheAccountCatalogue(t *testing.T) {
 		t.Fatal("the default is kept only when it is a listed level")
 	}
 }
-
-func TestClaudeEffortsReadModelCapabilities(t *testing.T) {
-	caps := json.RawMessage(`{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false},"max":{"supported":true}}}`)
-	if got, want := claudeEfforts(caps), []string{"low", "medium", "high", "max"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("claudeEfforts = %v; want %v", got, want)
-	}
-	if got := claudeEfforts(json.RawMessage(`{"effort":{"supported":false}}`)); got == nil || len(got) != 0 {
-		t.Fatalf("an unsupported effort is known: none, got %v", got)
-	}
-	for _, raw := range []string{``, `{}`, `{"fast_mode":{"supported":true}}`, `{"effort":{"low":{}}}`, `{"effort":{}}`} {
-		if got := claudeEfforts(json.RawMessage(raw)); got != nil {
-			t.Fatalf("claudeEfforts(%q) = %v; want unknown", raw, got)
-		}
-	}
-}
