@@ -1,6 +1,6 @@
 import 'server-only'
 import { PostHog } from 'posthog-node'
-import { gatedFeatureEnabled, isTaskProviderFlagVariant, localFlagOverride, productionFlagDefault, taskProviderFlag, type FlagKey, type TaskProviderFlagVariant } from '@/lib/feature-flags'
+import { CLIENT_FLAG_KEYS, gatedFeatureEnabled, isTaskProviderFlagVariant, localFlagOverride, productionFlagDefault, taskProviderFlag, type FlagKey, type TaskProviderFlagVariant } from '@/lib/feature-flags'
 import { posthogConfig } from '@/lib/posthog-config'
 import { registerTelemetryFlush } from '@/lib/tracing/flush'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
@@ -10,8 +10,8 @@ import { readEnv } from '@/lib/env/server'
 // project as the browser (MIKKA_PUBLIC_POSTHOG_KEY) and the same distinct id,
 // the Mikka user id (components/posthog-analytics.tsx). POSTHOG_SECRET_KEY, a
 // project secret or personal API key, lets flags be evaluated locally from
-// polled definitions; without it each uncached check asks PostHog. Without the
-// project key there is no client: shipped production defaults apply and nothing is sent.
+// polled definitions. Remote-only projects can request all missing client
+// flags in a single call. Without a project the shipped defaults apply.
 
 /** How long a person's flag value is reused before PostHog is asked again. */
 export const FLAG_CACHE_MS = 5 * 60_000
@@ -19,18 +19,23 @@ const FLAG_TIMEOUT_MS = 2_000
 const CACHE_MAX = 5_000
 
 /** The part of the PostHog client this module uses, so tests can pass a fake. */
-export interface ServerPostHog {
-  getFeatureFlag(key: string, distinctId: string, options?: { sendFeatureFlagEvents?: boolean; groups?: Record<string, string>; personProperties?: Record<string, string> }): Promise<boolean | string | undefined>
+export interface ServerPostHog extends Pick<PostHog, 'getFeatureFlag' | 'getAllFlags'> {
   capture(message: { distinctId: string; event: string; properties?: Record<string, unknown>; timestamp?: Date }): void
   flush(): Promise<void>
 }
 
+type FlagOptions = { posthog?: Pick<ServerPostHog, 'getFeatureFlag'> | null; timeoutMs?: number }
+
 let client: ServerPostHog | null | undefined
+let localEvaluation = false
 
 export function serverPostHog(): ServerPostHog | null {
   if (client !== undefined) return client
+  const secretKey = readEnv('POSTHOG_SECRET_KEY') || undefined
+  localEvaluation = Boolean(secretKey)
   client = posthogConfig.token
-    ? new PostHog(posthogConfig.token, { host: posthogConfig.apiHost, secretKey: readEnv('POSTHOG_SECRET_KEY') || undefined, featureFlagsPollingInterval: FLAG_CACHE_MS,
+    ? new PostHog(posthogConfig.token, { host: posthogConfig.apiHost, secretKey, featureFlagsPollingInterval: FLAG_CACHE_MS,
+      featureFlagsRequestTimeoutMs: FLAG_TIMEOUT_MS, featureFlagsRequestMaxRetries: 0,
       flushAt: 20, maxQueueSize: 512, flushInterval: 10_000, requestTimeout: 5_000, fetchRetryCount: 0, disableGeoip: true })
     : null
   if (client) {
@@ -42,61 +47,83 @@ export function serverPostHog(): ServerPostHog | null {
 
 const flagCache = new Map<string, { enabled: boolean; at: number }>()
 
-/**
- * Whether the person's flag is exactly true, cached for FLAG_CACHE_MS so the
- * ingest and cron paths do not ask PostHog per message. Fails closed: no
- * configured client error, timeout or nonboolean answer reads off. An installation
- * without a project uses the explicit production defaults. Invalid local
- * override configuration throws before contacting PostHog; remote failures do not.
- */
-export async function serverFlagEnabled(key: FlagKey, userId: string, { posthog, now = Date.now(), timeoutMs = FLAG_TIMEOUT_MS }: { posthog?: ServerPostHog | null; now?: number; timeoutMs?: number } = {}): Promise<boolean> {
+function cachedFlag(key: FlagKey, userId: string, now: number) {
   const local = localFlagOverride(key)
   if (typeof local === 'boolean') return local
-  const cacheKey = `${key}|${userId}`
-  const cached = flagCache.get(cacheKey)
+  const cached = flagCache.get(`${key}|${userId}`)
   if (cached && now - cached.at < FLAG_CACHE_MS) return cached.enabled
-  if (posthog === undefined) posthog = serverPostHog()
-  let enabled = !posthog && productionFlagDefault(key) === true
-  if (posthog) {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      const value = await Promise.race([
-        posthog.getFeatureFlag(key, userId, { sendFeatureFlagEvents: false }),
-        new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) }),
-      ])
-      enabled = gatedFeatureEnabled(value)
-    } catch (error) {
-      console.error('PostHog flag check failed', safeErrorAttributes(error))
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+}
+
+function cacheFlag(key: FlagKey, userId: string, now: number, value: boolean | string | undefined) {
+  const enabled = gatedFeatureEnabled(value)
   if (flagCache.size >= CACHE_MAX) flagCache.clear()
-  flagCache.set(cacheKey, { enabled, at: now })
+  flagCache.set(`${key}|${userId}`, { enabled, at: now })
   return enabled
 }
 
-/** Admission evaluates the variant for this person and workspace once per new run. */
-export async function serverTaskProviderVariant(userId: string, workspaceId: string, options: { posthog?: ServerPostHog | null; timeoutMs?: number } = {}): Promise<TaskProviderFlagVariant | undefined> {
-  const override = localFlagOverride(taskProviderFlag)
-  if (isTaskProviderFlagVariant(override)) return override
-  const posthog = options.posthog === undefined ? serverPostHog() : options.posthog
-  if (!posthog) return undefined
+async function readFlag<T>(read: () => Promise<T>, timeoutMs = FLAG_TIMEOUT_MS): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const value = await Promise.race([
-      posthog.getFeatureFlag(taskProviderFlag, userId, {
-        groups: { workspace: workspaceId }, personProperties: { workspace_id: workspaceId }, sendFeatureFlagEvents: false,
-      }),
-      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), options.timeoutMs ?? FLAG_TIMEOUT_MS) }),
+    return await Promise.race([
+      read(),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) }),
     ])
-    return isTaskProviderFlagVariant(value) ? value : undefined
   } catch (error) {
-    console.error('PostHog task provider flag check failed', safeErrorAttributes(error))
+    console.error('PostHog flag check failed', safeErrorAttributes(error))
     return undefined
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function loadFlag(key: FlagKey, userId: string, now: number, { posthog = serverPostHog(), timeoutMs }: FlagOptions) {
+  const value = posthog
+    ? await readFlag(() => posthog.getFeatureFlag(key, userId, { sendFeatureFlagEvents: false }), timeoutMs)
+    : productionFlagDefault(key)
+  return cacheFlag(key, userId, now, value)
+}
+
+/** A configured project fails closed. Only installations without one use shipped defaults. */
+export async function serverFlagEnabled(key: FlagKey, userId: string, options: FlagOptions & { now?: number } = {}): Promise<boolean> {
+  const now = options.now ?? Date.now()
+  return cachedFlag(key, userId, now) ?? loadFlag(key, userId, now, options)
+}
+
+/** Only the signed-in person's public boolean flags may enter desktop bootstrap. */
+export async function serverClientFlags(userId?: string): Promise<Record<string, boolean>> {
+  const now = Date.now()
+  const flags: Record<string, boolean> = {}
+  const missing: FlagKey[] = []
+  for (const key of CLIENT_FLAG_KEYS) {
+    const value = userId ? cachedFlag(key, userId, now) : false
+    flags[key] = value ?? false
+    if (value === undefined) missing.push(key)
+  }
+  if (!userId || !missing.length) return flags
+
+  const posthog = serverPostHog()
+  if (posthog && !localEvaluation) {
+    const values = await readFlag(() => posthog.getAllFlags(userId, { flagKeys: missing }))
+    for (const key of missing) flags[key] = cacheFlag(key, userId, now, values?.[key])
+  } else {
+    // getAllFlags can omit unknown local definitions without asking the server.
+    await Promise.all(missing.map(async key => {
+      flags[key] = await loadFlag(key, userId, now, { posthog })
+    }))
+  }
+  return flags
+}
+
+/** Admission evaluates the variant for this person and workspace once per new run. */
+export async function serverTaskProviderVariant(userId: string, workspaceId: string, options: FlagOptions = {}): Promise<TaskProviderFlagVariant | undefined> {
+  const override = localFlagOverride(taskProviderFlag)
+  if (isTaskProviderFlagVariant(override)) return override
+  const posthog = options.posthog === undefined ? serverPostHog() : options.posthog
+  if (!posthog) return undefined
+  const value = await readFlag(() => posthog.getFeatureFlag(taskProviderFlag, userId, {
+    groups: { workspace: workspaceId }, personProperties: { workspace_id: workspaceId }, sendFeatureFlagEvents: false,
+  }), options.timeoutMs)
+  return isTaskProviderFlagVariant(value) ? value : undefined
 }
 
 /** Forgets cached flag values; for tests. */
