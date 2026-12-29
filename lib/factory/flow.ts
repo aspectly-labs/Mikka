@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
-import { FACTORY_OUTCOMES, factoryFlowVersion, factoryOutcome, nextStage, nextStageForOutcome } from './contract'
+import { FACTORY_OUTCOMES, factoryFlowVersion, factoryOutcome } from './contract'
+import { evaluateBlueprintNextStage, resolveTaskBlueprint } from './blueprint-engine'
 import type { FactoryTask } from './store'
 
 /** The task lock serializes this read with every review/repair transition.
@@ -17,7 +18,10 @@ export async function factoryNextStage(tx: Pick<PoolClient, 'query'>, task: Pick
   const rawOutcome = factoryOutcome(task)
   const outcome = FACTORY_OUTCOMES.includes(rawOutcome) ? rawOutcome : 'detect'
   const reviewed = flowVersion === 2 && outcome !== 'answer' && task.stage === 'execute' && await factoryReviewPerformed(tx, task)
-  return outcome === 'answer'
-    ? nextStageForOutcome(task.stage, { flowVersion, outcome, reviewed })
-    : nextStage(task.stage, flowVersion, reviewed)
+  const blueprint = resolveTaskBlueprint(task)
+  return evaluateBlueprintNextStage(blueprint, {
+    currentInternalStage: task.stage,
+    outcome,
+    reviewed,
+  }).nextInternalStage
 }

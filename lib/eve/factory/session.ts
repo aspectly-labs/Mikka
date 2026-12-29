@@ -16,6 +16,16 @@ const eveFactorySessionSchema = z.strictObject({
   model: z.string().min(1).max(500),
   effort: z.string().min(1).max(64).nullable(),
   readOnly: z.boolean(),
+  workerId: z.string().trim().min(1).max(64).optional(),
+  conversationMode: z.enum(['isolated', 'persistent']).default('isolated'),
+}).superRefine((value, ctx) => {
+  if (value.role === 'reviewer' && value.conversationMode !== 'isolated') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['conversationMode'],
+      message: 'Reviewer Eve Factory sessions must remain isolated',
+    })
+  }
 })
 type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
 
@@ -30,6 +40,7 @@ export function eveFactorySessionAuth(auth: AuthResult | null | undefined): EveF
 export function eveFactoryScopeAuth(ownerId: string, scope: { botId: string; workspaceId: string }, plan: EveFactoryPlan & {
   runId: string; taskId: string; attemptId: string; readOnly: boolean
 }): AuthResult {
+  const conversationMode = plan.role === 'reviewer' ? 'isolated' : (plan.conversationMode ?? 'isolated')
   return {
     authenticator: 'mikka', principalType: 'user', principalId: ownerId,
     attributes: {
@@ -37,15 +48,30 @@ export function eveFactoryScopeAuth(ownerId: string, scope: { botId: string; wor
       eveFactory: JSON.stringify({
         version: EVE_FACTORY_CONTRACT_VERSION, runId: plan.runId, taskId: plan.taskId, attemptId: plan.attemptId,
         role: plan.role, provider: plan.provider, model: plan.model, effort: plan.effort, readOnly: plan.readOnly,
+        ...(plan.workerId ? { workerId: plan.workerId } : {}),
+        conversationMode,
       }),
     },
   }
 }
 
-/** Per-attempt conversation space: an Eve role session never shares history
- * with chat or with another role. */
-export const eveFactoryConversationAddress = (input: { ownerId: string; workspaceId: string; taskId: string; attemptId: string }) =>
-  JSON.stringify(['mikka-factory', input.ownerId, input.workspaceId, input.taskId, input.attemptId])
+/** Per-attempt conversation space by default; persistent same-worker address
+ * is allowed only for non-reviewer workers explicitly configured as `persistent`. */
+export const eveFactoryConversationAddress = (input: {
+  ownerId: string
+  workspaceId: string
+  taskId: string
+  attemptId: string
+  role?: EveFactoryDispatchRole | 'classifier'
+  workerId?: string | null
+  conversationMode?: 'isolated' | 'persistent'
+}) => {
+  const workerId = typeof input.workerId === 'string' ? input.workerId.trim() : ''
+  if (input.conversationMode === 'persistent' && workerId && input.role !== 'reviewer') {
+    return JSON.stringify(['mikka-factory-worker', input.ownerId, input.workspaceId, input.taskId, workerId])
+  }
+  return JSON.stringify(['mikka-factory', input.ownerId, input.workspaceId, input.taskId, input.attemptId])
+}
 
 const ROLE_POLICY: Record<EveFactoryDispatchRole, string> = {
   analyst: [

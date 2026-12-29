@@ -7,7 +7,6 @@ import {
   revisionBindingSchema,
   routeSchema,
   routeStage,
-  nextStage,
   nextStageForOutcome,
   factoryFlowVersion,
   factoryOutcome,
@@ -181,13 +180,13 @@ test("API rejects missing session, invalid ids, cross origin, missing origin and
 test("the host flow version keeps old Verify history while new tasks hand off after one review", () => {
   assert.equal(factoryFlowVersion({}), 1);
   assert.equal(factoryFlowVersion({ route: { flowVersion: 2 } }), 2);
-  assert.equal(nextStage('review'), 'verify');
-  assert.equal(nextStage('verify'), 'approval');
-  assert.equal(nextStage('publish'), undefined);
-  assert.equal(nextStage('publish', 2), undefined);
-  assert.equal(nextStage('review', 2), 'approval');
-  assert.equal(nextStage('execute', 2, false), 'review');
-  assert.equal(nextStage('execute', 2, true), 'approval');
+  assert.equal(nextStageForOutcome('review'), 'verify');
+  assert.equal(nextStageForOutcome('verify'), 'approval');
+  assert.equal(nextStageForOutcome('publish'), undefined);
+  assert.equal(nextStageForOutcome('publish', { flowVersion: 2 }), undefined);
+  assert.equal(nextStageForOutcome('review', { flowVersion: 2 }), 'approval');
+  assert.equal(nextStageForOutcome('execute', { flowVersion: 2, reviewed: false }), 'review');
+  assert.equal(nextStageForOutcome('execute', { flowVersion: 2, reviewed: true }), 'approval');
   const input = { issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: 'Task requested' };
   for (const flowVersion of [1, 2, 3]) assert.equal(routeSchema.safeParse({ ...input, flowVersion }).success, false);
 });

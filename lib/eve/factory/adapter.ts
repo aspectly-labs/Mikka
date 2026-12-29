@@ -8,6 +8,7 @@ import { runListChanged } from '../../live/lists'
 import { runChanged } from '../../live/panels'
 import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
+import { resolveWorkerExecutionRoute, resolveWorkerForStage } from '../../factory/worker-contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
 import { queueFactoryTask } from '../../factory/task-dispatch'
 import { cloudTaskIdentity, cloudTaskTarget } from '../../computer/cloud-task-target'
@@ -74,9 +75,17 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
   )
+  const stageWorker = resolveWorkerForStage(stage)
+  if (stageWorker && resolveWorkerExecutionRoute(stageWorker, { place: 'cloud', provider: descriptor.id }).routeId !== 'cloud.eve_factory') {
+    eveFactoryRefusal('eveFactoryRouteMismatch')
+  }
+  // Eve Factory sandbox sessions pin a single runId (`sandbox.ts:53`); keep runtime
+  // dispatches isolated per attempt until multi-run resume & turn-bound settlement land.
   const plan: EveFactoryPlan = {
     version: EVE_FACTORY_CONTRACT_VERSION, role, provider: descriptor.id, model,
     effort, sessionOpens: 0, sessionId: null, deliveryId: null, capabilityLimitations, releasedWhileWaiting: true,
+    ...(stageWorker ? { workerId: stageWorker.id } : {}),
+    conversationMode: 'isolated',
   }
   await tx.query(
     `UPDATE factory_attempts SET output = output || $3::jsonb || $4::jsonb WHERE id=$1 AND "taskId"=$2`,

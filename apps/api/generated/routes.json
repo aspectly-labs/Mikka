@@ -1127,6 +1127,15 @@
       "sourceHash": "e9174f54930cad1ceeee651d67dd0fb05c1eedeffa270a582939f505b5dceca2"
     },
     {
+      "path": "/mikka/api/factory/blueprints",
+      "template": "/api/factory/blueprints",
+      "source": "app/api/factory/blueprints/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "e524c02c4b4574fd3f598bedded94f3f76cca968b265a1945c9ab4bbd9141330"
+    },
+    {
       "path": "/mikka/api/factory/monitor-incidents/[incidentId]/links",
       "template": "/api/factory/monitor-incidents/[incidentId]/links",
       "source": "app/api/factory/monitor-incidents/[incidentId]/links/route.ts",
@@ -1260,6 +1269,27 @@
       ],
       "maxDuration": 30,
       "sourceHash": "4c381e2b36cd27099548cac30f74cc769c3b043d26c76ca7dc06e5b3549773b3"
+    },
+    {
+      "path": "/mikka/api/factory/workers",
+      "template": "/api/factory/workers",
+      "source": "app/api/factory/workers/route.ts",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "sourceHash": "bb51c182330e20b5c31cf75a7be2cb5fbab53f174c2f36deeaf43b5b8ad54d3b"
+    },
+    {
+      "path": "/mikka/api/factory/workers/[workerId]",
+      "template": "/api/factory/workers/[workerId]",
+      "source": "app/api/factory/workers/[workerId]/route.ts",
+      "methods": [
+        "DELETE",
+        "GET",
+        "PATCH"
+      ],
+      "sourceHash": "c23cc7060e4c9aa765b8802098bba261e70ca38e1e3538fb81e00c4b1cbd7bae"
     },
     {
       "path": "/mikka/api/frontend/oauth-consent",
