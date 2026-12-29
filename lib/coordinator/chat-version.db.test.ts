@@ -568,6 +568,11 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       { id: randomUUID(), userId: owner, botId, position: 12, createdAt: new Date('2026-12-28T11:06:20.000Z'), message: { role: 'assistant', content: [{ type: 'text', text: '\r\n[quiet]\t' }], mikkaStreamId: 'eve:s1:t6' } },
     ])
     await assertAllAgree(undefined, 'newline-only and newline-padded quiet assistant rows')
+    await db.insert(schema.coordinatorMessages).values([
+      { id: randomUUID(), userId: owner, botId, position: 13, createdAt: new Date('2026-12-28T11:06:25.000Z'), message: { role: 'assistant', content: '\u3000\u00a0', mikkaStreamId: 'eve:s1:t7' } },
+      { id: randomUUID(), userId: owner, botId, position: 14, createdAt: new Date('2026-12-28T11:06:30.000Z'), message: { role: 'assistant', content: [{ type: 'text', text: '\ufeff[quiet]\u2029' }], mikkaStreamId: 'eve:s1:t8' } },
+    ])
+    await assertAllAgree(undefined, 'Unicode whitespace and Unicode-padded quiet assistant rows')
 
     // 10. Welcome failure -> blocked/failed, never answered.
     await db.delete(schema.coordinatorMessages).where(mine)
