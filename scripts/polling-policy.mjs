@@ -118,10 +118,6 @@ export const pollingAllowlist = {
     reason: "WebSocket heartbeat and one-shot capability renewal for a live acceptance connection; reconnect triggers one catch-up read",
     hits: 2,
   },
-  "scripts/dev-local.mjs": local(
-    "local developer fixture refresh retries account linking and seed setup; not a shipped runtime or production reader",
-    1,
-  ),
   "scripts/dev-local/acceptance.mjs": harness(
     "explicit local acceptance runner emits progress heartbeats and checks its owned acceptance session/lease",
     3,
@@ -132,10 +128,6 @@ export const pollingAllowlist = {
   ),
   "scripts/dev-local/mailbox-acceptance.mjs": harness(
     "explicit mailbox acceptance waits on its own test predicate with cancellation support",
-    1,
-  ),
-  "scripts/dev-local/seed-model-keys-loop.ts": local(
-    "local development fixture loop refreshes seeded model keys; not a deployed product runtime",
     1,
   ),
   "scripts/dev-local/worker-mailbox-acceptance.mjs": harness(
