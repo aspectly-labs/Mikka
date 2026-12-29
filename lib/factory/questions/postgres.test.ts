@@ -267,6 +267,23 @@ test(
           )
         ).rows[0].n;
 
+      await t.test("a local answer requires the recorded entry and preserves its reference", async () => {
+        const f = await fixture(), request = facts(f);
+        const originRef = { kind: "api", clientId: randomUUID() };
+        const setEntry = (origin: string | null, ref: typeof originRef | null) =>
+          pool.query('UPDATE agent_runs SET origin=$2,"originRef"=$3 WHERE id=$1', [f.runId, origin, ref]);
+        for (const [entry, ref] of [[null, null], ["web", originRef]] as const) {
+          await setEntry(entry, ref);
+          await rejects(() => questions.answer(orchestrator, request), "factoryQuestionContinuationUnavailable");
+          assert.equal(await queued(f), 0);
+          assert.equal((await questions.read(userId, f.questionId)).status, "open");
+        }
+        await setEntry("api", originRef);
+        const result = await questions.answer(orchestrator, request);
+        const { rows: [child] } = await pool.query('SELECT origin,"originRef" FROM agent_runs WHERE id=$1', [result.continuationRunId]);
+        assert.deepEqual(child, { origin: "api", originRef });
+      });
+
       await t.test("recovering a stopped question settles its prior continuation once", async (st) => {
         const f = await fixture("context", false);
         const settle = st.mock.method(questions, "settle");
