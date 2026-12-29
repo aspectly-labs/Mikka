@@ -71,6 +71,12 @@ const MODEL_PROBE_MS = 6 * 60 * 60_000
 type HarnessFacts = Omit<HarnessInfo, keyof ModelReport>
 type Installs = ReturnType<typeof managedHarnessReport>
 
+interface Refresh {
+  redetect: boolean
+  scan?: Promise<boolean>
+  done?: Promise<boolean>
+}
+
 /** One inventory for registration, status and device reports. CLI catalogues
  * replace each other in full, independently of installation and readiness. */
 export class HarnessInventory {
@@ -81,8 +87,7 @@ export class HarnessInventory {
   private readonly probeEnabled: boolean
   private nextScan = 0
   private nextProbe = 0
-  private refreshing?: Promise<boolean>
-  private redetect?: { scan?: Promise<boolean> }
+  private refreshing?: Refresh
 
   constructor(private readonly options: HarnessOptions, private readonly host: HarnessHost) {
     this.probeEnabled = options.modelProbe ?? (!daemonTestMode(process.env) && (host.hosted !== undefined || !options.harnesses))
@@ -186,32 +191,32 @@ export class HarnessInventory {
    * in progress and takes responsibility for reporting with its receipt. */
   refresh(trigger: "scheduled" | "redetect"): Promise<boolean> | undefined {
     const now = Date.now()
+    const redetect = trigger === "redetect"
     let installs: Installs | undefined
-    if (trigger === "redetect" && !this.host.hosted) {
+    if (redetect && !this.host.hosted) {
       installs = managedHarnessReport(this.host.store)
     } else if (this.installs && now >= this.nextScan) {
       this.nextScan = now + HARNESS_RESCAN_MS
       installs = this.changedInstalls()
     }
-    // Withdraw lost readiness even if another probe is waiting on a download.
-    const scan = installs && this.scanLocal(installs)
-    if (trigger === "redetect") this.redetect = { scan }
-    if (this.refreshing) return trigger === "redetect" ? this.refreshing : scan
-    if (!this.redetect && !scan && (!this.probeEnabled || now < this.nextProbe)) return
-    this.refreshing = this.update(scan).finally(() => {
-      this.refreshing = undefined
-      this.redetect = undefined
-    })
-    return this.refreshing
+    if (!redetect && !installs && (this.refreshing || !this.probeEnabled || now < this.nextProbe)) return
+
+    // Start the latest preflight immediately, even during a download.
+    const refresh: Refresh = this.refreshing ??= { redetect: false }
+    refresh.redetect ||= redetect
+    if (installs) refresh.scan = this.scanLocal(installs)
+    if (refresh.done) return redetect ? refresh.done : refresh.scan?.then(changed => !refresh.redetect && changed)
+    refresh.done = this.update(refresh).finally(() => { this.refreshing = undefined })
+    return refresh.done
   }
 
-  private async update(scan?: Promise<boolean>) {
+  private async update(refresh: Refresh) {
     const reports = new Map(this.reports)
     const probed = new Set<Harness>()
     let changed = false
-    let command: typeof this.redetect
+    let scan: Refresh["scan"]
     do {
-      command = this.redetect
+      scan = refresh.scan
       if (scan) changed = await scan
       if (this.probeEnabled) {
         this.nextProbe = Date.now() + MODEL_PROBE_MS
@@ -220,16 +225,14 @@ export class HarnessInventory {
           probed.add(harness)
           return this.probe(harness, reports)
         }))
-        // A first install changes readiness even when a probe returns no models.
+        // An install can change readiness even when the CLI returns no models.
         const installed = this.changedInstalls()
-        if (installed) changed = await this.scanLocal(installed)
+        if (installed) refresh.scan = this.scanLocal(installed)
       }
-      // A command arriving mid-refresh may expose new CLIs. Probe only those.
-      scan = this.redetect?.scan
-    } while (command !== this.redetect)
+    } while (scan !== refresh.scan)
     changed ||= !isDeepStrictEqual(this.reports, reports)
     this.reports = reports
-    return !this.redetect && changed
+    return !refresh.redetect && changed
   }
 
   private async probe(harness: Harness, reports: Map<Harness, ModelReport>) {

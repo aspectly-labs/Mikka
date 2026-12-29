@@ -274,6 +274,37 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     expect(read.mock.calls.map(([harness]) => harness).sort()).toEqual(["claude_code", "codex"])
   })
 
+  async function holdRemovalScan(device: HarnessInventory, binary: string) {
+    const { started, release } = holdNextDockerCheck()
+    rmSync(binary)
+    vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + 5 * 60_000)
+    const scan = device.refresh("scheduled")
+    await waitFor(() => existsSync(started))
+    return { scan, release: () => writeFileSync(release, "") }
+  }
+
+  it("redetect reports the removal found by a later scheduled scan still checking Docker", async () => {
+    const store = { root: tempDir() }
+    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
+    installFake(store, "codex", fakeCli("codex"))
+    const device = await localInventory(store)
+    let finish!: (models: null) => void
+    const models = new Promise<null>(resolve => { finish = resolve })
+    const read = vi.spyOn(probe, "probeHarnessModels").mockReturnValue(models)
+    const receipt = device.refresh("redetect")!.then(() => device.harnesses)
+    await waitFor(() => read.mock.calls.length === 2)
+    const { scan, release } = await holdRemovalScan(device, claude)
+    finish(null)
+    setImmediate(release)
+    const reported = await receipt
+    const sendSeparateReport = await scan
+    expect(reported[0].subscriptionBroker).toBeUndefined()
+    expect(reported[0].subscriptionPreflight).toBe("cli_missing")
+    expect(reported[1].subscriptionBroker).toBe(true)
+    expect(sendSeparateReport).toBe(false)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it("keeps a completed install when an older scan finishes checking Docker", async () => {
     const store = { root: tempDir() }
     const claude = installFake(store, "claude_code", fakeCli("claude_code"))
@@ -284,14 +315,10 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
     const refresh = device.refresh("scheduled")
 
-    const { started, release } = holdNextDockerCheck()
-    rmSync(claude)
-    vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + 5 * 60_000)
-    const scan = device.refresh("scheduled")
-    await waitFor(() => existsSync(started))
+    const { scan, release } = await holdRemovalScan(device, claude)
     finish(installFake(store, "codex", fakeCli("codex")))
     await refresh
-    writeFileSync(release, "")
+    release()
     await scan
     expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, true])
   })
