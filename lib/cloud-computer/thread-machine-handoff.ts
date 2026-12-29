@@ -27,7 +27,7 @@ export function cancelledBeforeLaunch(alias: 'p' | 'r') {
   return sql`${run}.status='cancelled' AND ${run}."stopReason"='cancelled'
     AND ${run}."stopRequestedAt" IS NOT NULL AND ${run}."leaseExpiresAt" IS NULL
     AND ${run}."startedAt" IS NOT NULL AND ${run}."deviceTokenId" IS NOT NULL
-    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL AND ${run}."botId" IS NULL
+    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL
     AND ${point}->>'session'='not_started' AND ${point}->>'checkpoint'='unavailable'
     AND ${point}->>'observedAt' IS NOT NULL AND NOT (${point} ? 'checkpointTakenAt')
     AND (${point}->>'workspace'='ready' OR (${point}->>'workspace'='absent' AND ${run}."worktreePath" IS NULL))`
@@ -209,7 +209,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
         AND n."agentDefinition"->'projectExecution'=r."agentDefinition"->'projectExecution'
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
-        AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
+        AND n."issueId" IS NULL AND n."botId" IS NOT DISTINCT FROM r."botId" AND n."deletedAt" IS NULL
         AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
@@ -251,8 +251,8 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
-      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id IS NULL AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND t.kind='work' AND t.issue_id IS NULL AND (t.bot_id IS NULL OR t.bot_id=c.id) AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM t.bot_id AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
       AND m."issueId" IS NULL AND m."snapshotId"<>${hostedSnapshot}
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())

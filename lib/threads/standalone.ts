@@ -17,11 +17,43 @@ import { runChanged } from '@/lib/live/panels'
 import { unavailableReferences } from '@/lib/message-references'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { withProjectResourceLease } from '@/lib/project-resources/store'
+import { readOwnedBotEnvironment, readOwnedBotForEnvironment } from '@/lib/tenant-data/bot-ownership'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
 import { StandaloneMachineBusy, startThreadInput, type StandaloneAdmission, type StartThreadInput } from './standalone-input'
 import { createThread } from './store'
 
 type Run = typeof agentRuns.$inferSelect
+
+async function resolveStartThreadBinding(
+  userId: string,
+  workspaceId: string,
+  requestedBotId: string | null,
+  requestedEnvironmentId: string | null,
+): Promise<{ botId: string; environmentId: string }> {
+  const owner = { ownerId: userId, workspaceId }
+  if (requestedBotId !== null) {
+    const bot = await readOwnedBotEnvironment(pool, owner, requestedBotId)
+    if (!bot) throw new ActionFailureError('botNotFound')
+    if (!bot.environmentId) throw new ActionFailureError('botEnvironmentUnavailable')
+    const boundEnv = bot.environmentId.toLowerCase()
+    if (requestedEnvironmentId !== null && requestedEnvironmentId !== boundEnv) {
+      throw new ActionFailureError('validationGeneric')
+    }
+    return { botId: requestedBotId, environmentId: boundEnv }
+  }
+  if (requestedEnvironmentId !== null) {
+    const bot = await readOwnedBotForEnvironment(pool, owner, requestedEnvironmentId)
+    if (!bot) throw new ActionFailureError('botNotFound')
+    return { botId: bot.id.toLowerCase(), environmentId: requestedEnvironmentId }
+  }
+  // Default Coordinator bootstrap can create the workspace's default Environment.
+  // That write must finish before the read/admission resource lease exists.
+  const defaultBotId = (await ensureCoordinatorBot(pool, { userId, workspaceId })).toLowerCase()
+  const bot = await readOwnedBotEnvironment(pool, owner, defaultBotId)
+  if (!bot) throw new ActionFailureError('botNotFound')
+  if (!bot.environmentId) throw new ActionFailureError('botEnvironmentUnavailable')
+  return { botId: defaultBotId, environmentId: bot.environmentId.toLowerCase() }
+}
 
 async function enqueue(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string) {
   const queue = input.machine.kind === 'cloud'
@@ -32,7 +64,8 @@ async function enqueue(client: PoolClient, input: StandaloneAdmission, dispatchK
     dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,
   }).where(and(
     eq(agentRuns.id, runId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
-    eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId), isNull(agentRuns.botId),
+    eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId),
+    input.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, input.botId),
     eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'),
   )).returning({ id: agentRuns.id })
   if (!saved) throw new ActionFailureError('runInvalid')
@@ -52,18 +85,22 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   const parsed = startThreadInput.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { expectedOwnerId, expectedWorkspaceId, requestId, message, machine = { kind: 'cloud' },
-    environmentId = null, model, repositoryKey } = parsed.data
+    botId = null, environmentId = null, model, repositoryKey } = parsed.data
   const userId = reader.id
   if (userId !== expectedOwnerId) throw new ActionFailureError('authRequired')
   if (workspaceId !== expectedWorkspaceId.toLowerCase()) throw new ActionFailureError('workspaceAccessDenied')
   if (splitChatFiles(message).files.length) throw new ActionFailureError('messageRequired')
+  const requestedBotId = botId?.toLowerCase() ?? null
+  const requestedEnvironmentId = environmentId?.toLowerCase() ?? null
+  const binding = await resolveStartThreadBinding(userId, workspaceId, requestedBotId, requestedEnvironmentId)
   const key = 'standalone:' + requestId.toLowerCase()
-  const params = { userId, workspaceId, message, machine, environmentId: environmentId?.toLowerCase() ?? null, model, repositoryKey }
-  const fingerprint = createHash('sha256').update(JSON.stringify(params)).digest('hex')
-  // First-use Cloud admission needs the Coordinator bootstrap, which can create
-  // the workspace's default Environment. That bootstrap is a Workspace write and
-  // therefore must finish before the read/admission resource lease exists.
-  if (machine.kind === 'cloud') await ensureCoordinatorBot(pool, { userId, workspaceId })
+  const fingerprint = createHash('sha256').update(JSON.stringify({
+    userId, workspaceId, botId: requestedBotId, environmentId: requestedEnvironmentId, message, machine, model, repositoryKey,
+  })).digest('hex')
+  const params = {
+    userId, workspaceId, botId: binding.botId, message, machine,
+    environmentId: binding.environmentId, model, repositoryKey,
+  }
   const result = await withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
@@ -78,10 +115,17 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
         throw new ActionFailureError('submissionConflict')
       return { threadId: prior.threadId, duplicate: true as const }
     }
+    const currentBot = await readOwnedBotEnvironment(client, { ownerId: userId, workspaceId }, params.botId, 'share')
+    if (!currentBot) throw new ActionFailureError('botNotFound')
+    if (currentBot.environmentId?.toLowerCase() !== params.environmentId) {
+      throw new ActionFailureError('botEnvironmentUnavailable')
+    }
     await assertCredentialSafeChat(userId, message)
     if (messageReferences(message).length && (await unavailableReferences({ userId, workspaceId }, message)).length)
       throw new ActionFailureError('referenceBroken')
-    const thread = await createThread(tx, { workspaceId, ownerId: userId, environmentId: params.environmentId })
+    const thread = await createThread(tx, {
+      workspaceId, ownerId: userId, botId: params.botId, environmentId: params.environmentId,
+    })
     const runId = await enqueue(client, { ...params, threadId: thread.id }, key, fingerprint)
     return { threadId: thread.id, runId, duplicate: false as const }
   }))
@@ -94,17 +138,25 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
   if (!workspaceId || !threadId) throw new ActionFailureError('threadCannotContinue')
   const result = await withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
     const tx = drizzle(client)
+    // Lock bots FOR SHARE before threads FOR UPDATE to match deleteOwnedBot lock order.
+    const boundBot = previous.botId !== null
+      ? await readOwnedBotEnvironment(client, { ownerId: userId, workspaceId }, previous.botId, 'share')
+      : null
+    if (previous.botId !== null && !boundBot) throw new ActionFailureError('threadCannotContinue')
     const [thread] = await tx.select().from(threads).where(and(
       eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId),
-      eq(threads.kind, 'work'), isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt),
+      eq(threads.kind, 'work'), previous.botId === null ? isNull(threads.botId) : eq(threads.botId, previous.botId),
+      isNull(threads.issueId), isNull(threads.archivedAt),
     )).for('update')
     if (!thread) throw new ActionFailureError('threadCannotContinue')
+    if (boundBot && boundBot.environmentId !== thread.environmentId) throw new ActionFailureError('threadCannotContinue')
     const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, runId: threadId })
     if (chain?.latestRunId !== previous.id) throw new ActionFailureError('threadReplaced')
     const [current] = await tx.select({ run: agentRuns, kind: devices.kind }).from(agentRuns)
       .innerJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, userId), eq(devices.enabled, true)))
       .where(and(eq(agentRuns.id, previous.id), eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId),
-        eq(agentRuns.workspaceId, workspaceId), isNull(agentRuns.deletedAt), isNull(agentRuns.issueId), isNull(agentRuns.botId)))
+        eq(agentRuns.workspaceId, workspaceId), isNull(agentRuns.deletedAt), isNull(agentRuns.issueId),
+        thread.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, thread.botId)))
       .for('update', { of: agentRuns })
     if (!current || !current.run.deviceId || UNFINISHED_RUN_STATUSES.some(status => status === current.run.status))
       throw new ActionFailureError('threadCannotContinue')
@@ -127,7 +179,7 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
     }
     const key = `thread:${previous.id}:${eventId}`
     const runId = await enqueue(client, {
-      userId, workspaceId, threadId, message, sourceRun: current.run, environmentId: thread.environmentId,
+      userId, workspaceId, threadId, botId: thread.botId, message, sourceRun: current.run, environmentId: thread.environmentId,
       machine: cloud ? { kind: 'cloud' } : { kind: 'device', deviceId: current.run.deviceId, agentId: current.run.agentId },
     }, key, createHash('sha256').update(text).digest('hex'))
     await tx.insert(runMessages).values({ id: eventId, runId, userId, text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })

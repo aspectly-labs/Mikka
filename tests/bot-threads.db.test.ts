@@ -76,6 +76,66 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     await assert.rejects(conversationDirectory(pool, owner, ws.id, { botId: bot, cursor: { at: 'bad', pinned: false, id: chat } }), { name: 'ZodError' })
   })
 
+  await t.test('canonical workStatus, attentionKind, and factoryStage project from run and factory_tasks state', async () => {
+    const { randomUUID } = await import('node:crypto')
+    const statusBot = await seedBoundBot(pool, ws.id, owner, { name: 'Status Bot' })
+    const statusIssue = await seedIssue(pool, owner, ws.id)
+    const statusRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded',
+    })
+    const sourceEvent = randomUUID(), factoryTask = randomUUID(), attempt = randomUUID(), question = randomUUID()
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier)
+      VALUES($1,$2,$3,$4,'user_message',$5,'{}','background')`, [sourceEvent, owner, statusBot, statusIssue, `dir-status-${sourceEvent}`])
+    await pool.query(`WITH task AS (
+      INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+      VALUES($1,$2,$3,$4,$5,$6,'{}','spec','passed',$7,'Spec ready') RETURNING id
+    ) INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      SELECT $7,id,'spec',1,1,'passed',$8,'Spec ready' FROM task`,
+      [factoryTask, owner, ws.id, statusBot, statusIssue, sourceEvent, attempt, statusRun])
+
+    const readById = async (id: string) => (await conversationDirectory(pool, owner, ws.id, { botId: statusBot, archived: 'any' })).items.find(row => row.id === id)
+    const readOne = () => readById(statusRun)
+    assert.deepEqual(
+      { workStatus: (await readOne())?.workStatus, attentionKind: (await readOne())?.attentionKind, needsYouKind: (await readOne())?.needsYouKind, factoryStage: (await readOne())?.factoryStage },
+      { workStatus: 'needs_you', attentionKind: 'spec_review', needsYouKind: 'spec_review', factoryStage: 'spec' },
+    )
+
+    // Fork and replaced threads on the same issue must never inherit its active factory_tasks
+    const forkRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded', threadRelation: 'fork',
+    })
+    const replacedRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded', threadReplacedBy: statusRun,
+    })
+    for (const isolatedId of [forkRun, replacedRun]) {
+      const item = await readById(isolatedId)
+      assert.deepEqual(
+        { workStatus: item?.workStatus, attentionKind: item?.attentionKind, needsYouKind: item?.needsYouKind, factoryStage: item?.factoryStage },
+        { workStatus: 'done', attentionKind: null, needsYouKind: undefined, factoryStage: undefined },
+      )
+    }
+
+    // Answered Factory question waiting to resume -> workStatus='waiting', attentionKind='answered_question' (never leaked into needsYouKind)
+    await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending' WHERE id=$1`, [factoryTask])
+    await pool.query(`UPDATE agent_runs SET status='stopped' WHERE id=$1`, [statusRun])
+    await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","answerId","answerSource","answeredAt")
+      VALUES($1,$2,$3,$4,$5,'execute',$6,'synthetic',1,'{}','context','Question','{}','answered','Answered',$7,$8,'human',now())`,
+      [question, owner, statusIssue, factoryTask, attempt, statusRun, randomUUID(), randomUUID()])
+    assert.deepEqual(
+      { workStatus: (await readOne())?.workStatus, attentionKind: (await readOne())?.attentionKind, needsYouKind: (await readOne())?.needsYouKind },
+      { workStatus: 'waiting', attentionKind: 'answered_question', needsYouKind: undefined },
+    )
+
+    // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
+    const directRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, status: 'succeeded',
+    })
+    await pool.query(`UPDATE agent_runs SET report='{"factoryOutcome":"answer"}'::jsonb WHERE id=$1`, [directRun])
+    const directItem = (await conversationDirectory(pool, owner, ws.id, { botId: statusBot })).items.find(row => row.id === directRun)
+    assert.equal(directItem?.workStatus, 'done')
+    assert.equal(directItem?.attentionKind, null)
+  })
+
   await t.test('existing bot defaults remain compatible', async () => {
     const options = await botDefaultOptions(ws.id)
     assert.deepEqual(options.models, ['mikka', 'codex', 'claude'])

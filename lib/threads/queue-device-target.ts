@@ -16,10 +16,11 @@ import type { StandaloneAdmission } from './standalone-input'
 /** Read the server's binding again on the caller's transaction. The supplied
  * source identifies a row, never an authority to copy a worker definition. */
 export async function lockDeviceThread(input: StandaloneAdmission, deviceId: string) {
-  const { userId, workspaceId, threadId, environmentId, sourceRun } = input
+  const { userId, workspaceId, threadId, botId, environmentId, sourceRun } = input
   const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
     eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId),
-    eq(threads.kind, 'work'), isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt),
+    eq(threads.kind, 'work'), botId === null ? isNull(threads.botId) : eq(threads.botId, botId),
+    isNull(threads.issueId), isNull(threads.archivedAt),
     environmentId === null ? isNull(threads.environmentId) : eq(threads.environmentId, environmentId),
   )).for('update')
   if (!thread) throw new ActionFailureError('threadCannotContinue')
@@ -35,7 +36,8 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
   }).from(agentRuns).where(and(
     eq(agentRuns.id, sourceRun.id), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
     eq(agentRuns.threadId, threadId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.kind, 'implement'),
-    isNull(agentRuns.issueId), isNull(agentRuns.botId), isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
+    isNull(agentRuns.issueId), botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, botId),
+    isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
   )).for('share')
   const definition = source?.agentDefinition
   if (!source?.deviceRepoId || definition?.projectExecution?.workspaceId !== workspaceId || definition.pinnedDeviceId !== deviceId ||

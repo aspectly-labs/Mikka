@@ -210,7 +210,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal(retry.thread_id, threadId)
       assert.equal(retry.deviceId, p.deviceId)
       assert.equal(retry.issueId, null)
-      assert.equal(retry.botId, null)
+      assert.equal(retry.botId, p.botId)
       const recovered = await claim(p, retry.id, { standalone: true })
       assert.equal(recovered.continuesRunId, second.runId)
       assert.equal(recovered.repoId, first.repoId)

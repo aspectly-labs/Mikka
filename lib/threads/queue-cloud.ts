@@ -52,7 +52,7 @@ async function initialRepository(input: StandaloneAdmission) {
 }
 
 async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
-  const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: null }
+  const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId }
   const model = input.model?.id
   const asked = model ? { harness: await preferredThreadHarness(client, scope, model), model } : null
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
@@ -78,7 +78,8 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
     .innerJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, agentRuns.userId), eq(devices.kind, 'cloud'), eq(devices.enabled, true)))
     .innerJoin(deviceRepos, and(eq(deviceRepos.id, agentRuns.deviceRepoId), eq(deviceRepos.deviceId, devices.id), eq(deviceRepos.userId, agentRuns.userId)))
     .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
-      eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId), isNull(agentRuns.botId), isNull(agentRuns.deletedAt),
+      eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId),
+      input.botId === null ? isNull(agentRuns.botId) : eq(agentRuns.botId, input.botId), isNull(agentRuns.deletedAt),
       isNull(agentRuns.parentRunId), isNull(agentRuns.threadReplacedBy), eq(agentRuns.kind, 'implement'), eq(agentRuns.origin, 'web'),
       inArray(agentRuns.status, ['succeeded', 'failed', 'stopped', 'cancelled']))).for('share')
   const { run, repo } = record ?? {}
@@ -116,10 +117,10 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
     const [thread] = await db.select({ environmentId: threads.environmentId }).from(threads).where(and(
       eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId), eq(threads.kind, 'work'),
-      isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
+      input.botId === null ? isNull(threads.botId) : eq(threads.botId, input.botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
     if (!thread || thread.environmentId !== input.environmentId) throw new ActionFailureError('threadCannotContinue')
 
-    const botId = await ensureCoordinatorBot(pool, input)
+    const botId = input.botId ?? await ensureCoordinatorBot(pool, input)
     const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
@@ -156,7 +157,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     const frozen = previous ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
       harness, instructions: target.instructions, prompt: message, parent: null, executionId: null, ...credentials,
       model: selection.model, modelDispatch: selection.modelDispatch,
-      mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: null, workspaceId },
+      mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId, workspaceId },
     })
     if (frozen.model !== selection.model) throw new ActionFailureError('threadModelUnavailable')
 

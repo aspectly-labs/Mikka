@@ -12,7 +12,7 @@ const threadId = randomUUID()
 const workspaceId = randomUUID()
 const repoId = randomUUID()
 const input = {
-  userId: 'owner', threadId, workspaceId, machine: { kind: 'device', deviceId },
+  userId: 'owner', threadId, workspaceId, botId: null, machine: { kind: 'device', deviceId },
   message: 'hello', environmentId: null,
 } satisfies StandaloneAdmission
 const sourceRun = { id: randomUUID() } as NonNullable<StandaloneAdmission['sourceRun']>

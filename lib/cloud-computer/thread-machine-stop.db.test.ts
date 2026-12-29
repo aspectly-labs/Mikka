@@ -85,7 +85,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
         const machine = { kind: "cloud" as const };
         const model = { id: "key-model-a" };
         const thread = await createThread(tx, { workspaceId, ownerId: owner, environmentId: null });
-        const input = { userId: owner, workspaceId, threadId: thread.id, environmentId: null, machine, message, model };
+        const input = { userId: owner, workspaceId, threadId: thread.id, botId: null, environmentId: null, machine, message, model };
         const { runId } = await queueStandaloneCloud(client, input);
         const key = `standalone:${randomUUID()}`;
         const params = { userId: owner, workspaceId, message, machine, environmentId: null, model, repositoryKey: undefined };

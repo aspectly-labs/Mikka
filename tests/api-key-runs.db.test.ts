@@ -953,7 +953,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         const threadId = options.threadId ?? options.sourceRun?.threadId ??
           (await createThread(tx, { workspaceId, ownerId: userId, environmentId })).id
         const { runId } = await queueStandaloneCloud(client, {
-          ...actor, threadId, environmentId, machine: { kind: 'cloud' },
+          ...actor, threadId, botId: null, environmentId, machine: { kind: 'cloud' },
           ...(options.sourceRun ? { message: 'Continue', sourceRun: options.sourceRun }
             : { message: 'Inspect', model: options.model ? { id: options.model } : undefined }),
         })

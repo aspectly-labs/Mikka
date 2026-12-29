@@ -233,7 +233,7 @@ async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Ru
     completion.report?.awaitingCi || run.status !== 'preparing' || !run.startedAt || !run.stopRequestedAt ||
     run.sessionId !== null || run.questionContinuation || run.agentDefinition?.codexGoal ||
     (point.data.workspace === 'absent' && run.worktreePath !== null) ||
-    !run.deviceId || !run.threadId || !run.workspaceId || run.issueId !== null || run.botId !== null ||
+    !run.deviceId || !run.threadId || !run.workspaceId || run.issueId !== null ||
     !claim || !run.deviceTokenId || claim.tokenId !== run.deviceTokenId ||
     ((cloud || claim.scopeDeviceId) && claim.scopeDeviceId !== run.deviceId) ||
     ((cloud || claim.scopeWorkspaceId) && claim.scopeWorkspaceId !== run.workspaceId) ||

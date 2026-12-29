@@ -482,5 +482,93 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await handleInbox(new Request(url, { method: 'POST', headers: { origin: 'https://mikka.test' }, body: '{' }), { id: owner }, store)).status, 422)
     await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, owner])
     assert.equal((await handleInbox(get(), { id: owner }, store)).status, 403)
+    await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, owner])
+  })
+  await t.test('botId filter, canonical workStatus, attentionKind, and factory metadata align across list, counts, and HTTP', async () => {
+    const botA = randomUUID(), botB = randomUUID(), foreignBot = randomUUID()
+    const issueA = randomUUID(), issueB = randomUUID(), runA = randomUUID(), threadA = randomUUID(), threadConv = randomUUID(), convRun = randomUUID()
+    const taskA = randomUUID(), attemptA = randomUUID(), sourceA = randomUUID()
+    for (const [id, ws] of [[botA, workspace], [botB, workspace], [foreignBot, other]]) {
+      await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1::uuid,$2,$3,$1::text)', [id, ws, owner])
+    }
+    for (const [id, num] of [[issueA, 901], [issueB, 902]] as const) {
+      await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+        VALUES($1,$2,$3,'{"attrs":{"mikka":{}}}','todo','normal','workspace',$4,$5,'bound')`, [id, owner, `Bot issue ${num}`, num, workspace])
+      await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+        VALUES('task',$1,$2,$3,'private','created')`, [id, workspace, owner])
+    }
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id) VALUES($1,$2,$3,$4),($5,$2,$3,$6)', [threadA, workspace, owner, botA, threadConv, botB])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id)
+      VALUES($1,$2,$3,$4,$5,$6,'running',$7)`, [runA, owner, issueA, botA, randomUUID(), workspace, threadA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","botId","agentId","workspaceId",status,outcome,thread_id,prompt,"promptTaskStart","promptTaskLength")
+      VALUES($1,$2,$3,$4,$5,'failed','failed',$6,'Bot B failed',0,12)`, [convRun, owner, botB, randomUUID(), workspace, threadConv])
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier)
+      VALUES($1,$2,$3,$4,'user_message',$5,'{}','background')`, [sourceA, owner, botA, issueA, `inbox-bot-${sourceA}`])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason)
+      VALUES($1,$2,$3,$4,$5,$6,'{}','spec','passed',3,$7,'Spec ready')`, [taskA, owner, workspace, botA, issueA, sourceA, attemptA])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES($1,$2,'spec',1,1,'passed',$3,'Spec ready')`, [attemptA, taskA, runA])
+
+    // Filter by botA: returns only issueA with spec_review metadata
+    const listA = await store.list(owner, workspace, 'pending', 50, undefined, botA)
+    assert.deepEqual(listA.items.map(i => i.id), [issueA])
+    assert.equal(listA.items[0].workStatus, 'needs_you')
+    assert.equal(listA.items[0].attentionKind, 'spec_review')
+    assert.equal(listA.items[0].needsYouKind, 'spec_review')
+    assert.equal(listA.items[0].threadId, threadA)
+    assert.equal(listA.items[0].botId, botA)
+    assert.equal(listA.items[0].factoryTaskId, taskA)
+    assert.equal(listA.items[0].factoryRevision, 3)
+    assert.equal(listA.items[0].factoryStage, 'spec')
+    assert.deepEqual(await store.pendingCounts(owner, workspace, botA), { count: 1, suggestionCount: 0 })
+
+    // Filter by botB via HTTP GET (list + count): returns only botB failed conversation
+    const httpListB = await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=${botB}`), { id: owner }, store)
+    assert.equal(httpListB.status, 200)
+    const bodyB = await httpListB.json()
+    assert.deepEqual(bodyB.items.map((i: { id: string }) => i.id), [convRun])
+    assert.equal(bodyB.items[0].workStatus, 'blocked')
+    assert.equal(bodyB.items[0].attentionKind, 'failed')
+    assert.equal(bodyB.items[0].threadId, threadConv)
+    assert.equal(bodyB.items[0].botId, botB)
+    const httpCountB = await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&count=1&botId=${botB}`), { id: owner }, store)
+    assert.deepEqual(await httpCountB.json(), { count: 1, suggestionCount: 0 })
+
+    // Foreign bot returns 0 items and 0 counts; invalid botId returns 422
+    assert.deepEqual((await store.list(owner, workspace, 'pending', 50, undefined, foreignBot)).items, [])
+    assert.deepEqual(await store.pendingCounts(owner, workspace, foreignBot), { count: 0, suggestionCount: 0 })
+    assert.equal((await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=not-a-uuid`), { id: owner }, store)).status, 422)
+
+    // Done tab with action='answered' projects workStatus='done', attentionKind='answered_question', and needsYouKind=null
+    const done = await store.list(owner, workspace, 'done', 50)
+    const answered = done.items.find(i => i.completion?.action === 'answered')
+    assert.ok(answered)
+    assert.equal(answered.workStatus, 'done')
+    assert.equal(answered.attentionKind, 'answered_question')
+    assert.equal(answered.needsYouKind, null)
+
+    // Privacy / Bot ACL: teammate cannot see or filter by a peer's private Bot on shared task runs
+    const privatePeerBot = randomUUID(), sharedIssue = randomUUID(), sharedRun = randomUUID()
+    await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Private Bot\')', [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('bot',$1,$2,$3,'private','created')`, [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+      VALUES($1,$2,'Shared task with private bot','{"attrs":{"mikka":{}}}','todo','normal','workspace',903,$3,'bound')`, [sharedIssue, owner, workspace])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('task',$1,$2,$3,'shared','created')`, [sharedIssue, workspace, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,outcome)
+      VALUES($1,$2,$3,$4,$5,$6,'waiting_input','needs_input')`, [sharedRun, owner, sharedIssue, privatePeerBot, randomUUID(), workspace])
+    const peerItems = (await store.list(peer, workspace, 'pending', 50)).items
+    const peerShared = peerItems.find(i => i.id === sharedIssue)
+    assert.ok(peerShared)
+    assert.equal(peerShared.botId, null, 'private Bot UUID must not leak to teammates via shared runs')
+    assert.deepEqual((await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)).items, [])
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 0, suggestionCount: 0 })
+    // Once the Bot is discoverable (shared), the teammate sees its botId and can filter by it
+    await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='bot' AND id=$1`, [privatePeerBot])
+    const peerDiscoverable = await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)
+    assert.deepEqual(peerDiscoverable.items.map(i => i.id), [sharedIssue])
+    assert.equal(peerDiscoverable.items[0].botId, privatePeerBot)
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 1, suggestionCount: 0 })
   })
 })

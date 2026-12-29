@@ -9,6 +9,7 @@ import { OPEN_TASK_PR_STATES, TASK_REVIEW_STATUS } from '../task-state'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { InboxError, isInboxId, type InboxCommand, type InboxSource, type InboxPage, type InboxEntry } from './contract'
+import { needsYouKindOf, projectInboxWorkStatus, type WorkFactoryEvidence } from '../work-attention'
 
 // Same parameter-free DB facts as the Task presentation reader, with the
 // physical agent_runs table left unaliased for its correlated subqueries.
@@ -36,27 +37,71 @@ const runAttention = `CASE
   WHEN r.status='failed' OR r.outcome='failed' THEN 'failed'
   ELSE NULL END`
 // An unjudged succeeded run reads done so the badge and the listed rows agree while the judge catches up (#1863).
-const runFacts = `id,"userId",status,coalesce(outcome,CASE WHEN status='succeeded' THEN 'done' END) AS outcome,"pauseReason","stopReason","threadReplacedBy",
+const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHEN status='succeeded' THEN 'done' END) AS outcome,"pauseReason","stopReason","threadReplacedBy",
   (${offlineFact}) AS offline, (${approvalFact}) AS "awaitingApproval", (${failureFact}) AS failure`
+
+const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
+        SELECT t.id,t."botId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
+               (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,(${factoryMerged} OR ${factoryAccepted}) AS completed,
+               fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
+        FROM factory_tasks t
+        LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
+        LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+        WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
+        ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
+      ) factory ON true`
+
+const inboxFactoryMetaSql = `CASE WHEN factory.allowed THEN jsonb_build_object(
+          'stage',factory.stage,'status',factory.status,'route',factory.route,
+          'merged',factory.merged,'accepted',factory.accepted,'questionSince',questions."questionSince",
+          'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
+        ) END`
 
 export type Scope = { personal: boolean }
 export type InboxReader = Parameters<typeof import('../task-workspace').withTaskWorkspace>[0]
 export type Guard = <T>(reader: InboxReader, workspaceId: string, work: (scope: Scope) => Promise<T>) => Promise<T>
 export type Changed = (userId: string, workspaceId: string) => Promise<void>
-type SourceRow = InboxSource & { snoozedUntil: Date | null; dismissalId: string | null; occurredAt: Date }
+type SourceRow = InboxSource & {
+  snoozedUntil: Date | null; dismissalId: string | null; occurredAt: Date
+  threadId: string | null; botId: string | null; factoryTaskId: string | null
+  factoryRevision: number | null; factoryMeta: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null
+}
 const snoozes = 'SELECT * FROM inbox_snoozes UNION ALL SELECT * FROM inbox_conversation_snoozes'
 const key = (type: string, id: string) => `${type}:${id}`
 
+function projectInboxEntry(s: SourceRow, done = false, completionAction?: string | null): InboxEntry {
+  const snoozedUntil = s.snoozedUntil?.toISOString() ?? null
+  const status = done || !s.pending ? 'done' : snoozedUntil ? 'snoozed' : 'pending'
+  const actions = status === 'done' ? s.dismissalId && s.pending ? ['reopen'] : s.rejectedAt ? ['undo_reject'] : []
+    : [...(s.type === 'suggestion' ? ['accept', 'reject'] : ['open', ...(s.canReply && s.reason === 'needsReply' ? ['reply'] : []), 'dismiss']), status === 'snoozed' ? 'reopen' : 'snooze']
+  const projected = projectInboxWorkStatus({
+    type: s.type, pending: s.pending, reason: s.reason ?? null, completionAction, factory: s.factoryMeta,
+  }, status)
+  return {
+    id: s.id, type: s.type, source: s.source, occurredAt: s.occurredAt.toISOString(), title: s.title, issueId: s.issueId, ownerId: s.ownerId,
+    pending: s.pending, rejectedBy: s.rejectedBy ?? null, canReply: s.canReply ?? false, runId: s.runId ?? null, reason: s.reason ?? null,
+    rejectedAt: s.rejectedAt?.toISOString() ?? null, status, snoozedUntil, actions,
+    workStatus: projected.workStatus, attentionKind: projected.attentionKind,
+    threadId: s.threadId ?? null, botId: s.botId ?? null, factoryTaskId: s.factoryTaskId ?? null,
+    factoryRevision: s.factoryRevision ?? null, factoryStage: projected.factoryStage, needsYouKind: needsYouKindOf(projected.attentionKind),
+  }
+}
+
 // All Inbox views, counts and item commands share this authorized source.
 // A teammate's pending handoff may be visible while only its owner can reply.
-function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: string, id?: string, taskIds?: readonly string[]) {
+function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: string, id?: string, taskIds?: readonly string[], botId?: string) {
   return { text: `
     WITH sources AS (
       SELECT i.id,'task' AS type,'agent' AS source,i.title,i.id AS "issueId",i."userId" AS "ownerId", i."updatedAt" AS "occurredAt",
         (r.id IS NOT NULL) AS "canReply",
         attention.reason IS NOT NULL AS pending,
         NULL::timestamptz AS "rejectedAt", NULL::text AS "rejectedBy", coalesce(r.id,shared.id) AS "runId",
-        attention.reason, questions.total AS "questionCount"
+        attention.reason, questions.total AS "questionCount",
+        r.thread_id AS "threadId",
+        coalesce(r."botId", CASE WHEN factory.allowed THEN factory."botId" END, shared."botId") AS "botId",
+        CASE WHEN factory.allowed THEN factory.id END AS "factoryTaskId",
+        CASE WHEN factory.allowed THEN factory.revision END AS "factoryRevision",
+        ${inboxFactoryMetaSql} AS "factoryMeta"
       FROM issues i
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
@@ -69,8 +114,12 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       -- existence cannot replace the current reader's Task state or grant
       -- access to the peer's private tool approvals or execution details.
       LEFT JOIN LATERAL (
-        SELECT last.id FROM (
-          SELECT id,status,outcome,"threadReplacedBy" FROM agent_runs
+        SELECT last.id,
+          CASE WHEN last."botId" IS NOT NULL
+            AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'bot', last."botId", 'canDiscover')
+            THEN last."botId" END AS "botId"
+        FROM (
+          SELECT id,"botId",status,outcome,"threadReplacedBy" FROM agent_runs
           WHERE r.id IS NULL AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
             AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
           ORDER BY "createdAt" DESC,id DESC LIMIT 1
@@ -80,15 +129,8 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       CROSS JOIN LATERAL (SELECT coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo') AS metadata) issue
       CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(issue.metadata->'pullRequests')='array'
         THEN issue.metadata->'pullRequests' ELSE '[]'::jsonb END AS items) pull_requests
-      LEFT JOIN LATERAL (
-        SELECT t.id,t.stage,t.status,t."candidateId",(${factorySourceAllowed}) AS allowed,
-               (${factoryMerged} OR ${factoryAccepted}) AS completed
-        FROM factory_tasks t
-        LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
-        WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
-        ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
-      ) factory ON true
-      CROSS JOIN LATERAL (SELECT count(*)::integer AS total FROM factory_questions q
+      ${inboxFactoryLateralSql}
+      CROSS JOIN LATERAL (SELECT count(*)::integer AS total, min(q."updatedAt") AS "questionSince" FROM factory_questions q
         WHERE q."taskId"=factory.id AND q."issueId"=i.id AND q."userId"=$1
               AND factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
               AND q."candidateId" IS NOT DISTINCT FROM factory."candidateId"
@@ -108,11 +150,12 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         WHEN i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[])) THEN 'review'
         WHEN r.id IS NULL AND shared.id IS NOT NULL THEN 'needsReply'
         ELSE NULL END AS reason) attention
-      WHERE ${taskIds ? 'i.id=ANY($9::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
+      WHERE ${taskIds ? 'i.id=ANY($10::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
         AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
       UNION ALL
       SELECT r.id,'conversation','agent',r.title,NULL::uuid,r."userId",r."updatedAt",
-        false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0
+        false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0,
+        r.thread_id,coalesce(t.bot_id,r."botId"),NULL::uuid,NULL::integer,NULL::jsonb
       FROM (
         SELECT ${runFacts}, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
         FROM agent_runs JOIN (
@@ -122,10 +165,12 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
           WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
         ) work ON work.attempt_id=id
         WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
-      ) r CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
+      ) r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=$2 AND t.owner_id=$1
+      CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,
-        (s."dismissedAt" IS NULL AND s."createdAt">now()-interval '7 days'),s."rejectedAt",s."rejectedBy",NULL::uuid,NULL::text,0 FROM suggestions s
+        (s."dismissedAt" IS NULL AND s."createdAt">now()-interval '7 days'),s."rejectedAt",s."rejectedBy",NULL::uuid,NULL::text,0,
+        NULL::uuid,s."botId",NULL::uuid,NULL::integer,NULL::jsonb FROM suggestions s
       LEFT JOIN bots b ON b.id=s."botId" AND b."ownerId"=s."userId"
       WHERE s."userId"=$1 AND s.shown AND (b."workspaceId"=$2 OR (s."botId" IS NULL AND $3))
     ) SELECT s.*,z."snoozedUntil",d.id AS "dismissalId" FROM sources s
@@ -133,8 +178,8 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       AND d."runId" IS NOT DISTINCT FROM s."runId" AND d.reason=s.reason
     LEFT JOIN (${snoozes}) z
       ON z."workspaceId"=$2 AND z."userId"=$1 AND z."itemType"=s.type AND z."itemId"=s.id
-    WHERE ($4::text IS NULL OR s.type=$4) AND ($5::uuid IS NULL OR s.id=$5)
-    `, values: [userId, workspaceId, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, ...(taskIds ? [taskIds] : [])] }
+    WHERE ($4::text IS NULL OR s.type=$4) AND ($5::uuid IS NULL OR s.id=$5) AND ($9::uuid IS NULL OR s."botId"=$9)
+    `, values: [userId, workspaceId, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, botId ?? null, ...(taskIds ? [taskIds] : [])] }
 }
 /** Read the same actionable set as the Inbox for just this authorized board page. */
 export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userId: string, workspaceId: string, ids: readonly string[]) {
@@ -149,10 +194,10 @@ export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userI
 export class InboxStore {
   constructor(readonly pool: Pool, readonly guard: Guard, readonly changed: Changed, readonly arm: () => Promise<void>, readonly now = () => new Date()) {}
 
-  async pendingCounts(reader: InboxReader, workspaceId: string) {
+  async pendingCounts(reader: InboxReader, workspaceId: string, botId?: string) {
     const userId = typeof reader === 'string' ? reader : reader.id
     return this.guard(reader, workspaceId, async scope => {
-      const source = sourceQuery(userId, workspaceId, scope)
+      const source = sourceQuery(userId, workspaceId, scope, undefined, undefined, undefined, botId)
       const { rows } = await this.pool.query<{ count: number; suggestionCount: number }>(
         `SELECT coalesce(sum(greatest("questionCount",1)) FILTER (WHERE type <> 'suggestion'), 0)::integer AS count,
                 (count(*) FILTER (WHERE type = 'suggestion'))::integer AS "suggestionCount"
@@ -161,26 +206,18 @@ export class InboxStore {
     })
   }
 
-  async list(reader: InboxReader, workspaceId: string, tab: 'pending' | 'done' | 'snoozed', limit: number, cursor?: string): Promise<InboxPage> {
+  async list(reader: InboxReader, workspaceId: string, tab: 'pending' | 'done' | 'snoozed', limit: number, cursor?: string, botId?: string): Promise<InboxPage> {
     const userId = typeof reader === 'string' ? reader : reader.id
     return this.guard(reader, workspaceId, async scope => {
-      const source = sourceQuery(userId, workspaceId, scope)
+      const source = sourceQuery(userId, workspaceId, scope, undefined, undefined, undefined, botId)
       const since = (await this.pool.query<{ historySince: Date }>('SELECT "historySince" FROM inbox_metadata')).rows[0].historySince.toISOString()
-      const project = (s: SourceRow, done = false): InboxEntry => {
-        const snoozedUntil = s.snoozedUntil?.toISOString() ?? null
-        const status = done || !s.pending ? 'done' : snoozedUntil ? 'snoozed' : 'pending'
-        const actions = status === 'done' ? s.dismissalId && s.pending ? ['reopen'] : s.rejectedAt ? ['undo_reject'] : []
-          : [...(s.type === 'suggestion' ? ['accept', 'reject'] : ['open', ...(s.canReply && s.reason === 'needsReply' ? ['reply'] : []), 'dismiss']), status === 'snoozed' ? 'reopen' : 'snooze']
-        return { id: s.id, type: s.type, source: s.source, occurredAt: s.occurredAt.toISOString(), title: s.title, issueId: s.issueId, ownerId: s.ownerId,
-          pending: s.pending, rejectedBy: s.rejectedBy ?? null, canReply: s.canReply ?? false, runId: s.runId ?? null, reason: s.reason ?? null, rejectedAt: s.rejectedAt?.toISOString() ?? null, status, snoozedUntil, actions }
-      }
       if (tab !== 'done') {
         if (cursor && (!/^(task|suggestion|conversation):/.test(cursor) || !isInboxId(cursor.split(':')[1]))) throw new InboxError('inboxInvalid', 422)
         const { rows: items } = await this.pool.query<SourceRow>(`
           SELECT * FROM (${source.text}) eligible WHERE pending AND "dismissalId" IS NULL AND
-            CASE WHEN $9::text='snoozed' THEN "snoozedUntil" IS NOT NULL ELSE "snoozedUntil" IS NULL END
-            AND ($10::text IS NULL OR (type||':'||id)>$10) ORDER BY type,id LIMIT $11`, [...source.values, tab, cursor ?? null, limit + 1])
-        return { items: items.slice(0, limit).map(s => project(s)), nextCursor: items.length > limit ? key(items[limit - 1].type, items[limit - 1].id) : null, historySince: since }
+            CASE WHEN $10::text='snoozed' THEN "snoozedUntil" IS NOT NULL ELSE "snoozedUntil" IS NULL END
+            AND ($11::text IS NULL OR (type||':'||id)>$11) ORDER BY type,id LIMIT $12`, [...source.values, tab, cursor ?? null, limit + 1])
+        return { items: items.slice(0, limit).map(s => projectInboxEntry(s)), nextCursor: items.length > limit ? key(items[limit - 1].type, items[limit - 1].id) : null, historySince: since }
       }
       let after: { at: string; id: string } | null = null
       if (cursor) {
@@ -199,10 +236,10 @@ export class InboxStore {
           SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId" FROM inbox_dismissals
           WHERE "workspaceId"=$2 AND "userId"=$1
         ) h JOIN eligible s ON s.type=h."itemType" AND s.id=h."itemId"
-        WHERE ($9::timestamptz IS NULL OR (h."createdAt",h.id)<($9::timestamptz,$10::uuid))
-        ORDER BY h."createdAt" DESC,h.id DESC LIMIT $11`, [...source.values, after?.at ?? null, after?.id ?? null, limit + 1])
+        WHERE ($10::timestamptz IS NULL OR (h."createdAt",h.id)<($10::timestamptz,$11::uuid))
+        ORDER BY h."createdAt" DESC,h.id DESC LIMIT $12`, [...source.values, after?.at ?? null, after?.id ?? null, limit + 1])
       const page = rows.slice(0, limit)
-      return { items: page.map(row => ({ ...project(row.historyId === row.dismissalId ? row : { ...row, dismissalId: null }, true), completion: { id: row.historyId, action: row.action, actorId: row.actorId, at: row.createdAt.toISOString(), runId: row.completionRunId } })),
+      return { items: page.map(row => ({ ...projectInboxEntry(row.historyId === row.dismissalId ? row : { ...row, dismissalId: null }, true, row.action), completion: { id: row.historyId, action: row.action, actorId: row.actorId, at: row.createdAt.toISOString(), runId: row.completionRunId } })),
         nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ at: page.at(-1)!.cursorAt, id: page.at(-1)!.historyId })).toString('base64url') : null, historySince: since }
     })
   }

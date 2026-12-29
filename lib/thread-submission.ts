@@ -191,7 +191,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (recorded.error === 'threadPlanChanged') throw new ActionFailureError('threadPlanChanged')
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
-    const standalone = input.delivery === 'afterRun' && input.issueId === null && input.botId === null && !input.orchestrated
+    const standalone = input.delivery === 'afterRun' && input.issueId === null && !input.orchestrated
     if ((standalone || input.systemEvent) && (recorded.mode !== 'continuation' || previousRunId !== input.previousRunId ||
       (standalone && input.requestedRunId !== previousRunId))) throw new ActionFailureError('threadReplaced')
     if (!input.systemEvent && (!standalone || input.mode !== 'continuation' || !await pendingStandaloneClaim(pool, input, requestId)))
