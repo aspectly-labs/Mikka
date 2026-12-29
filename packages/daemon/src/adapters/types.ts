@@ -40,8 +40,8 @@ export interface ExitEvent {
   /** Defaults: `turn_ended` for succeeded, `error` for failed. */
   stopReason?: StopReason
   error?: string
-  /** What the agent handed in (submit / ask / blocked call). */
-  report?: AgentReport
+  /** Untrusted hand-in. Publication admits only the fields in AgentReport. */
+  report?: unknown
   /** A failed session ended on the CLI's quota or rate-limit error (runs/quota-exhausted.ts). */
   quota?: QuotaSignal
   /** Terminal model-provider failure, after the CLI's bounded retry loop. Never model/tool output. */
