@@ -112,6 +112,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const receipts = await Promise.all([submit(), submit()])
     const threadId = receipts[0].threadId
     assert.equal(receipts[1].threadId, threadId)
+    const { createHash } = await import('node:crypto')
+    const originalRequest = { userId: id, workspaceId: ws.id, message: input.message, machine: input.machine, environmentId: null }
+    const originalFingerprint = createHash('sha256').update(JSON.stringify(originalRequest)).digest('hex')
+    assert.equal((await pool.query('SELECT "dispatchFingerprint" FROM agent_runs WHERE thread_id=$1', [threadId])).rows[0].dispatchFingerprint, originalFingerprint)
+    assert.deepEqual(await startStandaloneThread(reader, ws.id, { ...input, botId: null }), { threadId, duplicate: true })
     assert.deepEqual(receipts.map(r => r.duplicate).sort(), [false, true])
     await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, message: 'Changed' }), { code: 'submissionConflict' })
     const actor = { ownerId: id, workspaceId: ws.id, threadId }
@@ -202,6 +207,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
       { threadId: explicit.threadId, duplicate: true },
     )
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [customBotId])
+    assert.deepEqual(await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
+      { threadId: explicit.threadId, duplicate: true })
+    await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [customBotId])
     await assert.rejects(
       startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, environmentId: customEnvId }),
       { code: 'submissionConflict' },

@@ -81,6 +81,17 @@ async function wake(userId: string, workspaceId: string, runId: string, deviceId
   await startThreadMachine({ userId, workspaceId }, runId, true, 'standalonePending')
 }
 
+async function admissionReceipt(database: typeof pool | PoolClient, userId: string, workspaceId: string, key: string, fingerprint: string) {
+  const [prior] = await drizzle(database).select({
+    fingerprint: agentRuns.dispatchFingerprint, threadId: agentRuns.threadId,
+    workspaceId: agentRuns.workspaceId, deletedAt: agentRuns.deletedAt,
+  }).from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.dispatchKey, key)))
+  if (!prior) return
+  if (prior.workspaceId !== workspaceId || prior.fingerprint !== fingerprint || !prior.threadId || prior.deletedAt)
+    throw new ActionFailureError('submissionConflict')
+  return { threadId: prior.threadId, duplicate: true as const }
+}
+
 export async function startStandaloneThread(reader: { id: string }, workspaceId: string, input: StartThreadInput) {
   const parsed = startThreadInput.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -92,11 +103,15 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   if (splitChatFiles(message).files.length) throw new ActionFailureError('messageRequired')
   const requestedBotId = botId?.toLowerCase() ?? null
   const requestedEnvironmentId = environmentId?.toLowerCase() ?? null
-  const binding = await resolveStartThreadBinding(userId, workspaceId, requestedBotId, requestedEnvironmentId)
   const key = 'standalone:' + requestId.toLowerCase()
-  const fingerprint = createHash('sha256').update(JSON.stringify({
-    userId, workspaceId, botId: requestedBotId, environmentId: requestedEnvironmentId, message, machine, model, repositoryKey,
-  })).digest('hex')
+  // Keep the original request serialization when no Bot was specified. An
+  // accepted request must replay even if the default Bot has since changed.
+  const request = { userId, workspaceId, message, machine, environmentId: requestedEnvironmentId, model, repositoryKey,
+    botId: requestedBotId ?? undefined }
+  const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
+  const receipt = await admissionReceipt(pool, userId, workspaceId, key, fingerprint)
+  if (receipt) return receipt
+  const binding = await resolveStartThreadBinding(userId, workspaceId, requestedBotId, requestedEnvironmentId)
   const params = {
     userId, workspaceId, botId: binding.botId, message, machine,
     environmentId: binding.environmentId, model, repositoryKey,
@@ -106,15 +121,8 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
     // Serialize before creating the Thread. The existing owner/dispatch key
     // unique index also fences retries from another workspace.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${userId + ':' + key}, 0))`)
-    const [prior] = await tx.select({
-      fingerprint: agentRuns.dispatchFingerprint, threadId: agentRuns.threadId,
-      workspaceId: agentRuns.workspaceId, deletedAt: agentRuns.deletedAt,
-    }).from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.dispatchKey, key)))
-    if (prior) {
-      if (prior.workspaceId !== workspaceId || prior.fingerprint !== fingerprint || !prior.threadId || prior.deletedAt)
-        throw new ActionFailureError('submissionConflict')
-      return { threadId: prior.threadId, duplicate: true as const }
-    }
+    const prior = await admissionReceipt(client, userId, workspaceId, key, fingerprint)
+    if (prior) return prior
     const currentBot = await readOwnedBotEnvironment(client, { ownerId: userId, workspaceId }, params.botId, 'share')
     if (!currentBot) throw new ActionFailureError('botNotFound')
     if (currentBot.environmentId?.toLowerCase() !== params.environmentId) {
