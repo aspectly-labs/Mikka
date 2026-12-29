@@ -106,10 +106,11 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     continuation?.after, continuation?.cursor, continuation?.prefix,
   ], async (): Promise<CoordinatorChat | UnchangedChat> => {
     if (known === current.version) return { unchanged: true, ...current, botId: bot.id, enabled, working: enabled && current.working, live }
-    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation, { enabled })
-    // Carry the leader's revision, read before its transcript. A joiner's newer
-    // revision must never acknowledge a write absent from this shared data.
-    return { ...chat, version: current.version, botId: bot.id, enabled, working: enabled && chat.working, live }
+    // A write can land between the compact poll and this read. The body and
+    // its version must come from the same snapshot. The live watermark stays
+    // anchored before the read so a joining poll cannot skip a later event.
+    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation, { enabled, versionLimit: 200 })
+    return { ...chat, botId: bot.id, enabled, working: enabled && chat.working, live }
   })
   // This stays outside the flight, after awaiting it: cited task and artifact
   // access may have changed while another request was reading the transcript.

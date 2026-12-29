@@ -6,6 +6,7 @@ import type { Pool } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured, readMetrics } from './helpers/read-metrics'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
+import { writeBetweenChatReads } from './helpers/chat-interleaving'
 import type { ActionResult } from '../lib/action-result'
 
 const enabled = disposableDatabase()
@@ -666,6 +667,22 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
       for (const chat of [full, incremental]) {
         assert.deepEqual({ ownerId: chat.live?.ownerId, workspaceId: chat.live?.workspaceId }, writer.scope)
       }
+    })
+
+    await t.test('a Bot poll returns the revision of the transcript it actually sends', async () => {
+      const { withDatabaseClient } = await import('../lib/db')
+      const reader = await pool.connect(), writer = await pool.connect()
+      try {
+        const content = 'Committed during the poll'
+        const result = await writeBetweenChatReads(reader, async () => {
+          await writer.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES($1,$2,$3,2,$4)',
+            [randomUUID(), owner, personalBot, JSON.stringify({ role: 'assistant', content })])
+        }, () => read(owner, home, () => withDatabaseClient(reader, () => pollCoordinatorChat(personalBot))))
+        assert.ok('items' in result && result.version)
+        assert.ok(result.items.at(-1)?.text.endsWith(content))
+        const next = successful(await read(owner, home, () => syncCoordinatorChat(personalBot, result.version))).chat
+        assert.ok('unchanged' in next && next.unchanged)
+      } finally { reader.release(); writer.release() }
     })
 
     await t.test('wrong workspace and another owner cannot obtain chat or live metadata', async () => {

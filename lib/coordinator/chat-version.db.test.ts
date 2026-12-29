@@ -5,7 +5,7 @@ import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { measured, readMetrics } from '../../tests/helpers/read-metrics'
-import type { PoolClient } from 'pg'
+import { writeBetweenChatReads } from '../../tests/helpers/chat-interleaving'
 
 // Database regressions execute only in CI against ephemeral Postgres 17.
 // Local pure runs skip them; REQUIRE_DB=1 makes a missing database fail.
@@ -26,28 +26,6 @@ const snapshotRuntime = databaseUrl ? await Promise.all([
   import('../db'), import('../db/schema'), import('./store'), import('../coordinator-events'), import('../chat-failure'), import('drizzle-orm'), import('@mikka/protocol/run-failure'),
 ]) : null
 
-/** Commit the real inbox claim after PostgreSQL has answered the first state
- * statement, before the reader can issue another. No sleeps or fake SQL rows. */
-async function claimBetweenChatReads<T>(reader: PoolClient, claim: () => Promise<void>, read: () => Promise<T>) {
-  const original = reader.query
-  let claimed = false
-  reader.query = new Proxy(original, { apply(target, client, args) {
-    const statement = typeof args[0] === 'string' ? args[0] : args[0]?.text
-    const pending = Reflect.apply(target, client, args)
-    if (!claimed && typeof statement === 'string' && /^\s*(select|with)\b/i.test(statement) && statement.includes('coordinator_sessions')) {
-      claimed = true
-      assert.ok(pending instanceof Promise, 'the real PostgreSQL read uses its Promise result')
-      return pending.then(async result => { await claim(); return result })
-    }
-    return pending
-  } })
-  try {
-    const value = await read()
-    assert.equal(claimed, true, 'the claim interleaved after the first session snapshot')
-    return value
-  } finally { reader.query = original }
-}
-
 dbTest('full and compact chat reads use one snapshot across a concurrent inbox claim', { timeout: 30_000 }, async t => {
   const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, { userMessageEvent }, { chatFailure }, { eq, sql }, { captureRunFailure }] = snapshotRuntime!
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -67,7 +45,7 @@ dbTest('full and compact chat reads use one snapshot across a concurrent inbox c
         const botId = randomUUID(), holder = `wrun_snapshot_${kind}`, eventId = randomUUID()
         await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: `Snapshot bot ${kind}` })
         await db.insert(schema.coordinatorEvents).values({ id: eventId, ...userMessageEvent(owner, 'Snapshot request', { botId }) })
-        const observed = await claimBetweenChatReads(reader,
+        const observed = await writeBetweenChatReads(reader,
           () => withDatabaseClient(writer, async () => {
             await db.transaction(async tx => {
               await tx.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 600_000) }).onConflictDoNothing()
@@ -123,7 +101,7 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
     assert.equal(previous.working, false)
     const reader = await pool.connect(), writer = await pool.connect()
     try {
-      const update = await claimBetweenChatReads(reader,
+      const update = await writeBetweenChatReads(reader,
         () => withDatabaseClient(writer, async () => {
           const nextId = randomUUID()
           await db.transaction(async tx => {
