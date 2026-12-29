@@ -5,13 +5,15 @@ import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { after, before, mock, test } from 'node:test'
+import { measured } from '../../tests/helpers/read-metrics'
 import { Pool } from 'pg'
 import { sql } from 'drizzle-orm'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { seedTeam, updateMemberAs } from '../../tests/support/workspace-admin-db'
+import { seedPersonalWorkspace, seedTeam, seedUser, seedWorkspace, updateMemberAs } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { captureDatabaseQuery, observePoolCommits } from '../db/commit-effects'
+import { currentRoute } from '../tracing/labels'
 import { botGroupsChanged, groupListChanged, issueListTargets, issueListScopesBeforeChange, issueListScopeChanged, ownerListChanged, ownerSettingsChanged, ownerWorkspaceSettingsChanged, runListChanged, workspaceListChanged } from './lists'
 import { liveChannelId, type LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
@@ -482,6 +484,50 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.ok(old.every(value => value.events.every(event => event.id === value.scope.workspaceId)))
       assert.ok(old.find(value => value.scope.workspaceId === foreignHome)!.events.some(event => event.kind === 'workspace_settings'))
       assert.ok(!received.some(value => value.scope.ownerId === 'inactive'))
+    })
+
+    const homeKeys = ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list']
+    await t.test('deleting a workspace refreshes only the current homes of formerly active members', async t => {
+      const { deleteWorkspaceData } = await import('../workspace-admin/general')
+      const removed = await seedWorkspace(database, 'owner', [
+        { userId: 'owner', role: 'admin' }, { userId: 'inactive', role: 'member' },
+        { userId: 'no-home', role: 'member' }, { userId: 'foreign', role: 'member', status: 'suspended' },
+      ])
+      const reads = { audience: 0, homes: 0, locks: 0 }
+      const { value } = await measured(() => deliveries(async () => {
+        const result = await deleteWorkspaceData('owner', removed.id, removed.name)
+        assert.equal(result.deleted.members, 4, 'the removal count includes suspended memberships')
+        // Home eligibility can change between the workspace commit and delivery.
+        await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1`, [inactiveHome])
+        t.after(async () => { await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1`, [inactiveHome]) })
+      }), statement => {
+        if (currentRoute() !== 'after:live-notify' || !/\bmikka_workspaces\b/.test(statement)) return
+        if (/\bfor share\b/i.test(statement)) reads.locks++
+        else if (/\bpersonal\b/.test(statement)) reads.homes++
+        else reads.audience++
+      })
+      assert.deepEqual(value, [['inactive', inactiveHome, ...homeKeys], ['owner', home, ...homeKeys]])
+      assert.deepEqual(reads, { audience: 1, homes: 1, locks: 2 },
+        'the independent APP commit still checks its audience, then only the two homes need authorization')
+      assert.equal((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=$1`, [removed.id])).rowCount, 0)
+    })
+
+    await t.test('account deletion refreshes a surviving shared workspace and skips the deleted personal issue list', async () => {
+      const { workspaceDb } = await import('../workspace-db')
+      const { planWorkspaces, deleteWorkspaceData } = await import('../account/delete')
+      const departing = await seedUser(database, 'departing')
+      const solo = await seedPersonalWorkspace(database, departing)
+      const shared = await seedWorkspace(database, 'owner', [{ userId: 'owner', role: 'admin' }, { userId: departing, role: 'member' }])
+      const survivor = { ownerId: 'owner', workspaceId: shared.id }
+      channels.set(`/v1/live/${liveChannelId(survivor)}/push`, survivor)
+      const lists = await deliveries(() => workspaceDb.transaction(async tx => {
+        const plan = await planWorkspaces(tx, departing)
+        assert.ok(!('soleAdminOf' in plan))
+        await deleteWorkspaceData(tx, departing, '0'.repeat(64), plan)
+      }))
+      assert.deepEqual(lists, [['owner', shared.id, 'workspace_settings', 'issue_list', 'bot_list', 'group_list'], ['owner', home, ...homeKeys]].sort())
+      assert.deepEqual((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=ANY($1::uuid[])`, [[solo, shared.id]])).rows,
+        [{ id: shared.id }])
     })
   } finally {
     await drain().catch(() => {})

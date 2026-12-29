@@ -256,7 +256,8 @@ export async function deleteWorkspaceData(
   // member's shared project history when the author removes their account.
   await wtx.delete(projectEvents).where(inArray(projectEvents.projectId, deletedProjects))
   await wtx.delete(projects).where(kept.length ? and(eq(projects.userId, userId), sql`not (${projects.id} = any(${sql.param(kept)}::uuid[]))`) : eq(projects.userId, userId))
-  for (const previous of previousLists) await workspaceListScopeChanged(wtx, previous.id, previous.scopes)
+  const deleted = new Set(plan.solo)
+  for (const { id, scopes } of previousLists) await workspaceListScopeChanged(wtx, id, scopes, deleted.has(id) ? 'deleted' : 'present')
   await deleteUserMembershipsAndOrganizations(wtx, userId, emailHash, plan.shared, removedOrganizationIds)
 }
 
