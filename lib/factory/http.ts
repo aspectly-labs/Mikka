@@ -81,7 +81,7 @@ const controlSchema = z
   .object({
     binding: revisionBindingSchema,
     eventId: z.uuid(),
-    action: z.enum(["cancel", "revoke", "retry", "repair", "recheck"]),
+    action: z.enum(["cancel", "revoke", "retry", "repair"]),
     reason: z.string().trim().min(1).max(4000),
   })
   .strict();
@@ -136,9 +136,7 @@ export async function handleFactory(
       return { status: 422, body: { error: "factoryInvalid" } };
     const { binding, eventId, action, reason } = parsed.data;
     // A refused handoff is committed as blocked before returning a conflict.
-    const result = action === 'recheck'
-      ? (await store.recheckCandidate(req.userId, binding, eventId, maskFactoryNote(reason))).result
-      : await store.apply(req.userId, binding, eventId, { action, reason: maskFactoryNote(reason) });
+    const result = await store.apply(req.userId, binding, eventId, { action, reason: maskFactoryNote(reason) });
     return {
       status: result.refusal ? 409 : 200,
       // A person typed this reason; mask before it reaches task/attempt rows.

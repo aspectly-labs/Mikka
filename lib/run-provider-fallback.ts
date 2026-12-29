@@ -92,7 +92,6 @@ export function providerContinuationMatches(prior: Run, next: Run): boolean {
  * and continuation prompt. Only their exact current host adoption event can
  * authorize that transformation; the worker cannot supply this receipt. */
 export async function providerContinuationLaunchMatches(query: Query, prior: Run, next: Run): Promise<boolean> {
-  if (await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(query, prior.userId, prior.id)) return false
   if (providerContinuationMatches(prior, next)) return true
   const definition = next.agentDefinition
   if (next.retryOf !== null || !definition || next.prompt !== prior.prompt || definition.promptDigest !== digest(prior.prompt) ||
@@ -105,7 +104,7 @@ export async function providerContinuationLaunchMatches(query: Query, prior: Run
     JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage=t.stage
     JOIN factory_attempts previous ON previous."taskId"=t.id AND previous."runId"=$1 AND previous.stage=a.stage AND previous.status='failed'
     JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$4
-    WHERE t."userId"=$3 AND t."issueId"=$5 AND t.status='running' AND t.stage IN ('review','verify')
+    WHERE t."userId"=$3 AND t."issueId"=$5 AND t.status='running' AND t.stage='review'
       AND a."runId"=$2 AND a.output->>'requestEpoch'=t."sourceEventId"::text
       AND previous.output->>'requestEpoch'=t."sourceEventId"::text
       AND a."candidateId" IS NOT DISTINCT FROM t."candidateId" AND previous."candidateId" IS NOT DISTINCT FROM t."candidateId"
@@ -241,8 +240,6 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
       }
       // Settle cancelled or replaced attempts silently. They need no setup card.
       if (retired) receipt = { ...prior, state: 'stopped' }
-      else if (target && await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(client, source.userId, source.id))
-        throw new ActionFailureError('runInvalid')
       return withDatabaseClient(client, async () => {
         let continuation: Continuation | null = null
         if (!retired && target && source.agentDefinition && source.issueId) {
@@ -342,10 +339,8 @@ async function prepareFallbackTarget(
 
 async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial: ModelFallbackRecord, scope: Scope): Promise<Continuation | null> {
   const userId = source.userId
-  // The host can pin an otherwise preference-driven check. Neither a pin nor
-  // an explicit pick attempted any other model from the current settings.
-  const pinned = await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(pool, userId, source.id)
-  if (pinned || source.agentDefinition?.modelDispatch?.mode !== 'preference') {
+  // Only preference-driven selections can fall through to another model.
+  if (source.agentDefinition?.modelDispatch?.mode !== 'preference') {
     const { kind } = providerFailureSchema.parse(source.report?.providerFailure)
     const reason = kind === 'balance' ? 'balance'
       : kind === 'auth' ? initial.from.source === 'subscription' ? 'expired' : 'keyRefused' : 'providerUnavailable'

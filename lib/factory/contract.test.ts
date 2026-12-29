@@ -102,16 +102,10 @@ const req = {
   url: "https://preview.invalid/api/factory/tasks/id",
   body: {},
 };
-test('same-candidate recheck is an explicit Owner operation and never a runtime stage-change instruction', async () => {
-  let rechecks = 0, retries = 0, started = 0;
-  const result = { task: { id: req.taskId, stage: 'review', status: 'running' } };
-  const store = { recheckCandidate: async () => { rechecks++; return { result, start: async () => { started++; } }; },
-    apply: async () => { retries++; } } as unknown as FactoryStore;
-  const human = createFactoryHumanStore({ query: async () => ({ rows: [{ botId: null }] }) } as never, () => store);
-  const response = await handleFactory(human, { ...req, body: { binding: { taskId: req.taskId, revision: 12 }, eventId: randomUUID(), action: 'recheck', reason: 'Inspect all criteria again' } });
-  assert.equal(response.status, 200); assert.deepEqual(response.body, result);
-  assert.deepEqual({ rechecks, retries, started }, { rechecks: 1, retries: 0, started: 1 });
-  assert.equal(changeSchema.safeParse({ action: 'recheck', reason: 'Inspect all criteria again' }).success, false);
+test('the retired recheck action is rejected before any owner write', async () => {
+  const body = { binding: { taskId: req.taskId, revision: 12 }, eventId: randomUUID(), action: 'recheck', reason: 'Inspect every criterion again' };
+  assert.deepEqual(await handleFactory({} as FactoryStore, { ...req, body }), { status: 422, body: { error: 'factoryInvalid' } });
+  assert.equal(changeSchema.safeParse({ action: body.action, reason: body.reason }).success, false);
 });
 for (const outcome of ['recovered', 'unavailable', 'ordinary'] as const) {
   test(`Owner Retry uses the persisted Bot once and forwards the ${outcome} result`, async () => {

@@ -22,7 +22,6 @@ import { readAnswerIssueStart } from '../tenant-data/factory-progress'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
-import { candidateRecheckForRecovery, candidateRecheckRound, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { retainedDeliverableForRecovery, type ObserveRetainedDeliverable, type RetainedDeliverableScope } from './deliverable-recovery'
 import { snapshotMatchesScope } from './deliverable-snapshot'
 import { quotaContinuationMatches } from "../run-quota-continuation";
@@ -238,13 +237,12 @@ async function freshAttempt(
   task: FactoryTask,
   stage: FactoryStage,
   reason: string,
-  ownerRecheckEventId?: string,
 ) {
   const id = randomUUID();
   await tx.query(
     `INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
     SELECT $1,$2,$3,coalesce(max(ordinal) FILTER (WHERE stage=$3),0)+1,coalesce(max(position),0)+1,'pending',$4,$5,$6 FROM factory_attempts WHERE "taskId"=$2`,
-    [id, task.id, stage, task.candidateId, reason, JSON.stringify({ requestEpoch: task.sourceEventId, ownerRecheckEventId })],
+    [id, task.id, stage, task.candidateId, reason, JSON.stringify({ requestEpoch: task.sourceEventId })],
   );
   task.attemptId = id;
   task.reason = reason;
@@ -375,7 +373,6 @@ async function applyAdoptRetryChange(
   const retry = await runFor(tx, task, change.runId);
   const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
   const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed", "paused"].includes(prior.status);
-  if ((providerRetry || quotaRetry) && await candidateRecheckRound(tx, task)) fail('factoryRunMismatch');
   if (
     (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
     retry.retryOf !== prior.id ||
@@ -731,7 +728,7 @@ export function createFactoryStore(
     if (blocked.question || blocked.active) return undefined;
     return { binding: { taskId: task.id, revision: task.revision } };
   }
-  async function replay(tx: PoolClient, task: FactoryTask, eventId: string, input: object, owner?: 'retry' | 'recheck') {
+  async function replay(tx: PoolClient, task: FactoryTask, eventId: string, input: object, owner?: 'retry') {
     // Ordinary receipts may have legacy display fields in binding. A recovery
     // receipt binds the exact Owner input and the original request epoch.
     const { rows: [event] } = await tx.query<{
@@ -749,20 +746,19 @@ export function createFactoryStore(
       [task.id, eventId, JSON.stringify(input), Boolean(owner)]);
     if (!event) return;
     if (!event.same) fail('factoryReplayMismatch');
-    if (owner === 'recheck' || (owner === 'retry' && event.kind !== null)) {
-      const allowed = owner === 'recheck' ? event.kind === 'owner_candidate_recheck'
-        : event.kind && ['owner_check_start_recovery', 'owner_check_submission_recovery',
-           'owner_completion_recovery', 'owner_deliverable_snapshot_recovery'].includes(event.kind);
-      if (!allowed) fail('factoryReplayMismatch');
+    if (owner === 'retry' && event.kind !== null) {
+      if (!['owner_check_start_recovery', 'owner_check_submission_recovery',
+        'owner_completion_recovery', 'owner_deliverable_snapshot_recovery'].includes(event.kind))
+        fail('factoryReplayMismatch');
       if (event.epoch !== task.sourceEventId) fail('factoryStale');
     } else if ('binding' in input && event.result.task.sourceEventId !== task.sourceEventId) fail('factoryStale');
     return event.result;
   }
   async function beginChange(
     tx: PoolClient, userId: string, eventId: string, input: { binding: FactoryRevisionBinding },
-    owner?: 'retry' | 'recheck', lock = true,
+    owner?: 'retry',
   ): Promise<{ result: FactorySnapshot } | { task: FactoryTask }> {
-    const task = await owned(tx, userId, input.binding.taskId, lock);
+    const task = await owned(tx, userId, input.binding.taskId);
     if (terminal(task)) fail('factoryStopped');
     const result = await replay(tx, task, eventId, input, owner);
     if (result) return { result };
@@ -957,7 +953,7 @@ export function createFactoryStore(
     },
     /** Task-detail GET: read-only, no row locks (BE-16). B8/B9 checks and the B11 header are computed, never stored. */
     async read(userId: string, taskId: string): Promise<FactorySnapshot & Partial<FactoryTaskDetail> & Partial<Record<
-      'completionRecovery' | 'checkStartRecovery' | 'checkSubmissionRecovery' | 'checkDispatchRecovery' | 'candidateRecheck', RecoveryHint
+      'completionRecovery' | 'checkStartRecovery' | 'checkSubmissionRecovery' | 'checkDispatchRecovery', RecoveryHint
     >>> {
       return transaction(async (tx) => {
         const task = await owned(tx, userId, taskId, false);
@@ -974,68 +970,7 @@ export function createFactoryStore(
           ...(check?.kind === 'unstarted' ? { checkStartRecovery: { binding } } : {}),
           ...(check?.kind === 'unsubmitted' ? { checkSubmissionRecovery: { binding } } : {}),
           ...(dispatchRecovery ? { checkDispatchRecovery: dispatchRecovery } : {}),
-          ...(await candidateRecheckForRecovery(tx, task) ? { candidateRecheck: { binding } } : {}),
         };
-      });
-    },
-    /** Explicit Owner operation, absent from the runtime/model change schema.
-     * Append a new independent review without editing any earlier verdict.
-     * Its host receipt also pins the subsequent verify to its own old source. */
-    async recheckCandidate(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<OwnerResult> {
-      const binding = revisionBindingSchema.parse(rawBinding);
-      uuid(eventId);
-      const change = { action: 'recheck', reason: factoryRetrySchema.shape.reason.parse(reason) };
-      const input = { binding, change };
-      const prepared = await transaction(async tx => {
-        const state = await beginChange(tx, userId, eventId, input, 'recheck', false);
-        if ('result' in state) return state;
-        const recovery = await candidateRecheckForRecovery(tx, state.task);
-        if (!recovery) fail('factoryCheckBindingMismatch');
-        return { recovery };
-      });
-      if ('result' in prepared) return prepared;
-      if (!dispatch) fail('factoryDispatchAdapterRequired');
-      const observed = prepared.recovery;
-      await refreshRecheckSource(pool, observed.review);
-      await refreshRecheckSource(pool, observed.verify);
-      return transaction(async tx => {
-        const state = await beginChange(tx, userId, eventId, input, 'recheck');
-        if ('result' in state) return state;
-        const { task } = state;
-        const recovery = await candidateRecheckForRecovery(tx, task, true);
-        if (!recovery || recovery.review.run.id !== observed.review.run.id || recovery.verify.run.id !== observed.verify.run.id ||
-            !isDeepStrictEqual(recovery.review.selection, observed.review.selection) ||
-            !isDeepStrictEqual(recovery.verify.selection, observed.verify.selection)) fail('factoryCheckBindingMismatch');
-        if (!isDeepStrictEqual(recovery.question, observed.question)) fail('factoryStale');
-        await admitRecheckSource(tx, recovery.review);
-        await admitRecheckSource(tx, recovery.verify);
-        if (recovery.question && recovery.question.status !== 'expired') {
-          const expired = recovery.question.disposition === 'expired';
-          const updated = await tx.query(`UPDATE factory_questions SET status=$3,reason=$4,revision=revision+1,"updatedAt"=now()
-            WHERE id=$1 AND revision=$2 AND status IN ('open','waiting_user') AND "answerId" IS NULL AND "continuationRunId" IS NULL
-              AND "answerSource" IS NULL AND "answerSourceEventId" IS NULL AND "answerFingerprint" IS NULL AND "answeredAt" IS NULL
-              AND answer IS NULL AND result IS NULL
-              AND CASE WHEN $3='expired' THEN "expiresAt"<=clock_timestamp()
-                ELSE "expiresAt" IS NULL OR "expiresAt">clock_timestamp() END`,
-            [recovery.question.id, recovery.question.revision, recovery.question.disposition,
-              expired ? 'Question expired; continuation is not authorized' : change.reason]);
-          if (updated.rowCount !== 1) fail('factoryStale');
-        }
-        const candidateId = task.candidateId, sourceEventId = task.sourceEventId;
-        await freshAttempt(tx, task, 'review', change.reason, eventId);
-        await revise(tx, task);
-        const { start, final, queued } = await dispatchCheck(tx, task, recovery.review, dispatch);
-        const result = await save(tx, final, eventId, { kind: 'owner_candidate_recheck', input, sourceEventId, candidateId,
-          reviewAttemptId: final.attemptId, reviewRunId: queued.id,
-          sources: { review: { attemptId: recovery.review.attemptId, runId: recovery.review.run.id }, verify: { attemptId: recovery.verify.attemptId, runId: recovery.verify.run.id } },
-          questionDisposition: recovery.question ? { id: recovery.question.id, revision: recovery.question.revision,
-            fromStatus: recovery.question.status, toStatus: recovery.question.disposition } : null });
-        return { result, start };
-      }).catch(async error => {
-        const { AgentProfileError } = await import('./agent-profile');
-        const { AgentProfileAdmissionError } = await import('./profile-admission');
-        if (error instanceof AgentProfileError || error instanceof AgentProfileAdmissionError) throw new FactoryError('agentProfileUnavailable', { cause: error });
-        throw error;
       });
     },
     /** Owner retry chooses one path under the same task and receipt lock.

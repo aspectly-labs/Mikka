@@ -16,7 +16,6 @@ import { observeFactoryProfileDispatch } from './reconcile'
 import { FactoryError } from './contract'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import { assertRecoveredCheck } from './check-start-recovery'
-import { candidateRecheckRound, candidateRecheckDispatchSource, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { withDatabaseClient } from '@/lib/db'
 import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
 import type { PausedPlanner } from './approved-spec-handoff'
@@ -40,12 +39,8 @@ export const factoryAutomaticRuntime = {
 
 /** The host, rather than a model tool call, queues every independent stage. */
 export function automaticFactoryDispatch(pool: Pool) {
-  return observeFactoryProfileDispatch(async (tx, store, task, _run, initialCheckStart) => {
-    const recheck = initialCheckStart ? null : await candidateRecheckRound(tx, task)
-    // This Owner request is for new checks on the retained candidate. A real
-    // failed check stays failed; only a separate repair action may replace it.
-    if (recheck && task.status === 'failed') return
-    if (task.status === 'failed' && ['review','verify'].includes(task.stage)) {
+  return observeFactoryProfileDispatch(async (tx, store, task, _run, checkStart) => {
+    if (task.status === 'failed' && task.stage === 'review') {
       const { rows: [attempt] } = await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [task.attemptId])
       if (attempt?.output?.completion?.trustedFailureProvenance === true) {
         try { await checkFactoryRepairBudget(tx, task) }
@@ -57,12 +52,7 @@ export function automaticFactoryDispatch(pool: Pool) {
         task = (await store.apply(task.userId, factoryBinding(task), (await import('./event-id')).factoryEventId('check-repair', task.attemptId), { action: 'repair', reason: task.reason.slice(0,4000) }, tx)).task
       }
     }
-    if (task.status !== 'pending' || !['execute','review','verify'].includes(task.stage)) return
-    const checkStart = initialCheckStart ?? (recheck ? await candidateRecheckDispatchSource(tx, task, recheck) : undefined)
-    if (recheck && checkStart) {
-      await refreshRecheckSource(pool, checkStart)
-      await admitRecheckSource(tx, checkStart)
-    }
+    if (task.status !== 'pending' || (task.stage !== 'execute' && task.stage !== 'review')) return
     const assertFrozenDispatch = async (runId: string) => {
       if (!checkStart) return
       const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
@@ -108,7 +98,6 @@ export function automaticFactoryDispatch(pool: Pool) {
       const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, previousRunId, configure: {
         ...eveFactoryDispatchAdapters.configure,
         review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
-        verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
       } })
       const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: checkStart?.run.agentId ?? source.agentId, deviceRepoId: checkStart?.run.deviceRepoId ?? source.deviceRepoId }, tx)
       await assertFrozenDispatch(result.runId)
@@ -193,7 +182,6 @@ export function automaticFactoryDispatch(pool: Pool) {
       const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, context, undefined, { ...selection, origin: source.origin ?? 'factory', originRef: source.originRef ?? null, threadRunId: previousRunId, pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
         checkStart ? { ...defaultFactoryDispatchAdapters, configure: { ...defaultFactoryDispatchAdapters.configure,
           review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
-          verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
         } } : { ...defaultFactoryDispatchAdapters, previousRunId })
       const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId, deviceRepoId }, tx)
       await assertFrozenDispatch(result.runId)
@@ -233,7 +221,6 @@ export function automaticFactoryDispatch(pool: Pool) {
     }, client, context), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
       ...defaultFactoryDispatchAdapters.configure,
       review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
-      verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
     } })
     const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: runtime.agentId, deviceRepoId: repoId }, tx)
     await assertFrozenDispatch(result.runId)

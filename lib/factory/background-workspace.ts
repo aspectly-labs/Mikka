@@ -125,7 +125,6 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
       { kind: 'issue', id: factoryBackgroundReference(args[1], 'issueId'), botId }, () => store.route(...args), args[2]),
     read: (...args: Parameters<Store['read']>) => task(args[0], args[1], () => store.read(...args)),
     apply: async (...args: Parameters<Store['apply']>) => task(args[0], bindingTaskId(args[1]), () => store.apply(...args), args[4]),
-    recheckCandidate: async (...args: Parameters<Store['recheckCandidate']>) => task(args[0], bindingTaskId(args[1]), () => store.recheckCandidate(...args)),
     retry: async (...args: Parameters<Store['retry']>) => task(args[0], bindingTaskId(args[1]), () => store.retry(...args)),
     listForIssue: (...args: Parameters<Store['listForIssue']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'issue', id: args[1], ...(args[2]?.anyBot ? {} : { botId }) }, () => store.listForIssue(...args)),
