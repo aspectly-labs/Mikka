@@ -49,7 +49,7 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
   const pr = payload.pull_request as { html_url?: unknown; merged?: unknown; merge_commit_sha?: unknown; head?: { sha?: unknown } } | undefined
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'
     ? { url: pr.html_url, headSha: typeof pr.head?.sha === 'string' ? pr.head.sha : null, mergeCommitSha: typeof pr.merge_commit_sha === 'string' ? pr.merge_commit_sha : null } : null
-  const wake = options.eveSubscribed ? null : pullWakeEvent(event, payload)
+  const wake = options.eveSubscribed ? null : pullWakeEvent(event, payload, completed)
   const hasWork = refresh || check || review || merged || hasNotifications
   if (!wake && !suite && !passed && !hasWork) { noteLogOutcome(automationEvents ? 'work' : 'ignored'); return new Response(null, { status: automationEvents ? 202 : 204, headers: noStore }) }
   // A suite is a durable resume hint. Persist it before acknowledging GitHub:
