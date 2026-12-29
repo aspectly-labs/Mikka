@@ -60,15 +60,17 @@ it('large file downloads use the private storage capability without forwarding t
       harnesses: [],
     })
     .catch(() => {})
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  const adapterStateDir = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
   try {
     const ref = chatFileReference(file)
     const input = { prompt: splitChatFiles(`Task\n${ref}`), followUp: splitChatFiles(`Note\n${ref}`) }
-    const { prompt, followUp } = await materializeChatFiles(input, directory, id => link.downloadChatFile(
-      { runId: 'run', deviceId: 'device' } as RunAssignment,
-      id,
-      new AbortController().signal,
-    ))
+    const assignment = { runId: 'run', deviceId: 'device' } as RunAssignment
+    const { prompt, followUp } = await materializeChatFiles(input, {
+      adapterStateDir,
+      runId: assignment.runId,
+      download: id => link.downloadChatFile(assignment, id, new AbortController().signal),
+    })
+    const directory = join(adapterStateDir, 'inputs', assignment.runId)
     const path = join(directory, `${file.id}.zip`)
     expect(prompt).toMatch(/^Task\n\nAttached files/)
     expect(followUp).toMatch(/^Note\n\nAttached files/)
@@ -82,7 +84,7 @@ it('large file downloads use the private storage capability without forwarding t
     expect(storageReads).toBe(1)
     expect(await readdir(directory)).toEqual([`${file.id}.zip`])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(adapterStateDir, { recursive: true, force: true })
   }
 })
 
@@ -119,14 +121,16 @@ it('a download capability cannot select a different origin or exceed its authori
   )
   expect(external).toBe(false)
   file.downloadUrl = 'https://account.r2.cloudflarestorage.com/private'
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  const adapterStateDir = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
   try {
-    await expect(materializeChatFiles({ prompt: splitChatFiles(chatFileReference(file)) }, directory, id =>
-      link.downloadChatFile(assignment, id, new AbortController().signal),
-    )).rejects.toThrow('content mismatch')
+    await expect(materializeChatFiles({ prompt: splitChatFiles(chatFileReference(file)) }, {
+      adapterStateDir,
+      runId: assignment.runId,
+      download: id => link.downloadChatFile(assignment, id, new AbortController().signal),
+    })).rejects.toThrow('content mismatch')
     expect(cancelled).toBe(true)
-    expect(await readdir(directory)).toEqual([])
+    expect(await readdir(join(adapterStateDir, 'inputs', assignment.runId))).toEqual([])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(adapterStateDir, { recursive: true, force: true })
   }
 })

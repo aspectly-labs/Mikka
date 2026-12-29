@@ -716,6 +716,13 @@ export class RunSupervisor {
     await this.send(runId, mailboxNoticeText(runId, messageIds))
   }
 
+  private chatFileSource(run: ActiveRun, assignment?: RunAssignment) {
+    const { adapterStateDir, downloadChatFile } = this.deps
+    if (!assignment || !downloadChatFile) return
+    const download = (id: string) => downloadChatFile(assignment, id, run.abort.signal)
+    return { adapterStateDir, runId: assignment.runId, download }
+  }
+
   async send(runId: string, text: string, modeOrOptions?: "steer" | import("../adapters/types").SendOptions) {
     const run = this.active.get(runId)
     const adapter = this.adapterFor(runId)
@@ -730,17 +737,10 @@ export class RunSupervisor {
     // The agent's answer to this goes in a new message, after the person's.
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
     const prompt = splitChatFiles(text)
-    if (prompt.files.length) {
-      const entry = this.deps.journal.get(runId)
-      const { downloadChatFile } = this.deps
-      const prepared = await materializeChatFiles(
-        { prompt },
-        join(this.deps.adapterStateDir, 'inputs', runId),
-        entry && downloadChatFile && (id => downloadChatFile(entry.assignment, id, run.abort.signal)),
-      )
-      text = prepared.prompt
-    }
-    await run.session.send(text, modeOrOptions)
+    const message = prompt.files.length
+      ? (await materializeChatFiles({ prompt }, this.chatFileSource(run, this.deps.journal.get(runId)?.assignment))).prompt
+      : text
+    await run.session.send(message, modeOrOptions)
   }
 
   async compact(runId: string, instructions?: string) {
@@ -1634,15 +1634,9 @@ export class RunSupervisor {
       if (run.drive && !await run.drive.pull()) this.deps.log.warn({ run_id: runId }, "Drive pull incomplete")
     }
     const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (edits sync at checkpoints and when you finish. Removing a local file does not delete it from Drive; use drive_write explicitly for that. A version conflict keeps your copy beside the newer one when possible):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
-    const { downloadChatFile } = this.deps
-    const { prompt, followUp } = await materializeChatFiles(
-      {
-        prompt: splitChatFiles([assignment.prompt, run.secretBridge?.instructions, driveBrief].filter(Boolean).join('\n\n')),
-        followUp: assignment.followUp === undefined ? undefined : splitChatFiles(assignment.followUp),
-      },
-      join(this.deps.adapterStateDir, 'inputs', runId),
-      downloadChatFile && (id => downloadChatFile(assignment, id, run.abort.signal)),
-    )
+    const brief = splitChatFiles([assignment.prompt, run.secretBridge?.instructions, driveBrief].filter(Boolean).join('\n\n'))
+    const note = assignment.followUp === undefined ? undefined : splitChatFiles(assignment.followUp)
+    const { prompt, followUp } = await materializeChatFiles({ prompt: brief, followUp: note }, this.chatFileSource(run, assignment))
     await assertRunWorktree(repo.path, worktree, runId)
     const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox: run.mailbox }
 

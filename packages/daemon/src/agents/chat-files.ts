@@ -70,19 +70,19 @@ async function publishOriginal(file: OriginalChatFile, directory: string, path: 
 /** Resolve each ID once per launch or live send. Only trusted download metadata selects local paths. */
 export async function materializeChatFiles(
   { prompt, followUp }: { prompt: ParsedMessage; followUp?: ParsedMessage },
-  directory: string,
-  download?: (id: string) => Promise<DownloadedChatFile>,
+  source?: { adapterStateDir: string; runId: string; download(id: string): Promise<DownloadedChatFile> },
 ) {
   const refs = followUp ? prompt.files.concat(followUp.files) : prompt.files
   if (!refs.length) return { prompt: prompt.text, followUp: followUp?.text }
-  if (!download) throw Error('Run attachments unavailable')
+  if (!source) throw Error('Run attachments unavailable')
+  const directory = join(source.adapterStateDir, 'inputs', source.runId)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (!(await lstat(directory)).isDirectory() || (await lstat(directory)).isSymbolicLink())
     throw Error('Attachment directory unavailable')
   const entries = new Map<string, { name: string; path?: string; expired?: true; textPath?: string }>()
   for (const ref of refs) {
     if (entries.has(ref.id)) continue
-    const file = await download(ref.id)
+    const file = await source.download(ref.id)
     if (file.id !== ref.id) {
       if ('stream' in file) await file.stream.cancel()
       throw Error('Attachment identity mismatch')
