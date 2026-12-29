@@ -16,6 +16,7 @@ const blueprintTransitionRuleSchema = z.strictObject({
   outcomeNotIn: z.array(z.enum(FACTORY_OUTCOMES)).min(1).max(FACTORY_OUTCOMES.length).optional(),
   reviewed: z.boolean().optional(),
   needsSpec: z.boolean().optional(),
+  repair: z.boolean().optional(),
 })
 
 const blueprintTransitionSchema = z.strictObject({
@@ -128,30 +129,25 @@ export const factoryBlueprintSchema = z.strictObject({
 }).superRefine(validateBlueprintTopology)
 export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
 
-/** Canonical Option A v2 blueprint: research -> work [triage -> spec -> implement -> review] -> handoff -> completed. */
+/** Canonical Option A v2 blueprint: work [triage -> spec -> implement -> review] -> handoff -> completed. */
 export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.parse({
   specVersion: OPEN_FACTORY_SPEC_VERSION,
   id: 'core',
   name: 'Core Factory',
   description: 'Unified Warp Factory lifecycle with visited-only stage skipping and human gates.',
-  entry: 'research',
+  entry: 'work',
   stages: [
     {
-      id: 'research', name: 'Research', description: 'Gather repository and workspace context before entering work.',
-      workerId: 'researcher', skippable: true,
-      to: [{ to: 'work', when: 'Context gathered and task is ready to enter work scope' }],
-    },
-    {
-      id: 'triage', name: 'Triage', description: 'Clarify missing information or permissions before planning or implementation.',
+      id: 'triage', name: 'Triage', description: 'Clarify missing information or permissions, or answer straightforward questions directly.',
       internalStage: 'clarify', scopeId: 'work', workerId: 'triager', skippable: true,
       to: [
-        { to: 'implement', when: 'Answer outcome skips specification', rule: { outcomeIn: ['answer'] } },
         { to: 'implement', when: 'Direct request needs no specification', rule: { needsSpec: false } },
+        { to: 'completed', when: 'Question answered directly without code changes', rule: { outcomeIn: ['answer'] } },
         { to: 'spec', when: 'Engineering work requires a specification' },
       ],
     },
     {
-      id: 'spec', name: 'Spec', description: 'Author a concrete specification and acceptance criteria.',
+      id: 'spec', name: 'Plan', description: 'Author a concrete plan and acceptance criteria.',
       internalStage: 'spec', scopeId: 'work', workerId: 'planner', gate: 'spec_approval', skippable: true,
       to: [
         { to: 'implement', when: 'Answer outcome skips specification approval', rule: { outcomeIn: ['answer'] } },
@@ -172,6 +168,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       internalStage: 'review', scopeId: 'work', workerId: 'reviewer', skippable: true,
       to: [
         { to: 'completed', when: 'Answer outcome terminates without handoff', rule: { outcomeIn: ['answer'] } },
+        { to: 'implement', when: 'Independent review found issues requiring repair', rule: { outcomeNotIn: ['answer'], repair: true } },
         { to: 'handoff', when: 'Independent review completed and ready for human handoff' },
       ],
     },
@@ -185,9 +182,12 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     },
   ],
   scopes: [{
-    id: 'work', name: 'Work', description: 'Iterative triage, specification, implementation, and independent review loop.',
+    id: 'work', name: 'Work', description: 'Iterative triage, planning, implementation, and independent review loop.',
     entry: 'triage', stageIds: ['triage', 'spec', 'implement', 'review'],
-    to: [{ to: 'handoff', when: 'Work scope completed with a candidate for human review' }],
+    to: [
+      { to: 'handoff', when: 'Work scope completed with a candidate for human review' },
+      { to: 'completed', when: 'Question answered directly without human handoff', rule: { outcomeIn: ['answer'] } },
+    ],
   }],
   gates: [
     { id: 'spec_approval', kind: 'spec_approval', name: 'Spec approval', description: 'Human approval required before implementation starts.', stageId: 'spec' },

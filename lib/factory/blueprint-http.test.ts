@@ -82,7 +82,8 @@ test('readWorkspaceBlueprints enforces ACL/deleted/cancelled SQL filters, comput
   assert.match(result.blueprints[0].digest, /^[a-f0-9]{64}$/)
   assert.ok(result.blueprints[0].yaml.includes('id: core'))
 
-  assert.deepEqual(result.stageCounts.research, { active: 0, waiting: 0, failed: 0, total: 0 })
+  assert.deepEqual(Object.keys(result.stageCounts), ['triage', 'spec', 'implement', 'review', 'handoff'])
+  assert.deepEqual(result.stageCounts.triage, { active: 0, waiting: 0, failed: 0, total: 0 })
   assert.deepEqual(result.stageCounts.spec, { active: 0, waiting: 1, failed: 0, total: 1 })
   assert.deepEqual(result.stageCounts.implement, { active: 2, waiting: 1, failed: 0, total: 6 })
   assert.deepEqual(result.stageCounts.review, { active: 0, waiting: 0, failed: 1, total: 1 })

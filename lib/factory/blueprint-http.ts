@@ -15,7 +15,7 @@ import { factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStat
 import { resolveWorkerForStage } from './worker-contract'
 
 type BlueprintQuery = Pick<Pool, 'query'>
-type CoreBlueprintStageId = 'research' | 'triage' | 'spec' | 'implement' | 'review' | 'handoff'
+type CoreBlueprintStageId = 'triage' | 'spec' | 'implement' | 'review' | 'handoff'
 interface StageCountBucket { active: number; waiting: number; failed: number; total: number }
 interface BlueprintStageRun {
   id: string; issueId: string; threadId: string | null; title: string; stage: CoreBlueprintStageId
@@ -103,7 +103,6 @@ function mapInternalToDiagramStage(internalStage: FactoryStage): CoreBlueprintSt
 
 function emptyStageCounts(): Record<CoreBlueprintStageId, StageCountBucket> {
   return {
-    research: { active: 0, waiting: 0, failed: 0, total: 0 },
     triage: { active: 0, waiting: 0, failed: 0, total: 0 },
     spec: { active: 0, waiting: 0, failed: 0, total: 0 },
     implement: { active: 0, waiting: 0, failed: 0, total: 0 },

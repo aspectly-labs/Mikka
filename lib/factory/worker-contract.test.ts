@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { EVE_FACTORY_CONTRACT_VERSION, eveFactoryPlanSchema } from '../eve/factory/contract'
 import { eveFactoryConversationAddress, eveFactoryScopeAuth, eveFactorySessionAuth } from '../eve/factory/session'
+import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { FactoryError } from './contract'
 import {
   BUILTIN_FACTORY_WORKERS,
@@ -13,13 +14,17 @@ import {
   workerUpdateInputSchema,
 } from './worker-contract'
 
-test('built-in Factory workers cover all 5 core stages with implementer persistent and reviewer isolated', () => {
+test('built-in Factory workers cover all 4 core work stages with implementer persistent and reviewer isolated', () => {
   assert.deepEqual(
     BUILTIN_FACTORY_WORKERS.map(worker => worker.id),
-    ['researcher', 'triager', 'planner', 'implementer', 'reviewer'],
+    ['triager', 'planner', 'implementer', 'reviewer'],
   )
   for (const worker of BUILTIN_FACTORY_WORKERS) {
     assert.equal(factoryWorkerSchema.parse(worker).id, worker.id)
+  }
+  const builtinIds = new Set(BUILTIN_FACTORY_WORKERS.map(worker => worker.id))
+  for (const stage of CORE_FACTORY_BLUEPRINT.stages) {
+    if (stage.workerId) assert.equal(builtinIds.has(stage.workerId), true)
   }
   assert.equal(BUILTIN_FACTORY_WORKERS.find(w => w.id === 'implementer')?.conversationMode, 'persistent')
   assert.equal(BUILTIN_FACTORY_WORKERS.find(w => w.id === 'reviewer')?.conversationMode, 'isolated')
@@ -92,7 +97,7 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
 })
 
 test('resolveWorkerForStage maps internal and blueprint stages and leaves human gates unassigned', () => {
-  assert.equal(resolveWorkerForStage('research')?.id, 'researcher')
+  assert.equal(resolveWorkerForStage('research'), null)
   assert.equal(resolveWorkerForStage('clarify')?.id, 'triager')
   assert.equal(resolveWorkerForStage('triage')?.id, 'triager')
   assert.equal(resolveWorkerForStage('spec')?.id, 'planner')

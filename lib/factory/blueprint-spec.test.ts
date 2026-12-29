@@ -25,15 +25,28 @@ test('Open Factory Spec v0.2.0 core and legacy blueprints validate, digest deter
     assert.deepEqual(factoryBlueprintSchema.parse(loadYaml(yamlText)), parsed)
   }
 
+  assert.equal(CORE_FACTORY_BLUEPRINT.entry, 'work')
   const flattened = flattenBlueprintStages(CORE_FACTORY_BLUEPRINT)
   assert.deepEqual(
     flattened.map(entry => entry.stage.id),
-    ['research', 'triage', 'spec', 'implement', 'review', 'handoff'],
+    ['triage', 'spec', 'implement', 'review', 'handoff'],
   )
-  assert.equal(flattened.find(entry => entry.stage.id === 'research')?.scope, null)
+  assert.equal(flattened.find(entry => entry.stage.id === 'triage')?.scope?.id, 'work')
+  assert.equal(flattened.find(entry => entry.stage.id === 'spec')?.stage.name, 'Plan')
   assert.equal(flattened.find(entry => entry.stage.id === 'implement')?.scope?.id, 'work')
+  assert.equal(flattened.find(entry => entry.stage.id === 'handoff')?.scope, null)
   assert.equal(flattened.find(entry => entry.stage.id === 'spec')?.gate?.kind, 'spec_approval')
   assert.equal(flattened.find(entry => entry.stage.id === 'handoff')?.gate?.kind, 'human_review')
+  assert.ok(
+    flattened
+      .find(entry => entry.stage.id === 'triage')
+      ?.stage.to.some(t => t.to === 'completed' && t.rule?.outcomeIn?.includes('answer')),
+  )
+  assert.ok(
+    flattened
+      .find(entry => entry.stage.id === 'review')
+      ?.stage.to.some(t => t.to === 'implement' && t.rule?.repair === true),
+  )
 })
 
 test('blueprintIdentifierSchema accepts only lowercase spec identifiers', () => {
@@ -72,12 +85,12 @@ test('factoryBlueprintSchema rejects invalid specVersion, extra keys, duplicate 
 
   // Scope ID colliding with a stage ID.
   const collidingScope = structuredClone(CORE_FACTORY_BLUEPRINT)
-  collidingScope.scopes[0].id = 'research'
+  collidingScope.scopes[0].id = 'handoff'
   assert.equal(factoryBlueprintSchema.safeParse(collidingScope).success, false)
 
   // Dangling gate reference on stage.
   const danglingGate = structuredClone(CORE_FACTORY_BLUEPRINT)
-  danglingGate.stages[1].gate = 'missing_gate'
+  danglingGate.stages[0].gate = 'missing_gate'
   assert.equal(factoryBlueprintSchema.safeParse(danglingGate).success, false)
 
   // Gate referencing stage that does not declare that gate.
@@ -87,11 +100,11 @@ test('factoryBlueprintSchema rejects invalid specVersion, extra keys, duplicate 
 
   // Scope entry not in scope.stageIds.
   const badScopeEntry = structuredClone(CORE_FACTORY_BLUEPRINT)
-  badScopeEntry.scopes[0].entry = 'research'
+  badScopeEntry.scopes[0].entry = 'handoff'
   assert.equal(factoryBlueprintSchema.safeParse(badScopeEntry).success, false)
 
   // Stage declaring a scope whose stageIds omits the stage.
   const orphanedScopeMember = structuredClone(CORE_FACTORY_BLUEPRINT)
-  orphanedScopeMember.stages[0].scopeId = 'work'
+  orphanedScopeMember.stages[4].scopeId = 'work'
   assert.equal(factoryBlueprintSchema.safeParse(orphanedScopeMember).success, false)
 })

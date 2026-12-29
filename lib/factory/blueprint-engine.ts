@@ -30,13 +30,14 @@ function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], 
 
 function matchesTransitionRule(
   rule: BlueprintTransition['rule'],
-  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean },
+  ctx: { outcome: FactoryOutcome; reviewed: boolean; needsSpec?: boolean; repair?: boolean },
 ): boolean {
   if (!rule) return true
   if (rule.outcomeIn && !rule.outcomeIn.includes(ctx.outcome)) return false
   if (rule.outcomeNotIn && rule.outcomeNotIn.includes(ctx.outcome)) return false
   if (rule.reviewed !== undefined && rule.reviewed !== ctx.reviewed) return false
   if (rule.needsSpec !== undefined && rule.needsSpec !== ctx.needsSpec) return false
+  if (rule.repair !== undefined && rule.repair !== ctx.repair) return false
   return true
 }
 
@@ -69,7 +70,7 @@ export function stageRequiresGate(
 /** Evaluate ordered transitions declared by a blueprint with 100% parity across v1, v2, and answer outcomes. */
 export function evaluateBlueprintNextStage(
   blueprint: FactoryBlueprint,
-  input: { currentInternalStage: FactoryStage; outcome?: FactoryOutcome; reviewed?: boolean; needsSpec?: boolean },
+  input: { currentInternalStage: FactoryStage; outcome?: FactoryOutcome; reviewed?: boolean; needsSpec?: boolean; repair?: boolean },
 ): BlueprintTransitionResult {
   const outcome = input.outcome ?? 'detect'
   const reviewed = input.reviewed ?? false
@@ -77,7 +78,9 @@ export function evaluateBlueprintNextStage(
   if (!current) return { nextInternalStage: undefined, matchedTransition: null, requiredGate: null }
 
   const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
-  const matched = current.stage.to.find(t => matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec })) ?? null
+  const matched = current.stage.to.find(t =>
+    matchesTransitionRule(t.rule, { outcome, reviewed, needsSpec: input.needsSpec, repair: input.repair }),
+  ) ?? null
 
   // Answer short-circuits bypass multi-step internal progression (e.g. handoff approval -> publish).
   if (outcome === 'answer' && matched) {

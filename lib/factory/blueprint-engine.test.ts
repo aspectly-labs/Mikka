@@ -25,7 +25,7 @@ test('resolveTaskBlueprint selects core for flowVersion 2 or explicit blueprintI
   assert.equal(resolveTaskBlueprint({ route: { blueprintId: 'core' } }).id, CORE_FACTORY_BLUEPRINT.id)
 })
 
-test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome across v1, v2, and answer outcomes', () => {
+test('evaluateBlueprintNextStage preserves v1/v2 parity while supporting direct-answer triage -> completed and review -> implement repair', () => {
   for (const flowVersion of [1, 2] as const) {
     const bp = flowVersion === 2 ? CORE_FACTORY_BLUEPRINT : LEGACY_V1_FACTORY_BLUEPRINT
     const stages: readonly FactoryStage[] = flowVersion === 2
@@ -35,12 +35,18 @@ test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome a
     for (const outcome of FACTORY_OUTCOMES) {
       for (const reviewed of [false, true]) {
         for (const stage of stages) {
-          const expected = nextStageForOutcome(stage, { flowVersion, outcome, reviewed })
           const evaluated = evaluateBlueprintNextStage(bp, {
             currentInternalStage: stage,
             outcome,
             reviewed,
           })
+          // Core v2 blueprint routes direct Q&A answers cleanly from triage -> completed.
+          if (flowVersion === 2 && outcome === 'answer' && stage === 'clarify') {
+            assert.equal(evaluated.nextInternalStage, undefined)
+            assert.equal(evaluated.matchedTransition?.to, 'completed')
+            continue
+          }
+          const expected = nextStageForOutcome(stage, { flowVersion, outcome, reviewed })
           assert.equal(
             evaluated.nextInternalStage,
             expected,
@@ -51,7 +57,7 @@ test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome a
     }
   }
 
-  // Explicit needsSpec=false from clarify skips spec directly to execute.
+  // Explicit needsSpec=false from clarify skips spec directly to execute (for both engineering and routed answers).
   assert.equal(
     evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
       currentInternalStage: 'clarify',
@@ -63,10 +69,44 @@ test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome a
   assert.equal(
     evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
       currentInternalStage: 'clarify',
+      outcome: 'answer',
+      needsSpec: false,
+    }).nextInternalStage,
+    'execute',
+  )
+  assert.equal(
+    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'clarify',
+      outcome: 'answer',
+      needsSpec: true,
+    }).nextInternalStage,
+    undefined,
+  )
+  assert.equal(
+    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'clarify',
       outcome: 'pull_request',
       needsSpec: true,
     }).nextInternalStage,
     'spec',
+  )
+
+  // Review rework routes back to implement for non-answer outcomes, never for answer outcomes.
+  assert.equal(
+    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'review',
+      outcome: 'pull_request',
+      repair: true,
+    }).nextInternalStage,
+    'execute',
+  )
+  assert.equal(
+    evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'review',
+      outcome: 'answer',
+      repair: true,
+    }).nextInternalStage,
+    undefined,
   )
 })
 

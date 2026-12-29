@@ -63,17 +63,17 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
     },
   }
 
-  // List returns 5 builtins followed by workspace custom workers.
+  // List returns 4 builtins followed by workspace custom workers.
   const listRes = await handleFactoryWorkersList(store, scopeA, 'req_w_list')
   assert.equal(listRes.status, 200)
   const listBody = await listRes.json() as { workers: Array<{ id: string; kind: string }> }
-  assert.equal(listBody.workers.length, 6)
+  assert.equal(listBody.workers.length, 5)
   assert.deepEqual(
-    listBody.workers.slice(0, 5).map(w => w.id),
-    ['researcher', 'triager', 'planner', 'implementer', 'reviewer'],
+    listBody.workers.slice(0, 4).map(w => w.id),
+    ['triager', 'planner', 'implementer', 'reviewer'],
   )
-  assert.equal(listBody.workers[5].id, custom.id)
-  assert.equal(listBody.workers[5].kind, 'custom')
+  assert.equal(listBody.workers[4].id, custom.id)
+  assert.equal(listBody.workers[4].kind, 'custom')
 
   // Get works for both builtin IDs and custom UUIDs.
   const builtinGet = await handleFactoryWorkerGet(store, scopeA, 'implementer', 'req_w_get_b')
@@ -83,6 +83,15 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
   const customGet = await handleFactoryWorkerGet(store, scopeA, custom.id, 'req_w_get_c')
   assert.equal(customGet.status, 200)
   assert.equal(((await customGet.json()) as { worker: { id: string } }).worker.id, custom.id)
+
+  // Legacy analyst/research AgentProfile rows project onto active 'spec' stage (never retired 'research').
+  const legacyResearchProfile = makeStoredProfile({ roles: ['research'] })
+  const legacyStore: WorkerProfileStore = { ...store, get: async () => legacyResearchProfile }
+  const legacyGet = await handleFactoryWorkerGet(legacyStore, scopeA, legacyResearchProfile.id, 'req_w_get_legacy')
+  assert.equal(legacyGet.status, 200)
+  const legacyWorker = ((await legacyGet.json()) as { worker: { capabilityRole: string; stageIds: string[] } }).worker
+  assert.equal(legacyWorker.capabilityRole, 'analyst')
+  assert.deepEqual(legacyWorker.stageIds, ['spec'])
 
   // Same UUID passed by two tenants MUST derive distinct scope-bound PKs (never pass raw UUID through!).
   const sharedUuid = randomUUID()

@@ -131,18 +131,14 @@ export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
 export const workerArchiveInputSchema = z.strictObject({ version: z.number().int().positive().optional() })
 
-/** Built-in stage workers matching the Core Factory blueprint stages and Eve capability roles. */
+/** Built-in stage workers matching the Core Factory work stages and Eve capability roles. */
 export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
   factoryWorkerSchema.parse({
-    id: 'researcher', name: 'Researcher', description: 'Gathers repository and workspace context before entering work.',
-    kind: 'builtin', capabilityRole: 'analyst', stageIds: ['research'], conversationMode: 'isolated', icon: 'lens', color: 'blue',
-  }),
-  factoryWorkerSchema.parse({
-    id: 'triager', name: 'Triager', description: 'Classifies requests and clarifies missing context or permissions.',
+    id: 'triager', name: 'Triager', description: 'Classifies requests, answers direct questions, and clarifies missing context or permissions.',
     kind: 'builtin', capabilityRole: 'classifier', stageIds: ['triage'], conversationMode: 'isolated', icon: 'stairs', color: 'teal',
   }),
   factoryWorkerSchema.parse({
-    id: 'planner', name: 'Planner', description: 'Authors concrete, reviewable specifications and acceptance criteria.',
+    id: 'planner', name: 'Planner', description: 'Authors concrete, reviewable plans and acceptance criteria.',
     kind: 'builtin', capabilityRole: 'analyst', stageIds: ['spec'], conversationMode: 'isolated', icon: 'lines', color: 'violet',
   }),
   factoryWorkerSchema.parse({

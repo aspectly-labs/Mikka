@@ -21,7 +21,7 @@ const BUILTIN_BY_ID = new Map(BUILTIN_FACTORY_WORKERS.map(worker => [worker.id, 
 
 const ROLE_DEFAULT_STAGES: Record<WorkerCapabilityRole, readonly string[]> = {
   classifier: ['triage'],
-  analyst: ['research', 'spec'],
+  analyst: ['spec'],
   implementer: ['implement'],
   reviewer: ['review'],
 }
