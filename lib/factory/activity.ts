@@ -94,6 +94,18 @@ async function questionWaits(tx: PoolClient, task: FactoryTask, endedAt: string 
   return { waits, hasWaitingReceipt: rows.some(row => row.status === 'waiting_user') }
 }
 
+/** A later message can supply the current wait without an attempt of its own. */
+function appendCurrentWait(waits: FactoryActivityWait[], need: FactoryNeedsYou, attempts: AttemptRow[],
+  currentId: string, hasQuestionReceipt: boolean, observedAt: string) {
+  const { kind, since, runId } = need
+  if (!runId && kind === 'question' && hasQuestionReceipt) return
+  if (waits.some(wait => wait.kind === kind && wait.endedAt === null && (!runId || wait.runId === runId))) return
+  const attempt = attempts.find(item => runId ? item.runId === runId : item.id === currentId)
+  waits.push({ id: `attention:${runId ?? currentId}`, kind, attemptId: runId ? attempt?.id ?? null : currentId,
+    runId: runId ?? attempt?.runId ?? null, startedAt: since, endedAt: null,
+    durationMs: Math.max(0, Date.parse(observedAt) - Date.parse(since)) })
+}
+
 /** All three right-hand tabs share one authorized, repeatable-read snapshot.
  * No model, provider, transcript, secret, or object-store access occurs here. */
 export const readFactoryActivity = factoryTaskReader(projectFactoryActivity)
@@ -192,11 +204,8 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     .filter(wait => (!wait.runId || !hiddenRuns.has(wait.runId)) && (!wait.attemptId || !hiddenAttempts.has(wait.attemptId)))
   // Keep the existing current-attention contract even for legacy tasks whose
   // early transition receipts predate this read model.
-  if (flow.needsYou && !hiddenAttempts.has(task.attemptId) && !(flow.needsYou.kind === 'question' && questions.hasWaitingReceipt)
-      && !waits.some(wait => wait.kind === flow.needsYou!.kind && wait.endedAt === null)) {
-    waits.push({ id: `attention:${task.attemptId}`, kind: flow.needsYou.kind, attemptId: task.attemptId,
-      runId: current.find(attempt => attempt.id === task.attemptId)?.runId ?? null,
-      startedAt: flow.needsYou.since, endedAt: null, durationMs: Math.max(0, Date.parse(observedAt) - Date.parse(flow.needsYou.since)) })
+  if (flow.needsYou && !hiddenAttempts.has(task.attemptId) && !(flow.needsYou.runId && hiddenRuns.has(flow.needsYou.runId))) {
+    appendCurrentWait(waits, flow.needsYou, current, task.attemptId, questions.hasWaitingReceipt, observedAt)
   }
   waits.sort((a,b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id))
   const starts = agents.flatMap(agent => agent.startedAt ? [agent.startedAt] : []).sort()

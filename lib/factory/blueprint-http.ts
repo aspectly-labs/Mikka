@@ -19,6 +19,7 @@ import {
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { directTurnOffline } from './direct-turn-sql'
+import { issueFactoryTurn, issueTurnAttention } from './issue-subject-sql'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
@@ -53,6 +54,7 @@ const flowFacts = z.object({
   stage: z.enum(FACTORY_STAGES), status: z.enum(FACTORY_STATUSES), outcome: z.string().nullable(),
   threadOnly: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
   merged: z.boolean(), accepted: z.boolean(),
+  turnKind: z.enum(['question', 'failed', 'blocked']).nullable(), turnSince: timestamp.nullable(),
 })
 const count = { cnt: z.number().int().positive() }
 const stageAggRowSchema = flowFacts.extend(count)
@@ -82,12 +84,14 @@ scoped_tasks AS (
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
     t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
+    ${sql.raw(issueTurnAttention)} AS "turnKind", turn."updatedAt" AS "turnSince",
     (SELECT min(q."updatedAt") FROM factory_questions q
       WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q."issueId" = t."issueId"
         AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${sql.raw(activeFactoryQuestion)}
     ) AS "questionSince",
     ${sql.raw(factoryMerged)} AS merged, ${sql.raw(factoryAccepted)} AS accepted
   FROM latest_tasks t
+  ${sql.raw(issueFactoryTurn)}
   LEFT JOIN ${issues} i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   LEFT JOIN ${threads} th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
     AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
@@ -109,13 +113,13 @@ scoped_tasks AS (
 ),
 stage_agg AS (
   SELECT stage, status, outcome, "threadOnly", entrypoint, merged, accepted,
-    min("questionSince") AS "questionSince", count(*)::integer AS cnt
-  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, merged, accepted, ("questionSince" IS NULL)
+    min("questionSince") AS "questionSince", "turnKind", min("turnSince") AS "turnSince", count(*)::integer AS cnt
+  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, merged, accepted, ("questionSince" IS NULL), "turnKind"
 ),
 recent AS (
   SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
     left(coalesce(nullif(t."threadTitle",''), work.title, t."issueTitle", ''), 200) AS title,
-    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t.accepted, t."questionSince", t."updatedAt",
+    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
     coalesce(${jsonbText(jsonbPath(sql`a.output`, 'eveFactory'), 'workerId')}, profile.id::text) AS "workerId"
   FROM (SELECT * FROM scoped_tasks ORDER BY "updatedAt" DESC, id DESC LIMIT ${MAX_RECENT_RUNS}) t
   JOIN ${factoryAttempts} a ON a.id=t."attemptId" AND a."taskId"=t.id
@@ -155,6 +159,7 @@ function projectStage(row: z.infer<typeof flowFacts>) {
   const outcome = factoryOutcome(task)
   const { workStatus } = publicFactoryState(task, {
     outcome, merged: row.merged, accepted: row.accepted, questionSince: row.questionSince,
+    turnKind: row.turnKind, turnSince: row.turnSince,
   })
   // Completed work stays on its last visited node. Terminal states aren't diagram nodes.
   const stage = publicFactoryStage(row.stage, 'pending', false, outcome) as CoreBlueprintStageId

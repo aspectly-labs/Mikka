@@ -2,9 +2,8 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
-import { answeredFactoryQuestion, issueFactorySubject } from '../factory/issue-subject-sql'
+import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
-import { currentTaskThreadRunSql } from '../task-thread-run'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
@@ -38,14 +37,14 @@ const runAttention = `CASE
   WHEN r.status='waiting_input' THEN 'needsReply'
   WHEN r.status IN ('queued','preparing','running','finishing') THEN NULL
   WHEN r.outcome='needs_input' THEN 'needsReply'
-  WHEN r.status='failed' OR r.outcome='failed' THEN 'failed'
+  WHEN r.status IN ('failed','timed_out') OR r.outcome='failed' THEN 'failed'
   ELSE NULL END`
 // An unjudged succeeded run reads done so the badge and the listed rows agree while the judge catches up (#1863).
 const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHEN status='succeeded' THEN 'done' END) AS outcome,"pauseReason","stopReason","threadReplacedBy",
   (${offlineFact}) AS offline, (${approvalFact}) AS "awaitingApproval", (${failureFact}) AS failure`
 
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
-        SELECT t.id,t."botId",subject.id AS "runId",subject.thread_id,t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
+        SELECT t.id,t."botId",coalesce(turn.id,subject.id) AS "runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
                (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,
                (${factoryMerged} OR ${factoryAccepted} OR
                  (t.stage='execute' AND t.status='passed' AND t.route @> '{"outcome":"answer"}')) AS completed,
@@ -53,7 +52,7 @@ const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
         FROM factory_tasks t
         LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
         LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
-        ${issueFactorySubject}
+        ${issueFactoryTurn}
         WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
         ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
       ) factory ON true`
@@ -113,21 +112,12 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         ${inboxFactoryMetaSql} AS "factoryMeta"
       FROM issues i
       ${inboxFactoryLateralSql}
-      -- A Factory attempt anchors the primary Thread. A follow-up on that
-      -- Thread can supersede it without creating another Factory attempt.
-      LEFT JOIN LATERAL (
-        SELECT r.id FROM agent_runs r
-        WHERE r.thread_id=factory.thread_id AND r."userId"=$1 AND r."workspaceId"=i."workspaceId" AND r."issueId"=i.id
-          AND r."botId" IS NOT DISTINCT FROM factory."botId" AND ${currentTaskThreadRunSql}
-          AND r."threadRelation" IS DISTINCT FROM 'subagent' AND r."threadReplacedBy" IS NULL
-        ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
-      ) turn ON factory.allowed AND factory.thread_id IS NOT NULL
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
         FROM agent_runs
         WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
           AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
-          AND (factory.allowed IS NOT TRUE OR agent_runs.id=coalesce(turn.id,factory."runId"))
+          AND (factory.allowed IS NOT TRUE OR agent_runs.id=factory."runId")
         ORDER BY "createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
@@ -166,7 +156,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         WHEN factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')
              AND ((factory.stage='approval' AND factory.status IN ('pending','waiting')) OR (factory.stage='spec' AND factory.status='passed')) THEN 'review'
         WHEN request.reason='needsReply' AND questions.answered THEN
-          CASE WHEN r.status='failed' OR r.outcome='failed' THEN 'failed' END
+          CASE WHEN r.status IN ('failed','timed_out') OR r.outcome='failed' THEN 'failed' END
         WHEN request.reason IS NOT NULL THEN request.reason
         WHEN r."threadReplacedBy" IS NULL AND r.status IN ('queued','preparing','running','finishing') THEN NULL
         WHEN factory.allowed AND (factory.completed OR factory.stage=ANY($8::text[])) THEN NULL

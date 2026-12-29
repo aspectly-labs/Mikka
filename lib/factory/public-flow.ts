@@ -5,6 +5,7 @@ import type { ReviewVerdict } from '@mikka/protocol/run';
 import { bots, threads } from '../db/schema';
 import type { FactoryTaskRecord } from './store';
 import { directTurnOffline } from './direct-turn-sql';
+import { issueFactoryTurn, issueTurnAttention } from './issue-subject-sql';
 import { factoryOutcome, type FactoryOutcome } from './contract';
 import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
@@ -48,7 +49,7 @@ export function publicReviewSummary(pr: unknown, branch: unknown): FactoryReview
 
 const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','completed','cancelled'] as const;
 export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
-export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string };
+export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string; runId?: string };
 export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
 export interface FactoryFlowView {
   version: 2; id: string; issueId: string | null; threadId?: string | null; botId: string | null; revision: number;
@@ -91,6 +92,9 @@ export type FlowStateEvidence = {
   createdAt?: Date | string;
   finishedAt?: Date | string | null;
   questionSince?: Date | string | null;
+  turnKind?: 'question' | 'failed' | 'blocked' | null;
+  turnSince?: Date | string | null;
+  turnRunId?: string | null;
 };
 
 /** Canonical 6-state user work status derived from a Factory task and its public flow state. */
@@ -142,6 +146,10 @@ export function publicFactoryState(
     const kind = evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
     const since = kind === 'pr_review' ? evidence.createdAt : evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
     if (kind) needsYou = { kind, since: iso(since ?? new Date()) };
+    else if (evidence.turnKind && evidence.turnSince) {
+      needsYou = { kind: evidence.turnKind, since: iso(evidence.turnSince) };
+      if (evidence.turnRunId) needsYou.runId = evidence.turnRunId;
+    }
   }
   const completion: FactoryCompletion | undefined = stage === 'completed'
     ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : answered ? 'answered' : undefined)
@@ -150,14 +158,17 @@ export function publicFactoryState(
   return { ...flow, workStatus: factoryWorkStatus(task, flow) };
 }
 
+const turnFacts = `${issueTurnAttention} AS "turnKind", turn.id AS "turnRunId", turn."updatedAt" AS "turnSince"`
+
 /** One evidence read for an already-authorized issue list, never a detail read per task. */
 export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks: readonly (Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId?: string | null; route?: unknown })[]) {
   if (!tasks.length) return new Map<string, Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'>>();
   const { rows } = await tx.query<FlowStateEvidence & { id: string; issueId: string | null; route?: unknown; offline: boolean }>(`SELECT t.id,t."issueId",t.route,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
-    (${directTurnOffline}) AS offline,
+    (${directTurnOffline}) AS offline, ${turnFacts},
     ${factoryMerged} AS merged,
     ${factoryAccepted} AS accepted
     FROM factory_tasks t LEFT JOIN factory_attempts current ON current.id=t."attemptId" AND current."taskId"=t.id
+    ${issueFactoryTurn}
     LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
     LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId"
       AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) q ON true
@@ -196,7 +207,7 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     return { ...identity, ...state, stages,
       review: null, acceptance: null, pullRequest: null };
   }
-  const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",
+  const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",${turnFacts},
     q."updatedAt" AS "questionSince", report."artifactId",report."candidateId" AS "reportCandidateId",report."runId" AS "reportRunId",report.counts,report.media,report_version.version AS "latestVersion",
     review."candidateId" AS "reviewCandidateId",review.output->'completion'->>'reviewVerdict' AS verdict,
     publication."pullRequest" AS "reviewPublication",publication.branch AS "publicationBranch",
@@ -206,6 +217,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=$1 AND m."candidateId"=$3 AND m."userId"=$2 AND m.status='merged' AND candidate.kind='repository') AS merged,
     EXISTS(SELECT 1 FROM factory_deliverable_acceptances accepted WHERE accepted."taskId"=$1 AND accepted."candidateId"=$3 AND accepted."userId"=$2 AND candidate.kind IN ('report','deliverable')) AS accepted
     FROM factory_attempts current
+    JOIN factory_tasks t ON t.id=current."taskId" AND t."userId"=$2
+    ${issueFactoryTurn}
     LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=$1 AND q."userId"=$2
       AND q."candidateId" IS NOT DISTINCT FROM $3 AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) q ON true
     LEFT JOIN factory_acceptance_artifacts report ON report."taskId"=$1 AND report."candidateId"=$3

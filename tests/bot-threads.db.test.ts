@@ -153,10 +153,37 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","answerId","answerSource","answeredAt")
       VALUES($1,$2,$3,$4,$5,'execute',$6,'synthetic',1,'{}','context','Question','{}','answered','Answered',$7,$8,'human',now())`,
       [question, owner, statusIssue, factoryTask, asking, origin, sourceEvent, randomUUID()])
-    const attention = async () => {
+    const { createFactoryStore } = await import('../lib/factory/store')
+    const { readFactoryFlow, readFactoryFlowStates } = await import('../lib/factory/public-flow')
+    const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
+    const { listNeedsYou } = await import('../lib/needs-you')
+    const store = createFactoryStore(pool, async (user, issue) => user === owner && issue === statusIssue, statusBot)
+    const attention = async (turnId?: string) => {
       const row = await readOne()
       const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
       assert.equal((await inbox().pendingCounts(owner, ws.id, statusBot)).count, pending.items.length)
+      const tx = await pool.connect()
+      try {
+        const task = await store.readTask(tx, owner, factoryTask)
+        const flow = await readFactoryFlow(tx, task)
+        const batch = (await readFactoryFlowStates(tx, [task])).get(task.id)
+        assert.equal(flow.workStatus, row?.workStatus, 'Factory and Directory share the current primary turn')
+        assert.equal(flow.needsYou?.kind, row?.needsYouKind)
+        assert.equal(flow.needsYou?.runId, turnId)
+        assert.equal(batch?.workStatus, flow.workStatus)
+        assert.deepEqual(batch?.needsYou, flow.needsYou)
+        if (turnId) {
+          assert.equal(flow.needsYou?.since, (await pool.query('SELECT "updatedAt" FROM agent_runs WHERE id=$1', [turnId])).rows[0].updatedAt.toISOString())
+          assert.equal(pending.items[0].runId, turnId)
+        }
+        const needs = (await listNeedsYou({ id: owner })).filter(item => item.issueId === statusIssue)
+        assert.deepEqual(needs.map(item => [item.threadId, item.detail, item.createdAt]),
+          flow.needsYou ? [[threadId, flow.needsYou.kind, flow.needsYou.since]] : [])
+        const graph = await readWorkspaceBlueprints(pool, { ownerId: owner, workspaceId: ws.id, botId: statusBot })
+        assert.deepEqual(graph.recentRuns.map(item => [item.id, item.status, item.workStatus]), [[factoryTask, task.status, flow.workStatus]])
+        assert.equal(graph.humanReviewCount, Number(flow.workStatus === 'needs_you'))
+        assert.equal(graph.stageCounts.implement.failed, Number(flow.workStatus === 'blocked'))
+      } finally { tx.release() }
       return [row?.workStatus, row?.attentionKind, row?.needsYouKind, pending.items.map(item => item.reason)]
     }
     assert.deepEqual(await attention(), ['waiting', 'answered_question', undefined, []])
@@ -176,9 +203,9 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE factory_questions SET status='resuming',"continuationRunId"=$2 WHERE id=$1`, [question, resumed])
     assert.deepEqual(await attention(), ['working', 'answered_question', undefined, []])
     await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [resumed])
-    assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']])
+    assert.deepEqual(await attention(resumed), ['needs_you', 'question', 'question', ['needsReply']])
     await pool.query(`UPDATE agent_runs SET status='failed',outcome='failed' WHERE id=$1`, [resumed])
-    assert.deepEqual(await attention(), ['blocked', 'failed', 'failed', ['failed']])
+    assert.deepEqual(await attention(resumed), ['blocked', 'failed', 'failed', ['failed']])
     const followUp = await seedWorkRun(pool, { ...thread, continuesRunId: resumed, status: 'running' })
     // An unrelated primary Thread on the same Bot and issue must never supply this task's current turn.
     await seedWorkRun(pool, {
@@ -187,9 +214,17 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     })
     assert.deepEqual(await attention(), ['working', null, undefined, []], 'a later follow-up has no answer of its own')
     await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [followUp])
-    assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']])
+    assert.deepEqual(await attention(followUp), ['needs_you', 'question', 'question', ['needsReply']])
     const pending = await inbox().list(owner, ws.id, 'pending', 50, undefined, statusBot)
     assert.deepEqual(pending.items.map(item => [item.factoryTaskId, item.threadId, item.runId]), [[factoryTask, threadId, followUp]])
+
+    const { readFactoryActivity } = await import('../lib/factory/activity')
+    const activity = await readFactoryActivity(pool, store, owner, factoryTask)
+    assert.deepEqual(activity.timeline.waits.filter(wait => !wait.endedAt).map(wait => [wait.kind, wait.runId, wait.attemptId]),
+      [['question', followUp, null]], 'a follow-up question is not a wait by the previous attempt')
+    await pool.query(`UPDATE factory_questions SET "expiresAt"=NULL WHERE id=$1`, [idleQuestion])
+    assert.deepEqual(await attention(), ['needs_you', 'question', 'question', ['needsReply']], 'an explicit question takes priority over a plain turn')
+    await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 minute' WHERE id=$1`, [idleQuestion])
 
     // Direct answer turn without a Factory task -> workStatus='done', attentionKind=null
     const directRun = await seedWorkRun(pool, {

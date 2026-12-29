@@ -11,7 +11,7 @@ function row(stage: string, status: string, outcome = 'pull_request') {
   return {
     id: randomUUID(), issueId: randomUUID(), threadId: randomUUID(), title: 'A task',
     stage, status, outcome, threadOnly: false, entrypoint: null, workerId: null,
-    merged: false, accepted: false, questionSince: null, updatedAt: now,
+    merged: false, accepted: false, questionSince: null, turnKind: null, turnSince: null, updatedAt: now,
   }
 }
 

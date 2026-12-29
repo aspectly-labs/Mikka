@@ -22,3 +22,31 @@ export const issueFactorySubject = `LEFT JOIN LATERAL (
   ) subject ON true`
 
 export const answeredFactoryQuestion = `q."answerId" IS NOT NULL AND q.status IN ('answered','resuming')`
+
+// An attempt anchors the primary Thread, but a follow-up can supersede that
+// run without adding a Factory attempt. Never promote a sibling from the issue.
+export const issueFactoryTurn = `${issueFactorySubject}
+  LEFT JOIN LATERAL (
+    SELECT r.id,r.status,r.outcome,r."pauseReason",r."updatedAt" FROM agent_runs r
+    WHERE r.thread_id=subject.thread_id AND r."userId"=t."userId"
+      AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId"
+      AND r."botId" IS NOT DISTINCT FROM t."botId" AND ${currentTaskThreadRunSql}
+      AND r."threadRelation" IS DISTINCT FROM 'subagent' AND r."threadReplacedBy" IS NULL
+    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
+  ) turn ON true`
+
+// Only the live primary worker can ask again or fail before reconciliation.
+// The previous question's answer suppresses its own origin, not a successor.
+export const issueTurnAttention = `CASE
+  WHEN t.stage IN ('spec','execute') AND t.status IN ('running','waiting','pending')
+    AND (t."threadId" IS NOT NULL OR subject."attemptId"=t."attemptId") THEN CASE
+    WHEN turn.outcome='blocked' THEN 'blocked'
+    WHEN turn.status='paused' AND turn."pauseReason"='human_control' THEN 'question'
+    WHEN (turn.status='waiting_input' OR (turn.outcome='needs_input'
+      AND turn.status NOT IN ('queued','preparing','running','finishing','paused')))
+      AND NOT EXISTS (SELECT 1 FROM factory_questions q
+        WHERE q."userId"=t."userId" AND q."taskId"=t.id AND q."issueId"=t."issueId"
+          AND q."candidateId" IS NOT DISTINCT FROM t."candidateId"
+          AND q."originRunId"=turn.id AND ${answeredFactoryQuestion}) THEN 'question'
+    WHEN turn.status IN ('failed','timed_out') OR turn.outcome='failed' THEN 'failed'
+  END END`
