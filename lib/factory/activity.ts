@@ -7,7 +7,7 @@ import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAtte
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { factoryAttentionKind, factoryStagesSql, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
+import { factoryAttentionKind, factoryCandidateEvidence, factoryStagesSql, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
 
@@ -46,7 +46,7 @@ function answerTransition(event: TransitionRow) {
 }
 
 /** Durable transition times, never the task's mutable updatedAt. */
-function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedAt: string | null, observedAt: string): FactoryActivityWait[] {
+function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedAt: string | null, observedAt: string, need?: FactoryNeedsYou): FactoryActivityWait[] {
   const byId = new Map(attempts.map(attempt => [attempt.id, attempt]))
   const waits: FactoryActivityWait[] = []
   let open: FactoryActivityWait | null = null
@@ -60,7 +60,11 @@ function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedA
     if (kind) open = { id: `event:${event.id}`, kind, attemptId: event.attemptId ?? null,
       runId: byId.get(event.attemptId)?.runId ?? null, startedAt: at, endedAt: null, durationMs: 0 }
   }
-  if (open) { open.endedAt = endedAt; waits.push(open) }
+  if (open) {
+    // A merge can supersede the review without a new Factory transition.
+    open.endedAt = open.kind === 'pr_review' && need?.kind === 'blocked' ? need.since : endedAt
+    waits.push(open)
+  }
   return waits.map(wait => ({ ...wait, durationMs: Math.max(0, Date.parse(wait.endedAt ?? observedAt) - Date.parse(wait.startedAt)) }))
 }
 
@@ -117,15 +121,12 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const outcome = factoryOutcome(task)
   const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
-      (SELECT min(m."finishedAt") FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
-       WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND c.kind='repository') AS "mergedAt",
-      (SELECT min(a."createdAt") FROM factory_deliverable_acceptances a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
-       WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND c.kind IN ('report','deliverable')) AS "acceptedAt",
+      CASE WHEN proof.merged THEN m."finishedAt" END AS "mergedAt", acceptance."createdAt" AS "acceptedAt",
       (SELECT a."finishedAt" FROM factory_attempts a WHERE a."taskId"=t.id AND a.id=t."attemptId" AND a.stage='execute' AND a.status='passed') AS "answeredAt",
       (SELECT min(e."createdAt") FROM factory_events e WHERE e."taskId"=t.id
        AND e.request->'change'->>'action' IN ('cancel','revoke') AND e.result->'task'->>'id'=t.id::text
        AND e.result->'task'->>'status' IN ('cancelled','revoked')) AS "cancelledAt"
-     FROM factory_tasks t WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
+     FROM factory_tasks t ${factoryCandidateEvidence} WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion ?? null
   const endedAt = endedAtSource && iso(endedAtSource === 'delivered' ? times.answeredAt : times[`${endedAtSource}At`])
   const observedAt = iso(times.observedAt)!
@@ -190,7 +191,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     agent.plan = plans.get(agent.attemptId) ?? null
   }
   const questions = await questionWaits(tx, task, endedAt, observedAt)
-  const waits = [...transitionWaits(events, allAttempts, endedAt, observedAt), ...questions.waits]
+  const waits = [...transitionWaits(events, allAttempts, endedAt, observedAt, flow.needsYou), ...questions.waits]
     .filter(wait => (!wait.runId || !hiddenRuns.has(wait.runId)) && (!wait.attemptId || !hiddenAttempts.has(wait.attemptId)))
   // Current attention may begin before an attempt finishes or writes a receipt.
   if (flow.needsYou && !hiddenAttempts.has(task.attemptId) && !(flow.needsYou.runId && hiddenRuns.has(flow.needsYou.runId))) {

@@ -3,7 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { factoryAgentProfiles } from '@/lib/db/agent-profile-schema'
-import { agentRuns, bots, factoryAttempts, factoryCandidates, factoryTasks, issues, threads } from '@/lib/db/schema'
+import { agentRuns, bots, factoryAttempts, factoryTasks, issues, threads } from '@/lib/db/schema'
 import { routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { jsonbPath, jsonbSafeUuid, jsonbText } from '@/lib/primitives/jsonb-predicates'
@@ -19,7 +19,7 @@ import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, ty
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
-import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, factoryStagesSql, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
+import { activeFactoryQuestion, FACTORY_MERGE_ISSUES, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed, factoryStagesSql, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 import { evaluateBlueprintNextStage } from './blueprint-engine'
 
@@ -53,7 +53,7 @@ const timestamp = z.union([z.string(), z.date()])
 const flowFacts = z.object({
   stage: z.enum(FACTORY_STAGES), status: z.enum(FACTORY_STATUSES), outcome: z.string().nullable(),
   threadOnly: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
-  merged: z.boolean(), accepted: z.boolean(),
+  merged: z.boolean(), mergeIssue: z.enum(FACTORY_MERGE_ISSUES).nullable(), accepted: z.boolean(),
   turnKind: z.enum(ISSUE_TURN_STATES).nullable(), turnSince: timestamp.nullable(),
 })
 const count = { cnt: z.number().int().positive() }
@@ -91,14 +91,14 @@ authorized AS (
       WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q."issueId" = t."issueId"
         AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${sql.raw(activeFactoryQuestion)}
     ) AS "questionSince",
-    ${sql.raw(factoryMerged)} AS merged, ${sql.raw(factoryAccepted)} AS accepted
+    ${sql.raw(factoryCompletionFacts)}
   FROM latest_tasks t
   ${sql.raw(issueFactoryTurn)}
   LEFT JOIN ${issues} i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   LEFT JOIN ${threads} th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
     AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
     AND th.kind='work' AND th.archived_at IS NULL
-  LEFT JOIN ${factoryCandidates} candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+  ${sql.raw(factoryCandidateEvidence)}
   WHERE t.status NOT IN ('cancelled', 'revoked')
     ${botId ? sql`AND t."botId"=${botId}` : sql``}
     AND (t."threadId" IS NULL OR th.id IS NOT NULL)
@@ -119,14 +119,14 @@ scoped_tasks AS (
     OR (stage='execute' AND outcome='answer' AND status='passed')
 ),
 stage_agg AS (
-  SELECT stage, status, outcome, "threadOnly", entrypoint, merged, accepted,
+  SELECT stage, status, outcome, "threadOnly", entrypoint, merged, "mergeIssue", accepted,
     min("questionSince") AS "questionSince", "turnKind", min("turnSince") AS "turnSince", count(*)::integer AS cnt
-  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, merged, accepted, ("questionSince" IS NULL), "turnKind"
+  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, merged, "mergeIssue", accepted, ("questionSince" IS NULL), "turnKind"
 ),
 recent AS (
   SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
     left(coalesce(nullif(t."threadTitle",''), work.title, t."issueTitle", ''), 200) AS title,
-    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
+    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t."mergeIssue", t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
     ARRAY(
       SELECT edge.id FROM ${factoryAttempts} visit
       CROSS JOIN LATERAL jsonb_array_elements_text(${jsonbPath(sql`visit.output`, 'blueprint', 'transitionIds')}) WITH ORDINALITY AS edge(id, position)
@@ -173,10 +173,7 @@ function projectStage(row: z.infer<typeof flowFacts>) {
   const route = { outcome: row.outcome, factoryExecution: { entrypoint: row.entrypoint } }
   const task = { stage: row.stage, status: row.status, route, issueId: row.threadOnly ? null : undefined }
   const outcome = factoryOutcome(task)
-  const { workStatus } = publicFactoryState(task, {
-    outcome, merged: row.merged, accepted: row.accepted, questionSince: row.questionSince,
-    turnKind: row.turnKind, turnSince: row.turnSince,
-  })
+  const { workStatus } = publicFactoryState(task, { ...row, outcome })
   // Completed work stays on its last visited node. Terminal states aren't diagram nodes.
   const stage = publicFactoryStage(row.stage, 'pending', false, row.threadOnly && outcome === 'answer') as CoreBlueprintStageId
   return { stage, workStatus }

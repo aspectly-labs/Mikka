@@ -1,5 +1,5 @@
 import type { FactoryStage, FactoryStatus } from './factory/contract'
-import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage } from './factory/public-flow'
+import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage, type FlowStateEvidence } from './factory/public-flow'
 import { turnStatus, type ThreadTurnEvidence } from './factory/thread-turn'
 import type { CompactRunFailure } from './run-failure-view'
 import { attemptBlockReason, type TaskStateRun } from './task-state'
@@ -21,16 +21,12 @@ export function needsYouKindOf(kind: WorkAttentionKind | null): FactoryNeedsYou[
   return kind && kind !== 'answered_question' ? kind : null
 }
 
-export interface WorkFactoryEvidence {
+export interface WorkFactoryEvidence extends Pick<FlowStateEvidence, 'merged' | 'mergeIssue' | 'accepted' | 'questionSince' | 'finishedAt'> {
   stage: FactoryStage
   status: FactoryStatus
   route?: unknown
-  merged?: boolean
-  accepted?: boolean
-  questionSince?: Date | string | null
   hasAnsweredQuestion?: boolean
   createdAt?: Date | string | null
-  finishedAt?: Date | string | null
 }
 
 export interface DirectoryWorkStatusMeta {
@@ -95,16 +91,7 @@ const BLOCKED_INBOX_REASONS = new Set<InboxAttentionReason>([
 
 function resolveFactoryFlow(factory: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null | undefined) {
   if (!factory) return null
-  return publicFactoryState(
-    { stage: factory.stage, status: factory.status, route: factory.route },
-    {
-      merged: factory.merged,
-      accepted: factory.accepted,
-      questionSince: factory.questionSince,
-      createdAt: factory.createdAt ?? undefined,
-      finishedAt: factory.finishedAt,
-    },
-  )
+  return publicFactoryState(factory, { ...factory, createdAt: factory.createdAt ?? undefined })
 }
 
 function projectRunWorkStatus(

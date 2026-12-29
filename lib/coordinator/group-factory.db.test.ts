@@ -35,9 +35,9 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
       CREATE TABLE coordinator_events(id uuid PRIMARY KEY,"userId" text,"botId" uuid,"issueId" uuid,"runId" uuid,kind text,"dedupeKey" text,payload jsonb,tier text,"deliveredAt" timestamptz);
       CREATE TABLE factory_tasks(id uuid PRIMARY KEY,route jsonb,"userId" text,"botId" uuid,"issueId" uuid,"attemptId" uuid,status text,stage text,revision integer,"sourceEventId" uuid,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE factory_attempts(id uuid PRIMARY KEY,stage text DEFAULT 'execute',"taskId" uuid,"runId" uuid,output jsonb DEFAULT '{}');
-      CREATE TABLE factory_candidates(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,kind text);
+      CREATE TABLE factory_candidates(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,kind text,sha text);
       CREATE TABLE factory_deliverable_acceptances(id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,"userId" text);
-      CREATE TABLE factory_merges(id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,"userId" text,status text);
+      CREATE TABLE factory_merges(id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,"userId" text,status text,sha text,"headSha" text);
       CREATE TABLE artifacts(id uuid PRIMARY KEY,"runId" uuid,"issueId" uuid,"userId" text,kind text DEFAULT 'markdown',title text DEFAULT 'Fixture',"updatedAt" timestamptz DEFAULT now());
       CREATE TABLE artifact_versions("artifactId" uuid,version integer,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE test_runs(id uuid PRIMARY KEY,"issueId" uuid,"threadId" uuid,"userId" text,"botId" uuid);
@@ -300,6 +300,11 @@ for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory $
     const done=await store.read(userId,state.task.id)
     assert.equal(done.task.stage,kind==='deliverable'?'approval':'publish');assert.equal(done.task.status,'passed')
     assert.equal(done.attempts.find(attempt=>attempt.id===done.task.attemptId)?.output.requestEpoch,sourceEventId)
+    if (kind === 'repository') {
+      await pool.query('UPDATE factory_merges SET "headSha"=$2 WHERE "taskId"=$1', [done.task.id, 'c'.repeat(40)])
+      assert.deepEqual(await groupsWithPendingTaskReports(pool), [], 'a different merged head cannot trigger a completion report')
+      await pool.query('UPDATE factory_merges SET "headSha"=sha WHERE "taskId"=$1', [done.task.id])
+    }
     assert.deepEqual(await groupsWithPendingTaskReports(pool),[conversationId])
     assert.equal(await reconcileGroupTaskReports(conversationId,dependencies),1)
     assert.equal(await reconcileGroupTaskReports(conversationId,dependencies),0)

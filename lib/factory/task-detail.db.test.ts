@@ -154,14 +154,29 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         } finally { await pool.query(`UPDATE coordinator_events SET kind='user_message' WHERE id=$1`, [sourceEventId]); }
 
         // A concurrent confirmed merge cannot split the read's task state from its binding.
-        const merged = () => pool.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"mergeCommitSha")
-          VALUES ($1,$2,$3,'owner',$4,'https://github.com/o/r/pull/7',$5,'merged','github',$6)`, [mergeId, taskId, candidateId, randomUUID(), sha, 'd'.repeat(40)]);
+        const merged = () => pool.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"headSha","mergeCommitSha")
+          VALUES ($1,$2,$3,'owner',$4,'https://github.com/o/r/pull/7',$5,'merged','github',$5,$6)`, [mergeId, taskId, candidateId, randomUUID(), sha, 'd'.repeat(40)]);
         const concurrent = await readFactoryTaskView(pool, { readTask: async (tx, user, id) => {
           const frozen = await store.readTask(tx, user, id); await merged(); return frozen;
         } }, 'owner', taskId);
         assert.equal(concurrent.task.stage, 'handoff', 'one repeatable snapshot excludes a merge committed after authorization');
-        assert.equal((await readFactoryTaskView(pool, store, 'owner', taskId)).task.stage, 'completed');
+        assert.deepEqual(concurrent.task.pullRequest, { url: 'https://github.com/o/r/pull/7', state: 'open' });
+        const confirmed = (await readFactoryTaskView(pool, store, 'owner', taskId)).task;
+        assert.equal(confirmed.stage, 'completed');
+        assert.deepEqual(confirmed.pullRequest, { url: 'https://github.com/o/r/pull/7', state: 'merged' });
         assert.equal((await store.listPublicForIssue('owner', issueId)).tasks[0].stage, 'completed');
+        const otherHead = 'c'.repeat(40);
+        for (const [receiptSha, headSha, mergeIssue] of [
+          [sha, otherHead, 'different_head'], [sha, null, 'unverified_head'], [otherHead, otherHead, 'different_head'],
+        ] as const) {
+          await pool.query('UPDATE factory_merges SET sha=$2,"headSha"=$3 WHERE id=$1', [mergeId, receiptSha, headSha]);
+          const { task } = await readFactoryTaskView(pool, store, 'owner', taskId);
+          const [summary] = (await store.listPublicForIssue('owner', issueId)).tasks;
+          for (const item of [task, summary]) {
+            assert.deepEqual([item.stage, item.workStatus, item.needsYou?.kind, item.completion], ['handoff', 'blocked', 'blocked', undefined]);
+          }
+          assert.deepEqual(task.pullRequest, { url: 'https://github.com/o/r/pull/7', state: 'merged', mergeIssue });
+        }
         await pool.query('DELETE FROM factory_merges WHERE id=$1', [mergeId]);
         await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=$1`, [reviewAttempt]);
         const failed = await readFactoryTaskView(pool, store, 'owner', taskId);

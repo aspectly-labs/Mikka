@@ -806,6 +806,21 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       assert.equal(JSON.stringify([entries, threads]).includes('Private information'), false)
     }
     await checkSubject(thread.id, producer)
+    const mergeId = randomUUID()
+    await pool.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"headSha")
+      VALUES ($1,$2,$3,$4,$5,'https://github.com/o/r/pull/1',repeat('a',40),'merged','github',repeat('b',40))`,
+    [mergeId, task.id, candidate, ownerId, randomUUID()])
+    const blocked = await read()
+    assert.equal(blocked.stageCounts.handoff.failed, 1)
+    assert.equal(blocked.recentRuns[0].workStatus, 'blocked')
+    assert.deepEqual((await pending()).map(row => [row.threadId, row.reason, row.attentionKind]), [[thread.id, 'blocked', 'blocked']])
+    assert.deepEqual((await directory()).filter(row => row.factoryStage).map(row => [row.threadId, row.workStatus, row.attentionKind]),
+      [[thread.id, 'blocked', 'blocked']])
+    await pool.query('UPDATE factory_merges SET "headSha"=sha WHERE id=$1', [mergeId])
+    assert.equal((await read()).recentRuns[0].workStatus, 'done')
+    assert.deepEqual(await pending(), [])
+    assert.equal((await directory()).find(row => row.threadId === thread.id)?.workStatus, 'done')
+    await pool.query('DELETE FROM factory_merges WHERE id=$1', [mergeId])
     assert.deepEqual(await reviews(wsB.id), [])
     assert.deepEqual(await inbox().pendingCounts(ownerId, workspaceId, botId), { count: 1, suggestionCount: 0 })
     assert.deepEqual(await pending(otherUserId), [])

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, bots, factoryAttempts, factoryTasks, threads } from '../db/schema'
-import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
+import { activeFactoryQuestion, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
@@ -46,13 +46,13 @@ const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHE
 
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
         SELECT t.id,t."botId",coalesce(turn.id,subject.id) AS "runId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
-               (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,
-               (${factoryMerged} OR ${factoryAccepted} OR
+               ${factoryCompletionFacts},
+               (proof.merged OR proof.accepted OR
                  (t.stage='execute' AND t.status='passed' AND t.route @> '{"outcome":"answer"}')) AS completed,
                fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
         FROM factory_tasks t
         LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
-        LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+        ${factoryCandidateEvidence}
         ${issueFactoryTurn}
         WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
         ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
@@ -60,7 +60,7 @@ const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
 
 const inboxFactoryMetaSql = `CASE WHEN factory.allowed THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
-          'merged',factory.merged,'accepted',factory.accepted,'questionSince',questions."questionSince",
+          'merged',factory.merged,'mergeIssue',factory."mergeIssue",'accepted',factory.accepted,'questionSince',questions."questionSince",
           'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
         ) END`
 
@@ -150,6 +150,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       CROSS JOIN LATERAL (SELECT CASE
         WHEN i.status IN ('done','canceled','duplicate') THEN NULL
+        WHEN factory.allowed AND factory."mergeIssue" IS NOT NULL AND factory.status NOT IN ('cancelled','revoked') THEN 'blocked'
         WHEN questions.total>0 THEN 'needsReply'
         WHEN factory.allowed AND NOT factory.completed AND factory.status IN ('blocked','failed') THEN factory.status
         WHEN factory.allowed AND NOT factory.completed AND factory.status NOT IN ('cancelled','revoked')

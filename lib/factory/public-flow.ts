@@ -27,8 +27,20 @@ export const factorySourceAllowed = dialect.sqlToQuery(sql`(t.stage IN (${sql.ra
 /** All projections use the active candidate and ignore answered or expired questions. */
 export const activeFactoryQuestion = `q.stage IN (${factoryStagesSql}) AND q.status IN ('open','waiting_user','blocked')
   AND q."answerId" IS NULL AND (q."expiresAt" IS NULL OR q."expiresAt" > now())`
-export const factoryMerged = `EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND candidate.kind='repository')`
-export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_acceptances a WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND candidate.kind IN ('report','deliverable'))`
+// Each ledger has at most one active receipt per task and candidate. A merged PR
+// is evidence of completion only when GitHub confirms the candidate's exact head.
+export const factoryCandidateEvidence = `LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+  LEFT JOIN factory_merges m ON m."taskId"=t.id AND m."candidateId"=candidate.id AND m."userId"=t."userId"
+    AND m.status='merged' AND candidate.kind='repository'
+  LEFT JOIN factory_deliverable_acceptances acceptance ON acceptance."taskId"=t.id AND acceptance."candidateId"=candidate.id
+    AND acceptance."userId"=t."userId" AND candidate.kind IN ('report','deliverable')
+  CROSS JOIN LATERAL (SELECT (m.sha=candidate.sha AND m."headSha"=m.sha) IS TRUE AS merged,
+    acceptance.id IS NOT NULL AS accepted) proof`
+export const factoryCompletionFacts = `proof.merged,proof.accepted,
+  CASE WHEN m.id IS NULL OR proof.merged THEN NULL
+    WHEN m."headSha" IS NULL THEN 'unverified_head' ELSE 'different_head' END AS "mergeIssue"`
+export const FACTORY_MERGE_ISSUES = ['different_head', 'unverified_head'] as const
+type FactoryMergeIssue = typeof FACTORY_MERGE_ISSUES[number]
 export const FACTORY_HANDOFF_STAGES = ['approval', 'publish'] as const
 
 interface FactoryReviewSummary {
@@ -59,7 +71,7 @@ export interface FactoryFlowView {
   workStatus: UserWorkStatus;
   review: { verdict: ReviewVerdict | null; candidateId: string | null; currentCandidateReviewed: boolean; summary: FactoryReviewSummary | null } | null;
   acceptance: { artifactId: string; version: number; runId: string; candidateId: string; counts: Record<string, number>; media: FactoryAcceptanceMedia[] } | null;
-  pullRequest: { url: string; state: string } | null;
+  pullRequest: { url: string; state: string; mergeIssue?: FactoryMergeIssue } | null;
 }
 /** Authenticated media references; public PR share URLs live only in the publication receipt. */
 export interface FactoryAcceptanceMedia {
@@ -86,6 +98,8 @@ export function publicFactoryStage(stage: FactoryTaskRecord['stage'], status: Fa
 const iso = (value: Date | string) => new Date(value).toISOString();
 export type FlowStateEvidence = {
   merged?: boolean;
+  mergeIssue?: FactoryMergeIssue | null;
+  mergeObservedAt?: Date | string | null;
   accepted?: boolean;
   answered?: boolean;
   outcome?: FactoryOutcome;
@@ -141,8 +155,8 @@ export function publicFactoryState(
   const active = turnKind === 'queued' || turnKind === 'running';
   let needsYou: FactoryNeedsYou | undefined;
   if (stage !== 'cancelled' && stage !== 'completed') {
-    const kind = evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
-    const since = kind === 'pr_review' ? evidence.createdAt : evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
+    const kind = evidence.mergeIssue ? 'blocked' : evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
+    const since = kind === 'pr_review' ? evidence.createdAt : evidence.mergeObservedAt ?? evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
     if (kind) needsYou = { kind, since: iso(since ?? new Date()) };
     else if (turnKind && !active && evidence.turnSince) {
       needsYou = { kind: turnKind, since: iso(evidence.turnSince) };
@@ -163,11 +177,10 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
   if (!tasks.length) return new Map<string, Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'>>();
   const { rows } = await tx.query<FlowStateEvidence & { id: string; issueId: string | null; route?: unknown; offline: boolean }>(`SELECT t.id,t."issueId",t.route,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
     (${directTurnOffline}) AS offline, ${turnFacts},
-    ${factoryMerged} AS merged,
-    ${factoryAccepted} AS accepted
+    ${factoryCompletionFacts},m."finishedAt" AS "mergeObservedAt"
     FROM factory_tasks t LEFT JOIN factory_attempts current ON current.id=t."attemptId" AND current."taskId"=t.id
     ${issueFactoryTurn}
-    LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+    ${factoryCandidateEvidence}
     LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId"
       AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) q ON true
     WHERE t.id=ANY($1::uuid[])`, [tasks.map(task => task.id)]);
@@ -211,10 +224,10 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     review."candidateId" AS "reviewCandidateId",review.output->'completion'->>'reviewVerdict' AS verdict,
     publication."pullRequest" AS "reviewPublication",publication.branch AS "publicationBranch",
     CASE WHEN publication."pullRequest" IS NULL THEN NULL ELSE jsonb_build_object('url',left(publication."pullRequest"->>'url',2000),'state',
-      coalesce((SELECT e->>'state' FROM jsonb_array_elements(coalesce(i.content #> '{attrs,mikka,pullRequests}','[]'::jsonb)) e
-        WHERE lower(rtrim(e->>'url','/'))=lower(rtrim(publication."pullRequest"->>'url','/')) LIMIT 1), publication."pullRequest"->>'state')) END AS "pullRequest",
-    EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=$1 AND m."candidateId"=$3 AND m."userId"=$2 AND m.status='merged' AND candidate.kind='repository') AS merged,
-    EXISTS(SELECT 1 FROM factory_deliverable_acceptances accepted WHERE accepted."taskId"=$1 AND accepted."candidateId"=$3 AND accepted."userId"=$2 AND candidate.kind IN ('report','deliverable')) AS accepted
+      CASE WHEN lower(rtrim(m."pullRequestUrl",'/'))=lower(rtrim(publication."pullRequest"->>'url','/')) THEN 'merged'
+      ELSE coalesce((SELECT e->>'state' FROM jsonb_array_elements(coalesce(i.content #> '{attrs,mikka,pullRequests}','[]'::jsonb)) e
+        WHERE lower(rtrim(e->>'url','/'))=lower(rtrim(publication."pullRequest"->>'url','/')) LIMIT 1), publication."pullRequest"->>'state') END) END AS "pullRequest",
+    ${factoryCompletionFacts},m."finishedAt" AS "mergeObservedAt"
     FROM factory_attempts current
     JOIN factory_tasks t ON t.id=current."taskId" AND t."userId"=$2
     ${issueFactoryTurn}
@@ -224,10 +237,10 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     LEFT JOIN artifacts a ON a.id=report."artifactId" AND a."userId"=$2
     LEFT JOIN artifact_versions report_version ON report_version."artifactId"=a.id AND report_version.version=a."latestVersion" AND report_version.sha256=report.sha256
     LEFT JOIN LATERAL (SELECT "candidateId",output FROM factory_attempts WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL AND status IN ('passed','failed','blocked','waiting') ORDER BY position DESC LIMIT 1) review ON true
-    LEFT JOIN factory_candidates candidate ON candidate.id=$3 AND candidate."taskId"=$1
+    ${factoryCandidateEvidence}
     LEFT JOIN run_publications publication ON publication."runId"=candidate."runId" AND publication."userId"=$2
     LEFT JOIN issues i ON i.id=$5 AND i."userId"=$2
-    WHERE current.id=$4 AND current."taskId"=$1 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId]);
+    WHERE current.id=$4 AND current."taskId"=$1 AND t."candidateId" IS NOT DISTINCT FROM $3 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId]);
   const state = publicFactoryState(task, row);
   const { stage } = state;
   const { rows: history } = await tx.query<{ stage: FactoryTaskRecord['stage'] }>(`SELECT stage,min(position) AS position FROM factory_attempts
@@ -242,5 +255,5 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     review: row?.reviewCandidateId || summary ? { verdict, candidateId: row?.reviewCandidateId ?? null, currentCandidateReviewed: Boolean(row?.reviewCandidateId && row.reviewCandidateId === task.candidateId), summary } : null,
     acceptance: row?.artifactId && row.latestVersion ? { artifactId: row.artifactId, version: row.latestVersion, runId: row.reportRunId,
       candidateId: row.reportCandidateId, counts: row.counts, media: row.media } : null,
-    pullRequest: row?.pullRequest ?? null };
+    pullRequest: row?.pullRequest && row.mergeIssue ? { ...row.pullRequest, mergeIssue: row.mergeIssue } : row?.pullRequest ?? null };
 }

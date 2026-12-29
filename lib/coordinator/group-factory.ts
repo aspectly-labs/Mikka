@@ -4,7 +4,7 @@ import { groupListChanged } from '@/lib/live/lists'
 import { groupChatChanged } from '@/lib/live/groups'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { isFactoryStage } from '@/lib/factory/contract'
-import { factoryStagesSql } from '@/lib/factory/public-flow'
+import { factoryCandidateEvidence, factoryStagesSql } from '@/lib/factory/public-flow'
 import { factoryEventId } from '@/lib/factory/event-id'
 import type { GroupRuntime, GroupReply } from './group-turns'
 import type { GroupTaskReference } from './group-routing'
@@ -32,22 +32,13 @@ type TaskState = { taskId:string|null; issueId:string; status:string; stage:stri
 // A no-repository deliverable is terminal at approval/passed. Only the actual
 // acceptance ledger for the current candidate and epoch proves completion;
 // ordinary approval/passed or a model-authored output field is insufficient.
-const acceptedDeliverableSql=`(t.stage='approval' AND t.status='passed' AND EXISTS (
-  SELECT 1 FROM factory_deliverable_acceptances accepted
-  JOIN factory_candidates candidate ON candidate.id=accepted."candidateId" AND candidate."taskId"=accepted."taskId"
-  JOIN factory_attempts approved ON approved.id=t."attemptId" AND approved."taskId"=t.id
-  WHERE accepted."taskId"=t.id AND accepted."candidateId"=t."candidateId" AND accepted."userId"=t."userId"
-    AND candidate.kind IN ('report','deliverable')
-    AND approved.output->>'deliverableAcceptanceId'=accepted.id::text
-    AND approved.output->>'requestEpoch'=t."sourceEventId"::text))`
-const mergedCandidateSql=`(t.stage='publish' AND t.status='passed' AND EXISTS (
-  SELECT 1 FROM factory_merges merged
-  JOIN factory_candidates candidate ON candidate.id=merged."candidateId" AND candidate."taskId"=merged."taskId"
-  JOIN factory_attempts published ON published.id=t."attemptId" AND published."taskId"=t.id
-  WHERE merged."taskId"=t.id AND merged."candidateId"=t."candidateId" AND merged."userId"=t."userId"
-    AND merged.status='merged' AND candidate.kind='repository'
-    AND published.output->>'mergeId'=merged.id::text
-    AND published.output->>'requestEpoch'=t."sourceEventId"::text))`
+const taskEvidenceSql=`LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
+  ${factoryCandidateEvidence}`
+const acceptedDeliverableSql=`(t.stage='approval' AND t.status='passed' AND proof.accepted
+  AND a.output->>'deliverableAcceptanceId'=acceptance.id::text
+  AND a.output->>'requestEpoch'=t."sourceEventId"::text)`
+const mergedCandidateSql=`(t.stage='publish' AND t.status='passed' AND proof.merged
+  AND a.output->>'mergeId'=m.id::text AND a.output->>'requestEpoch'=t."sourceEventId"::text)`
 // Unified Warp Factory answer-outcome completion: terminates directly after `execute/passed`
 // without requiring review/approval/PR/merge stages. Uses `to_jsonb(t)` so minimal schema fixtures remain safe.
 const answeredOutcomeSql=`(t.stage='execute' AND t.status='passed' AND to_jsonb(t)->'route'->>'outcome'='answer')`
@@ -214,11 +205,11 @@ async function sourceEvent(client:Query,input:{id:string;userId:string;botId:str
 
 async function readTask(client:Query,userId:string,issueId:string,botId:string):Promise<TaskState | null> {
   const stmt = dialect.sqlToQuery(sql`SELECT t.id AS "taskId",t."issueId",t.status,t.stage,t.revision,
-    COALESCE(a."runId",(SELECT produced."runId" FROM factory_candidates produced WHERE produced.id=t."candidateId" AND produced."taskId"=t.id)) AS "runId",
+    COALESCE(a."runId",candidate."runId") AS "runId",
     t."sourceEventId" AS "requestEpoch",${sql.raw(acceptedDeliverableSql)} AS "acceptedDeliverable",${sql.raw(mergedCandidateSql)} AS "mergedCandidate",${sql.raw(answeredOutcomeSql)} AS "answeredOutcome",
     ARRAY(SELECT DISTINCT fa."runId" FROM factory_attempts fa JOIN ${agentRuns} r ON r.id=fa."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
       WHERE fa."taskId"=t.id AND fa.stage IN (${sql.raw(factoryStagesSql)}) AND fa.output->>'requestEpoch'=t."sourceEventId"::text) AS "artifactRunIds"
-    FROM factory_tasks t LEFT JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} ORDER BY t."createdAt" DESC LIMIT 1`)
+    FROM factory_tasks t ${sql.raw(taskEvidenceSql)} WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} ORDER BY t."createdAt" DESC LIMIT 1`)
   const {rows:[row]}=await client.query<TaskState & {artifactRunIds:string[]}>(stmt.sql, stmt.params)
   if (row && !isFactoryStage(row.stage)) return null
   if (!row) return {taskId:null,issueId,status:'pending',stage:'execute',revision:0,runId:null,requestEpoch:null}
@@ -317,6 +308,7 @@ export function groupMessageAgent(text:string):'claude_code'|'codex'|undefined {
 /** Bound tasks with a reportable revision their group has not been told (b: group_task_bindings, t: factory_tasks). */
 export const pendingTaskReportsSql=`FROM group_task_bindings b
     JOIN factory_tasks t ON t."issueId"=b."issueId" AND t."userId"=b."userId" AND t."botId"=b."executionBotId" AND t."sourceEventId"=b."sourceEventId"
+    ${taskEvidenceSql}
     WHERE t.revision>b."lastReportedRevision" AND t.stage IN (${factoryStagesSql}) AND (t.status IN ('failed','blocked','waiting','cancelled','revoked') OR (t.stage='approval' AND t.status='pending') OR ${acceptedDeliverableSql} OR ${mergedCandidateSql} OR ${answeredOutcomeSql})`
 
 /** The existing minute worker and group reads publish confirmed lifecycle

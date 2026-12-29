@@ -14,7 +14,7 @@ import { latestThreadRunsSql } from './threads/history-sql'
 import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
-import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed } from './factory/public-flow'
+import { activeFactoryQuestion, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed } from './factory/public-flow'
 import { directEvidenceSql } from './factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactorySubject } from './factory/issue-subject-sql'
 import { threadTitle } from './short-title'
@@ -41,8 +41,7 @@ function directoryFactoryLateralSql(owner: string, workspace: string) {
       SELECT t.stage,t.status,t.route,
         (${factorySourceAllowed}) AS allowed,
         (t."botId" IS NOT DISTINCT FROM root."botId" AND subject.thread_id=root.thread_id) AS matches,
-        (${factoryMerged}) AS merged,
-        (${factoryAccepted}) AS accepted,
+        ${factoryCompletionFacts},
         fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt",fq."updatedAt" AS "questionSince",
         EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
           AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${answeredFactoryQuestion}
@@ -50,7 +49,7 @@ function directoryFactoryLateralSql(owner: string, workspace: string) {
             AND agent_runs.status<>'waiting_input' AND agent_runs.outcome IS DISTINCT FROM 'needs_input'))) AS "hasAnsweredQuestion"
       FROM factory_tasks t
       LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
-      LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
+      ${factoryCandidateEvidence}
       ${issueFactorySubject}
       LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
         AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) fq ON true
@@ -68,7 +67,7 @@ const pendingFactoryAttention = `factory.allowed AND factory.matches
   AND i.status NOT IN ('done','canceled','cancelled','duplicate')
   AND factory.status NOT IN ('cancelled','revoked') AND NOT factory.merged AND NOT factory.accepted
   AND NOT (factory.stage='execute' AND factory.status='passed' AND factory.route @> '{"outcome":"answer"}')
-  AND (factory."questionSince" IS NOT NULL OR factory.status IN ('blocked','failed')
+  AND (factory."mergeIssue" IS NOT NULL OR factory."questionSince" IS NOT NULL OR factory.status IN ('blocked','failed')
     OR (factory.stage='clarify' AND factory.status='waiting')
     OR (factory.stage='spec' AND factory.status='passed')
     OR (factory.stage='approval' AND factory.status IN ('pending','waiting')))`
@@ -82,7 +81,7 @@ const directoryWorkMetaSql = `jsonb_build_object(
         'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'directTurn',${directEvidenceSql()},
         'factory',CASE WHEN factory.allowed AND factory.matches THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
-          'merged',factory.merged,'accepted',factory.accepted,'questionSince',factory."questionSince",
+          'merged',factory.merged,'mergeIssue',factory."mergeIssue",'accepted',factory.accepted,'questionSince',factory."questionSince",
           'hasAnsweredQuestion',factory."hasAnsweredQuestion",
           'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
         ) ELSE NULL END

@@ -989,8 +989,8 @@ test(
             VALUES($1,'owner',$2,'https://github.com/example/fixture.git','github.com/example/fixture',$3)
             ON CONFLICT ("runId") DO UPDATE SET "pullRequest"=EXCLUDED."pullRequest"`,[producerRun,state.task.issueId,JSON.stringify({url:'https://github.com/example/fixture/pull/1',state:'closed'})]);
           assert.equal((await readFactoryFlow(db,state.task)).stage,'handoff','closed without merge is never completed');
-          await db.query(`INSERT INTO factory_merges(id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"finishedAt")
-            VALUES($1,$2,$3,'owner',$4,'https://github.com/example/fixture/pull/1',$5,'merged','github',now())`,[randomUUID(),state.task.id,state.task.candidateId,randomUUID(),sha]);
+          await db.query(`INSERT INTO factory_merges(id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,"headSha",status,source,"finishedAt")
+            VALUES($1,$2,$3,'owner',$4,'https://github.com/example/fixture/pull/1',$5,$5,'merged','github',now())`,[randomUUID(),state.task.id,state.task.candidateId,randomUUID(),sha]);
           const merged = await readFactoryFlow(db,state.task);
           assert.equal(merged.stage,'completed'); assert.equal(merged.needsYou,undefined);
         } finally { emitPresentation=false; }
