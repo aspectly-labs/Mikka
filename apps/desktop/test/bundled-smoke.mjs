@@ -178,7 +178,7 @@ try {
   }
   // Keep one reader alive at the same URL. Neither cancellation should close
   // its connection until switching servers replaces the document.
-  const live = await page.evaluateHandle(async () => {
+  const live = await page.waitForFunction(async () => {
     const open = async signal => {
       const response = await fetch('/mikka/api/agents/eve/v1/session/wrun_smoke/stream', { signal, cache: 'no-store' })
       const reader = response.body.getReader()
@@ -192,7 +192,7 @@ try {
     const cancelled = await open()
     await cancelled.cancel()
     return active
-  })
+  }, undefined, { timeout: 10_000 })
   assert.equal(selfHosted.streams.length, 3)
   const [active, aborted, cancelled] = selfHosted.streams
   const waitForClose = async stream => {
