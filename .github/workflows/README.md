@@ -5,9 +5,10 @@ bindings. Current workflow files define the triggers and selected coverage.
 
 ## Pull requests: blocking checks
 
-Every ordinary PR push can trigger up to three workflows: CI, Browser gate,
-and Cloudflare API source qualification for PRs targeting main. CI runs
-affected source, unit and daemon checks on Node 24 only
+Ordinary PR pushes trigger CI and Browser gate. For PRs targeting `main`,
+including drafts, `Cloudflare source checks` runs the read-only `source` job
+on `opened`, `reopened` and `synchronize`. CI runs affected source, unit and
+daemon checks on Node 24 only
 ([2026-11-22-1430](../../docs/design/decisions/2026-11-22-1430-ci-node24-only.md)).
 PRs targeting dev, which has no merge queue, retain selected acceptance in the
 protected UI check.
@@ -173,9 +174,9 @@ product regression. Main pushes and merge groups continue normal full coverage.
   and desktop releases wait for that exact commit
   (`scripts/release/ci-gate.mjs`). Production acceptance workflows have their
   own successful-Web triggers and account queues.
-- Every push to `main` runs `cloudflare-source.yml`. It shares the source
-  checks used by `cloudflare-api-image.yml` for PRs and rebuilds. Its separate
-  workflow name keeps push completions from triggering deployment workflows.
+- Every push to `main` runs `cloudflare-source.yml`, the same workflow as PRs
+  targeting `main`. Its completion cannot trigger deployment. The manual
+  `cloudflare-api-image.yml` workflow reuses the source checks for rebuilds.
 - The special suites (`analytics-ssr`, `cloud-computer`, `desktop`,
   `e2b-byos`, `site-search`, `ssh-device-backend`, `unattended-sandbox`) run on
   pull requests only, selected by trusted dependencies or their existing path filters; each can still be run
