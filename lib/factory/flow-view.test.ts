@@ -22,6 +22,7 @@ test('browser flow approval rejects delegated credentials, cross-origin writes a
 });
 
 test('public stages require merge evidence and keep cancellation distinct', () => {
+  assert.equal(publicFactoryStage('verify','running',false),'review');
   assert.equal(publicFactoryStage('approval','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',false),'handoff');
   assert.equal(publicFactoryStage('monitor','passed',false),'handoff');

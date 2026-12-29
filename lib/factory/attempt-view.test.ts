@@ -24,7 +24,7 @@ test('one canonical stage projection keeps spec and real review roles distinct',
   ]);
   assert.deepEqual([...views].map(([id, view]) => [id, view.stage, view.role]), [
     ['planner', 'spec', 'plan'], ['implementation', 'implement', 'implement'], ['reviewer', 'review', 'review'],
-    ['verifier', 'implement', 'review'], ['handoff', 'handoff', null],
+    ['verifier', 'review', 'review'], ['handoff', 'handoff', null],
   ]);
 });
 

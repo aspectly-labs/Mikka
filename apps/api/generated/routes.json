@@ -647,7 +647,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "d70f94936ed87ff2ab4d70d389ef2ea98765d42208f42dce9d5c81ba796108aa"
+      "sourceHash": "c3b8113e052c520922ad9af537731e19a712a8937a99e5142bed1a99d54fbd78"
     },
     {
       "path": "/mikka/api/coordinator/overview",
@@ -1133,7 +1133,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "e524c02c4b4574fd3f598bedded94f3f76cca968b265a1945c9ab4bbd9141330"
+      "sourceHash": "9f11469612d07f4e4df3808b6c2efdf8f11f1d397b868319d0adeb7d9424a6c6"
     },
     {
       "path": "/mikka/api/factory/monitor-incidents/[incidentId]/links",

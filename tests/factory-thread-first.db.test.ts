@@ -8,6 +8,9 @@ import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { inRequest, threadActionSession } from './support/thread-action-request'
+import { AgentProfileStore } from '../lib/factory/agent-profile-store'
+import { readWorkspaceBlueprints } from '../lib/factory/blueprint-http'
 import { createThread } from '../lib/threads/store'
 import { withPoolTransaction } from '../lib/db/pool-transaction'
 import { adoptProviderContinuation, createFactoryStore } from '../lib/factory/store'
@@ -589,5 +592,152 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     await pool.query('DELETE FROM issues WHERE id = $1', [issueId])
     assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE id = $1', [routed.task.id])).rowCount, 0)
     assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE id = $1', [survivingTask.id])).rowCount, 1)
+  })
+
+  await t.test('Blueprint uses the authenticated Factory scope before totals and paging, including direct Threads', async () => {
+    const workspaceId = wsB.id
+    const target = { workspaceId, ownerId, botId: botB, environmentId: envB }
+    const otherBot = await seedBoundBot(pool, workspaceId, ownerId, { environmentId: envB })
+    const delivered = await createThread(db, { ...target, title: 'Direct deliverable' })
+    const answer = await createThread(db, { ...target, title: 'Direct question' })
+    const waiting = await createThread(db, { ...target, title: 'Waiting for a reply' })
+    const hidden = await createThread(db, { ...target, title: 'Archived' })
+    const mismatched = await createThread(db, { ...target, botId: otherBot })
+    const foreign = await createThread(db, { ...target, ownerId: otherUserId })
+    const task = (threadId: string, fields: Partial<Parameters<typeof insertThreadTask>[1]> = {}) =>
+      withPoolTransaction(pool, tx => insertThreadTask(tx, { threadId, botId: botB, userId: ownerId, ...fields }))
+    await task(delivered.id, { status: 'passed', route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } })
+    await task(answer.id, { status: 'passed' })
+    await task(waiting.id, { stage: 'clarify', status: 'waiting' })
+    await task(hidden.id)
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [hidden.id])
+    await task(mismatched.id)
+    await task(foreign.id)
+    for (let index = 0; index < 26; index++) {
+      const thread = await createThread(db, { ...target, botId: otherBot })
+      await task(thread.id, { botId: otherBot })
+    }
+
+    const { GET } = await import('../app/api/factory/blueprints/route')
+    const session = await threadActionSession(ownerId, workspaceId)
+    const request = (botId?: string) => {
+      const url = new URL('/api/factory/blueprints', session.headers.origin)
+      url.searchParams.set('workspaceId', workspaceId)
+      if (botId !== undefined) url.searchParams.set('botId', botId)
+      const req = new Request(url, { headers: session.headers })
+      return inRequest(req, () => GET(req))
+    }
+    const get = async (botId?: string) => {
+      const response = await request(botId)
+      assert.equal(response.status, 200)
+      assert.ok(response.headers.get('X-Request-Id'))
+      return await response.json() as Awaited<ReturnType<typeof readWorkspaceBlueprints>>
+    }
+    const selected = await get(botB)
+    assert.deepEqual(selected.recentRuns.map(r => [r.threadId, r.issueId, r.title, r.stage, r.workStatus]), [
+      [waiting.id, null, 'Waiting for a reply', 'triage', 'needs_you'],
+      [answer.id, null, 'Direct question', 'triage', 'done'],
+      [delivered.id, null, 'Direct deliverable', 'implement', 'done'],
+    ])
+    assert.deepEqual(selected.stageCounts.triage, { active: 0, waiting: 1, failed: 0, total: 2 })
+    assert.deepEqual(selected.stageCounts.implement, { active: 0, waiting: 0, failed: 0, total: 1 })
+    assert.equal(selected.humanReviewCount, 1)
+
+    const all = await get()
+    assert.equal(all.recentRuns.length, 25)
+    assert.deepEqual(all.stageCounts.triage, { active: 26, waiting: 1, failed: 0, total: 28 })
+    assert.equal((await request('')).status, 400)
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [botB])
+    assert.deepEqual((await get(botB)).recentRuns, [])
+    await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, ownerId])
+    assert.equal((await request(botB)).status, 403)
+  })
+
+  await t.test('Blueprint retains the primary Thread across review and handoff, without reviving hidden task history', async () => {
+    const workspaceId = wsA.id
+    const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId: envA })
+    const scope = { workspaceId, ownerId, botId }
+    const read = () => readWorkspaceBlueprints(pool, scope)
+    const issueId = await seedIssue(pool, ownerId, workspaceId, { registered: true })
+    const thread = await createThread(db, { ...scope, issueId, environmentId: envA, title: 'Primary' })
+    const checker = await createThread(db, { ...scope, issueId, environmentId: envA, title: 'Independent check' })
+    const run = { workspaceId, userId: ownerId, agentId, botId, issueId }
+    const producer = await seedRun(pool, { ...run, threadId: thread.id, status: 'running' })
+    const reviewer = await seedRun(pool, { ...run, threadId: checker.id, kind: 'acceptance', status: 'running' })
+    const create = async (status: string, runId?: string) => {
+      const sourceEventId = randomUUID()
+      await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Task"}')`, [sourceEventId, ownerId, botId, issueId, sourceEventId])
+      return withPoolTransaction(pool, tx => insertThreadTask(tx, {
+        userId: ownerId, botId, issueId, threadId: null, sourceEventId, stage: 'execute', status, runId,
+        route: { outcome: 'pull_request', rationale: 'Private information' },
+      }))
+    }
+    await create('failed')
+    const task = await create('running', producer)
+    const profiles = new AgentProfileStore(pool)
+    const worker = await profiles.create(scope, { name: 'Release engineer' })
+    const other = await profiles.create({ workspaceId, ownerId: otherUserId }, { name: 'Private profile' })
+    const assign = (id: string) => pool.query(`UPDATE agent_runs
+      SET "agentDefinition"=jsonb_build_object('agentProfile',jsonb_build_object('profileId',$2::text))
+      WHERE id=$1`, [producer, id])
+    await assign(other.id)
+    assert.notEqual((await read()).recentRuns[0].workerId, other.id)
+    await assign(worker.id)
+    assert.equal((await read()).recentRuns[0].workerId, worker.id)
+
+    await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [producer])
+    await pool.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [task.attemptId])
+    const reviewId = randomUUID(), handoffId = randomUUID()
+    await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES ($1,$2,'review',1,2,'running',$3,'Independent review')`, [reviewId, task.id, reviewer])
+    await pool.query(`UPDATE factory_tasks SET stage='review',status='running',"attemptId"=$1 WHERE id=$2`, [reviewId, task.id])
+    const review = await read()
+    assert.deepEqual(review.recentRuns.map(r => [r.id, r.issueId, r.threadId, r.stage]), [[task.id, issueId, thread.id, 'review']])
+    assert.equal(review.stageCounts.implement.total, 0)
+    assert.equal(review.stageCounts.review.active, 1)
+    assert.equal(review.recentRuns[0].workerId, 'reviewer')
+    assert.equal(JSON.stringify(review).includes('Private information'), false)
+
+    const question = randomUUID(), candidate = randomUUID()
+    await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
+      VALUES ($1,$2,repeat('a',40),'o/r','preview','repo',$3)`, [candidate, task.id, producer])
+    await pool.query(`INSERT INTO factory_questions
+      (id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision",
+       "waitingBinding",kind,question,request,status,reason,"sourceEventId")
+      SELECT $1,"userId","issueId",id,"attemptId",stage,$2,'test',revision,'{}','decision','Which scope?','{}','open','test',"sourceEventId"
+      FROM factory_tasks WHERE id=$3`, [question, reviewer, task.id])
+    const open = await read()
+    assert.equal(open.recentRuns[0].workStatus, 'needs_you')
+    assert.equal(open.humanReviewCount, 1)
+    await pool.query('UPDATE factory_tasks SET "candidateId"=$1 WHERE id=$2', [candidate, task.id])
+    assert.equal((await read()).humanReviewCount, 0)
+    await pool.query(`UPDATE factory_questions SET "candidateId"=$2,status='waiting_user',"expiresAt"=now()-interval '1 hour' WHERE id=$1`, [question, candidate])
+    assert.equal((await read()).humanReviewCount, 0)
+    await pool.query(`UPDATE factory_questions SET "expiresAt"=null,"answerId"=$2 WHERE id=$1`, [question, randomUUID()])
+    assert.equal((await read()).humanReviewCount, 0)
+
+    await pool.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [reviewId])
+    await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason)
+      VALUES ($1,$2,'approval',1,3,'pending','Ready for handoff')`, [handoffId, task.id])
+    await pool.query(`UPDATE factory_tasks SET stage='approval',status='pending',"attemptId"=$1 WHERE id=$2`, [handoffId, task.id])
+    const handoff = await read()
+    assert.equal(handoff.recentRuns[0].threadId, thread.id)
+    assert.equal(handoff.humanReviewCount, 1)
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [producer])
+    assert.equal((await read()).recentRuns[0].threadId, null)
+    await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-12-28"}}}' WHERE id=$1`, [issueId])
+    assert.deepEqual((await read()).recentRuns, [])
+    await pool.query(`UPDATE issues SET content='{"type":"doc"}',status='done' WHERE id=$1`, [issueId])
+    assert.deepEqual((await read()).recentRuns, [])
+    await pool.query(`UPDATE issues SET status='todo' WHERE id=$1`, [issueId])
+    await pool.query(`UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='task' AND id=$1`, [issueId])
+    assert.deepEqual((await read()).recentRuns, [])
+    await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [issueId])
+    assert.equal((await read()).recentRuns.length, 1)
+    await pool.query(`UPDATE factory_tasks SET "sourceEventId"=$1 WHERE id=$2`, [randomUUID(), task.id])
+    assert.deepEqual((await read()).recentRuns, [])
+    await create('cancelled')
+    assert.deepEqual((await read()).recentRuns, [])
   })
 })

@@ -14,9 +14,10 @@ export const GET = defineRoute(
     freshSession: true,
     workspaceId: queryWorkspaceId,
   },
-  async ({ user, workspace, requestId }) => {
+  async ({ user, workspace, request, requestId }) => {
+    const botId = new URL(request.url).searchParams.get('botId') ?? undefined
     try {
-      return routeJson(await readWorkspaceBlueprints(pool, { ownerId: user.id, workspaceId: workspace.id }), 200)
+      return routeJson(await readWorkspaceBlueprints(pool, { ownerId: user.id, workspaceId: workspace.id, botId }), 200)
     } catch (error) {
       return formatBlueprintsError(error, requestId)
     }
