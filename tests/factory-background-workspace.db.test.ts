@@ -118,14 +118,22 @@ test('background Factory transactions use persisted tenants before the APP pool 
         scanned: (await sweepFactoryWatchdog(pool)).scanned,
       }, { next: null, due: new Set(), recovery: false, scanned: 0 })
     }
-    const completion = await sweepFactoryWatchdog(pool, undefined, new Date(), Date.now() + 5000, { userId: owner, runId })
-    assert.equal(completion.scanned, 1)
+    const scanCompletion = async (userId: string, completedRunId: string) => {
+      const completion = await sweepFactoryWatchdog(pool, undefined, new Date(), Date.now() + 5000, { userId, runId: completedRunId })
+      return completion.scanned
+    }
+    assert.equal(await scanCompletion(owner, runId), 1)
     await setAttrs({ mikka: { number } })
     assert.deepEqual((await runRecoveryDueSweeps(pool, options)).due, new Set(['tasks']))
     assert.equal((await reconcileDue(pool, options)).recovery, true)
+    assert.equal(await scanCompletion(stranger, runId), 0)
+    assert.equal(await scanCompletion('', runId), 0)
+    assert.equal(await scanCompletion(owner, randomUUID()), 0)
     assert.equal((await sweepFactoryWatchdog(pool)).scanned, 1)
     const next = await nextRunRecoveryDue(pool, options)
     assert.ok(next !== null && next > Date.now(), 'the restored Task records its next watchdog check')
+    assert.equal((await sweepFactoryWatchdog(pool)).scanned, 0)
+    assert.equal(await scanCompletion(owner, runId), 1)
   })
 
   const a = await fixture(alpha, alphaBot), b = await fixture(beta, betaBot)
