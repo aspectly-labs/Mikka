@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, bots, factoryAttempts, factoryTasks, threads } from '../db/schema'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
@@ -95,7 +96,7 @@ function projectInboxEntry(s: SourceRow, done = false, completionAction?: string
 
 // All Inbox views, counts and item commands share this authorized source.
 // A teammate's pending handoff may be visible while only its owner can reply.
-function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: string, id?: string, taskIds?: readonly string[], botId?: string) {
+function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: string, id?: string, taskIds?: readonly string[]) {
   // The binding supplies the same $1 owner and $2 workspace used throughout this query.
   const standalone = dialect.sqlToQuery(standaloneRunBinding(userId, workspaceId, sql`latest.id`))
   return { text: `
@@ -163,7 +164,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         WHEN i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[])) THEN 'review'
         WHEN r.id IS NULL AND shared.id IS NOT NULL THEN 'needsReply'
         ELSE NULL END AS reason) attention
-      WHERE ${taskIds ? 'i.id=ANY($10::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
+      WHERE ${taskIds ? 'i.id=ANY($9::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
         AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
       UNION ALL
       SELECT r.id,'conversation','agent',r.title,NULL::uuid,r."userId",r."updatedAt",
@@ -207,8 +208,8 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       AND d."runId" IS NOT DISTINCT FROM s."runId" AND d.reason=s.reason
     LEFT JOIN (${snoozes}) z
       ON z."workspaceId"=$2 AND z."userId"=$1 AND z."itemType"=s.type AND z."itemId"=s.id
-    WHERE ($4::text IS NULL OR s.type=$4) AND ($5::uuid IS NULL OR s.id=$5) AND ($9::uuid IS NULL OR s."botId"=$9)
-    `, values: [...standalone.params, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, botId ?? null, ...(taskIds ? [taskIds] : [])] }
+    WHERE ($4::text IS NULL OR s.type=$4) AND ($5::uuid IS NULL OR s.id=$5)
+    `, values: [...standalone.params, scope.personal, type ?? null, id ?? null, TASK_REVIEW_STATUS, OPEN_TASK_PR_STATES, FACTORY_HANDOFF_STAGES, ...(taskIds ? [taskIds] : [])] }
 }
 /** Read the same actionable set as the Inbox for just this authorized board page. */
 export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userId: string, workspaceId: string, ids: readonly string[]) {
@@ -218,6 +219,39 @@ export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userI
   return new Map(result.rows.map(row => [row.id, row.reason]))
 }
 
+// Filter after locating the Bot for this view. A task's current Bot and the
+// owner of its past action can differ even when the issue is unchanged.
+const byBot = '($9::uuid IS NULL OR "botId"=$9)'
+
+// Only the live source determines issue visibility and whether a dismissal can
+// be reopened. Mutable stage, revision and Thread state cannot date a receipt.
+const receipts = dialect.sqlToQuery(sql`SELECT
+    s.id,s.type,s.source,s.title,s."issueId",s."ownerId",s."rejectedAt",s."rejectedBy",
+    h.id AS "historyId",h.action,h."actorId",h."createdAt" AS "occurredAt",h.reason,
+    to_char(h."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
+    coalesce(s.pending AND h.id=s."dismissalId",false) AS pending,
+    CASE WHEN h.id=s."dismissalId" THEN h.id END AS "dismissalId",
+    false AS "canReply",NULL::timestamptz AS "snoozedUntil",
+    CASE WHEN s.type<>'task' THEN h."runId" WHEN r."userId"=$1 THEN r.id END AS "runId",
+    CASE WHEN s.type='task' THEN th.id ELSE s."threadId" END AS "threadId",
+    CASE WHEN s.type='task' THEN b.id ELSE s."botId" END AS "botId",
+    t.id AS "factoryTaskId",NULL::integer AS "factoryRevision",NULL::jsonb AS "factoryMeta"
+  FROM (
+    SELECT id,"itemType","itemId",action,"actorId","createdAt","runId","ownerId",NULL::text AS reason FROM inbox_history
+    UNION ALL
+    SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId",NULL::text,reason FROM inbox_dismissals
+    WHERE "workspaceId"=$2 AND "userId"=$1
+  ) h JOIN eligible s ON s.type=h."itemType" AND s.id=h."itemId"
+  LEFT JOIN ${agentRuns} r ON r.id=h."runId" AND r."issueId"=s."issueId" AND r."workspaceId"=$2
+    AND (h."ownerId" IS NULL OR h."ownerId"=r."userId") AND r."deletedAt" IS NULL
+  LEFT JOIN ${bots} b ON b.id=r."botId" AND b."ownerId"=r."userId" AND b."workspaceId"=$2 AND b."archivedAt" IS NULL
+    AND (r."userId"=$1 OR mikka_resource_acl_allowed('account',$1,$2,'bot',b.id,'canDiscover'))
+  LEFT JOIN ${threads} th ON th.id=r.thread_id AND th.workspace_id=$2 AND th.owner_id=$1 AND r."userId"=$1
+    AND th.issue_id=s."issueId" AND th.bot_id IS NOT DISTINCT FROM b.id AND th.kind='work' AND th.archived_at IS NULL
+  LEFT JOIN ${factoryAttempts} a ON a."runId"=r.id AND r."userId"=$1
+  LEFT JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."issueId"=s."issueId" AND t."workspaceId"=$2 AND t."userId"=$1
+    AND t."botId" IS NOT DISTINCT FROM r."botId" AND t.status<>'revoked' AND ${sql.raw(factorySourceAllowed)}`).sql
+
 /** The source's own authority is checked on every read/write. Snooze is per
  * viewer, so it never changes a teammate's task or grants execution authority. */
 export class InboxStore {
@@ -226,11 +260,11 @@ export class InboxStore {
   async pendingCounts(reader: InboxReader, workspaceId: string, botId?: string) {
     const userId = typeof reader === 'string' ? reader : reader.id
     return this.guard(reader, workspaceId, async scope => {
-      const source = sourceQuery(userId, workspaceId, scope, undefined, undefined, undefined, botId)
+      const source = sourceQuery(userId, workspaceId, scope)
       const { rows } = await this.pool.query<{ count: number; suggestionCount: number }>(
         `SELECT coalesce(sum(greatest("questionCount",1)) FILTER (WHERE type <> 'suggestion'), 0)::integer AS count,
                 (count(*) FILTER (WHERE type = 'suggestion'))::integer AS "suggestionCount"
-         FROM (${source.text}) eligible WHERE pending AND "dismissalId" IS NULL AND "snoozedUntil" IS NULL`, source.values)
+         FROM (${source.text}) eligible WHERE ${byBot} AND pending AND "dismissalId" IS NULL AND "snoozedUntil" IS NULL`, [...source.values, botId ?? null])
       return rows[0]
     })
   }
@@ -238,14 +272,14 @@ export class InboxStore {
   async list(reader: InboxReader, workspaceId: string, tab: 'pending' | 'done' | 'snoozed', limit: number, cursor?: string, botId?: string): Promise<InboxPage> {
     const userId = typeof reader === 'string' ? reader : reader.id
     return this.guard(reader, workspaceId, async scope => {
-      const source = sourceQuery(userId, workspaceId, scope, undefined, undefined, undefined, botId)
+      const source = sourceQuery(userId, workspaceId, scope)
       const since = (await this.pool.query<{ historySince: Date }>('SELECT "historySince" FROM inbox_metadata')).rows[0].historySince.toISOString()
       if (tab !== 'done') {
         if (cursor && (!/^(task|suggestion|conversation):/.test(cursor) || !isInboxId(cursor.split(':')[1]))) throw new InboxError('inboxInvalid', 422)
         const { rows: items } = await this.pool.query<SourceRow>(`
-          SELECT * FROM (${source.text}) eligible WHERE pending AND "dismissalId" IS NULL AND
+          SELECT * FROM (${source.text}) eligible WHERE ${byBot} AND pending AND "dismissalId" IS NULL AND
             CASE WHEN $10::text='snoozed' THEN "snoozedUntil" IS NOT NULL ELSE "snoozedUntil" IS NULL END
-            AND ($11::text IS NULL OR (type||':'||id)>$11) ORDER BY type,id LIMIT $12`, [...source.values, tab, cursor ?? null, limit + 1])
+            AND ($11::text IS NULL OR (type||':'||id)>$11) ORDER BY type,id LIMIT $12`, [...source.values, botId ?? null, tab, cursor ?? null, limit + 1])
         return { items: items.slice(0, limit).map(s => projectInboxEntry(s)), nextCursor: items.length > limit ? key(items[limit - 1].type, items[limit - 1].id) : null, historySince: since }
       }
       let after: { at: string; id: string } | null = null
@@ -255,20 +289,14 @@ export class InboxStore {
       }
       // Authorization, history ordering and the page bound run in PostgreSQL;
       // the application never loads an account's entire task/history collection.
-      const { rows } = await this.pool.query<SourceRow & { historyId: string; action: string; actorId: string; createdAt: Date; cursorAt: string; completionRunId: string | null }>(`
-        WITH eligible AS (${source.text})
-        SELECT s.*,h.id AS "historyId",h.action,h."actorId",h."createdAt",h."runId" AS "completionRunId",
-          to_char(h."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
-        FROM (
-          SELECT id,"itemType","itemId",action,"actorId","createdAt","runId" FROM inbox_history
-          UNION ALL
-          SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId" FROM inbox_dismissals
-          WHERE "workspaceId"=$2 AND "userId"=$1
-        ) h JOIN eligible s ON s.type=h."itemType" AND s.id=h."itemId"
-        WHERE ($10::timestamptz IS NULL OR (h."createdAt",h.id)<($10::timestamptz,$11::uuid))
-        ORDER BY h."createdAt" DESC,h.id DESC LIMIT $12`, [...source.values, after?.at ?? null, after?.id ?? null, limit + 1])
+      const { rows } = await this.pool.query<SourceRow & { historyId: string; action: string; actorId: string; cursorAt: string }>(`
+        WITH eligible AS (${source.text}), receipts AS (${receipts})
+        SELECT * FROM receipts WHERE ${byBot}
+          AND ($10::timestamptz IS NULL OR ("occurredAt","historyId")<($10::timestamptz,$11::uuid))
+        ORDER BY "occurredAt" DESC,"historyId" DESC LIMIT $12`, [...source.values, botId ?? null, after?.at ?? null, after?.id ?? null, limit + 1])
       const page = rows.slice(0, limit)
-      return { items: page.map(row => ({ ...projectInboxEntry(row.historyId === row.dismissalId ? row : { ...row, dismissalId: null }, true, row.action), completion: { id: row.historyId, action: row.action, actorId: row.actorId, at: row.createdAt.toISOString(), runId: row.completionRunId } })),
+      return { items: page.map(row => ({ ...projectInboxEntry(row, true, row.action),
+        completion: { id: row.historyId, action: row.action, actorId: row.actorId, at: row.occurredAt.toISOString(), runId: row.runId ?? null } })),
         nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ at: page.at(-1)!.cursorAt, id: page.at(-1)!.historyId })).toString('base64url') : null, historySince: since }
     })
   }
