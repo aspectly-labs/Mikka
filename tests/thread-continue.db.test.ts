@@ -327,7 +327,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { identityMasker } = await import('../lib/secrets/mask')
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { threadActionSession } = await import('./support/thread-action-request')
-    const { getIssueThread } = await import('../app/actions/agents')
+    const { getIssueThread, getThreadTurnChanges } = await import('../app/actions/agents')
+    const { gzipSync } = await import('node:zlib')
     const { id, ws, botId, threadId, run, deviceId, start, finish } = await standaloneQueue()
     const tasks = () => pool.query(`SELECT id,"userId","botId","issueId","sourceEventId","candidateId",status,revision,route->>'outcome' AS outcome
       FROM factory_tasks WHERE "threadId"=$1`, [threadId])
@@ -428,14 +429,24 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await persistRunCompletion(id, change.runId, { stopReason: 'turn_ended',
       report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
     await finish(change.runId)
-    assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+    assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], completion: 'delivered', workStatus: 'done' })
     await checkTurn('implement', 'done')
     const after = { chain: cursor.chain, count: cursor.count, position: cursor.latest! }
     const appended = await session.run(() => getIssueThread(null, threadId, { kind: 'history', after }))
     assert.equal(appended.historyPage?.append, true)
     assert.equal(appended.chunks.length, 1, 'a summary-only file delivery appends once, including on completion replay')
     assert.equal(appended.chunks[0].chunk.text, 'Saved')
-    assert.deepEqual(appended.chunks[0].delivery, { fileCount: 1, files: ['notes.txt'] })
+    const fileReceipt = { turnRunId: change.runId, fileCount: 1, files: ['notes.txt'] }
+    assert.deepEqual(appended.chunks[0].delivery, { ...fileReceipt, hasSavedChanges: false })
+    const patch = gzipSync('diff --git a/notes.txt b/notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1 @@\n+From this reply\n')
+    await pool.query(`INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt")
+      VALUES ($1,$2,$3,$4,1,now())`, [change.runId, id, 'b'.repeat(40), patch])
+    const delivery = (await detail()).chunks.find(event => event.delivery)?.delivery
+    assert.deepEqual(delivery, { ...fileReceipt, hasSavedChanges: true })
+    const preview = await session.run(() => getThreadTurnChanges(null, threadId, delivery.turnRunId))
+    assert.equal(preview.state, 'ready')
+    if (preview.state === 'ready') assert.deepEqual(preview.changes.files.map(file => file.path), ['notes.txt'])
+    assert.deepEqual(await session.run(() => getThreadTurnChanges(null, threadId, randomUUID())), { state: 'none' })
     const completed = (await tasks()).rows
     assert.equal(completed.length, 1)
     assert.equal(completed[0].outcome, 'deliverable')
@@ -451,7 +462,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const missing = await flow()
     assert.equal(missing?.completion, undefined)
     const history = await detail()
-    assert.equal(history.chunks.filter(c => 'delivery' in c).length, 1)
+    assert.deepEqual(history.chunks.filter(c => c.delivery).map(c => c.delivery), [delivery])
+    assert.deepEqual(await session.run(() => getThreadTurnChanges(null, threadId, change.runId)), preview)
+    assert.deepEqual(await session.run(() => getThreadTurnChanges(null, threadId, silent.runId)), { state: 'none' })
     assert.equal(history.chunks.filter(c => c.chunk.text === 'Saved').length, 1)
     assert.equal(missing?.workStatus, 'blocked')
     await checkTurn('triage', 'blocked')
@@ -608,7 +621,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.ok('artifactId' in artifact)
     t.after(async () => { await pool.query('DELETE FROM artifacts WHERE id=$1', [artifact.artifactId]) })
     await finish(run)
-    assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+    assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], completion: 'delivered', workStatus: 'done' })
   })
 
   await t.test('Factory withholds an answer on failed checks, a blocker or an outstanding question', async () => {

@@ -209,7 +209,7 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   // Thread-only deliverable (factoryExecution.entrypoint === 'thread', issueId === null, passed) completes without Task acceptance.
   assert.deepEqual(
     publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
-    { stage: 'completed', workStatus: 'done' },
+    { stage: 'completed', completion: 'delivered', workStatus: 'done' },
   );
   // Missing canonical factoryExecution.entrypoint or non-null issueId does not auto-complete.
   assert.equal(

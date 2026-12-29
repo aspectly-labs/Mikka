@@ -50,7 +50,7 @@ export function publicReviewSummary(pr: unknown, branch: unknown): FactoryReview
 const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','completed','cancelled'] as const;
 export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
 export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string; runId?: string };
-export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
+export type FactoryCompletion = 'merged' | 'accepted' | 'answered' | 'delivered';
 export interface FactoryFlowView {
   version: 2; id: string; issueId: string | null; threadId?: string | null; botId: string | null; revision: number;
   stage: FactoryPublicStage; stages: FactoryPublicStage[]; needsYou?: FactoryNeedsYou;
@@ -149,7 +149,7 @@ export function publicFactoryState(
     }
   }
   const completion: FactoryCompletion | undefined = stage === 'completed'
-    ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : answered ? 'answered' : undefined)
+    ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : answered ? 'answered' : threadDeliverable ? 'delivered' : undefined)
     : undefined;
   const flow = { stage, ...(needsYou ? { needsYou } : {}), ...(completion ? { completion } : {}) };
   return { ...flow, workStatus: factoryWorkStatus(task, flow, active ? turnKind : undefined) };

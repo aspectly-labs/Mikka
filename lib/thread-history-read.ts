@@ -1,5 +1,8 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { sql } from 'drizzle-orm'
+import { agentRuns, runCheckpoints } from './db/schema'
+import { pgStatement } from './tenant-data/pg-statement'
 import { pool } from '@/lib/db'
 import { chainChunks } from './issue-run-conversation'
 import { THREAD_CHAIN_LIMIT, THREAD_HISTORY_PAGE_SIZE, type ThreadHistoryInput, type ThreadHistoryPosition } from './thread-history'
@@ -28,19 +31,28 @@ const resultKeys = `
         AND t."threadId"=r.thread_id AND t."botId"=r."botId" AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId")
 `
 
-// The delivery envelope sits outside the worker-controlled chunk. Only the
-// public report summary and a bounded sample of file names cross the wire.
+// Inspect metadata only for the result rows on this page. The diff is opened
+// separately through getThreadTurnChanges, which rechecks owner and chain.
+const [hasSavedChanges] = pgStatement(sql`EXISTS (
+  SELECT 1 FROM ${runCheckpoints} cp JOIN ${agentRuns} source
+    ON source.id=cp."runId" AND source."userId"=cp."userId"
+  WHERE cp."runId"=r.id AND cp.files>0 AND cp."unavailableReason" IS NULL
+)`)
+
+// The delivery envelope sits outside the worker-controlled chunk. Its target
+// always belongs to the turn that submitted this report.
 const resultColumns = `,
   CASE WHEN page.result AND ${noReply} AND NOT EXISTS (
     SELECT 1 FROM run_chunks prior WHERE prior."runId"=r.id AND prior.chunk->>'type' IN ('text','text-delta')
       AND nullif(btrim(coalesce(prior.chunk->>'delta',prior.chunk->>'text'),${whitespace}),'') IS NOT NULL
   ) THEN r.report->>'summary' END AS summary,
   CASE WHEN page.result AND r.report->>'factoryOutcome'='deliverable' THEN jsonb_build_object(
+    'turnRunId',r.id, 'hasSavedChanges',${hasSavedChanges},
     'fileCount',jsonb_array_length(r.report->'filesChanged'),
     'files',jsonb_path_query_array(r.report,'$.filesChanged[0 to 4]')
   ) END AS delivery`
 
-export type ThreadDelivery = { fileCount: number; files: string[] }
+export type ThreadDelivery = { turnRunId: string; hasSavedChanges: boolean; fileCount: number; files: string[] }
 type HistoryChunk = { chunk: Record<string, unknown>; at: Date; delivery?: ThreadDelivery }
 
 function historyChunks(page: Row[]): HistoryChunk[] {

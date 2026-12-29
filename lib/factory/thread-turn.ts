@@ -6,7 +6,7 @@ import { attemptBlockReason, type TaskStateRun } from '../task-state'
 import type { FactoryOutcome, FactoryStatus } from './contract'
 import { blueprintStart, evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
 import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
-import { factoryWorkStatus, publicFactoryState, type FactoryFlowView } from './public-flow'
+import { publicFactoryState, type FactoryFlowView } from './public-flow'
 
 type TurnOutcome = Extract<FactoryOutcome, 'answer' | 'deliverable'>
 export type ThreadTurnEvidence = { outcome: string | null; stopReason: string | null; question: boolean | null }
@@ -80,11 +80,11 @@ export function publicThreadTurn(run: CurrentTurn, evidence: ThreadTurnEvidence)
   const outcome = evidence.outcome === 'answer' || evidence.outcome === 'deliverable' ? evidence.outcome : undefined
   const status = turnStatus({ ...run, finished: Boolean(run.finishedAt), stopRequested: Boolean(run.stopRequestedAt) }, evidence)
   const stage = status === 'passed' ? 'execute' : 'clarify'
-  if (status === 'passed' && outcome === 'deliverable') {
-    return { stage: 'completed', stages: ['triage', 'implement', 'completed'],
-      workStatus: factoryWorkStatus({ stage, status }, { stage: 'completed' }) }
-  }
-  const flow = publicFactoryState({ stage, status }, { outcome, createdAt: run.createdAt, finishedAt: run.finishedAt })
+  const flow = publicFactoryState(
+    { stage, status, issueId: null, route: { factoryExecution: { entrypoint: 'thread' } } },
+    { outcome, createdAt: run.createdAt, finishedAt: run.finishedAt },
+  )
+  if (flow.completion === 'delivered') return { ...flow, stages: ['triage', 'implement', 'completed'] }
   return { ...flow, stages: flow.stage === 'triage' ? ['triage'] : ['triage', flow.stage] }
 }
 

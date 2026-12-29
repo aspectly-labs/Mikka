@@ -3,6 +3,7 @@ import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { createFactoryStore } from './store';
+import { blueprintReceipt } from './blueprint-spec';
 import { createFactorySpecApproval } from './spec-approval';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { factoryTestLifecycle } from "../../tests/helpers/factory-test-authority";
@@ -908,7 +909,8 @@ test(
           assert.equal(again.task.attemptId, phaseBinding.attemptId);
           assert.equal(again.attempts[0].runId, phaseRun);
           assert.equal(again.attempts[0].sessionId, phaseSession);
-          assert.deepEqual(again.attempts[0].output, { checkpoint: stage, requestEpoch: again.task.sourceEventId });
+          assert.deepEqual(again.attempts[0].output, { checkpoint: stage, requestEpoch: again.task.sourceEventId,
+            blueprint: blueprintReceipt(['start','start:work','triage:2']) });
           assert.equal(again.task.revision, phase.task.revision);
         } finally {
           await reconnect.end();

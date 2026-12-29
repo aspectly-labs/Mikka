@@ -647,7 +647,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "c3b8113e052c520922ad9af537731e19a712a8937a99e5142bed1a99d54fbd78"
+      "sourceHash": "53ee0d0018ab34a84ed1541a5ba4d79dbd92a5d1a01f273770a3010b1d6a1c66"
     },
     {
       "path": "/mikka/api/coordinator/overview",
@@ -676,7 +676,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "cfbcf4d92858df4983946f7311131a3b8c83404539c7b79f712bf401d1ff1e24"
+      "sourceHash": "ef91449ef0ce46b7f105a013bed3ee8546d980551a4d7387defdf22c20d40e2d"
     },
     {
       "path": "/mikka/api/credentials/oidc",
@@ -1201,8 +1201,7 @@
         "GET",
         "POST"
       ],
-      "maxDuration": 120,
-      "sourceHash": "0c7ec2700bdfe817ac83ccc8d6da8b9e7ab3bd53f5b3931bf7e3e3af4f3860a9"
+      "sourceHash": "aae9b00ad96b0f5b404b2d604eb300561def98196f0de279bf48e6c4189abdf3"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]/activity",
@@ -3845,7 +3844,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "064f60b09889a24a992b26ee445b5b4e79e01fa7637109c472dcae57a2dbd0fc"
+      "sourceHash": "4cf52e0ecff819275350dfd4e6b871d55bda2fde8e87e00953639145e7174778"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",
