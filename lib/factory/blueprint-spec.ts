@@ -172,7 +172,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
       internalStage: 'review', scopeId: 'work', workerId: 'reviewer', skippable: true,
       to: [
         { to: 'completed', when: 'Answer outcome terminates without handoff', rule: { outcomeIn: ['answer'] } },
-        { to: 'implement', when: 'Independent review found issues requiring repair', rule: { repair: true } },
+        { to: 'implement', when: 'Independent review requested changes', rule: { repair: true } },
         { to: 'handoff', when: 'Independent review completed and ready for human handoff' },
       ],
     },

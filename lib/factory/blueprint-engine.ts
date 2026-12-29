@@ -12,7 +12,6 @@ import {
 interface BlueprintTransitionResult {
   nextInternalStage: FactoryStage | undefined
   matchedTransition: BlueprintTransition | null
-  requiredGate: BlueprintGateKind | null
 }
 
 /** Select the authoritative blueprint for a task from its frozen route metadata. */
@@ -112,19 +111,17 @@ export function evaluateBlueprintNextStage(
   }
   const current = findEntryForInternalStage(flattenBlueprintStages(blueprint), input.currentInternalStage)
   if (!current) throw new FactoryError('factoryTransition')
-  const requiredGate = stageRequiresGate(blueprint, input.currentInternalStage, outcome)
   const matched = firstMatch(current.stage.to, ctx)
 
   // Advance inside multi-step internal progression (e.g. handoff: approval -> publish), keeping publish terminal.
   const subIndex = current.ownedInternalStages.indexOf(input.currentInternalStage)
   if (outcome !== 'answer' && input.currentInternalStage !== 'publish' && subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
-    return { nextInternalStage: current.ownedInternalStages[subIndex + 1], matchedTransition: matched, requiredGate }
+    return { nextInternalStage: current.ownedInternalStages[subIndex + 1], matchedTransition: matched }
   }
 
   return {
     nextInternalStage: resolveTargetInternalStage(blueprint, matched.to, ctx),
     matchedTransition: matched,
-    requiredGate,
   }
 }
 

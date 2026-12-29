@@ -180,7 +180,7 @@ export function resolveWorkerExecutionRoute(
   worker: Pick<FactoryWorker, 'routing'>,
   defaults: { place: 'cloud' | 'device'; harness?: string | null; provider?: string | null },
 ): ExecutionRoute {
-  const routing = workerRoutingSchema.parse(worker.routing)
+  const { routing } = worker
   const effectivePlace = routing.place === 'inherit' ? defaults.place : routing.place
   if (routing.harness === 'eve_factory') {
     if (effectivePlace !== 'cloud') throw new FactoryError('factoryRouteUnavailable')
