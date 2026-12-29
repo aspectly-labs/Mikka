@@ -4,8 +4,8 @@ import test from 'node:test'
 /**
  * The server runtime this repository owns after retiring Next.js, checked at
  * runtime rather than at the type level: the request-scoped cache, read-only
- * request headers, handler redirects, the deployment base path and the locale
- * rules used by server routes and redirects.
+ * request headers, the deployment base path and the locale rules used by
+ * server routes and links.
  *
  * `MIKKA_BASE_PATH` is read once when the module graph is first evaluated, so it
  * has to be set before the imports below. Serving under `/mikka` is the real
@@ -15,7 +15,6 @@ process.env.MIKKA_BASE_PATH = '/mikka'
 
 const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
 const serverOnly = await import('../server-only')
-const navigation = await import('./navigation')
 const serverReact = await import('./react')
 const serverRuntime = await import('./server')
 const requestHeaders = await import('./headers')
@@ -30,24 +29,6 @@ test('the server boundary marker contributes no runtime exports', () => {
   // that resolves here. What matters at runtime is that importing it is inert,
   // so the marker can sit inside a server module without pulling anything in.
   assert.deepEqual(Object.keys(serverOnly), [])
-})
-
-test('a nested handler answer throws a marker the dispatcher turns into HTTP', () => {
-  // Route handlers cannot return a location from nested code, so these throw
-  // and `apps/api/src/application.ts` maps the marker onto a response. A wrong
-  // status here becomes a wrong redirect for every caller at once.
-  assert.throws(
-    () => navigation.redirect('/sign-in'),
-    (error: unknown) => error instanceof navigation.NavigationResponse
-      && error.status === 307 && error.location === '/sign-in',
-    'redirect is a 307 with its location',
-  )
-  assert.throws(
-    () => navigation.notFound(),
-    (error: unknown) => error instanceof navigation.NavigationResponse
-      && error.status === 404 && error.location === undefined,
-    'notFound carries no location',
-  )
 })
 
 test('the server graph memoises cache calls per request, never across requests', () => {
@@ -127,7 +108,7 @@ test('the server request URL drops the deployment prefix exactly once', () => {
   for (const path of ['/elsewhere/dashboard', '/mikkabox']) assert.equal(new serverRuntime.RouteURL('http://localhost' + path).pathname, path)
 })
 
-test('server redirects stay unprefixed and keep the query', () => {
+test('server links stay unprefixed and keep the query', () => {
   assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'en' }), '/dashboard')
   assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'zh-CN' }), '/dashboard')
   assert.equal(
@@ -135,13 +116,9 @@ test('server redirects stay unprefixed and keep the query', () => {
     '/search?q=needle&tag=a&tag=b&n=2#h',
   )
   assert.equal(serverLocalized.getPathname({ href: 'https://example.com/x', locale: 'en' }), 'https://example.com/x', 'an absolute URL is left alone')
-  assert.throws(
-    () => serverLocalized.redirect({ href: '/sign-in', locale: 'en' }),
-    (error: unknown) => error instanceof navigation.NavigationResponse && error.status === 307 && error.location === '/sign-in',
-  )
 })
 
-test('only a leading legacy locale is stripped from links and redirects', () => {
+test('only a leading legacy locale is stripped from links', () => {
   for (const locale of ['en', 'zh-CN']) {
     for (const href of ['/', '/api/integrations/composio/connect?intent=coi_x', '/api/auth/session', '/sign-in?next=%2F',
       '/dashboard/en', '/dashboard?a=1#h', '//example.test/x']) {
