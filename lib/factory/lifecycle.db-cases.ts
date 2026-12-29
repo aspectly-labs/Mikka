@@ -36,11 +36,16 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
   };
   const dispatch=createFactoryDispatch(pool,store,queue,{configure:{execute:async()=>{if(rejectConfiguration)throw new Error('configuration failed');}},freeze:async(tx,_task,id)=>{await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',[id,JSON.stringify({schemaVersion:1,definitionDigest:'fixture',harness:'codex'})]);}});
   const questions=createFactoryQuestions(pool,store,dispatch);
-  const recordQuestion = async (service: typeof questions, runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
+  const stopWithQuestion = async (runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
+    const questionId = randomUUID();
     await drizzle(pool).update(agentRuns).set({
       status: 'stopped', stopReason: 'asked_human', sessionId,
-      report: { question: { questionId: randomUUID(), kind, question, options: [] } },
+      report: { question: { questionId, kind, question, options: [] } },
     }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, 'owner')));
+    return questionId;
+  };
+  const recordQuestion = async (service: typeof questions, runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
+    await stopWithQuestion(runId, sessionId, kind, question);
     return service.record('owner', runId);
   };
   const ask = async (sessionId: string, kind: RunQuestion['kind'], text: string, beforeStop?: (runId: string) => Promise<void>) => {
@@ -294,7 +299,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"='missing-consumer' WHERE id=$1`,[d.runId]);
     const other=await store.route('owner',await fixture());
     const queued=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='independent-question',report='{"openQuestions":["Need input"]}' WHERE id=$1`,[queued.runId]);
+    await stopWithQuestion(queued.runId, 'independent-question', 'decision', 'Need input');
     await createFactoryReconciler(pool,store,questions)('owner');
     assert.equal((await store.read('owner',r.task.id)).task.status,'blocked');
     assert.equal((await store.read('owner',other.task.id)).task.status,'waiting');
@@ -302,8 +307,25 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
   await t.test('asked_human completion reconciles into waiting rather than cancelled',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='reconcile-session',report='{"openQuestions":["Need input"]}' WHERE id=$1`,[d.runId]);
+    const questionId = await stopWithQuestion(d.runId, 'reconcile-session', 'decision', 'Need input');
     await createFactoryReconciler(pool,store,questions)('owner');
     assert.equal((await store.read('owner',r.task.id)).task.status,'waiting');
+    assert.equal((await questions.record('owner', d.runId)).id, questionId);
+  });
+  await t.test('stops without a structured question block without opening a question', async () => {
+    for (const stopReason of ['asked_human', 'blocked'] as const) {
+      const r = await store.route('owner', await fixture());
+      const d = await dispatch('owner', { binding: factoryBinding(r.task), agentId, deviceRepoId: repoId });
+      await drizzle(pool).update(agentRuns).set({
+        status: 'stopped', stopReason, sessionId: 'missing-handoff',
+        report: { openQuestions: ['Need input'], blockedOn: 'External dependency' },
+      }).where(eq(agentRuns.id, d.runId));
+      await denies(() => questions.record('owner', d.runId), 'factoryInvalid');
+      await createFactoryReconciler(pool, store, questions).run('owner', d.runId);
+      const { task } = await store.read('owner', r.task.id);
+      assert.equal(task.status, 'blocked');
+      assert.match(task.reason, /factoryInvalid/);
+      assert.equal((await pool.query('SELECT id FROM factory_questions WHERE "originRunId"=$1', [d.runId])).rowCount, 0);
+    }
   });
 }

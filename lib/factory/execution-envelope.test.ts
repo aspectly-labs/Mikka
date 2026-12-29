@@ -147,14 +147,19 @@ test('enforceSourceFactoryExecution inherits sealed envelopes and rejects outcom
   assert.equal(narrowed?.readOnly, true)
   assert.equal(narrowed?.githubWriteAllowed, false)
 
-  // Legacy schedule.codeReview: true without persisted factoryExecution still seals to answer/readOnly.
-  const legacyReview = enforceSourceFactoryExecution({ schedule: { codeReview: true } }, undefined)
-  assert.equal(legacyReview?.outcome, 'answer')
-  assert.equal(legacyReview?.readOnly, true)
-  assert.throws(
-    () => enforceSourceFactoryExecution({ schedule: { codeReview: true } }, 'pull_request'),
-    error => error instanceof FactoryError && error.code === 'factoryTransition',
-  )
+  const schedule = { codeReview: true }
+  for (const requested of [undefined, 'answer', 'pull_request'] as const) {
+    assert.throws(
+      () => enforceSourceFactoryExecution({ schedule }, requested),
+      error => error instanceof FactoryError && error.code === 'factoryTransition',
+    )
+  }
+  const review = enforceSourceFactoryExecution({ schedule, factoryExecution: deliverableEnvelope })
+  assert.equal(review?.outcome, 'answer')
+  assert.equal(review?.readOnly, true)
+  assert.equal(review?.githubWriteAllowed, false)
+  assert.equal(enforceSourceFactoryExecution({ schedule: { codeReview: false } }), null)
+  assert.equal(enforceSourceFactoryExecution({ text: 'Ordinary request' }), null)
 
   // Malformed persisted factoryExecution fails closed.
   assert.throws(

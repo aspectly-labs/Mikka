@@ -4,7 +4,6 @@ import test from "node:test";
 import {
   contextQuestionAnswerSchema,
   humanQuestionAnswerSchema,
-  legacyQuestionId,
   orchestratorMayAnswer,
   questionDelivery,
   questionFingerprint,
@@ -44,12 +43,9 @@ test("question identity requires original run/session plus complete current Fact
   assert.equal(valid({ ...value, userId: "forged-owner" }), false);
   assert.equal(valid({ ...value, originSessionId: "" }), false);
 });
-test("hand-in retains a supplied questionId; legacy ID is stable for one run", () => {
-  const runId = randomUUID(),
-    questionId = randomUUID();
-  assert.equal(legacyQuestionId(runId), legacyQuestionId(runId));
-  assert.notEqual(legacyQuestionId(runId), legacyQuestionId(randomUUID()));
-  assert.ok(questionHandoffSchema.safeParse({ questionId: legacyQuestionId(runId), question: "Continue?" }).success);
+test("a hand-in requires and retains the worker's questionId", () => {
+  const questionId = randomUUID();
+  assert.equal(questionHandoffSchema.safeParse({ question: "Continue?" }).success, false);
   const parsed = questionHandoffSchema.parse({
     questionId,
     question: "Which product behavior?",

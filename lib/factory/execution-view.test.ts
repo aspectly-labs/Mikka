@@ -70,18 +70,26 @@ test('a known device and harness do not imply an execution route without a recei
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
-  assert.equal(execution.harness, 'claude_code')
+  assert.equal(execution.harness, null)
   assert.equal(execution.executor, null)
 })
 
-test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
+test('an invalid route receipt leaves the executor and harness unavailable', async () => {
+  const { tx } = fakeTx([{ ...baseRow, recordedRoute: { harness: 'codex' } }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
   assert.equal(execution.executor, null)
   assert.equal(execution.place, null)
-  // The persisted harness is still reported as data — it is not rewritten.
-  assert.equal(execution.harness, 'mock')
+  assert.equal(execution.harness, null)
+})
+
+test('an Eve receipt keeps its provider and null harness even on a native agent', async () => {
+  const recordedRoute = { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture', declared: true }
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', recordedRoute }])
+  const [execution] = (await projectFactoryExecution(tx, task)).executions
+  assert.equal(execution.executor, 'eve_factory')
+  assert.equal(execution.provider, 'fixture')
+  assert.equal(execution.harness, null)
 })
 
 test('an unbound or other-owner run is hidden and cost is marked unavailable', async () => {

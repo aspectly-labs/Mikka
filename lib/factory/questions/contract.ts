@@ -1,16 +1,11 @@
 import { createHash } from "node:crypto";
-import { z } from "zod";
+import type { z } from "zod";
 import { personalRunMessageText } from "../../personal-run-message";
 import type { ContextQuestionAnswer, QuestionHandoff, QuestionKind, QuestionReference, QuestionStatus } from "./schema";
 import type { FactoryTask } from "../store";
 import { FactoryError, factoryBinding, type FactoryBinding } from "../contract";
-import { factoryEventId } from "../event-id";
 
 export * from "./schema";
-
-export function legacyQuestionId(runId: string): string {
-  return factoryEventId("execution-question", z.uuid().transform(value => value.toLowerCase()).parse(runId));
-}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);

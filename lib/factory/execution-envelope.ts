@@ -101,8 +101,8 @@ type EnforcedSourceFactoryExecution = {
 }
 
 /**
- * Enforces an incoming `coordinator_events.payload.factoryExecution` envelope (or
- * legacy `schedule.codeReview: true` marker) during `store.route()`.
+ * Enforces an incoming `coordinator_events.payload.factoryExecution` envelope
+ * during `store.route()`. A code-review schedule requires this envelope.
  *
  * - Inherits `envelope.outcome` when `requestedOutcome` is omitted.
  * - Rejects (`FactoryError('factoryTransition')`) any caller `requestedOutcome`
@@ -122,21 +122,10 @@ export function enforceSourceFactoryExecution(
     : null
   const isCodeReview = schedule?.codeReview === true
 
-  let envelope: FactoryExecutionEnvelope | null = null
-  if (payload.factoryExecution !== undefined) {
-    const parsed = factoryExecutionEnvelopeSchema.safeParse(payload.factoryExecution)
-    if (!parsed.success) throw new FactoryError('factoryTransition')
-    envelope = parsed.data
-  } else if (isCodeReview) {
-    envelope = buildFactoryExecutionEnvelope({
-      entrypoint: 'automation',
-      taskKind: 'dispatch_task',
-      codeReview: true,
-      readOnly: true,
-      hasRepository: false,
-    })
-  }
-  if (!envelope) return null
+  if (payload.factoryExecution === undefined && !isCodeReview) return null
+  const parsed = factoryExecutionEnvelopeSchema.safeParse(payload.factoryExecution)
+  if (!parsed.success) throw new FactoryError('factoryTransition')
+  const envelope = parsed.data
 
   const sealedReadOnly = envelope.readOnly || isCodeReview || envelope.outcome === 'answer'
   const sealedGitHubWrite = !sealedReadOnly && envelope.githubWriteAllowed && factoryOutcomeAllowsGitHubWrite(envelope.outcome)

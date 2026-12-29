@@ -472,6 +472,9 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const sha = 'a'.repeat(40), deliverySha = 'b'.repeat(40), nativeSession = `claude-native-${source.runId}`
     await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now(),"sessionId"=$2,"stopReason"='submitted',report=$3 WHERE id=$1`, [source.runId, nativeSession, JSON.stringify({ sourceCommit: sha, deliverableCommit: deliverySha, summary: 'PRIVATE_PRODUCER_REPORT Synthetic successful implementation and validation report', runtime: { observedModel: model.claude_code } })])
     await addFactoryVisualEvidence(pool, source.runId)
+    if (parentMode === 'metadata-only') {
+      assert.equal((await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [source.runId, f.ownerId])).rowCount, 1)
+    }
     const sourceBefore = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
     if (missingCodex && parentMode === 'prepared') await pool.query(`UPDATE cloud_machines SET state='sleeping' WHERE "workspaceId"=$1 AND "ownerId"=$2`, [f.workspaceId, f.ownerId])
     const beforeReview = decisionCounts()
@@ -518,7 +521,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   }
   await t.test('CC implementation with a custom Profile reviews with the built-in role on its own Agent and subscription', async () => { await exercise(true, false) })
   await t.test('a prepared sleeping parent with missing Codex metadata still reviews without provider I/O', async () => { await exercise(true, true) })
-  await t.test('an unprepared parent admits CC implementation and its Review without changing the parent or selecting a Profile', async () => {
+  await t.test('after cloud binding release the recorded Bot can review without preparing its parent or selecting a Profile', async () => {
     const before = decisionInputs.length
     await exercise(true, true, true, false, 'metadata-only')
     assert.equal(decisionInputs.slice(before).filter(call => call.purpose === 'factory-agent-profile').length, 0)
@@ -1489,6 +1492,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(selected.agentProfile?.decision, undefined); assert.equal(selected.agentProfile?.instructions, '')
     assert.deepEqual(selected.agentProfile?.targetEntry.source, { kind: 'subscription', connectionId: f.connections.codex })
     const subscriptionBindingId = await bindAgentToConnection(pool, f.scope, f.agents.codex, 'codex', f.connections.codex, model.codex)
+    const originRef = { kind: 'api', clientId: randomUUID() } as const
     let firstQueues = 0, nativeQueues = 0
     const dispatch = createFactoryDispatch(pool, f.store, async (tx, owner, input, bot, context) => {
       assert.equal(context.sourceEventId, f.sourceEventId)
@@ -1502,7 +1506,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       firstQueues++
       return queueCloudRun(pool, f.actor, {
         botId: f.botId, issueId: f.issueId, agentId: f.agents.codex, deviceRepoId: f.repoId,
-        title: 'Owner-selected Default', body: producerContract,
+        title: 'Owner-selected Default', body: producerContract, origin: 'api', originRef,
         model: model.codex, subscriptionBindingId, agentProfile: selected.agentProfile,
         modelDispatch: { mode: 'picked', location: 'cloud', entry: target.entry },
         idempotencyKey: `factory:${context.attemptId}`, sourceEventId: context.sourceEventId,
@@ -1534,12 +1538,19 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await pool.query(`INSERT INTO "session" (id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [humanSessionId, f.ownerId, `fixture-${randomUUID()}`])
     const actor = { source: 'human' as const, userId: f.ownerId, sessionId: humanSessionId }
     const answer = { reference: question.reference, answerId: randomUUID(), text: 'Continue the same task in the original session.' }
+    for (const [entry, ref] of [[null, null], ['web', originRef]] as const) {
+      await pool.query('UPDATE agent_runs SET origin=$2,"originRef"=$3 WHERE id=$1', [first.runId, entry, ref])
+      await assert.rejects(questions.answer(actor, answer), { code: 'factoryQuestionContinuationUnavailable' })
+      assert.equal(nativeQueues, 0)
+    }
+    await pool.query('UPDATE agent_runs SET origin=$2,"originRef"=$3 WHERE id=$1', [first.runId, origin.origin, origin.originRef])
     const resumed = await questions.answer(actor, answer)
     assert.equal((await questions.answer(actor, answer)).continuationRunId, resumed.continuationRunId)
     assert.equal(resumed.task.sourceEventId, f.sourceEventId)
     assert.equal(firstQueues, 1); assert.equal(nativeQueues, 1)
     const child = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.continuationRunId])).rows[0]
     assert.equal(child.status, 'queued'); assert.equal(child.sessionId, null)
+    assert.equal(child.origin, 'api'); assert.deepEqual(child.originRef, originRef)
     assert.deepEqual(child.agentDefinition.agentProfile, origin.agentDefinition.agentProfile)
     assert.equal(child.agentDefinition.definitionDigest, origin.agentDefinition.definitionDigest)
     assert.equal(child.agentDefinition.subscription.bindingId, subscriptionBindingId)
@@ -1584,6 +1595,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.ok(reviewAttempt.runId)
     const review = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [reviewAttempt.runId])).rows[0]
     assert.equal(review.baseBranch, deliverySha); assert.equal(review.agentDefinition.readOnly, true)
+    assert.equal(review.origin, 'api'); assert.deepEqual(review.originRef, originRef)
     assert.equal(review.agentDefinition.agentProfile.profileId, 'default'); assert.equal(review.agentDefinition.agentProfile.source, 'default')
     assert.equal(review.agentDefinition.harness, 'codex'); assert.equal(review.agentDefinition.model, model.codex)
     for (const key of ['sessionId', 'continuesRunId', 'retryOf', 'questionContinuation']) assert.equal(review[key], null, key)
@@ -1687,6 +1699,9 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.deepEqual(frozen.targetEntry.source, { kind: 'subscription', connectionId: f.connections.claude_code })
     assert.deepEqual(f.definition.modelDispatch?.entry, frozen.targetEntry, 'the preferred order UUID and full source entry survive freezing and relocation unchanged')
     await profiles.assertProfileSelection(pool, f.scope, frozen)
+    const [skill] = frozen.skills
+    const instructions = `${frozen.definition.instructions}\n\nSkill: ${skill.name} (${skill.id}, version ${skill.version}, digest ${skill.digest})\n${skill.content}`
+    await assert.rejects(profiles.assertProfileSelection(pool, f.scope, { ...frozen, instructions }), { code: 'agentProfileSelectionInvalid' })
     await checkProfileUnderRunLock(pool, f.runId)
     t.mock.timers.tick(60_001)
     await assert.rejects(checkProfileUnderRunLock(pool, f.runId), error => {

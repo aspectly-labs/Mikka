@@ -134,12 +134,6 @@ export function agentProfileInstructions(definition: AgentProfileDefinition, ski
   ].filter(Boolean).join('\n\n')
 }
 
-/** The brief shape used before progressive disclosure. Only an already frozen
- * selection may still carry it; new selections never produce it. */
-export function agentProfileLegacyInstructions(definition: AgentProfileDefinition, skills: readonly AgentProfileSkill[]) {
-  return [definition.instructions.trim(), ...skills.map(skill => `Skill: ${skill.name} (${skill.id}, version ${skill.version}, digest ${skill.digest})\n${skill.content}`)].filter(Boolean).join('\n\n')
-}
-
 /** This immutable receipt documents the zero-configuration route; it grants no
  * capabilities and does not create a mutable profile row. */
 export const BUILTIN_AGENT_PROFILE_VERSION = 1

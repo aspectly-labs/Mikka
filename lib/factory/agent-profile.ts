@@ -7,7 +7,7 @@ import { credentialStates, orderCandidates, selectedOrderCandidates, readOrder, 
 import { entryKey, planDispatch, sourceId as entrySourceId, type OrderEntry, type OrderHarness, type RunLocation } from '@/lib/model-order-plan'
 import { cloudModelSupport } from '@/lib/cloud-template-models'
 import { cloudReady } from '@/lib/rule-dispatch'
-import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, agentProfileLegacyInstructions, parseAgentProfile, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
+import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
 import { acquireProfileMembership, profileView, readProfileRow, readProfileRows, validateProfileScope, type ProfileMembership, type ProfileQuery, type ProfileRow } from './agent-profile-store'
 import { agentProfileSkillAvailability, agentProfileSkillCatalog, agentProfileSkillSource } from './agent-profile-skills'
 import { resolveProfileMark, type ProfileMarkValue } from './agent-profile-mark'
@@ -174,7 +174,7 @@ export async function assertProfileSelection(query: ProfileQuery, scope: AgentPr
     const unavailable = Object.entries(states).find(([, state]) => !state.available)
     if (unavailable) throw new AgentProfileError('agentProfileSkillUnavailable', 409, { detail: unavailable[1].reason })
   }
-  if (agentProfileDigest(definition, skills) !== selection.digest || digest(definition) !== digest(selection.definition) || digest(skills) !== digest(selection.skills) || (selection.instructions !== agentProfileInstructions(definition, skills) && selection.instructions !== agentProfileLegacyInstructions(definition, skills)) || selection.effort !== (selection.contentOnly ? undefined : definition.effort) || selection.name !== definition.name) throw new AgentProfileError('agentProfileSelectionInvalid')
+  if (agentProfileDigest(definition, skills) !== selection.digest || digest(definition) !== digest(selection.definition) || digest(skills) !== digest(selection.skills) || selection.instructions !== agentProfileInstructions(definition, skills) || selection.effort !== (selection.contentOnly ? undefined : definition.effort) || selection.name !== definition.name) throw new AgentProfileError('agentProfileSelectionInvalid')
   await assertProfileTarget(query, scope, selection)
 }
 

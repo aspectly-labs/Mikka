@@ -210,7 +210,7 @@ test(
       const queue: FactoryQueue = async (tx, user, input, botId, context) => {
         const id = randomUUID();
         await tx.query(
-          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Synthetic queue input, no provider')`,
+          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt,origin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Synthetic queue input, no provider','web')`,
           [
             id,
             user,
@@ -2360,6 +2360,7 @@ test(
           } finally {workspaceSelect.mock.restore();workspaceTransaction.mock.restore();profileModule.restore();}
           assert.equal(selections,1);
           assert.equal(lastQueueSelection?.model,'fixture-executor');
+          assert.equal(lastQueueSelection?.origin,'web');
           assert.equal(lastQueueSelection?.readOnly,false);
           assert.equal(lastQueueSelection?.threadRunId,undefined);
           const current=await store.read('owner',planned.task.id);
@@ -3025,6 +3026,10 @@ test(
               const producer = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [execute.runId])).rows[0];
               // These actual dispatch refusals must roll back the whole queue.
               for (const [sql, params, code] of [
+                ['UPDATE agent_runs SET origin=NULL WHERE id=$1', [execute.runId], 'factoryRunMismatch'],
+                ['UPDATE agent_runs SET "originRef"=$2 WHERE id=$1', [execute.runId, { kind: 'api' }], 'factoryRunMismatch'],
+                [`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'harness' WHERE id=$1`, [execute.runId], 'factoryRouteUnavailable'],
+                ['WITH released AS (DELETE FROM computer_run_bindings WHERE "runId"=$1) UPDATE agent_runs SET "botId"=NULL WHERE id=$1', [execute.runId], 'factoryRunMismatch'],
                 ['UPDATE devices SET enabled=false WHERE id=$1', [parentId], 'factoryCheckHarnessUnavailable'],
                 ['UPDATE agents SET harness=\'claude_code\' WHERE id=$1', [runtime.agentId], 'factoryCheckHarnessUnavailable'],
                 ['UPDATE factory_candidates SET repository=\'/wrong/repository\' WHERE id=$1', [current.task.candidateId], 'factoryEvidenceMismatch'],

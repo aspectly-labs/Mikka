@@ -12,7 +12,7 @@ import type { createFactoryDispatch } from '../dispatch'
 import { factoryEventId } from '../event-id'
 import type { createFactoryStore, FactoryTask } from '../store'
 import {
-  assertWaiting, legacyQuestionId, parseQuestion, PENDING_QUESTION_STATUSES, questionClosed,
+  assertWaiting, parseQuestion, PENDING_QUESTION_STATUSES, questionClosed,
   questionEscalationSchema, questionExpired, questionFingerprint, questionHandoffSchema,
   questionReference, taskStopped, type FactoryQuestion, type QuestionStatus,
 } from './contract'
@@ -137,14 +137,8 @@ async function record(tx: PoolClient, store: Store, userId: string, runId: strin
   const [run] = await questionRuns(tx, task, [runId])
   if (!run || run.status !== 'stopped' || (run.stopReason !== 'asked_human' && run.stopReason !== 'blocked') ||
       !run.sessionId || run.stopRequestedAt) throw new FactoryError('factoryQuestionRunMismatch')
-  const report = run.report as { question?: unknown; openQuestions?: string[]; blockedOn?: string; summary?: string } | null
   const blocked = run.stopReason === 'blocked'
-  const handoff = parseQuestion(questionHandoffSchema, report?.question ?? {
-    questionId: legacyQuestionId(runId),
-    kind: blocked ? 'external' : 'decision',
-    question: (report?.openQuestions?.join('\n') || report?.blockedOn || 'Missing execution input').slice(0, 4000),
-    context: String(report?.summary ?? '').slice(0, 4000),
-  })
+  const handoff = parseQuestion(questionHandoffSchema, run.report?.question)
   const { questionId, question } = handoff
   const request = { handoff, originRunId: runId, originSessionId: run.sessionId }
   const { rows: [prior] } = await tx.query<FactoryQuestion>(

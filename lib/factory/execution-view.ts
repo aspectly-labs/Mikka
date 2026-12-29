@@ -86,7 +86,7 @@ interface ExecutionRow {
   attemptCreatedAt: Instant; attemptFinishedAt: Instant
   candidateId: string | null; boundRunId: string | null; recordedRoute: unknown; evidence: unknown
   runId: string | null; runStatus: string | null; runCreatedAt: Instant; runStartedAt: Instant; runFinishedAt: Instant
-  agentId: string | null; agentName: string | null; harness: string | null; model: string | null
+  agentId: string | null; agentName: string | null; model: string | null
   deviceId: string | null; deviceName: string | null; deviceKind: string | null
   candidateSha: string | null; pullUrl: string | null
   hasMachine: boolean; computeSeconds: string | number | null
@@ -114,7 +114,7 @@ const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(run
       a."candidateId",a."runId" AS "boundRunId",a.output->'executionRoute' AS "recordedRoute",a.evidence,
       r.id AS "runId",r.status AS "runStatus",r."createdAt" AS "runCreatedAt",r."startedAt",r."finishedAt" AS "runFinishedAt",
       r."agentId",left(COALESCE(r."agentDefinition"->'agentProfile'->>'name',r."agentDefinition"->>'name',agent.name),200) AS "agentName",
-      left(COALESCE(r."agentDefinition"->>'harness',agent.harness),200) AS harness,left(r."agentDefinition"->>'model',200) AS model,
+      left(r."agentDefinition"->>'model',200) AS model,
       device.id AS "deviceId",left(device.name,200) AS "deviceName",device.kind AS "deviceKind",
       c.sha AS "candidateSha", p."pullRequest"->>'url' AS "pullUrl",
       m."runId" IS NOT NULL AS "hasMachine",
@@ -158,7 +158,7 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
       route,
       executor: route?.executor ?? null,
       place: route?.place ?? null,
-      harness: route?.harness ?? (runBound ? text(row.harness) : null),
+      harness: route?.harness ?? null,
       provider: route?.provider ?? null,
       model: runBound ? text(row.model) : null,
       agent: runBound && row.agentId ? { id: row.agentId, name: text(row.agentName) } : null,
