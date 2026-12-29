@@ -165,10 +165,9 @@ async function machine(hint = true, options: { delayedClaim?: boolean; cloud?: b
   link.verifyRunPolicy = vi.fn(async () => { calls.push('policy'); if (revoked) throw new Error('Current run was stopped') })
   // One read per push, never a long-poll: it reports the runs queued so far.
   let queuedRuns: string[] = []
-  link.fetchCommands = async (_deviceId, _wait, options) => {
+  link.fetchCommands = async () => {
     calls.push('commands'); commandsEntered.resolve()
-    if (queuedRuns.length) options?.onQueuedRuns?.(queuedRuns)
-    return []
+    return { commands: [], queuedRuns }
   }
   const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, credential: 'fixture-credential',
     ...(options.cloud ? { hostedSubscriptions: true, e2bContainerRuntime: true, harnessBinaries: { claude_code: resolve(import.meta.dirname, 'fakes/fake-claude-subscription.mjs') } } : {}),
