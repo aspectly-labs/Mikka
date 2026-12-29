@@ -33,6 +33,7 @@
       "lib/env/runtime.mjs",
       ".github/workflows/cloudflare-api-image.yml",
       ".github/actions/cloudflare-registry-credentials/**",
+      ".github/actions/cloudflare-source/**",
       ".github/actions/zero-install-protocol/**"
     ],
     "application": [
