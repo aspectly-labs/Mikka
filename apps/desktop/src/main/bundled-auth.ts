@@ -202,12 +202,11 @@ export class BundledAuth {
     if (token) headers.set('authorization', `Bearer ${token}`)
     if (account?.sessionCache) headers.set(SESSION_CACHE_HEADER, account.sessionCache)
     if (account?.workspace && !path.startsWith('/api/auth/')) headers.set('cookie', `mikka-workspace=${account.workspace}`)
-    const startupBootstrap = account !== null && bootstrap
-    if (startupBootstrap) markStartup('main.bootstrap.network.start')
+    if (bootstrap) markStartup('main.bootstrap.network.start')
     const response = await this.options.fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'error', cache: 'no-store' })
-    if (startupBootstrap) markStartup('main.bootstrap.headers')
+    if (bootstrap) markStartup('main.bootstrap.headers')
     if (account) await this.rememberCache(account, response.status === 401 ? '' : responseSessionCache(response.headers))
-    if (startupBootstrap) markStartup('main.bootstrap.cache.end')
+    if (bootstrap) markStartup('main.bootstrap.cache.end')
     // Only main says a 401 left the session intact; a server cannot.
     return response.headers.has(DESKTOP_SESSION_ACTIVE_HEADER) ? withSessionActive(response, false) : response
   }
@@ -244,8 +243,8 @@ export class BundledAuth {
     const rpc = path === '/api/desktop/rpc' ? rpcEnvelope(init.body) : null
     const switchInput = rpc?.action === 'workspace.switchWorkspace' && rpc.args.length === 1 && rpc.args[0] && typeof rpc.args[0] === 'object' ? rpc.args[0] as { accountId?: unknown } : null
     if (authenticated && typeof switchInput?.accountId === 'string' && switchInput.accountId !== this.current?.identity.user.id) return this.switchAccount(path, init, switchInput.accountId, rpc?.version ?? 1)
-    const bootstrap = rpc?.action === 'desktop.bootstrap'
     const token = authenticated ? this.current?.token : null
+    const bootstrap = !!token && rpc?.action === 'desktop.bootstrap'
     const scope = authenticated ? this.scope() : null
     let response = await this.fetchAs(path, init, authenticated ? this.current : null, bootstrap)
     // A stale owner's failure must never sign out the newly selected account.
@@ -308,7 +307,7 @@ export class BundledAuth {
       }
     }
     if (response.ok && token && this.current?.token === token && path.split('?')[0] === '/api/workspace/switcher') response = await this.withSavedAccounts(response, init)
-    if (response.ok && token && this.current?.token === token && bootstrap) {
+    if (response.ok && bootstrap && this.current?.token === token) {
       const profileScope = this.scope()
       const body = await response.clone().json().catch(() => null) as { version?: unknown; ok?: unknown; result?: unknown } | null
       if (token !== this.current?.token || profileScope !== this.scope()) return Response.json({ version: rpc.version, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
@@ -322,7 +321,7 @@ export class BundledAuth {
       }
       if (token !== this.current?.token || profileScope !== this.scope()) return Response.json({ version: rpc.version, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
     }
-    if (token && bootstrap) markStartup('main.bootstrap.response.end')
+    if (bootstrap) markStartup('main.bootstrap.response.end')
     return response
   }
 
