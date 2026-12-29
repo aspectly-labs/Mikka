@@ -23,13 +23,19 @@ import {
   SocketMessageWriter,
   type MessageConnection,
 } from "vscode-jsonrpc/node"
+import type { z } from "zod"
 
 import { DaemonError } from "../errors"
 import type { Logger } from "../log"
 
+type ParsedParams<M extends DaemonRpcMethod> = z.output<(typeof daemonRpc)[M]["params"]>
+const methods: {
+  [M in DaemonRpcMethod]: { params: z.ZodType<ParsedParams<M>> }
+} = daemonRpc
+
 export type RpcHandlers = {
   [M in Exclude<DaemonRpcMethod, "daemon.hello" | "daemon.watchRunActivity">]: (
-    params: NonNullable<unknown>
+    params: ParsedParams<M>
   ) => Promise<DaemonRpcResult<M>> | DaemonRpcResult<M>
 }
 
@@ -105,9 +111,12 @@ export class RpcServer {
     // -> "handshaken" (secret and version ok: every method).
     let stage: "none" | "authenticated" | "handshaken" = "none"
 
+    const dispatch = <M extends keyof RpcHandlers>(name: M, raw: unknown) =>
+      handlers[name](methods[name].params.parse(raw ?? {}))
+
     connection.onRequest(async (method: string, raw: unknown) => {
       try {
-        if (!Object.hasOwn(daemonRpc, method)) {
+        if (!Object.hasOwn(methods, method)) {
           throw new ResponseError(
             ErrorCodes.MethodNotFound,
             `Unknown method ${method}`
@@ -115,7 +124,7 @@ export class RpcServer {
         }
         const name = method as DaemonRpcMethod
         if (name === "daemon.hello") {
-          const hello = daemonRpc["daemon.hello"].params.parse(raw)
+          const hello = methods[name].params.parse(raw)
           const own = this.options.hello()
           if (!sameSecret(hello.secret, this.options.secret)) {
             throw new ResponseError(
@@ -145,8 +154,8 @@ export class RpcServer {
             "Call daemon.hello first"
           )
         }
-        const params = daemonRpc[name].params.parse(raw ?? {}) ?? {}
         if (name === "daemon.watchRunActivity") {
+          methods[name].params.parse(raw ?? {})
           const { isRunActive } = this.options
           if (!isRunActive) throw new ResponseError(ErrorCodes.MethodNotFound, "Run activity unavailable")
           this.activityWatchers.add(connection)
@@ -154,7 +163,7 @@ export class RpcServer {
           await connection.sendNotification(daemonRunActivity.method, { active: isRunActive() })
           return { ok: true }
         }
-        return await handlers[name](params)
+        return await dispatch(name, raw)
       } catch (error) {
         return toResponseError(error, log)
       }
