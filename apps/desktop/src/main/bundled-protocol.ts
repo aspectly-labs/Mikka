@@ -1,6 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
-import { desktopRouteTemplate, DRIVE_BLOB_UPLOAD, forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_ORIGIN, rendererAssetPath } from './bundled-policy'
+import type { Session } from 'electron'
+import { desktopRouteTemplate, DRIVE_BLOB_UPLOAD, forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_ORIGIN, RENDERER_URL, rendererAssetPath } from './bundled-policy'
 import { DRIVE_MAX_FILE_BYTES } from '../../../../lib/drive/contract'
 import type { BundledAuth } from './bundled-auth'
 import { DESKTOP_SESSION_ACTIVE_HEADER } from '@mikka/protocol/version'
@@ -99,10 +100,37 @@ export type ApiFailure = { route: string; method: string; status: number; code?:
 /** Server answers worth a report: an outage, or a route or method the server does not have. */
 const REPORTED_STATUS = (status: number) => status >= 500 || status === 403 || status === 404 || status === 405
 
+/** Electron's protocol.handle creates a Request whose signal never fires on
+ * renderer cancellation. Keep the native request ID in main so a cancelled
+ * response, including a filtered Eve stream, releases its backend socket. */
+export function registerBundledProtocol(renderer: Session, serve: ReturnType<typeof bundledProtocol>) {
+  const filter = { urls: [`${RENDERER_URL}/api/*`] }
+  const header = 'x-mikka-native-request-id'
+  const pending = new Map<number, AbortController>()
+  renderer.webRequest.onBeforeSendHeaders(filter, ({ id, requestHeaders }, done) => {
+    // Only Chromium assigns the ID. The API header allowlist keeps it local.
+    for (const name of Object.keys(requestHeaders)) if (name.toLowerCase() === header) delete requestHeaders[name]
+    requestHeaders[header] = String(id)
+    pending.set(id, new AbortController())
+    done({ requestHeaders })
+  })
+  renderer.webRequest.onErrorOccurred(filter, ({ id }) => {
+    pending.get(id)?.abort()
+    pending.delete(id)
+  })
+  renderer.webRequest.onCompleted(filter, ({ id }) => pending.delete(id))
+  renderer.protocol.handle('mikka', request => {
+    const id = request.headers.get(header)
+    if (id === null) return serve(request)
+    // A cancellation can reach webRequest before the protocol handler starts.
+    return serve(request, pending.get(Number(id))?.signal ?? AbortSignal.abort())
+  })
+}
+
 /** Streaming response bodies remain streaming. Only known request/response headers
  * cross the boundary; cookies, auth, redirects and remote policy headers do not. */
-export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'> & Partial<Pick<BundledAuth, 'scope' | 'credentials'>>, reportFailure: (failure: ApiFailure) => void = () => {}): (request: Request) => Promise<Response> {
-  return async request => {
+export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'> & Partial<Pick<BundledAuth, 'scope' | 'credentials'>>, reportFailure: (failure: ApiFailure) => void = () => {}): (request: Request, signal?: AbortSignal) => Promise<Response> {
+  return async (request, signal = request.signal) => {
     let url: URL
     try { url = new URL(request.url) } catch { return failure(400, 'invalid_url') }
     if (`${url.protocol}//${url.host}` !== RENDERER_ORIGIN || url.username || url.password) return failure(403, 'untrusted_origin')
@@ -134,7 +162,7 @@ export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'>
         const locale = request.headers.get('x-mikka-locale')
         if (locale === 'en' || locale === 'zh-CN') headers.set('x-mikka-locale', locale)
         const body = await boundedRequestBody(request, driveUpload)
-        const response = await auth.request(`${path}${url.search}`, { method: request.method, headers, body, signal: request.signal })
+        const response = await auth.request(`${path}${url.search}`, { method: request.method, headers, body, signal })
         if (response.status >= 300 && response.status < 400 && response.status !== 304) return refuse(502, 'desktop_redirect_denied')
         if (REPORTED_STATUS(response.status)) {
           try { reportFailure({ route, method: request.method, status: response.status }) } catch { /* Reporting never changes the answer. */ }
@@ -175,7 +203,7 @@ export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'>
           return refuse(413, driveUpload ? 'drive_limit_exceeded' : 'desktop_backend_unavailable')
         }
         // A request the renderer cancelled is not a failure.
-        if (request.signal.aborted) return failure(503, 'desktop_backend_unavailable')
+        if (signal.aborted) return failure(503, 'desktop_backend_unavailable')
         return refuse(503, 'desktop_backend_unavailable')
       }
     }
