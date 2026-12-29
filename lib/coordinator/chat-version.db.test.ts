@@ -110,13 +110,60 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
             await tx.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 3, message: { role: 'user', content: 'Next request' } })
           })
         }),
-        () => withDatabaseClient(reader, () => store.chatUpdate(owner, botId, previous.continuation)))
+        () => withDatabaseClient(reader, async () => {
+          const poll = await store.chatVersion(owner, 200, botId)
+          assert.equal(poll.working, false)
+          return store.chatUpdate(owner, botId, previous.continuation)
+        }))
       assert.ok('after' in update, 'the bounded continuation still uses a tail')
       assert.equal(update.items.at(-1)?.from, 'person')
       assert.equal(update.cursor, 3)
       assert.equal(update.working, true, 'an earlier idle version must not overwrite the newer claimed tail')
       assert.equal(update.streamRunId, holder)
       assert.equal(chatFailure(update), null)
+    } finally { reader.release(); writer.release() }
+  })
+})
+
+dbTest('a continuation cannot acknowledge a message inserted behind its replay boundary without delivering it', { timeout: 30_000 }, async t => {
+  const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, , , { eq, sql }] = snapshotRuntime!
+  const scope = createRequestDatabaseScope(databaseUrl!)
+  const owner = `test-chat-gap-${randomUUID()}`, botId = randomUUID()
+  t.after(async () => {
+    await scope.run(async () => {
+      await db.delete(schema.bots).where(eq(schema.bots.ownerId, owner))
+      await db.execute(sql`delete from "user" where id = ${owner}`)
+    })
+    await scope.close()
+  })
+  await scope.run(async () => {
+    await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, 'Gap fixture', ${`${owner}@example.invalid`}, false, now(), now())`)
+    await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Gap bot' })
+    const message = (position: number) => ({ id: randomUUID(), userId: owner, botId, position,
+      message: { role: position === 2 ? 'assistant' : 'user', content: `Message ${position}` } })
+    await db.insert(schema.coordinatorMessages).values([message(1), message(3)])
+    const options = { versionLimit: 200 }
+    const previous = await store.chatUpdate(owner, botId, undefined, options)
+    assert.deepEqual(previous.items.map(item => item.position), [1, 3])
+    assert.equal(previous.continuation?.after, 2)
+    const reader = await pool.connect(), writer = await pool.connect()
+    try {
+      const update = await writeBetweenChatReads(reader,
+        () => withDatabaseClient(writer, async () => { await db.insert(schema.coordinatorMessages).values(message(2)) }),
+        () => withDatabaseClient(reader, () => store.chatUpdate(owner, botId, previous.continuation, options)))
+      const current = await store.chatVersion(owner, 200, botId)
+      assert.notEqual(current.version, previous.version)
+      const merge = (cached: number[], page: Awaited<ReturnType<typeof store.chatUpdate>>) => [
+        ...('after' in page ? cached.filter(position => position <= page.after) : []),
+        ...page.items.map(item => item.position),
+      ]
+      const delivered = merge([1, 3], update)
+      assert.deepEqual(delivered, update.version === current.version ? [1, 2, 3] : [1, 3], 'the version describes the transcript actually delivered')
+      assert.ok(update.continuation)
+      const next = await store.chatUpdate(owner, botId, update.continuation, options)
+      assert.equal(next.version, current.version)
+      assert.deepEqual(merge(delivered, next), [1, 2, 3], 'a late write cannot leak into a prefix proof before it is delivered')
+      if (update.version !== current.version) assert.ok(!('after' in next), 'an invalid cached window must rebuild the first page')
     } finally { reader.release(); writer.release() }
   })
 })

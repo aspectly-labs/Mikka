@@ -135,24 +135,24 @@ export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlo
   })
 }
 
-export async function chatPrefix(userId: string, botId: string, through: number) {
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message })
-    .from(coordinatorMessages).where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
-  const hash = sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))`
-  const [result] = await db.select({ hash }).from(rows)
-  return chatProjectionHash(result.hash)
+// A continuation binds both replay boundaries and the cached message window.
+// It is an opaque cache validator only. Every read still authorizes the Bot.
+export function chatWindowProof(userId: string, botId: string, after: number, cursor: number, digest: string) {
+  return chatProjectionHash(JSON.stringify([userId, botId, after, cursor, digest]))
 }
 
 function storedDigest(row: { id: SQLWrapper; message: SQLWrapper; position: SQLWrapper }) {
-  return sql<string>`md5(coalesce(string_agg(${row.id}::text || ':' || md5(${row.message}::text), ',' order by ${row.position}), ''))`
+  return sql<string>`md5(coalesce(string_agg(${row.position}::text || ':' || ${row.id}::text || ':' || md5(${row.message}::text), ',' order by ${row.position}), ''))`
 }
 
 // A tail read still validates the same latest message window as the compact
 // poll. Inline this scalar in the transcript statement so an inbox claim
 // cannot split the version from the messages it describes.
-export function storedChatDigest(userId: string, botId: string, limit: number) {
+export function storedChatDigest(userId: string, botId: string, limit: number, through?: number) {
   const latest = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message })
-    .from(coordinatorMessages).where(messagesOf(userId, botId)).orderBy(desc(coordinatorMessages.position)).limit(limit).as('version_messages')
+    .from(coordinatorMessages).where(and(messagesOf(userId, botId),
+      through === undefined ? undefined : sql`${coordinatorMessages.position} <= ${through}`))
+    .orderBy(desc(coordinatorMessages.position)).limit(limit).as('version_messages')
   return sql<string>`(select ${storedDigest(latest)} from ${latest})`
 }
 

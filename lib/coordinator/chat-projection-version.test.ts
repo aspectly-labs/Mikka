@@ -33,16 +33,11 @@ const database = drizzle(async (query, params) => {
     assert.deepEqual(params, [botId, owner, 1])
     return { rows: [[workspaceId]] }
   }
-  if (query.includes('"chat_prefix"')) {
-    assert.doesNotMatch(query, /jsonb_agg/, 'the continuation proof never projects stored tool payloads')
-    return { rows: [[prefixHash]] }
-  }
   if (query.includes('"chat_messages"')) {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
     const rows = messages.filter(row => !after || row.position > Number(params[Number(after[1]) - 1])).toReversed()
-    // Native pending is false for this historical fixture, followed by five
-    // session fields, fold summary/cursor, rows, message and failure digests, waiting inbox, and latest turn.
-    return { rows: [[false, null, null, null, null, null, null, null, rows, null, null, [], { kind: 'reply', createdAt }]] }
+    // Native state, session, fold, compact rows, latest/prior/custom digests, failure, inbox and latest turn.
+    return { rows: [[false, null, null, null, null, null, null, null, rows, storedHash, after ? storedHash : null, null, null, [], { kind: 'reply', createdAt }]] }
   }
   if (query.includes('"latest"')) {
     return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, { kind: 'reply', createdAt }, []]] }
@@ -114,7 +109,21 @@ test('a current prefix still reads only the tail', async () => {
   assert.equal(update.after, full.continuation!.after)
   assert.deepEqual(update.items.map(item => item.position), [4])
   assert.deepEqual(update.factoryFlow, full.factoryFlow)
-  assert.ok(reads.slice(before).some(query => /"coordinator_messages"\."position" > \$\d+/.test(query)))
+  const snapshots = reads.slice(before).filter(query => query.includes('"coordinator_messages"'))
+  assert.equal(snapshots.length, 1, 'a tail validates and renews its proof in the transcript statement')
+  assert.match(snapshots[0], /"coordinator_messages"\."position" > \$\d+/)
+  assert.match(snapshots[0], /"coordinator_messages"\."position" <= \$\d+/)
+  assert.equal(snapshots[0].match(/md5\("version_messages"\."message"::text\)/g)?.length, 2, 'both proofs use hashes, never raw tool payloads')
+})
+
+test('a continuation binds the replay boundary and cursor even when the stored digest is unchanged', async () => {
+  const { continuation } = await store.chatView(owner, 200, botId)
+  assert.ok(continuation)
+  for (const changed of [{ ...continuation, after: 2 }, { ...continuation, cursor: 3 }]) {
+    const update = await store.chatUpdate(owner, botId, changed)
+    assert.ok(!('after' in update))
+    assert.deepEqual(update.items.map(item => item.position), [1, 2, 3, 4])
+  }
 })
 
 test('revoking membership rejects fresh chat body and version reads before projection', async () => {
