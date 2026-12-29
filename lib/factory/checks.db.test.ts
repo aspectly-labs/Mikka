@@ -2999,9 +2999,12 @@ test(
             const producerWorker = await machines.start(actor, execute.runId);
             assert.notEqual(producerWorker.deviceId, parentId);
             await terminal(execute.runId, `producer-${issueId}`, false, report => {
+              delete report.check;
               report.publish = { commit: sha };
+              report.verify = { status: 'passed', command, exitCode: 0, signal: null, timedOut: false, output: 'Fixture child output' };
               report.safePoint = { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() };
             });
+            await toolChunks(execute.runId);
             await addFactoryVisualEvidence(db,execute.runId);
             current = await cloudStore.apply(userId, execute.binding, randomUUID(), { action: 'candidate', runId: execute.runId,
               candidate: { sha, repository: remote, environment: `device:${producerWorker.deviceId}`, scope: `issue:${issueId}` } });
