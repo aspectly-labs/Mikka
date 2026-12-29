@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { matchesWorkspaceResponse, workspaceReadReceipt, workspaceReadRequest,
   type RunWorktreeIdentity, type WorkspaceReadCommand, type WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
-import { WORKSPACE_DIFF_MAX_BLOB_BYTES, type DiffFileMetadata, type WorkspaceDiffReadResult } from '@mikka/protocol/coding-workspace-review'
+import { WORKSPACE_DIFF_MAX_BLOB_BYTES, checkpointReviewEvidence, type DiffFileMetadata, type WorkspaceDiffReadResult } from '@mikka/protocol/coding-workspace-review'
 import { remoteKey } from '@mikka/protocol/repository'
+import { takeCheckpoint } from '../src/agents/checkpoint'
 import { readWorkspaceDiffReceipt } from '../src/coding-workspace/diff'
 import { RunJournal } from '../src/runs/journal'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
@@ -393,6 +394,35 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     expect([...proofs(await fixture.read(fileRequest(snapshot, deleted))).values()]).toEqual([Buffer.from('delete these bytes\n')])
   })
 
+  it('claims a unique deletion once in source order before sorting the review paths', async () => {
+    git(fixture.root, 'config', 'core.filemode', 'true')
+    fixture.write('duplicate.txt', 'delete these bytes\n')
+    fixture.commit('seed two identical removals')
+    const baseSha = fixture.freezeBase()
+    for (const path of ['deleted.txt', 'duplicate.txt', 'rename.txt']) rmSync(join(fixture.root, path))
+    fixture.write('copy.txt', 'delete these bytes\n')
+    // JavaScript sorts U+10000 first. Git compares UTF-8 bytes and sorts U+E000 first.
+    const jsFirst = '\u{10000}.txt', gitFirst = '\ue000.txt'
+    for (const path of ['executable.sh', 'tracked.txt', jsFirst, gitFirst]) fixture.write(path, 'unique rename contents\n')
+    chmodSync(join(fixture.root, 'executable.sh'), 0o755)
+    const headSha = fixture.commit('edit in place and copy the removed files')
+    const working = success(await fixture.read({ kind: 'diff_snapshot', source: 'working' }), 'diff_snapshot')
+    const committed = success(await fixture.read({ kind: 'diff_snapshot', source: 'commit', baseSha, headSha }), 'diff_snapshot')
+    const saved = await takeCheckpoint({ repoPath: fixture.repository, worktree: fixture.root, baseCommit: baseSha, repoId: fixture.identity.repoId })
+    const checkpoint = checkpointReviewEvidence.parse(saved?.checkpoint.review)
+    expect(checkpoint.files).toEqual(committed.files)
+    expect(checkpoint.revision.version).not.toBe(committed.revision.version)
+    for (const [snapshot, destination] of [[working, jsFirst], [committed, gitFirst]] as const) {
+      expect(snapshot.files.map(file => [file.path, file.status, file.previousPath])).toEqual([
+        ['copy.txt', 'added', null], ['deleted.txt', 'deleted', null], ['duplicate.txt', 'deleted', null],
+        ['executable.sh', 'added', null], ['tracked.txt', 'modified', null],
+        ...[jsFirst, gitFirst].map(path => path === destination ? [path, 'renamed', 'rename.txt'] : [path, 'added', null]),
+      ])
+      const { source, treeSha, version } = snapshot.revision
+      expect(version).toBe(digest(JSON.stringify([source, baseSha, headSha, treeSha, snapshot.files.map(file => file.fileVersion)])))
+    }
+  })
+
   it('marks binary bytes and keeps them in private blob proof with no manufactured text patch', async () => {
     for (const [path, bytes] of [['nul.bin', Buffer.from('a\0b')], ['invalid.txt', Buffer.from([0xff, 0xfe, 0x61])]] as const) fixture.write(path, bytes)
     const snapshot = success(await fixture.read({ kind: 'diff_snapshot', source: 'working' }), 'diff_snapshot')
@@ -477,7 +507,7 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     const headSha = git(fixture.root, 'rev-parse', 'HEAD')
     const snapshot = success(await fixture.read({ kind: 'diff_snapshot', source: 'commit', baseSha, headSha }), 'diff_snapshot')
     const file = byPath(snapshot, 'dependency')
-    expect(file).toMatchObject({ oldMode: '160000', newMode: '160000', oldBlob: fixture.baseSha, newBlob: baseSha })
+    expect(file).toMatchObject({ status: 'modified', oldMode: '160000', newMode: '160000', oldBlob: fixture.baseSha, newBlob: baseSha })
     const receipt = await fixture.read(fileRequest(snapshot, file))
     expect(success(receipt, 'diff_file')).toMatchObject({ format: 'unavailable', patch: null, hunks: [] })
     expect(receipt.files).toEqual([]); expect(receipt.blobs ?? []).toEqual([])
