@@ -67,7 +67,7 @@ import {
   deviceReportResultSchema,
   pendingRunsResponse,
   runAssignmentSchema,
-  runCheckpointReceiptSchema,
+  runCheckpointReceiptFor,
   runGitHubCredentialSchema,
   runCommandsResponse,
   daemonVersionsSchema,
@@ -384,13 +384,7 @@ export class HttpServerLink implements ServerLink {
     path: string,
     options: CallOptions<T> = {}
   ): Promise<T> {
-    const response = await this.send(
-      method,
-      path,
-      options.body,
-      this.credential,
-      { timeoutMs: options.timeoutMs, signal: options.signal, initialRepository: options.initialRepository }
-    )
+    const response = await this.send(method, path, options.body, this.credential, options)
     if (response.status === 503 && options.gatewayRequired) {
       const body: unknown = await response.clone().json().catch(() => null)
       if (refusalCode(body) === 'deviceGatewayRequired') throw new DeviceGatewayRequiredError()
@@ -557,7 +551,7 @@ export class HttpServerLink implements ServerLink {
       checkpoint = { ...checkpoint, turn: { state: 'tooLarge' } }
     return this.call("POST", devicePaths.runCheckpoint(checkId(runId)), {
       body: checkpoint,
-      schema: runCheckpointReceiptSchema.refine(receipt => receipt.runId === runId, { message: 'Checkpoint receipt belongs to another run' }).optional(),
+      schema: runCheckpointReceiptFor(runId).optional(),
       decodeResponse: async response => response.status === 204 ? undefined : response.json().catch(() => null),
     })
   }

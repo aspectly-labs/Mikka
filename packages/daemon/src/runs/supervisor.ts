@@ -41,7 +41,7 @@ import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bri
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
-import { fixedCandidateSha, fixedCheckSnapshot } from "./check"
+import { checkExecutionInputs, fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 import { runPaths } from "../agents/run-context"
@@ -52,15 +52,14 @@ import { SKILLS_DIR, SKILL_BODY_FILE, skillSlug } from "@mikka/protocol/skill"
 import { runSkillMount, runExecution, runRuntime } from "@mikka/protocol/run"
 import { ProviderFailureError, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { CodedError } from "@mikka/protocol/coded-error"
-import { runPolicyDigestInput } from "@mikka/protocol/agent-policy"
 import { isClaudeGoalControl } from "@mikka/protocol/slash-commands"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { join, resolve } from "node:path"
 import { withRunGitCredentials } from '../agents/github-runtime'
 
 import {
   isTerminalRunState,
-  runCheckpointReceiptSchema,
+  runCheckpointReceiptFor,
   type HandoffReport,
   type Harness,
   type RunCheckpoint,
@@ -211,7 +210,7 @@ interface ActiveRun {
   repoPath: string
   /** A tool call finished since the last checkpoint. */
   checkpointDue?: boolean
-  checkpointing?: Promise<boolean>
+  checkpointing?: Promise<{ ready: boolean; receipt: RunCheckpointReceipt | void } | undefined>
   lastCheckpointAt?: number
   /** Tree of the last checkpoint taken; unchanged trees are not sent. */
   lastCheckpointTree?: string
@@ -306,7 +305,7 @@ export class RunSupervisor {
    * idle run makes no request. A failed save is tried again on the next call.
    */
   async saveCheckpoints(
-    save: (runId: string, checkpoint: RunCheckpoint) => Promise<RunCheckpointReceipt | void>,
+    save: NonNullable<SupervisorDeps["saveCheckpoint"]>,
     now = Date.now(),
   ) {
     for (const [runId, run] of this.active) {
@@ -320,12 +319,14 @@ export class RunSupervisor {
   }
 
   private async saveCheckpoint(runId: string, run: ActiveRun,
-    save: (runId: string, checkpoint: RunCheckpoint) => Promise<RunCheckpointReceipt | void>, now = Date.now(), force = false): Promise<boolean> {
+    save: SupervisorDeps["saveCheckpoint"], now: number, force = false) {
     // A periodic save may already be uploading an older tree. Its upload must
     // finish before the terminal one, so it cannot overwrite the final state.
     if (run.checkpointing) await run.checkpointing
     const entry = this.deps.journal.get(runId)
-    if (!entry?.worktree || !entry.baseCommit || run.forcedStop || run.cancelRequested || this.stopping) return false
+    if (!entry?.worktree || !entry.baseCommit || run.forcedStop || run.cancelRequested || this.stopping) return
+    // A standalone report still needs the final tree when uploads are disabled.
+    if (!save && !entry.turnBaseTree) return
     const { worktree, baseCommit } = entry
     const pending = (async () => {
       try {
@@ -340,20 +341,19 @@ export class RunSupervisor {
           lastHead: force ? undefined : run.lastCheckpointHead,
           repoId: entry.assignment.repoId,
         })
-        if (run.forcedStop || run.cancelRequested || this.stopping) return false
+        if (run.forcedStop || run.cancelRequested || this.stopping) return
         if (taken?.turnFiles) run.turnFiles = taken.turnFiles
+        const checkpoint = taken?.checkpoint
         const masker = this.maskers.get(runId)
-        const checkpoint = taken?.checkpoint ? masker ? masker.checkpoint(taken.checkpoint) : taken.checkpoint : undefined
-        if (checkpoint) await save(runId, checkpoint)
+        const receipt = checkpoint && await save?.(runId, masker ? masker.checkpoint(checkpoint) : checkpoint)
         // Drive changes go up with each checkpoint; a refusal never fails the checkpoint.
         if (!force && checkpoint && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at checkpoint")
         if (taken) { run.lastCheckpointTree = taken.tree; run.lastCheckpointHead = taken.head }
         run.checkpointDue = false
         run.lastCheckpointAt = now
-        return checkpoint ? !checkpoint.unavailableReason : !force
+        return { ready: Boolean(checkpoint && !checkpoint.unavailableReason), receipt }
       } catch (error) {
         this.deps.log.warn({ run_id: runId, err: this.logError(runId, error) }, "checkpoint failed")
-        return false
       }
     })()
     run.checkpointing = pending
@@ -365,17 +365,11 @@ export class RunSupervisor {
     // Even an older uploaded snapshot cannot stand in for this final tree.
     // The server may continue an unavailable one only in its original worktree.
     run.safePoint = undefined
-    let receipt: RunCheckpointReceipt | undefined
-    const save = this.deps.saveCheckpoint
-    // A standalone report still needs the final tree when uploads are disabled.
-    const ready = (save || this.deps.journal.get(runId)?.turnBaseTree) && await this.saveCheckpoint(runId, run, async (id, checkpoint) => {
-      if (!save) return
-      const accepted = runCheckpointReceiptSchema.safeParse(await save(id, checkpoint))
-      if (accepted.success && accepted.data.runId === id) receipt = accepted.data
-    }, Date.now(), true)
+    const result = await this.saveCheckpoint(runId, run, this.deps.saveCheckpoint, Date.now(), true)
+    const receipt = runCheckpointReceiptFor(runId).safeParse(result?.receipt).data
     // The final Drive changes, whatever the worktree's checkpoint did.
     if (!this.stopping && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at finish")
-    const checkpoint = ready && receipt
+    const checkpoint = result?.ready && receipt
       ? { checkpoint: 'ready' as const, checkpointTakenAt: receipt.takenAt }
       : { checkpoint: 'unavailable' as const }
     // The synthetic cancelled/error exits used to detach a stuck adapter
@@ -1684,18 +1678,9 @@ export class RunSupervisor {
       })
       throw new Error("compact_session_unavailable")
     }
-    const benchmark = assignment.benchmark
-    const policyDigest = assignment.skillReceipt ? createHash('sha256').update(runPolicyDigestInput(assignment.policy)).digest('hex') : undefined
-    if (benchmark && (!assignment.skillReceipt || assignment.harness === "mock" ||
-      !assignment.verifyCommand || benchmark.sourceCommit !== this.deps.journal.get(runId)?.baseCommit ||
-      policyDigest !== benchmark.policyDigest)) throw new Error("Frozen benchmark execution configuration mismatch")
-    let fixtureDigest: string | undefined
-    if (benchmark) {
-      if (runPolicy(assignment.policy).readOnly !== true) throw new Error("Benchmark fixture must be read-only")
-      const fixed = await fixedCheckSnapshot(repo.path, worktree, benchmark.sourceCommit)
-      fixtureDigest = createHash('sha256').update(fixed.sha).digest('hex')
-      if (fixtureDigest !== benchmark.fixtureDigest) throw new Error("Frozen benchmark fixture digest mismatch")
-    }
+    const { policyDigest, fixtureDigest } = await checkExecutionInputs(
+      assignment, this.deps.journal.get(runId)?.baseCommit, repo.path, worktree,
+    )
     let session: AgentSession | undefined
     if (assignment.subscriptionBinding && (!assignment.subscriptionContext || !assignment.modelCredential)) {
       throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'assignment_invalid' })
@@ -1757,7 +1742,7 @@ export class RunSupervisor {
         const runtime = { harness: assignment.harness, requestedModel: assignment.model ?? null, observedModel, policyDigest }
         evidence.skillMount = previous ?? mount
         evidence.runtime = runRuntime.parse({ ...runtime, sourceCommit: this.deps.journal.get(runId)?.baseCommit })
-        if (benchmark) evidence.execution = runExecution.parse({ ...benchmark, ...runtime, fixtureDigest, verifyCommand: assignment.verifyCommand })
+        if (assignment.benchmark) evidence.execution = runExecution.parse({ ...assignment.benchmark, ...runtime, fixtureDigest, verifyCommand: assignment.verifyCommand })
       }
       // Publish running only after one journal write binds the verified mount,
       // question delivery and actual session. The wire patch stays allowlisted.

@@ -22,7 +22,7 @@ function deferred<T = void>() {
 }
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
-  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher' | 'bootstrap'>,
+  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher' | 'bootstrap' | 'saveCheckpoint'>,
   issueId: string | null = 'issue', policy = runPolicy(undefined)) {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
@@ -120,6 +120,20 @@ it('reports only this turn across edits, a repeated edit and an answer while ret
     expect(readFileSync(join(restored.worktree!, 'first.txt'), 'utf8')).toBe('one\n')
     expect(f.completion()?.report.filesChanged).toEqual([])
     expect(turnPatch(f.saved.at(-1)!)).toBe('')
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it.each(['disabled', 'refused'])('reports standalone changes when checkpoint uploads are %s', async mode => {
+  const f = await fixture({ type: 'exit', outcome: 'succeeded' }, undefined,
+    mode === 'disabled' ? { saveCheckpoint: undefined } : undefined, null)
+  try {
+    const { cwd } = await f.entered.promise
+    writeFileSync(join(cwd, 'draft.txt'), 'local change\n')
+    if (mode === 'refused') f.save.mockRejectedValueOnce(new Error('Upload refused'))
+    f.release.resolve()
+    await f.supervisor.idle()
+    expect(f.completion()?.report.filesChanged).toEqual(['draft.txt'])
+    expect(f.completion()?.report.safePoint).toMatchObject({ session: 'exited', checkpoint: 'unavailable' })
   } finally { f.release.resolve(); await f.supervisor.stop() }
 })
 

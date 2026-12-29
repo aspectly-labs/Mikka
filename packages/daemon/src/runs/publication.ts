@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { emptyRunReport, runStateForStop, type HandoffReport, type RunCompletion, type RunPublish, type RunState, type StopReason } from "@mikka/protocol"
@@ -17,7 +16,7 @@ import { pushDecision, runPolicy } from "../permissions"
 import type { DeviceRepo, RunAssignment } from "../server-link"
 import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
-import { fixedCandidateSha, fixedCheckSnapshot } from "./check"
+import { checkBenchmarkFixture, fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { quotaStopApplies } from "./quota-exhausted"
 import type { JournalEntry, RunJournal } from "./journal"
 
@@ -131,11 +130,8 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const agent = decodeAgentReport(event.report, assignment, adapterStop)
   let outcome: Awaited<ReturnType<typeof collectReport>>
   try {
-    if (assignment.benchmark && !active.cancelRequested) {
-      const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.benchmark.sourceCommit, signal)
-      if (createHash('sha256').update(fixed.sha).digest('hex') !== assignment.benchmark.fixtureDigest)
-        throw new Error("Benchmark fixture changed during model execution")
-    }
+    if (assignment.benchmark && !active.cancelRequested)
+      await checkBenchmarkFixture(assignment.benchmark, repo.path, worktree, signal)
     outcome = await collectReport(context, initialStopReason, error, agent)
   } catch (error) {
     if (!signal.aborted) throw error

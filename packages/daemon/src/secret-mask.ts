@@ -9,6 +9,7 @@
 // releases it, masked, with the next delta of that part, at the part's end, or at the run's end. A secret split between two outbox
 // batches is therefore masked before either half leaves the machine. Secret values are never logged
 // or written anywhere; `dispose()` drops them when the run ends.
+import { isUtf8 } from "node:buffer"
 import { gunzipSync, gzipSync } from "node:zlib"
 
 import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunCheckpoint } from "@mikka/protocol"
@@ -48,6 +49,22 @@ function maskTurn(patch: string, mask: (value: string) => string): RunCheckpoint
     if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') return { state: 'tooLarge' }
     return undefined
   }
+}
+
+function maskCheckpoint(checkpoint: RunCheckpoint, text: (value: string) => string): RunCheckpoint {
+  // Deletions may contain secrets absent from the cumulative patch.
+  if (checkpoint.turn?.state === 'ready')
+    checkpoint = { ...checkpoint, turn: maskTurn(checkpoint.turn.patch, text) }
+  const raw = Buffer.from(checkpoint.patch, "base64")
+  const gzipped = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
+  const body = gzipped ? gunzipSync(raw, { maxOutputLength: CHECKPOINT_MAX_INFLATED }) : raw
+  // Non-UTF-8 content (git binary hunks are base85) is left as is.
+  if (!isUtf8(body)) return checkpoint
+  const source = body.toString("utf8")
+  const masked = text(source)
+  if (masked === source) return checkpoint
+  const out = Buffer.from(masked, "utf8")
+  return { ...checkpoint, patch: (gzipped ? gzipSync(out) : out).toString("base64") }
 }
 
 export interface RunMasker {
@@ -171,21 +188,7 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
       if (RUN_ENDS.has(type)) return [...flush(), deep(input)]
       return [deep(input)]
     },
-    checkpoint(checkpoint) {
-      // Deletions may contain secrets absent from the cumulative patch.
-      if (checkpoint.turn?.state === 'ready')
-        checkpoint = { ...checkpoint, turn: maskTurn(checkpoint.turn.patch, text) }
-      const raw = Buffer.from(checkpoint.patch, "base64")
-      const gzipped = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
-      const body = gzipped ? gunzipSync(raw, { maxOutputLength: CHECKPOINT_MAX_INFLATED }) : raw
-      const source = body.toString("utf8")
-      // Non-UTF-8 content (git binary hunks are base85) is left as is.
-      if (!Buffer.from(source, "utf8").equals(body)) return checkpoint
-      const masked = text(source)
-      if (masked === source) return checkpoint
-      const out = Buffer.from(masked, "utf8")
-      return { ...checkpoint, patch: (gzipped ? gzipSync(out) : out).toString("base64") }
-    },
+    checkpoint: checkpoint => maskCheckpoint(checkpoint, text),
     dispose() {
       needles = []
       maskCapabilities = false

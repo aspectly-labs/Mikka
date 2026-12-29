@@ -17,7 +17,7 @@ import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(cleanupTempDirs)
 
-async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' | 'wrong-receipt' | 'cached-handoff' | 'wrong-fixture' | 'delayed-handoff' | 'ordinary' | 'old-server' = 'valid', resumed = false, benchmark = false, observedModel: string | null = 'observed-model', questionContinuation?: 'valid' | 'expired' | 'wrong-device' | 'missing-worktree', team?: 'approved' | 'withdrawn') {
+async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' | 'wrong-receipt' | 'cached-handoff' | 'wrong-fixture' | 'dirty-fixture' | 'delayed-handoff' | 'ordinary' | 'old-server' = 'valid', resumed = false, benchmark = false, observedModel: string | null = 'observed-model', questionContinuation?: 'valid' | 'expired' | 'wrong-device' | 'missing-worktree', team?: 'approved' | 'withdrawn') {
   const root = tempDir(), repo = await makeRepo(), runId = randomUUID(), worktree = join(root, 'worktree')
   execFileSync('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd: repo, stdio: 'ignore' })
   const receipt: SkillAssignmentReceipt = { id: randomUUID(), runId, issueId: randomUUID(), agentId: randomUUID(), repoId: randomUUID(),
@@ -86,6 +86,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     if (mode === 'cached-handoff' || replaying) return endedSession('actual-session', { type: 'exit', outcome: 'succeeded', stopReason: 'turn_ended', report: { summary: 'durable handoff' } })
     return { runtimeModel: mode === 'delayed-handoff' ? null : observedModel, sessionId: mode === 'wrong-session' ? 'other-session' : 'actual-session', cancel: async () => { cancelled = true }, send: async () => {},
       async *events() {
+        if (mode === 'dirty-fixture') writeFileSync(join(worktree, 'unexpected.txt'), 'edited after startup')
         if ((mode === 'ordinary' || mode === 'old-server') && observedModel) {
           options.onRuntimeModel?.('stale-session', 'other-session-model')
           options.onRuntimeModel?.('actual-session', observedModel)
@@ -253,6 +254,14 @@ it('fails closed when server fixture digest differs from the actual clean Git so
   expect(result.report.summary).toContain('fixture digest mismatch')
   expect(result.report.skillMount).toBeUndefined()
 })
+
+it('rejects a benchmark when the worktree changes after the adapter starts', async () => {
+  const result = await fixture('dirty-fixture', false, true)
+  expect(result.startOptions).toBeDefined()
+  expect(result.stopReason).toBe('error')
+  expect(result.report.summary).toContain('changes outside the fixed candidate')
+})
+
 it('records ordinary baseline runtime observations without inventing benchmark execution', async () => {
   const result = await fixture()
   expect(result.report.execution).toBeUndefined()

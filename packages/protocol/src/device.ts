@@ -31,6 +31,7 @@ import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
 import { RUN_KINDS, codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
+import { runRecoveryCheckpointSchema } from "./run-checkpoint"
 import { MAX_PROFILE_SKILLS_PER_RUN, MAX_SKILLS_PER_RUN, profileRunSkillSchema, runSkillSchema } from "./skill"
 import { skillAssignmentReceiptSchema } from './skill-artifact'
 import { sanitizeTraceContext } from './trace-context'
@@ -38,6 +39,8 @@ import { nativeBrokerContextSchema, nativeLeaseSchema } from './subscription'
 import { mailboxCatalogueSchema } from './mailbox'
 import { taskSecretAccessSchema } from './task-secrets'
 import { taskBranchSchema } from './orchestrator'
+
+export * from "./run-checkpoint"
 
 const id = z.string().min(1).max(64)
 const isoTime = z.iso.datetime({ offset: true })
@@ -309,62 +312,6 @@ export const deviceGatewaySchema = z.object({
   cloudCredentialExpiresAt: isoTime.optional(),
 })
 export type DeviceGatewayTicket = z.infer<typeof deviceGatewaySchema>
-
-// --- Checkpoints ------------------------------------------------------------
-
-/** Largest gzipped checkpoint patch the server keeps. */
-export const RUN_CHECKPOINT_MAX_BYTES = 8 * 1024 * 1024
-/** Recovery, review evidence and the optional turn diff share one JSON upload. */
-export const RUN_CHECKPOINT_MAX_BODY_BYTES = 20 * 1024 * 1024
-export const RUN_CHECKPOINT_TURN_MAX_BYTES = 2 * 1024 * 1024
-export const RUN_CHECKPOINT_TURN_MAX_INFLATED = 8 * 1024 * 1024
-/** This daemon enforces requireWorktreeContinuation before starting an agent. */
-export const RECOVERY_WORKTREE_HEADER = 'x-mikka-recovery-worktree'
-/** Longest an automatic cross-machine recovery uses an uploaded snapshot. */
-export const RUN_CHECKPOINT_RECOVERY_MAX_AGE_MS = 30 * 60_000
-
-/**
- * A run's work in progress, saved by the daemon (never the agent) after
- * tool calls and on a timer, so another machine can take the run over when
- * this one goes offline. The server keeps the latest one per run.
- */
-export const runCheckpointSchema = z.object({
-  /** The commit the run's worktree started from. */
-  baseCommit: z.string().regex(/^[0-9a-f]{40,64}$/),
-  /**
-   * `git diff --binary` from `baseCommit` to the whole worktree (tracked
-   * and untracked files, ignored ones left out, the agent's own commits
-   * included), gzipped, base64.
-   */
-  patch: z.string().max(Math.ceil((RUN_CHECKPOINT_MAX_BYTES * 4) / 3) + 4),
-  /** Files the patch touches. */
-  files: z.number().int().nonnegative(),
-  takenAt: isoTime,
-  /** The latest tree could not be checkpointed; it supersedes older patches. */
-  unavailableReason: z.literal('too_large').optional(),
-  /** Full-source review proof is optional and independently validated. It is
-   * consumed in memory, never retained in recovery records or claim payloads. */
-  review: z.unknown().optional(),
-  /** Terminal standalone upload only. Gzipped, base64 display diff against
-   * the tree at launch. An empty diff means the turn changed no visible files. */
-  turn: z.discriminatedUnion('state', [
-    z.strictObject({ state: z.literal('ready'), patch: z.base64().min(1) }),
-    z.strictObject({ state: z.literal('tooLarge') }),
-  ]).transform(turn => {
-    if (turn.state !== 'ready') return turn
-    const padding = turn.patch.endsWith('==') ? 2 : turn.patch.endsWith('=') ? 1 : 0
-    return turn.patch.length / 4 * 3 - padding > RUN_CHECKPOINT_TURN_MAX_BYTES ? { state: 'tooLarge' as const } : turn
-  }).optional(),
-})
-export type RunCheckpoint = z.infer<typeof runCheckpointSchema>
-
-/** The authenticated upload's persisted server time, never the device clock.
- * Older servers return no receipt; that cannot certify a final archive. */
-export const runCheckpointReceiptSchema = z.object({
-  runId: id,
-  takenAt: z.iso.datetime({ precision: 3 }),
-}).strict()
-export type RunCheckpointReceipt = z.infer<typeof runCheckpointReceiptSchema>
 
 // --- Repository settings ---------------------------------------------------
 
@@ -664,7 +611,7 @@ export const runAssignmentSchema = z.object({
    * commit with the patch applied. Missing or unusable recovery data blocks
    * the attempt rather than silently starting again from the base branch.
    */
-  resumeFrom: runCheckpointSchema.omit({ turn: true, review: true }).optional(),
+  resumeFrom: runRecoveryCheckpointSchema.optional(),
   /**
    * The harness session to continue. A daemon that cannot resume starts a
    * new session with `prompt`, which always carries the full brief.
