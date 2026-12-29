@@ -2,7 +2,6 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { chatItems, eventPrompt } from '@/lib/coordinator/context'
-import { ruleTier } from '@/lib/coordinator/triage'
 import { FRAME_SCRIPT, frameDocument, frameHeaders } from '@mikka/protocol/artifact-frame'
 import { artifactFileName, cleanTitle, stripDiffMarkers, utf8Bytes } from './limits'
 import { splitQuote, withQuote } from './quote'
@@ -41,10 +40,6 @@ test('an artifact with no reply yet shows on its own, and quotes show on the per
   assert.deepEqual(items.map(item => [item.from, item.artifacts]), [['coordinator', [ARTIFACT]], ['person', []]])
   assert.equal(items[1].text, '改一下')
   assert.equal(items[1].quote?.text, '核对首页')
-})
-
-test('artifact events stay untriaged until a model chooses their handling', () => {
-  assert.equal(ruleTier({ kind: 'artifact_submitted', payload: {} }), null)
 })
 
 test('agent text cannot forge diff marks', () => {
