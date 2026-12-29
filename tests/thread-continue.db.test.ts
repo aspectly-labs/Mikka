@@ -556,8 +556,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const next = await standaloneQueue()
     await next.finish(next.run)
     assert.equal((await current(next.threadId)).status, 'passed')
+    const { readThreadHistory } = await import('../lib/thread-history-read')
+    const history = () => readThreadHistory([next.run], 'latest', undefined, true)
+    const beforeDecision = await history()
+    assert.deepEqual(beforeDecision.chunks.map(event => event.chunk.text), ['Inspected'])
     await judgeRunOutcome(next.run, { decision: async () => ({ outcome: 'blocked', decidedBy: 'decision', reason: 'Needs credentials' }) })
     assert.deepEqual(await current(next.threadId), { status: 'blocked', revision: 4, attempt: 'blocked' })
+    assert.deepEqual(await history(), beforeDecision, 'judging the outcome cannot erase the reply or invalidate the cursor')
   })
 
   for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {

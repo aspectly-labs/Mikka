@@ -11,9 +11,9 @@ type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unkn
 const whitespace = String.raw`U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`
 const noReply = `nullif(btrim(r."lastReply",${whitespace}),'') IS NULL`
 
-// Direct turns can finish with a report and no streamed reply. A successful
-// attempt supplies one stable history key, including for older pages and
-// incremental reads. Never write a worker event or change its sequence.
+// The host stamps factoryOutcome only on successful completion. Keep its
+// evidence anchored to this run, even if a later judge flags it for attention.
+// Never write a worker event or change its sequence.
 const resultKeys = `
   SELECT r.id, r.id AS "runId", 0 AS seq, r."finishedAt" AS "createdAt", 0 AS lane, true AS result
   FROM agent_runs r
@@ -23,7 +23,7 @@ const resultKeys = `
       (r.report->>'factoryOutcome'='answer' AND ${noReply}))
     AND EXISTS (
       SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-      WHERE a."runId"=r.id AND a.status='passed' AND t.reason='direct_turn' AND t."issueId" IS NULL
+      WHERE a."runId"=r.id AND t.reason='direct_turn' AND t."issueId" IS NULL
         AND t."threadId"=r.thread_id AND t."botId"=r."botId" AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId")
 `
 
