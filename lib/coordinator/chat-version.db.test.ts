@@ -375,9 +375,10 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
     options: { enabled?: boolean; continuation?: Awaited<ReturnType<typeof store.chatView>>['continuation'] } = {},
   ) {
     const enabledOpt = options.enabled === undefined ? {} : { enabled: options.enabled }
-    const full = await store.chatView(owner, 200, botId, enabledOpt)
+    const full = await store.chatView(owner, 200, botId, { ...enabledOpt, versionLimit: 200 })
     const compact = await store.chatVersionState(owner, 200, botId, enabledOpt)
     const compactRepeat = await store.chatVersion(owner, 200, botId, enabledOpt)
+    assert.equal(full.version, compact.version, `${label}: full read and conditional version match`)
     assert.deepEqual(full.factoryFlow, expected, `${label}: chatView`)
     assert.deepEqual(compact.factoryFlow, expected, `${label}: chatVersionState`)
     assert.deepEqual(compactRepeat.factoryFlow, expected, `${label}: deterministic repeat chatVersion`)
@@ -386,7 +387,8 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       assert.equal('factoryFlow' in compact, false, `${label}: chatVersionState omits undefined key`)
     }
     if (options.continuation) {
-      const tail = await store.chatUpdate(owner, botId, options.continuation, enabledOpt)
+      const tail = await store.chatUpdate(owner, botId, options.continuation, { ...enabledOpt, versionLimit: 200 })
+      assert.equal(tail.version, compact.version, `${label}: bounded tail uses the complete chat version`)
       assert.ok('after' in tail, `${label}: expected bounded tail read`)
       assert.deepEqual(tail.factoryFlow, expected, `${label}: chatUpdate tail`)
     }

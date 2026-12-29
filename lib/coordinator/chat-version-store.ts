@@ -184,6 +184,24 @@ export async function chatPrefix(userId: string, botId: string, through: number)
   return chatProjectionHash(result.hash)
 }
 
+function storedDigest(row: { id: SQLWrapper; message: SQLWrapper; position: SQLWrapper }) {
+  return sql<string>`md5(coalesce(string_agg(${row.id}::text || ':' || md5(${row.message}::text), ',' order by ${row.position}), ''))`
+}
+
+// A tail read still validates the same latest message window as the compact
+// poll. Inline this scalar in the transcript statement so an inbox claim
+// cannot split the version from the messages it describes.
+export function storedChatDigest(userId: string, botId: string, limit: number) {
+  const latest = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message })
+    .from(coordinatorMessages).where(messagesOf(userId, botId)).orderBy(desc(coordinatorMessages.position)).limit(limit).as('version_messages')
+  return sql<string>`(select ${storedDigest(latest)} from ${latest})`
+}
+
+export function chatSnapshotVersion(limit: number, hash: string, failureVersion: string | null,
+  waiting: readonly { id: string; payloadVersion: string }[], flow?: ThreadFactoryFlow) {
+  return chatProjectionHash(`${limit}|${hash}|${failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${JSON.stringify(flow ?? null)}`)
+}
+
 /** What a chat poll needs to know without reading the conversation: its version and live state. */
 interface ChatVersionRecord {
   /** Changes whenever the chat's stored messages (the latest `limit`), waiting inbox, or live factoryFlow change. */
@@ -240,7 +258,7 @@ export async function chatVersionState(
   })
   const storedRead = db.select({
     last: sql<number>`coalesce(max(${latest.position}), 0)::int`.as('last'),
-    hash: sql<string>`md5(coalesce(string_agg(${latest.id}::text || ':' || md5(${latest.message}::text), ',' order by ${latest.position}), ''))`.as('hash'),
+    hash: storedDigest(latest).as('hash'),
     role: sql<string | null>`(array_agg(${latest.message}->>'role' order by ${latest.position} desc))[1]`.as('role'),
     streamId: sql<string | null>`(array_agg(${latest.message}->>'mikkaStreamId' order by ${latest.position} desc))[1]`.as('streamId'),
     createdAt: sql<string | null>`(array_agg(${latest.createdAt} order by ${latest.position} desc))[1]`.as('createdAt'),
@@ -287,7 +305,7 @@ export async function chatVersionState(
     : parseLatestBotTurn(stored.latestTurn)
   const factoryFlow = botChatFactoryFlow({ enabled, state, session: snapshot, waiting, now, lastMessage, latestTurn })
   return {
-    version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${JSON.stringify(factoryFlow ?? null)}`),
+    version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, factoryFlow),
     cursor: stored.last,
     ...(active && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
     ...state,

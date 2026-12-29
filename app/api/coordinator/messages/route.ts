@@ -80,6 +80,16 @@ function matchesIfNoneMatch(headerValue: string | null, etag: string): boolean {
     .includes(etag)
 }
 
+const versionLimit = 200
+
+function messageHeaders(userId: string, botId: string, enabled: boolean, chat: Pick<chatStore.ChatView,
+  'version' | 'cursor' | 'working' | 'streamRunId' | 'error' | 'cause' | 'factoryFlow'>) {
+  const fields = [userId, botId, enabled, chat.version, chat.cursor, chat.streamRunId,
+    chat.working, chat.error, chat.cause, chat.factoryFlow]
+  const ETag = `"${createHash('sha256').update(JSON.stringify(fields)).digest('hex')}"`
+  return { 'Cache-Control': 'private, no-store', ETag, Vary: 'Cookie, Authorization' }
+}
+
 /** `GET /api/coordinator/messages`: the person's conversation with their Coordinator, oldest first. */
 export const GET = defineRoute<'session', 'pat-scoped'>(
   { route: '/api/coordinator/messages', auth: 'session', origin: 'any', workspace: 'pat-scoped' },
@@ -92,21 +102,20 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     try {
       const botId = await openChatBotId(user, null)
       const enabled = await coordinatorEnabled(user.id, botId)
-      const current = await chatStore.chatVersion(user.id, 200, botId, { enabled })
-      const state = { ...current, working: enabled && current.working, enabled, botId }
-      const etag = `"${createHash('sha256').update(JSON.stringify([user.id, botId, state])).digest('hex')}"`
-      const headers = { 'Cache-Control': 'private, no-store', ETag: etag, Vary: 'Cookie, Authorization' }
-      if (matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
-        return new Response(null, { status: 304, headers })
+      const match = request.headers.get('if-none-match')
+      if (match || query.known !== null) {
+        const current = await chatStore.chatVersion(user.id, versionLimit, botId, { enabled })
+        const headers = messageHeaders(user.id, botId, enabled, current)
+        if (matchesIfNoneMatch(match, headers.ETag)) return new Response(null, { status: 304, headers })
+        if (query.known === current.version) return RouteResponse.json({ unchanged: true, ...current, enabled, botId }, { headers })
       }
-      if (query.known !== null && query.known === current.version) {
-        return RouteResponse.json({ unchanged: true, ...state }, { headers })
-      }
+      // The inbox may have been claimed since the conditional read. Use the
+      // transcript's own state, including absence of a flow, and validator.
       const chat = query.cursor
-        ? await chatStore.chatUpdate(user.id, botId, query.cursor, { enabled })
-        : await chatView(user.id, 200, botId, { enabled })
-      const { factoryFlow: _chatFlow, ...chatBody } = chat
-      return RouteResponse.json({ ...chatBody, ...state }, { headers })
+        ? await chatStore.chatUpdate(user.id, botId, query.cursor, { enabled, versionLimit })
+        : await chatView(user.id, versionLimit, botId, { enabled, versionLimit })
+      const headers = messageHeaders(user.id, botId, enabled, chat)
+      return RouteResponse.json({ ...chat, enabled, botId }, { headers })
     } catch (error) {
       if (error instanceof WorkspaceError) throw error
       if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'workspaceAccessDenied') {
