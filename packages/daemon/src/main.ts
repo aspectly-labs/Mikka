@@ -927,24 +927,23 @@ export class Daemon {
     const failedClaims = [...this.queuedClaims].flatMap(([id, state]) => state === "failed" ? [id] : [])
     const pendingAtRead = this.pendingQueueClaims()
     const skipRuns = [...failedClaims, ...this.refusedRuns, ...this.stopping, ...this.ended].slice(0, COMMANDS_MAX_SKIP)
-    let queued: string[] = []
-    const commands = await this.options.link.fetchCommands(deviceId, 0, {
+    const response = await this.options.link.fetchCommands(deviceId, {
       signal,
       workspaceSkip: [...this.workspaceReads],
-      onWorkspaceRequests: requests => this.answerWorkspaceRequests(deviceId, requests),
-      onMcpChecks: commands => this.answerMcpChecks(deviceId, commands),
       skipRuns,
-      onQueuedRuns: (runIds) => { queued = runIds },
       updates: { daemonLatest: this.knownLatest ?? DAEMON_VERSION },
-      onUpdates: ({ daemonVersions, deviceCommands }) => {
-        this.learnRelease(daemonVersions?.latest)
-        this.checkAutoUpdate()
-        this.holdDeviceCommands(deviceCommands)
-      },
     })
     if (this.stopped || signal.aborted) return
+    const { workspaceRequests, mcpChecks, daemonVersions, deviceCommands, commands, queuedRuns } = response
+    if (workspaceRequests?.length) this.answerWorkspaceRequests(deviceId, workspaceRequests)
+    if (mcpChecks?.length) this.answerMcpChecks(deviceId, mcpChecks)
+    if (daemonVersions || deviceCommands?.length) {
+      this.learnRelease(daemonVersions?.latest)
+      this.checkAutoUpdate()
+      this.holdDeviceCommands(deviceCommands ?? [])
+    }
     await this.applyCommands(commands)
-    if (queued.length > 0) this.claimQueued(this.unreservedOffers(queued, pendingAtRead))
+    if (queuedRuns?.length) this.claimQueued(this.unreservedOffers(queuedRuns, pendingAtRead))
     // Confirm delivery, retaining IDs on failure so the next read retries without redelivery.
     while ((this.unacked.size > 0 || this.refusedSteers.size > 0) && !signal.aborted) {
       const ids = [...this.unacked].slice(0, 500)
