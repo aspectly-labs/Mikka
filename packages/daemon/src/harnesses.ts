@@ -205,7 +205,7 @@ export class HarnessInventory {
     const refresh: Refresh = this.refreshing ??= { redetect: false }
     refresh.redetect ||= redetect
     if (installs) refresh.scan = this.scanLocal(installs)
-    if (refresh.done) return redetect ? refresh.done : refresh.scan?.then(changed => !refresh.redetect && changed)
+    if (refresh.done !== undefined) return redetect ? refresh.done : refresh.scan?.then(changed => !refresh.redetect && changed)
     refresh.done = this.update(refresh).finally(() => { this.refreshing = undefined })
     return refresh.done
   }
@@ -217,7 +217,7 @@ export class HarnessInventory {
     let scan: Refresh["scan"]
     do {
       scan = refresh.scan
-      if (scan) changed = await scan
+      if (scan !== undefined) changed = await scan
       if (this.probeEnabled) {
         this.nextProbe = Date.now() + MODEL_PROBE_MS
         await Promise.all(this.facts.map(({ harness, installed }) => {
