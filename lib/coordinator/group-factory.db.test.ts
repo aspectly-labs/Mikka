@@ -285,8 +285,11 @@ for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory $
     let mergeCalls=0
     const merges=createFactoryMerges(pool,authorize,store,{pullRequest:async()=>{assert.equal(kind,'repository');return{state:'open',merged:false,headSha:sha!,mergeableState:'clean',mergeCommitSha:null}},mergeMethods:async()=>['squash'],merge:async()=>{assert.equal(kind,'repository');mergeCalls++;return{merged:true,mergeCommitSha:'b'.repeat(40)}}})
     const request={binding:binding(state.task),eventId:randomUUID()}
-    const accepted=await merges.accept(actor,request,kind==='repository'?'synthetic-owner-credential':null)
-    assert.equal(accepted.status,kind==='deliverable'?'accepted':'merged');assert.deepEqual(await merges.accept(actor,request,kind==='repository'?'synthetic-owner-credential':null),accepted)
+    const confirmCandidate = () => kind === 'repository'
+      ? merges.merge(actor, request, 'synthetic-owner-credential')
+      : merges.accept(actor, request)
+    const accepted=await confirmCandidate()
+    assert.equal(accepted.status,kind==='deliverable'?'accepted':'merged');assert.deepEqual(await confirmCandidate(),accepted)
     assert.equal(mergeCalls,kind==='deliverable'?0:1)
     const done=await store.read(userId,state.task.id)
     assert.equal(done.task.stage,kind==='deliverable'?'approval':'publish');assert.equal(done.task.status,'passed')

@@ -44,7 +44,7 @@ export interface GitHubMergePort {
     Promise<{ merged: true; mergeCommitSha: string | null } | { merged: false; status: number }>;
 }
 
-const acceptRequest = z.object({ binding: bindingSchema, eventId: z.uuid() }).strict();
+const decisionRequest = z.object({ binding: bindingSchema, eventId: z.uuid() }).strict();
 
 const PULL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i;
 const STALE_MERGING_MS = 60_000;
@@ -141,8 +141,8 @@ export function refusalFor(status: number, mergeableState: string | null): Merge
   return "githubUnavailable";
 }
 
-export type AcceptResult =
-  | { status: 'accepted'; acceptanceId: string; binding: FactoryBinding }
+type DeliveryAcceptance = { status: 'accepted'; acceptanceId: string; binding: FactoryBinding };
+export type MergeResult =
   | { status: "merged"; mergeId: string; pullRequestUrl: string; binding: FactoryBinding }
   | { status: "merging"; mergeId: string; pullRequestUrl: string };
 
@@ -238,7 +238,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
     actor: FactoryActor, mergeId: string,
     outcome: { merged: true; headSha: string | null; mergeCommitSha: string | null } | { merged: false; code: MergeRefusal },
     pullRequestUrl: string,
-  ): Promise<AcceptResult> {
+  ): Promise<MergeResult> {
     if (!outcome.merged) {
       const updated = await pool.query(
         `UPDATE factory_merges SET status='failed',code=$2,"finishedAt"=clock_timestamp() WHERE id=$1 AND status='merging' RETURNING "taskId"`,
@@ -279,7 +279,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
   /** Re-read an uncertain merge from GitHub; keep `merging` if the readback itself fails or is non-terminal under preserveUnknown. */
   async function readBackUncertainMerge(
     actor: FactoryActor, mergeId: string, pullRequestUrl: string, token: string, repo: string, number: number, preserveUnknown: boolean,
-  ): Promise<AcceptResult> {
+  ): Promise<MergeResult> {
     let view: GitHubPullRequestView;
     try { view = await github.pullRequest(token, repo, number); }
     catch {
@@ -291,43 +291,65 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
     return settle(actor, mergeId, { merged: false, code: "githubUnavailable" }, pullRequestUrl);
   }
 
+  function decision(actor: FactoryActor, input: unknown) {
+    const parsed = decisionRequest.safeParse(input);
+    if (!parsed.success) fail("factoryInvalid");
+    if (!actor?.userId || !actor.sessionId) fail("factoryHumanRequired");
+    return parsed.data;
+  }
+
+  async function lockDecision(tx: PoolClient, actor: FactoryActor, binding: FactoryBinding, operation: 'accept' | 'merge') {
+    // Serialize with new requests before touching either receipt ledger.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([actor.userId, binding.issueId])]);
+    const task = await store.lockTask(tx, actor.userId, binding.taskId);
+    if (!task || !(await authorize(actor.userId, task.issueId, tx))) fail("factoryNotFound");
+    const { rows: live } = await tx.query(`SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE`, [actor.sessionId, actor.userId]);
+    if (!live.length) fail("factoryHumanRequired");
+    if (task.issueId !== binding.issueId || task.candidateId !== binding.candidateId) fail("factoryStale");
+    const { rows: [candidate] } = await tx.query('SELECT kind FROM factory_candidates WHERE id=$1 AND "taskId"=$2 FOR SHARE', [task.candidateId, task.id]);
+    if (operation === 'accept' ? !['report', 'deliverable'].includes(candidate?.kind) : candidate?.kind !== 'repository')
+      fail("factoryTransition");
+    return task;
+  }
+
+  function approvalRefusal(tx: PoolClient, task: FactoryTask, req: z.infer<typeof decisionRequest>) {
+    if (digest(factoryBinding(task)) !== digest(req.binding)) fail("factoryStale");
+    if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) fail("factoryTransition");
+    return blockFactoryApprovalWithoutEvidence(tx, task, store, req.eventId);
+  }
+
   return {
-    /** 验收并合并. `token` is the person's own GitHub user token, or null when none is linked. */
-    async accept(actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary): Promise<AcceptResult> {
-      const parsed = acceptRequest.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const req = parsed.data;
-      if (!actor?.userId || !actor.sessionId) fail("factoryHumanRequired");
+    /** Acceptance records the owner's decision locally. It cannot call GitHub. */
+    async accept(actor: FactoryActor, input: unknown): Promise<DeliveryAcceptance> {
+      const req = decision(actor, input);
+      const result = await transaction(async (tx) => {
+        const task = await lockDecision(tx, actor, req.binding, 'accept');
+        const { rows: [prior] } = await tx.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1 AND "candidateId"=$2 AND "userId"=$3 AND "eventId"=$4', [task.id, task.candidateId, actor.userId, req.eventId]);
+        if (prior) return { acceptanceId: prior.id as string, task };
+        const refusal = await approvalRefusal(tx, task, req);
+        if (refusal) return refusal;
+        const evidence = await approvalEvidence(tx, task);
+        const acceptanceId = randomUUID();
+        await tx.query('INSERT INTO factory_deliverable_acceptances (id,"taskId","candidateId","userId","sessionId","eventId") VALUES ($1,$2,$3,$4,$5,$6)', [acceptanceId, task.id, task.candidateId, actor.userId, actor.sessionId, req.eventId]);
+        const accepted = await store.apply(actor.userId, factoryBinding(task), req.eventId, {
+          action: 'finish', status: 'passed', reason: 'The person accepted the delivery', evidence: evidence.evidence,
+          output: { deliverableAcceptanceId: acceptanceId },
+        }, tx);
+        await completeDeliverableIssue(tx, accepted.task, actor);
+        return { acceptanceId, task: accepted.task };
+      });
+      if (result instanceof FactoryError) throw result;
+      return { status: 'accepted', acceptanceId: result.acceptanceId, binding: factoryBinding(result.task) };
+    },
+
+    async merge(actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary): Promise<MergeResult> {
+      const req = decision(actor, input);
       let credential = typeof token === 'string' ? token : null;
       const claim = await (boundary?.claim ?? transaction)(async (tx) => {
-        const approvalRefusal = async (task: FactoryTask) => {
-          if (digest(factoryBinding(task)) !== digest(req.binding)) fail("factoryStale");
-          if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) fail("factoryTransition");
-          return blockFactoryApprovalWithoutEvidence(tx, task, store, req.eventId);
-        };
-        // Match route()'s owner/issue lock so acceptance and a new task cannot
-        // race between the successor check and the issue status write.
-        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([actor.userId, req.binding.issueId])]);
-        const task = await store.lockTask(tx, actor.userId, req.binding.taskId);
-        if (!task || !(await authorize(actor.userId, task.issueId, tx))) fail("factoryNotFound");
-        const { rows: live } = await tx.query(`SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE`, [actor.sessionId, actor.userId]);
-        if (!live.length) fail("factoryHumanRequired");
-        const { rows: [deliverable] } = await tx.query(`SELECT kind FROM factory_candidates WHERE id=$1 AND "taskId"=$2 AND kind IN ('report','deliverable')`, [task.candidateId, task.id]);
-        if (deliverable) {
-          const { rows: [prior] } = await tx.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1 AND "candidateId"=$2 AND "userId"=$3 AND "eventId"=$4', [task.id, task.candidateId, actor.userId, req.eventId]);
-          if (prior) return { accepted: prior.id as string, task };
-          const refusal = await approvalRefusal(task);
-          if (refusal) return refusal;
-          const evidence = await approvalEvidence(tx, task);
-          const id = randomUUID();
-          await tx.query('INSERT INTO factory_deliverable_acceptances (id,"taskId","candidateId","userId","sessionId","eventId") VALUES ($1,$2,$3,$4,$5,$6)', [id, task.id, task.candidateId, actor.userId, actor.sessionId, req.eventId]);
-          const accepted = await store.apply(actor.userId, factoryBinding(task), req.eventId, { action: 'finish', status: 'passed', reason: 'The person accepted the report and its independently checked evidence.', evidence: evidence.evidence, output: { deliverableAcceptanceId: id } }, tx);
-          await completeDeliverableIssue(tx, accepted.task, actor);
-          return { accepted: id, task: accepted.task };
-        }
+        const task = await lockDecision(tx, actor, req.binding, 'merge');
         const { rows: [replay] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, req.eventId]);
         if (replay) {
-          if (replay.userId !== actor.userId) fail("factoryReplayMismatch");
+          if (replay.userId !== actor.userId || replay.candidateId !== task.candidateId) fail("factoryReplayMismatch");
           await boundary?.existing(tx, replay);
           if (replay.status === "failed") throw new FactoryMergeRefused(replay.code, replay.pullRequestUrl);
           return { existing: replay, task };
@@ -336,7 +358,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
         // A double click, or a merge already in flight or done: never a second merge call.
         const { rows: [active] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status IN ('merging','merged') FOR UPDATE`, [task.id, task.candidateId]);
         if (active) { await boundary?.existing(tx, active); return { existing: active, task }; }
-        const refusal = await approvalRefusal(task);
+        const refusal = await approvalRefusal(tx, task, req);
         if (refusal) return refusal;
         const resolved = await resolveCandidatePull(tx, task);
         if (!resolved.ok) fail(resolved.code);
@@ -351,7 +373,6 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
       });
 
       if (claim instanceof FactoryError) throw claim;
-      if (typeof claim.accepted === 'string' && claim.task) return { status: 'accepted', acceptanceId: claim.accepted, binding: factoryBinding(claim.task) };
       if ("existing" in claim) {
         const row = claim.existing;
         if (row.status === "merged") return { status: "merged", mergeId: row.id, pullRequestUrl: row.pullRequestUrl, binding: factoryBinding(claim.task!) };

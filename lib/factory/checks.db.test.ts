@@ -896,7 +896,7 @@ test(
           merge: async () => assert.fail('a report must not merge on GitHub'),
         });
         const input = { binding: factoryBinding(ready.task), eventId };
-        const result = await merges.accept(actor, input, null);
+        const result = await merges.accept(actor, input);
         assert.equal(result.status, 'accepted');
         if (result.status !== 'accepted') assert.fail('expected a deliverable acceptance receipt');
         const accepted = await state(pending.task.id);
@@ -911,7 +911,7 @@ test(
         const summary = (await store.listPublicForIssue('owner', accepted.task.issueId)).tasks[0];
         assert.equal(summary.stage, 'completed'); assert.equal('completion' in summary && summary.completion, 'accepted');
         assert.equal('needsYou' in summary, false, 'the public issue list does not keep asking for acceptance');
-        assert.deepEqual(await merges.accept(actor, input, null), result, 'a replay returns the same durable acceptance');
+        assert.deepEqual(await merges.accept(actor, input), result, 'a replay returns the same durable acceptance');
         assert.equal((await readFactoryFlow(db, (await state(accepted.task.id)).task)).completion, 'accepted');
       });
 
