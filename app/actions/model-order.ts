@@ -48,14 +48,18 @@ export async function checkModelOrderQuota(connectionId: string, workspaceId?: s
 
 /**
  * 刷新模型: asks one of the person's own connected subscriptions for its models again. A model it no longer reports
- * stays in 优先使用的模型, marked unavailable (modelGone); the page gets the list back and how many models it reported.
+ * stays in 优先使用的模型, marked unavailable (modelGone). Count only reported models available here.
  */
 export async function refreshSubscriptionModels(connectionId: string, workspaceId?: string): Promise<SettingsActionResult<{ view: OrderView; models: number }>> {
   return settingsWorkspaceAction(async () => {
     const target = await scope(workspaceId)
-    const models = await new ExecutionSettings(pool).refreshBotModels(target, connectionId)
+    const discovered = await new ExecutionSettings(pool).refreshSubscriptionCatalogue(target.ownerId, connectionId)
     await ownerSettingsChanged(pool, target.ownerId)
-    return { view: await orderView(pool, target), models: new Set(models.map(model => model.modelId)).size }
+    const view = await orderView(readOnce(pool), target)
+    const available = new Set(view.candidates
+      .filter(({ source }) => source.kind === 'subscription' && source.connectionId === connectionId)
+      .map(candidate => candidate.model))
+    return { view, models: discovered.filter(id => available.has(id)).length }
   })
 }
 
