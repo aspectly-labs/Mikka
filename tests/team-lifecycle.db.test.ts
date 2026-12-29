@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
+import { measured } from './helpers/read-metrics'
+import { inRequest } from './support/thread-action-request'
 import { count, dbUrl, seedAgent, seedIssue, seedPersonalWorkspace, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('Team lifecycle preserves canonical workspace objects and their history', { skip: !dbUrl }, async t => {
@@ -11,8 +13,10 @@ test('Team lifecycle preserves canonical workspace objects and their history', {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const lifecycle = await import('../lib/workspace-admin/teams')
-  const { WorkspaceError } = await import('../lib/workspace-access')
-  const { accessibleTeams, accessibleTeamScopes, lockTeamRelations, requireActiveTeam } = await import('../lib/team-access')
+  const { loadWorkspaceContext, WorkspaceError } = await import('../lib/workspace-access')
+  const { actAs } = await import('../lib/acting-user')
+  const { listTeams, loadTeamDirectory } = await import('../app/actions/teams')
+  const { accessibleTeams, accessibleTeamScopes, lockTeamRelations, requireActiveTeam, teamDirectory } = await import('../lib/team-access')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
@@ -59,7 +63,7 @@ test('Team lifecycle preserves canonical workspace objects and their history', {
     await pool.query('ALTER TABLE mikka_workspaces DISABLE TRIGGER mikka_workspace_kind_guard')
     try { await pool.query('update mikka_workspaces set kind=\'personal\' where id=$1', [legacyWorkspace.id]) }
     finally { await pool.query('ALTER TABLE mikka_workspaces ENABLE TRIGGER mikka_workspace_kind_guard') }
-    assert.deepEqual(await accessibleTeams(legacyOwner, legacyWorkspace.id, { includeArchived: true }), [])
+    assert.deepEqual(await teamDirectory(legacyOwner, legacyWorkspace.id), [])
     const personalTask = await seedIssue(pool, legacyOwner, legacyWorkspace.id)
     await assert.rejects(pool.query('insert into mikka_team_issues("issueId","teamId","workspaceId","userId") values($1,$2,$3,$4)', [personalTask, legacyTeam.id, legacyWorkspace.id, legacyOwner]), /teamPersonalWorkspace/)
     await assert.rejects(pool.query('insert into mikka_team_projects("projectId","teamId","workspaceId","userId") values($1,$2,$3,$4)', [randomUUID(), legacyTeam.id, legacyWorkspace.id, legacyOwner]), /teamPersonalWorkspace/)
@@ -68,6 +72,43 @@ test('Team lifecycle preserves canonical workspace objects and their history', {
     await lifecycle.restoreTeamData(legacyOwner, legacyTeam.id)
     await lifecycle.removeTeamGroupingData(legacyOwner, legacyTeam.id, legacyTeam.name)
     assert.equal(await count(pool, 'issues where id=$1 and "workspaceId"=$2', [personalTask, legacyWorkspace.id]), 1)
+  })
+
+  await t.test('the directory reads archived teams and active member counts in one workspace snapshot', async () => {
+    const selected = await seedWorkspace(pool, admin, [
+      { userId: admin, role: 'admin' }, { userId: member, role: 'member' }, { userId: foreignAdmin, role: 'member' },
+    ])
+    await seedPersonalWorkspace(pool, member)
+    const archived = await seedTeam(pool, selected.id, admin)
+    const inactive = await seedTeam(pool, selected.id, foreignAdmin)
+    await pool.query('insert into mikka_team_members ("teamId","userId") values ($1,$2),($1,$3)', [archived.id, member, foreignAdmin])
+    await pool.query(`update mikka_workspace_members set status='suspended' where "workspaceId"=$1 and "userId"=$2`, [selected.id, foreignAdmin])
+    const { archivedAt } = await lifecycle.archiveTeamData(admin, archived.id)
+    const request = new Request('https://mikka.test/api/desktop/rpc', { headers: { 'x-mikka-workspace-id': selected.id } })
+    const read = <T>(work: () => Promise<T>) => inRequest(request, () => actAs(member, work))
+    const context = await measured(() => read(() => loadWorkspaceContext(selected.id)))
+    const directory = await measured(() => read(() => loadTeamDirectory(selected.id)))
+    assert.deepEqual(directory.value.teams.map(row => [row.id, row.workspaceRole, row.role, row.memberCount, row.archivedAt?.toISOString() ?? null]), [
+      [archived.id, 'member', 'member', 2, archivedAt],
+      [inactive.id, 'member', null, 0, null],
+    ])
+    assert.deepEqual((await read(listTeams)).map(row => [row.id, 'memberCount' in row]), [[inactive.id, false]])
+    await rejects(inRequest(request, () => actAs(foreignAdmin, () => loadTeamDirectory(selected.id))), 'workspaceAccessDenied')
+    assert.equal(directory.statements - context.statements, 1, 'one statement after workspace resolution')
+
+    const { GET } = await import('../app/api/teams/directory/route')
+    const { createLegacyPersonalAccessToken } = await import('../lib/tokens/store')
+    const { token } = await createLegacyPersonalAccessToken(member, selected.id, { name: 'Directory' })
+    const get = (query = '') => {
+      const req = new Request(`https://mikka.test/api/teams/directory${query}`, { headers: { authorization: `Bearer ${token}` } })
+      return inRequest(req, () => GET(req))
+    }
+    const response = await get()
+    assert.equal(response.status, 200)
+    assert.deepEqual((await response.json()).teams.map((row: { id: string; memberCount: number }) => [row.id, row.memberCount]), [
+      [archived.id, 2], [inactive.id, 0],
+    ])
+    assert.equal((await get(`?workspace=${workspace.id}`)).status, 403)
   })
 
   await t.test('only active workspace admins can inspect or mutate the lifecycle', async () => {
@@ -142,7 +183,7 @@ test('Team lifecycle preserves canonical workspace objects and their history', {
     assert.ok(archived.auditId)
     assert.deepEqual(await lifecycle.archiveTeamData(admin, team.id), { teamId: team.id, archivedAt: archived.archivedAt, auditId: null })
     assert.equal((await accessibleTeams(member, workspace.id)).some(row => row.id === team.id), false)
-    assert.equal((await accessibleTeams(member, workspace.id, { includeArchived: true })).some(row => row.id === team.id), true)
+    assert.equal((await teamDirectory(member, workspace.id)).find(row => row.id === team.id)?.memberCount, 1)
     assert.equal((await accessibleTeamScopes(member, workspace.id)).some(row => row.id === team.id), true, 'archive does not revoke access to history')
     assert.equal(await count(pool, 'mikka_team_issues where "teamId"=$1', [team.id]), 1)
     assert.deepEqual(await history(), before)
