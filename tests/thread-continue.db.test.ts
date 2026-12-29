@@ -403,8 +403,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await disconnect()
     await checkTurn('triage', 'working')
     await reconnect()
+    // A whitespace-only stream doesn't supply a visible reply. A valid
+    // report is still the answer in both full and incremental history.
+    await persistRunEventBatch(next.runId, 0, [
+      { type: 'text-delta', id: 'empty', delta: '\n\t\u00a0\u3000' },
+    ], identityMasker)
+    const beforeSummary = (await detail()).historyPage!
     await finish(next.runId)
     assert.deepEqual(await flow(), answered)
+    const summary = await session.run(() => getIssueThread(null, threadId, { kind: 'history',
+      after: { chain: beforeSummary.chain, count: beforeSummary.count, position: beforeSummary.latest! },
+    }))
+    assert.deepEqual(summary.chunks.map(event => event.chunk.text), ['Inspected'])
     const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
     await start(change.runId)
     const queuedChange = await detail()

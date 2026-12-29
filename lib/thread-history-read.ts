@@ -6,6 +6,11 @@ import { THREAD_CHAIN_LIMIT, THREAD_HISTORY_PAGE_SIZE, type ThreadHistoryInput, 
 
 type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unknown> | null; result: boolean; summary?: string; delivery?: ThreadDelivery }
 
+// Match String.trim() in settleThreadTurn. Postgres btrim(text) removes
+// only ASCII spaces and locale-dependent character classes miss e.g. NBSP.
+const whitespace = String.raw`U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`
+const noReply = `nullif(btrim(r."lastReply",${whitespace}),'') IS NULL`
+
 // Direct turns can finish with a report and no streamed reply. A successful
 // attempt supplies one stable history key, including for older pages and
 // incremental reads. Never write a worker event or change its sequence.
@@ -15,7 +20,7 @@ const resultKeys = `
   WHERE r.id = ANY($1::uuid[]) AND r."issueId" IS NULL AND r."deletedAt" IS NULL
     AND r.status='succeeded' AND r."finishedAt" IS NOT NULL
     AND (r.report->>'factoryOutcome'='deliverable' OR
-      (r.report->>'factoryOutcome'='answer' AND coalesce(btrim(r."lastReply"),'')=''))
+      (r.report->>'factoryOutcome'='answer' AND ${noReply}))
     AND EXISTS (
       SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
       WHERE a."runId"=r.id AND a.status='passed' AND t.reason='direct_turn' AND t."issueId" IS NULL
@@ -25,9 +30,9 @@ const resultKeys = `
 // The delivery envelope sits outside the worker-controlled chunk. Only the
 // public report summary and a bounded sample of file names cross the wire.
 const resultColumns = `,
-  CASE WHEN page.result AND coalesce(btrim(r."lastReply"),'')='' AND NOT EXISTS (
+  CASE WHEN page.result AND ${noReply} AND NOT EXISTS (
     SELECT 1 FROM run_chunks prior WHERE prior."runId"=r.id AND prior.chunk->>'type' IN ('text','text-delta')
-      AND coalesce(btrim(coalesce(prior.chunk->>'delta',prior.chunk->>'text')),'')<>''
+      AND nullif(btrim(coalesce(prior.chunk->>'delta',prior.chunk->>'text'),${whitespace}),'') IS NOT NULL
   ) THEN r.report->>'summary' END AS summary,
   CASE WHEN page.result AND r.report->>'factoryOutcome'='deliverable' THEN jsonb_build_object(
     'fileCount',jsonb_array_length(r.report->'filesChanged'),
