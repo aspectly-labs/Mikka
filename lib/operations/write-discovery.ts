@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { writeTransaction, type WriteRequestContext } from './write-transaction'
+import { writeTransaction, type WriteActor, type WriteRequestContext } from './write-transaction'
 import { projectApprovedWriteView, type ApprovedWriteView, type StoredWriteProposal } from './approved-writes'
 import { OperationError, type OperationRecord } from './ledger'
 import { requireOperationSession } from './session-authorization'
@@ -17,15 +17,13 @@ const formatTime = `'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`
 
 export function createApprovedWriteDiscovery(pool: Pool) {
   return {
-    async list(actor: { userId: string; sessionId: string }, raw: unknown, context: WriteRequestContext = {}): Promise<WritePage> {
-      const input = discoveryInput.safeParse(raw)
-      if (!input.success) throw new OperationError('invalidWriteCursor')
-      const binding = snapshotDigest(input.data.unresolvedOnly ? [actor.userId, actor.sessionId, 'unresolved'] : [actor.userId, actor.sessionId])
+    async list(actor: WriteActor, input: z.output<typeof discoveryInput>, context: WriteRequestContext = {}): Promise<WritePage> {
+      const binding = snapshotDigest(input.unresolvedOnly ? [actor.userId, actor.sessionId, 'unresolved'] : [actor.userId, actor.sessionId])
       let cursor: z.infer<typeof cursorSchema> | null = null
-      if (input.data.cursor) {
+      if (input.cursor) {
         try {
-          if (!/^[A-Za-z0-9_-]+$/.test(input.data.cursor)) throw Error('encoding')
-          cursor = cursorSchema.parse(JSON.parse(Buffer.from(input.data.cursor, 'base64url').toString('utf8')))
+          if (!/^[A-Za-z0-9_-]+$/.test(input.cursor)) throw Error('encoding')
+          cursor = cursorSchema.parse(JSON.parse(Buffer.from(input.cursor, 'base64url').toString('utf8')))
           if (cursor.binding !== binding || cursor.after.at > cursor.asOf) throw Error('binding')
         } catch (error) { throw new OperationError('invalidWriteCursor', { cause: error }) }
       }
@@ -44,8 +42,8 @@ export function createApprovedWriteDiscovery(pool: Pool) {
           WHERE p."userId"=$1 AND p.action=ANY($2::text[]) AND p."createdAt" <= $3::timestamptz
           AND ($7::boolean=false OR (p.status IN ('pending','running') AND (l.status IS NULL OR l.status <> 'succeeded')) OR (l."invokedAt" IS NOT NULL AND l.status <> 'succeeded'))
           AND ($4::timestamptz IS NULL OR (p."createdAt",p.id) < ($4::timestamptz,$5::uuid))
-          ORDER BY p."createdAt" DESC,p.id DESC LIMIT $6`, [actor.userId, WRITE_ACTIONS, asOf, cursor?.after.at ?? null, cursor?.after.id ?? null, input.data.limit + 1, input.data.unresolvedOnly])
-        const page = rows.slice(0, input.data.limit), seen = new Set<string>()
+          ORDER BY p."createdAt" DESC,p.id DESC LIMIT $6`, [actor.userId, WRITE_ACTIONS, asOf, cursor?.after.at ?? null, cursor?.after.id ?? null, input.limit + 1, input.unresolvedOnly])
+        const page = rows.slice(0, input.limit), seen = new Set<string>()
         const items = page.map(row => {
           if (row.userId !== actor.userId || !WRITE_ACTIONS.includes(row.action as WriteActionName) || seen.has(row.id)) throw new OperationError('operationBindingConflict')
           seen.add(row.id)
@@ -59,7 +57,7 @@ export function createApprovedWriteDiscovery(pool: Pool) {
           }
         })
         const last = page.at(-1)
-        const nextCursor = rows.length > input.data.limit && last ? Buffer.from(JSON.stringify({ v: 1, binding, asOf, after: { at: timestamp.parse(last.cursorCreatedAt), id: last.id } })).toString('base64url') : null
+        const nextCursor = rows.length > input.limit && last ? Buffer.from(JSON.stringify({ v: 1, binding, asOf, after: { at: timestamp.parse(last.cursorCreatedAt), id: last.id } })).toString('base64url') : null
         await requireOperationSession(tx, actor, actor.userId)
         return { items, nextCursor, asOf }
       }, { signal: context.signal, begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ' })
