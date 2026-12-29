@@ -256,6 +256,15 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     actor = admin
     assert.deepEqual(await labels(first.id), [], 'an active finance admin is not the owner of shared or private Threads')
     assert.deepEqual(await labels(second.id), [], 'organization authority alone is not Workspace content authority')
+    const summary = await get(first.id)
+    assert.equal(summary.status, 200)
+    assert.equal(summary.headers.get('cache-control'), 'private, no-store')
+    const view = await summary.json() as BillingManagementView
+    assert.deepEqual(view.resourceTargets.find(row => row.id === owned), {
+      id: owned, kind: 'thread', ownerId: owner, visibility: 'private',
+    })
+    assert.ok(!view.resourceTargets.some(row => row.id === sibling))
+    assert.doesNotMatch(JSON.stringify(view), /Owned budget thread|Private prompt fallback/)
     const finance = await orgGet(organizationId, {}, `?budgetWorkspace=${second.id}`)
     assert.equal(finance.status, 200)
     const financeText = await finance.text()
