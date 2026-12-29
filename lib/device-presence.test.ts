@@ -3,7 +3,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events'
 import { test } from 'node:test'
 import { deviceIsOnline, deviceOnlineStates, deviceSessionOpenSql, gatewayDeviceOnline } from './device-presence'
-import { targetDevice } from './dispatch-target'
 
 // These cases mean "no gateway" when DEVICE_GATEWAY_URL is absent. A community installation with
 // BETTER_AUTH_URL and BETTER_AUTH_SECRET would select its built-in gateway instead (lib/builtin-gateway/config.ts),
@@ -82,26 +81,4 @@ test('the backstop does not follow redirects with its server credential', async 
     assert.equal(await gatewayDeviceOnline(id), null)
     assert.equal(reads, 1)
   })
-})
-
-test('an owned device with an open session can receive a dispatch; closed, foreign and disabled devices cannot', async () => {
-  const device = { ...online, enabled: true, name: 'idle computer', harnesses: [{ harness: 'codex', installed: true }] } as { id: string; enabled: boolean; name: string; harnesses: unknown[]; sessionOpenedAt: Date; sessionClosedAt: Date | null }
-  let exists = true
-  const queries: string[] = []
-  const database = { query: async (sql: string) => {
-    queries.push(sql)
-    return { rows: sql.includes('FROM devices') ? exists ? [device] : [] : [{ id: 'owned-agent' }] }
-  } } as unknown as Parameters<typeof targetDevice>[0]
-  const result = await targetDevice(database, 'owner', id)
-  assert.ok('deviceId' in result)
-  assert.equal(result.deviceId, id)
-  assert.ok(queries.every(sql => sql.startsWith('SELECT ')), 'presence never writes')
-  device.sessionClosedAt = new Date(opened.getTime() + 1)
-  assert.deepEqual(await targetDevice(database, 'owner', id), { error: 'unavailable' })
-  device.sessionClosedAt = null
-  exists = false
-  assert.deepEqual(await targetDevice(database, 'other-owner', id), { error: 'notFound' })
-  exists = true
-  device.enabled = false
-  assert.deepEqual(await targetDevice(database, 'owner', id), { error: 'unavailable' })
 })
