@@ -116,8 +116,9 @@ export function openOfficialGitHubRelay(row: RelayClaim, env: Env = runtimeEnv()
   return delivery
 }
 
-/** Every scan is stage-bound and bounded. Expiry also erases an older App's
- * payload after configuration rotation; it never dispatches it to the new App. */
+/** Expiry also erases an older App's payload after configuration rotation.
+ * EXISTS shares the cleanup snapshot, so even locked, future and just-purged
+ * receipts count. Only an empty stage returns null. */
 export async function cleanOfficialGitHubRelays(database: RelayDatabase, stage: 'production' | 'preview', budget?: RequestBudget) {
   return relayTransaction(database, budget, async client => {
     const { rows: [row] } = await client.query<{ expired: number; purged: number }>(`WITH expired AS (
@@ -128,8 +129,9 @@ export async function cleanOfficialGitHubRelays(database: RelayDatabase, stage: 
     ), purged AS (
       DELETE FROM official_github_relay_receipts WHERE id IN (SELECT id FROM official_github_relay_receipts
         WHERE stage=$1 AND state<>'pending' AND retention_until<=now() ORDER BY retention_until,id LIMIT 100 FOR UPDATE SKIP LOCKED) RETURNING id
-    ) SELECT (SELECT count(*)::int FROM expired) AS expired,(SELECT count(*)::int FROM purged) AS purged`, [stage])
-    return row
+    ) SELECT (SELECT count(*)::int FROM expired) AS expired,(SELECT count(*)::int FROM purged) AS purged
+      WHERE EXISTS (SELECT 1 FROM official_github_relay_receipts WHERE stage=$1)`, [stage])
+    return row ?? null
   })
 }
 
