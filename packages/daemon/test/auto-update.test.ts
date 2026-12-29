@@ -119,7 +119,7 @@ it('keeps session passes responsive while an install is held', async () => {
   Object.assign(internal, {
     device: { credential: 'fixture', deviceId: 'device-1' }, registered: true,
     options: { link: { report, fetchCommands, listRepos: async () => [] } },
-    worktrees: { diskUsage: async () => 0 }, outbox: { flushAll: async () => {} }, runnerReport: async () => undefined,
+    worktrees: { diskUsage: async () => 0 }, outbox: { flushAll: async () => {} }, inventory: { harnesses: [] },
     journal: { all: () => [] }, pruneWorktrees: async () => {}, sweepEmptyRuns: async () => {},
     supervisor: { activeRunIds: () => [] },
   })
