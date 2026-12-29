@@ -257,7 +257,10 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const others = []
     for (let i = 0; i < 102; i++) others.push(await create(`Folder ${i}`))
     const [oldest, tied] = others
-    await pool.query(`UPDATE drive_volumes SET "createdAt"='2000-01-01' WHERE id=ANY($1)`, [[oldest!.id, tied!.id]])
+    // JavaScript dates tie within one millisecond, even when the smaller ID was created later.
+    await pool.query(`UPDATE drive_volumes SET "createdAt"=CASE id
+      WHEN $1 THEN TIMESTAMPTZ '2000-01-01 00:00:00.000900+00'
+      ELSE TIMESTAMPTZ '2000-01-01 00:00:00.000100+00' END WHERE id IN ($1,$2)`, [oldest!.id, tied!.id])
     const page = await measured(() => list())
     t.diagnostic(`Drive list PostgreSQL result bytes and statements for 103 volumes: ${page.resultBytes}/${page.statements}`)
     assert.deepEqual(page.value.volumes.map(row => row.id), others.slice(-100).reverse().map(row => row.id))

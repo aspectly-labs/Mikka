@@ -142,7 +142,8 @@ const activeVolumes = `FROM drive_volumes WHERE "ownerId"=$1 AND "workspaceId"=$
   AND "scopeId"=$4 AND "scopeUserId" IS NOT DISTINCT FROM $5::text AND "archivedAt" IS NULL`
 
 // The oldest folder is the default even when it falls outside the summary page.
-const selectedHead = `${activeVolumes} AND ($6::text IS NULL OR id=$6) ORDER BY "createdAt",id LIMIT 1`
+const selectedHead = `${activeVolumes} AND ($6::text IS NULL OR id=$6)
+  ORDER BY date_trunc('milliseconds', "createdAt"), id COLLATE "C" LIMIT 1`
 
 function selectionParameters(actor: ScopedReader, volumeId?: string) {
   return [actor.ownerId, actor.workspaceId, ...selectedVolume(actor), volumeId ?? null]
