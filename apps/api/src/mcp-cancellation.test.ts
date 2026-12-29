@@ -1,20 +1,12 @@
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
-import { trace } from '@opentelemetry/api'
-import { AlwaysOnSampler, BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import test from 'node:test'
 import { createMcpHandler } from 'mcp-handler'
 import { z } from 'zod'
 import { waitForReply, type ReplyWaitCompletion } from '../../../lib/mcp/reply-wait'
 import { requestOwnedMcpTools } from '../../../lib/mcp/tool-lifetime'
+// oxlint-disable-next-line no-restricted-imports -- this spec exercises the request lifetime itself
+import { after } from '@/lib/server-runtime/server'
 import { createApiHandler } from './application'
-
-function observeSettlements(t: TestContext) {
-  const memory = new InMemorySpanExporter()
-  const provider = new BasicTracerProvider({ sampler: new AlwaysOnSampler(), spanProcessors: [new SimpleSpanProcessor(memory)] })
-  trace.setGlobalTracerProvider(provider)
-  t.after(async () => { trace.disable(); await provider.shutdown() })
-  return () => memory.getFinishedSpans().filter(span => span.name === 'after:mcp_tool_settlement').length
-}
 
 function fixture() {
   const firstRead = Promise.withResolvers<void>()
@@ -23,7 +15,7 @@ function fixture() {
   const lifetimes: Promise<unknown>[] = []
   let reads = 0, closes = 0
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance)
+    const server = requestOwnedMcpTools(instance, work => after(() => work))
     server.registerTool('read_coordinator_messages', { inputSchema: z.object({}) }, async (_input, context) => {
       const value = await waitForReply(async final => {
         reads++; firstRead.resolve()
@@ -101,13 +93,12 @@ test('actual MCP quiet wait keeps the full 90 second deadline and exactly two re
   }
 })
 
-test('an already-running MCP write remains in waitUntil until its existing callback settles', { timeout: 3_000 }, async t => {
-  const settlements = observeSettlements(t)
+test('an already-running MCP write remains in waitUntil until its existing callback settles', { timeout: 3_000 }, async () => {
   const entered = Promise.withResolvers<void>(), finishWrite = Promise.withResolvers<void>()
   const lifetimes: Promise<unknown>[] = []
   let writeFinished = false
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance)
+    const server = requestOwnedMcpTools(instance, work => after(() => work))
     server.registerTool('fixture_write', { inputSchema: z.object({}) }, async () => {
       entered.resolve()
       await finishWrite.promise
@@ -138,15 +129,13 @@ test('an already-running MCP write remains in waitUntil until its existing callb
     await Promise.all(lifetimes)
   }
   assert.equal(writeFinished, true)
-  assert.equal(settlements(), 1)
 })
 
-for (const valid of [false, true]) test(`actual MCP ${valid ? 'original callback error reaches the SDK' : 'rejected input starts no retained callback'}`, async t => {
-  const settlements = observeSettlements(t)
-  let started = 0
+for (const valid of [false, true]) test(`actual MCP ${valid ? 'original callback error reaches the SDK' : 'rejected input starts no retained callback'}`, async () => {
+  let started = 0, retained = 0
   const lifetimes: Promise<unknown>[] = []
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance)
+    const server = requestOwnedMcpTools(instance, work => { retained++; after(() => work) })
     server.registerTool('fixture_write', { inputSchema: z.object({ accepted: z.literal(true) }) }, async () => {
       started++
       throw new Error('fixture-original-error')
@@ -164,18 +153,17 @@ for (const valid of [false, true]) test(`actual MCP ${valid ? 'original callback
   await Promise.all(lifetimes)
   assert.equal(packet.result.isError, true)
   assert.equal(started, valid ? 1 : 0)
-  assert.equal(settlements(), valid ? 1 : 0)
+  assert.equal(retained, valid ? 1 : 0)
   if (valid) assert.equal(packet.result.content[0].text, 'fixture-original-error')
 })
 
-test('cancellation during SDK validation starts no callback after the request lifetime ends', { timeout: 3_000 }, async t => {
-  const settlements = observeSettlements(t)
+test('cancellation during SDK validation starts no callback after the request lifetime ends', { timeout: 3_000 }, async () => {
   const validating = Promise.withResolvers<void>(), validated = Promise.withResolvers<void>()
   const lifetimes: Promise<unknown>[] = []
   const abort = new AbortController()
-  let started = 0
+  let started = 0, retained = 0
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance)
+    const server = requestOwnedMcpTools(instance, work => { retained++; after(() => work) })
     server.registerTool('fixture_write', { inputSchema: z.object({}).refine(async () => {
       validating.resolve(); await validated.promise; return true
     }) }, async () => {
@@ -199,6 +187,6 @@ test('cancellation during SDK validation starts no callback after the request li
     validated.resolve()
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(started, 0, 'cancelled SDK validation must not start a write')
-    assert.equal(settlements(), 0)
+    assert.equal(retained, 0)
   } finally { validated.resolve(); abort.abort() }
 })
