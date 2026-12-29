@@ -24,8 +24,7 @@ const bearer = /^Bearer [A-Za-z0-9_.%~+/-]{32,512}$/
 
 export type WebTransportIdentity = { session: { id: string }; user: { id: string } }
 export type WebTransport = {
-  request: Request
-  run<T>(work: () => T): T
+  request: RouteRequest
   response(response: Response): Response
 }
 export type PrepareWebTransport = (request: Request, route: string) => Promise<WebTransport | Response | null>
@@ -66,7 +65,6 @@ const rejected = (status: number, code: string) => Response.json({ error: { code
 export function createWebTransport(options: {
   env?: WebConnectionEnvironment
   authenticate(headers: Headers): Promise<WebTransportIdentity | null>
-  scope<T>(identity: WebTransportIdentity, work: () => T): T
 }): PrepareWebTransport {
   return async (request, route) => {
     const origin = request.headers.get('origin')
@@ -101,7 +99,7 @@ export function createWebTransport(options: {
       // The shared adapter unwraps srvx's native backing request. Constructing
       // a native Request directly from its Node facade fails Undici's private
       // state check; the outer H3 event still owns disposal and waitUntil.
-      return { request: new RouteRequest(request, { headers }), run: work => work(), response: finish }
+      return { request: new RouteRequest(request, { headers }), response: finish }
     }
     const authorization = request.headers.get('authorization')
     if (!authorization || !bearer.test(authorization) || /^Bearer (?:mkp_|mka_|mkr_)/.test(authorization)) return finish(rejected(401, 'web_connection_session_expired'))
@@ -121,7 +119,7 @@ export function createWebTransport(options: {
       headers.set('origin', new URL(request.url).origin)
       headers.set('sec-fetch-site', 'same-origin')
     }
-    return { request: new RouteRequest(request, { headers }), run: work => options.scope(identity, work), response: response => {
+    return { request: new RouteRequest(request, { headers }), response: response => {
       // The Eve client validates the schema before reading a line and uses the tail for replay.
       const stream = method === 'GET' && route.startsWith('/api/agents/') && new URL(request.url).pathname.endsWith('/stream')
         && response.ok && response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/x-ndjson'

@@ -49,7 +49,7 @@ test('official web bearer adaptation is installed before the API scope and strip
   } })], undefined, createWebTransport({ env: {}, authenticate: async incoming => {
     assert.deepEqual([...incoming], [['authorization', authorization]])
     return revoked ? null : { user: { id: 'owner' }, session: { id: 'session' } }
-  }, scope: (_, work) => work() }))
+  } }))
   const read = () => app.fetch(request('write', { method: 'POST', body: 'selected-server', headers: { origin, authorization, cookie: 'cloud=private' } }))
   const accepted = await read()
   assert.equal(accepted.status, 200); assert.deepEqual(await accepted.json(), { body: 'selected-server' })
@@ -306,7 +306,7 @@ for (const outcome of ['accepted', 'expired', 'unavailable', 'disabled', 'prefli
         lookup.end()
         if (outcome === 'unavailable') throw new Error('authentication_fixture_failed')
         return outcome === 'expired' ? null : { user: { id: 'owner' }, session: { id: 'session' } }
-      }, scope: (_identity, work) => work(),
+      },
     })
     const app = createApiHandler([fixture('write', { POST: async (adapted: Request) => {
       handlers++
@@ -395,7 +395,7 @@ for (const outcome of ['complete', 'cancel', 'error'] as const) test(`adapted We
   createWebTransport({ env: {}, authenticate: async () => {
     authenticationReads++; seen.push(active.getStore())
     return { user: { id: 'owner' }, session: { id: 'session' } }
-  }, scope: (_identity, work) => work() }))
+  } }))
   const input = Object.assign(request('one', { headers: { origin: 'https://app.aspectlylabs.com', authorization: `Bearer ${'s'.repeat(40)}` } }), { waitUntil: (work: Promise<unknown>) => lifetimes.push(work) })
   const response = await app.fetch(input)
   assert.equal(afterRuns, 0); assert.equal(finishes, 0)
