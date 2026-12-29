@@ -27,7 +27,7 @@ import { addApiKeyInput as apiKey, testApiKeyInput, detectProtocolInput, updateA
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
-import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-batch-contract'
+import { MAX_READ_BATCH, READ_BATCH_ACTIONS } from './read-batch-contract'
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
 import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
@@ -132,15 +132,17 @@ const createBotInput = tuple(object({
 }), workspace)
 
 export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
-  return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
-    .min(1).max(MAX_READ_BATCH)).superRefine((value, context) => {
-    const [calls] = value as [ReadBatchCall[]]
+  const call = object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) })
+  return z.tuple([z.array(call).min(1).max(MAX_READ_BATCH)]).transform(([calls], context) => {
     const schemas = getSchemas()
-    for (const [index, call] of calls.entries()) {
-      if (!schemas[call.action].safeParse(call.args).success) {
+    return [calls.map(({ action, args }, index) => {
+      const parsed = schemas[action].safeParse(args)
+      if (!parsed.success || !Array.isArray(parsed.data)) {
         context.addIssue({ code: 'custom', path: [0, index, 'args'], message: 'desktop_rpc_request_invalid' })
+        return z.NEVER
       }
-    }
+      return { action, args: parsed.data }
+    })]
   })
 }
 

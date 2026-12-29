@@ -8,19 +8,13 @@ import { withReadBatchContext } from './read-batch-context'
 
 const actionErrors = channel('mikka.request.error')
 
-/** The transport schema validates the whole envelope before invoking this
- * action. Resolve and parse every original action again before executing any
- * item, so batching never skips a reader's argument or ownership checks. */
 export function createReadBatch(registry: () => DesktopActions) {
   return async (calls: ReadBatchCall[]): Promise<ReadBatchItem[]> => {
     if (!Array.isArray(calls) || calls.length < 1 || calls.length > MAX_READ_BATCH) throw new TypeError('desktop_rpc_request_invalid')
     const actions = registry()
     const prepared = calls.map(call => {
       if (!call || !isBatchReadAction(call.action) || !Object.hasOwn(actions, call.action)) throw new TypeError('desktop_rpc_request_invalid')
-      const action = actions[call.action], args = action.args.safeParse(call.args)
-      if (!args.success) throw new TypeError('desktop_rpc_request_invalid', { cause: args.error })
-      if (!Array.isArray(args.data)) throw new TypeError('desktop_rpc_request_invalid')
-      return { name: call.action, action, args: args.data as never[] }
+      return { name: call.action, action: actions[call.action], args: call.args as never[] }
     })
     return withReadBatchContext(async () => {
       let authFailure: ActionFailureError | undefined
