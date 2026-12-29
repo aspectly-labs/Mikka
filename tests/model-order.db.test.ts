@@ -350,7 +350,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const scope = await person('order-refresh')
     const id = await subscribe(scope, 'codex', [])
     let reported: string[]
-    t.mock.module(new URL('../lib/subscription-runtime.ts', import.meta.url).href, { exports: {
+    t.mock.module(new URL('../lib/subscription-runtime.ts', import.meta.url).href, { namedExports: {
       subscriptionRuntime: () => ({ models: async () => reported.map(id => ({ id })) }),
     } })
     const refresh = async (models: string[]) => {
