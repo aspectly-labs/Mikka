@@ -1136,16 +1136,6 @@
       "sourceHash": "9f11469612d07f4e4df3808b6c2efdf8f11f1d397b868319d0adeb7d9424a6c6"
     },
     {
-      "path": "/mikka/api/factory/monitor-incidents/[incidentId]/links",
-      "template": "/api/factory/monitor-incidents/[incidentId]/links",
-      "source": "app/api/factory/monitor-incidents/[incidentId]/links/route.ts",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "sourceHash": "aa6cd78e19059e38dba08601066017c820ea15e17909247465e0407b849ee53c"
-    },
-    {
       "path": "/mikka/api/factory/questions",
       "template": "/api/factory/questions",
       "source": "app/api/factory/questions/route.ts",

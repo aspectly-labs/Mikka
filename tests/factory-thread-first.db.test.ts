@@ -296,7 +296,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     for (const field of ['acceptance', 'review', 'pullRequest']) {
       assert.equal((deliverableRes.body as Record<string, unknown>)[field], null)
     }
-    assert.equal((deliverableRes.body as { completion?: string }).completion, undefined)
+    assert.equal((deliverableRes.body as { completion?: string }).completion, 'delivered')
     assert.equal((deliverableRes.body as { workStatus: string }).workStatus, 'done')
 
     // 5c. Active working thread-only task

@@ -349,8 +349,9 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
         const task = await lockDecision(tx, actor, req.binding, 'merge');
         const { rows: [replay] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, req.eventId]);
         if (replay) {
-          if (replay.userId !== actor.userId || replay.candidateId !== task.candidateId) fail("factoryReplayMismatch");
+          if (replay.userId !== actor.userId) fail("factoryReplayMismatch");
           await boundary?.existing(tx, replay);
+          if (replay.candidateId !== task.candidateId) fail("factoryReplayMismatch");
           if (replay.status === "failed") throw new FactoryMergeRefused(replay.code, replay.pullRequestUrl);
           return { existing: replay, task };
         }

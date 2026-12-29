@@ -89,7 +89,7 @@ export async function seedFactory194Candidate(
       recordedAt,
     };
     await db.query(
-      ...pgStatement(sql`INSERT INTO ${agentRuns} (id,"userId","issueId","sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt","stopReason","workspaceId",kind,"agentId","deviceId",prompt) VALUES (${runId},${task.userId},${task.issueId},${sessionId},'succeeded',NULL,${JSON.stringify(reports[stage])},${recordedAt},${recordedAt},'submitted',${task.workspaceId},${stage === 'execute' ? 'implement' : 'acceptance'},${options.agentId},${options.deviceId},'Synthetic fixture')`),
+      ...pgStatement(sql`INSERT INTO ${agentRuns} (id,"userId","issueId","sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt","stopReason","workspaceId",kind,"agentId","deviceId",prompt) VALUES (${runId},${task.userId},${task.issueId},${sessionId},'succeeded',NULL,${JSON.stringify(reports[stage])},${recordedAt},${recordedAt},'submitted',${task.workspaceId},${stage === 'execute' ? 'implement' : 'acceptance'},${options.agentId ?? null},${options.deviceId ?? null},'Synthetic fixture')`),
     );
     const evidenceList: Record<string, unknown>[] = [evidence];
     if (stage === 'execute') {

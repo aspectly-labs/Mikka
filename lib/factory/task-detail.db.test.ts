@@ -187,7 +187,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       } finally {
         await pool.query('DELETE FROM factory_merges WHERE id=$1', [mergeId]);
         await pool.query('DELETE FROM factory_deliverable_acceptances WHERE id=$1', [acceptanceId]);
-        await pool.query(`UPDATE factory_tasks SET route='{}',stage='verify',status='running',"attemptId"=$2,"candidateId"=$3,reason='fixture' WHERE id=$1`, [taskId, publishAttempt, candidateId]);
+        await pool.query(`UPDATE factory_tasks SET route='{}',stage='publish',status='running',"attemptId"=$2,"candidateId"=$3,reason='fixture' WHERE id=$1`, [taskId, publishAttempt, candidateId]);
         await pool.query(`UPDATE factory_candidates SET kind='repository' WHERE id=$1`, [candidateId]);
         await pool.query('DELETE FROM factory_candidates WHERE id=$1', [nextReport]);
         await pool.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [reviewAttempt]);
