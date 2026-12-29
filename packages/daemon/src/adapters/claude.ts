@@ -431,10 +431,10 @@ async function untilSpoken(spoken: Promise<boolean>): Promise<boolean> {
 
 function claudePrewarmOptionsKey(options: SessionOptions) {
   const { cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
-    kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
+    kind, factoryCheck, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
   return JSON.stringify({ cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     standaloneThread: options.standaloneThread,
-    kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
+    kind, factoryCheck, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
 }
 

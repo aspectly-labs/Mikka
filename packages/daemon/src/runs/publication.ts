@@ -194,7 +194,7 @@ export function finishRun(
   // checkout for continuation/history; explicit cancellation can discard it.
   if (entry && stopReason === "blocked" && report.repositorySelection)
     entry.assignment.preserveQuestionWorktree = true
-  const readOnlyTask = entry && (isReadOnlyTask(entry.assignment) || entry.assignment.factoryCheck?.reportOnly === true || entry.assignment.factoryExecuteKind === 'deliverable')
+  const readOnlyTask = entry && (isReadOnlyTask(entry.assignment) || entry.assignment.factoryCheck !== undefined || entry.assignment.factoryExecuteKind === 'deliverable')
   // Never copy trusted evidence from an adapter/model report.
   const { sourceCommit: _source, deliverableCommit: _delivery, skillMount: _mount, skillPrompt: _prompt,
     execution: _execution, runtime: _runtime, safePoint: _safePoint, providerFailure, providerCheckpoint, ...content } = report
@@ -290,6 +290,13 @@ async function collectReport(
     return { report }
   }
   context.assertLive()
+  if (assignment.factoryCheck) {
+    // Report the fixed candidate without running repository commands or
+    // passing a publishable tree to the handoff.
+    await snapshot()
+    context.assertLive()
+    return { report }
+  }
   if (assignment.factoryExecuteKind === 'deliverable') {
     const deliverableCommit = await retainDeliverable(repo.path, worktree, runId, signal, assignment.gitIdentity)
     context.assertLive()
@@ -297,8 +304,7 @@ async function collectReport(
     return { report }
   }
   if (assignment.issueId === null || assignment.kind === "plan" || isReadOnlyTask(assignment)) return { report }
-  const inferred = assignment.factoryCheck?.stage === 'verify' && assignment.factoryCheck.inferCommand && !assignment.factoryCheck.reportOnly ? report.verificationCommand : undefined
-  const command = assignment.verifyCommand ?? inferred?.command
+  const command = assignment.verifyCommand
   if (!command) {
     // Without verification only a fixed receipt or an approved draft push needs a tree.
     const policy = runPolicy(assignment.policy)
@@ -345,7 +351,7 @@ async function collectReport(
   return {
     report: {
       ...report,
-      verify: { status: "passed", command, output, ...(inferred ? { inferredFrom: inferred.basis } : {}), ...execution },
+      verify: { status: "passed", command, output, ...execution },
     },
     tree: before,
   }
@@ -457,8 +463,8 @@ export function baseReport(summary = ""): HandoffReport {
 
 /** Ordinary read-only work delivers a report without a repository build. */
 function isReadOnlyTask(assignment: RunAssignment): boolean {
-  // Investigations hand in a report. Acceptance checks and benchmarks still
-  // run their host-owned verification against the fixed candidate.
+  // Acceptance needs a fixed snapshot. Ordinary acceptance and benchmarks
+  // can also have a host-owned verification command.
   return runPolicy(assignment.policy).readOnly === true && assignment.kind !== "acceptance" && !assignment.benchmark
 }
 
@@ -483,7 +489,10 @@ function skillPromptOf(assignment: RunAssignment): RunSkillPrompt | undefined {
 /** A fixed acceptance run checks one immutable commit under a read-only policy. */
 export function fixedCandidateSha(assignment: RunAssignment): string | undefined {
   const sha = assignment.baseBranch
-  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) return
+  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) {
+    if (assignment.factoryCheck) throw new Error("Factory review requires a fixed acceptance candidate")
+    return
+  }
   if (runPolicy(assignment.policy).readOnly !== true)
     throw new Error("Check assignment is missing its read-only policy")
   return sha

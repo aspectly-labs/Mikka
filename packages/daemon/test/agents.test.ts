@@ -9,7 +9,7 @@ import { inspect } from "node:util"
 import { execa } from "execa"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
+import { defaultRunPolicy, readOnlyRunPolicy } from "@mikka/protocol/agent-policy"
 import { normalizeRepository } from "@mikka/protocol/repository"
 
 import { onLines } from "../src/agents/child"
@@ -163,8 +163,8 @@ describe("mikka MCP server", () => {
       expect((await execa('git', ['remote', 'get-url', 'origin'], { cwd: worktree })).stdout).toBe('https://github.com/example/wrong.git')
       expect(existsSync(join(worktree, 'uncommitted.txt'))).toBe(true)
     } finally { client.close() }
-    const check = new RunContext({ harness: 'codex', kind: 'implement', worktree, runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } })
+    const check = new RunContext({ harness: 'codex', kind: 'acceptance', worktree, runDir: tempDir(), privateDir: tempDir(),
+      policy: readOnlyRunPolicy(defaultRunPolicy()), factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } })
     const checker = mcpClient(check.handoffFile, check.mcpServer().args.slice(3))
     try {
       expect(JSON.stringify(await checker.request('tools/list'))).not.toContain('switch_repository')
@@ -173,23 +173,21 @@ describe("mikka MCP server", () => {
       expect(check.readHandoff()).toBeNull()
     } finally { checker.close() }
   })
-  it('offers a host-bound verify tool with real output, no model credential env and no hand-in side effect', async () => {
+  it('ignores a retired verification flag and refuses a command without writing a handoff', async () => {
     const root = tempDir()
-    const command = `${JSON.stringify(process.execPath)} -e "console.log('verified'); if(process.env.ANTHROPIC_API_KEY)process.exit(7)"`
-    const previous = process.env.ANTHROPIC_API_KEY
-    process.env.ANTHROPIC_API_KEY = 'fixture-private-key'
-    const client = mcpClient(join(root, 'handoff.json'), ['--factory-verify', JSON.stringify({ cwd: root, command, infer: false })])
-    if (previous === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = previous
+    const handoff = join(root, 'handoff.json')
+    const command = 'node --version'
+    const client = mcpClient(handoff, ['--factory-verify', JSON.stringify({ cwd: root, command, infer: false })])
     try {
-      const list = await client.request('tools/list')
-      expect(JSON.stringify(list)).toContain('verify_command')
-      const refused = await client.request('tools/call', { name: 'verify_command', arguments: { command: 'echo another command' } })
-      expect(refused).toMatchObject({ result: { isError: true } })
-      const result = await client.request('tools/call', { name: 'verify_command', arguments: { command } }) as { result: { content: { text: string }[] } }
-      expect(JSON.parse(result.result.content[0].text)).toMatchObject({ exitCode: 0, stdout: 'verified\n' })
-      expect(existsSync(join(root, 'handoff.json'))).toBe(false)
+      const list = JSON.stringify(await client.request('tools/list'))
+      expect(list).not.toContain('verify_command')
+      expect(list).not.toContain('verificationCommand')
+      expect(await client.request('tools/call', { name: 'verify_command', arguments: { command } }))
+        .toMatchObject({ error: { code: -32602 } })
+      expect(existsSync(handoff)).toBe(false)
     } finally { client.close() }
   })
+
   it("rejects nonregular or unreadable files and keeps raw content out of blocked errors and logs", async () => {
     const ctx = new RunContext({ harness: "codex", worktree: await makeRepo(), runDir: tempDir(), privateDir: tempDir() })
     const log = createLogger()
@@ -484,7 +482,7 @@ describe("run context", () => {
     await git('config', 'diff.external', hostile)
     await git('config', 'diff.probe.textconv', hostile)
     const ctx = new RunContext({ harness, kind: 'acceptance', worktree, runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false }, policy: { ...defaultRunPolicy(), readOnly: true } })
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false }, policy: readOnlyRunPolicy(defaultRunPolicy()) })
     const client = mcpClient(ctx.handoffFile, ctx.mcpServer().args.slice(3), {
       ...process.env, GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other, GIT_EXTERNAL_DIFF: hostile,
     })
@@ -515,7 +513,7 @@ describe("run context", () => {
     const head = (await git('rev-parse', 'HEAD')).stdout
     const tree = (await git('rev-parse', 'HEAD^{tree}')).stdout, blob = (await git('rev-parse', 'HEAD:README.md')).stdout
     const ctx = new RunContext({ harness: 'claude_code', kind: 'acceptance', worktree, runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'verify', reportOnly: true, inferCommand: false }, policy: { ...defaultRunPolicy(), readOnly: true } })
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false }, policy: readOnlyRunPolicy(defaultRunPolicy()) })
     const client = mcpClient(ctx.handoffFile, ctx.mcpServer().args.slice(3))
     const inspect = (args: unknown) => client.request('tools/call', { name: 'inspect_repository', arguments: args }) as Promise<{ result: { isError?: boolean; content: { text: string }[] } }>
     try {
@@ -540,11 +538,11 @@ describe("run context", () => {
     } finally { client.close() }
   })
 
-  it('keeps artifact-reader advertising unchanged for writable executions and command checks', async () => {
+  it('keeps the Factory artifact reader out of writable work and ordinary acceptance', async () => {
     const worktree = await worktreeOf(await makeRepo())
     for (const options of [
       { kind: 'implement' as const, policy: defaultRunPolicy() },
-      { kind: 'implement' as const, policy: { ...defaultRunPolicy(), readOnly: true }, factoryCheck: { stage: 'verify' as const, reportOnly: false, inferCommand: false } },
+      { kind: 'acceptance' as const, policy: readOnlyRunPolicy(defaultRunPolicy()) },
     ]) {
       const ctx = new RunContext({ harness: 'codex', worktree, runDir: tempDir(), privateDir: tempDir(), ...options })
       expect(ctx.mcpServer().args).not.toContain('--factory-artifacts')
@@ -592,7 +590,7 @@ describe("run context", () => {
     await execa('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'candidate'], { cwd: worktree })
     const head = (await execa('git', ['rev-parse', 'HEAD'], { cwd: worktree })).stdout
     const ctx = new RunContext({ harness: 'claude_code', worktree, runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'verify', reportOnly: true, inferCommand: false } })
+      kind: 'acceptance', policy: readOnlyRunPolicy(defaultRunPolicy()), factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } })
     const spec = ctx.mcpServer()
     const client = mcpClient(ctx.handoffFile, spec.args.slice(3))
     try {
@@ -636,7 +634,7 @@ describe("run context", () => {
     await execa('git', ['add', '.'], { cwd: worktree })
     await execa('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'candidate'], { cwd: worktree })
     const ctx = new RunContext({ harness: 'codex', worktree, runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'verify', reportOnly: true, inferCommand: false } })
+      kind: 'acceptance', policy: readOnlyRunPolicy(defaultRunPolicy()), factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } })
     const client = mcpClient(ctx.handoffFile, ctx.mcpServer().args.slice(3))
     const call = async (path: string, expectedUtf8?: string) => (await client.request('tools/call', {
       name: 'inspect_artifact', arguments: { path, ...(expectedUtf8 === undefined ? {} : { expectedUtf8 }) },
@@ -661,18 +659,32 @@ describe("run context", () => {
     } finally { client.close() }
   })
 
-  it('grants isolated command observations to a report-only repository review with host-enabled inference', async () => {
-    const repo = await makeRepo()
-    const ctx = new RunContext({ harness: 'claude_code', worktree: await worktreeOf(repo), runDir: tempDir(), privateDir: tempDir(),
-      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: true } })
+  it.each(['claude_code', 'codex'] as const)('gives the %s reviewer read-only observations with no command grant', async harness => {
+    const ctx = new RunContext({ harness, kind: 'acceptance', worktree: await worktreeOf(await makeRepo()),
+      runDir: tempDir(), privateDir: tempDir(), policy: readOnlyRunPolicy(defaultRunPolicy()),
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } })
+    const instructions = ctx.instructions()
+    expect(instructions).toContain('inspect_repository')
+    expect(instructions).toContain('reviewVerdict')
+    expect(instructions).not.toMatch(/commits and pushes your work|Run every command|you have full access/i)
     const spec = ctx.mcpServer()
-    const at = spec.args.indexOf('--factory-verify')
-    expect(at).toBeGreaterThan(-1)
-    expect(JSON.parse(spec.args[at + 1])).toMatchObject({ command: null, infer: true, cwd: ctx.worktree })
-    const client = mcpClient(ctx.handoffFile, spec.args.slice(at))
+    expect(spec.args).not.toContain('--factory-verify')
+    const client = mcpClient(ctx.handoffFile, spec.args.slice(3))
     try {
-      const result = await client.request('tools/call', { name: 'verify_command', arguments: { command: 'git diff --check HEAD', basis: 'Inspect the fixed candidate Git tree without modifying it.' } }) as {result:{content:{text:string}[]}}
-      expect(JSON.parse(result.result.content[0].text).exitCode).toBe(0)
+      const list = JSON.stringify(await client.request('tools/list'))
+      expect(list).toContain('inspect_repository')
+      expect(list).toContain('inspect_artifact')
+      expect(list).not.toContain('verify_command')
+      const proposal = { command: 'npm test', basis: 'package.json scripts' }
+      expect(await client.request('tools/call', { name: 'verify_command', arguments: proposal }))
+        .toMatchObject({ error: { code: -32602 } })
+      expect(existsSync(ctx.handoffFile)).toBe(false)
+      await client.request('tools/call', { name: 'submit', arguments: {
+        summary: 'Inspected the candidate', reviewVerdict: 'passed', verificationCommand: proposal,
+      } })
+      const handoff = JSON.parse(readFileSync(ctx.handoffFile, 'utf8'))
+      expect(handoff).toMatchObject({ summary: 'Inspected the candidate', reviewVerdict: 'passed' })
+      expect(handoff).not.toHaveProperty('verificationCommand')
     } finally { client.close() }
   })
 

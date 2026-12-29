@@ -18,6 +18,35 @@ import { TASK_SECRET_MAX_CAPABILITIES, TASK_SECRET_MAX_TOKEN_BYTES } from './tas
 import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-mcp'
 import { scrubMcpCheckTools } from './mcp-check'
 import { runSummarySchema } from './daemon'
+import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
+
+it('accepts only a pinned, report-only Factory review and keeps ordinary acceptance separate', () => {
+  const policy = readOnlyRunPolicy(defaultRunPolicy())
+  const factoryCheck = { stage: 'review', reportOnly: true, inferCommand: false }
+  const baseBranch = 'b'.repeat(40)
+  const base = {
+    runId: 'run', issueId: 'task', deviceId: 'device', repoId: 'repo', harness: 'mock',
+    prompt: 'Inspect the candidate', kind: 'acceptance', baseBranch, policy,
+  }
+  const review = { ...base, factoryCheck }
+  const github = { endpoint: 'https://example.invalid', repository: 'owner/repo' }
+  expect(runAssignmentSchema.parse(review)).toEqual(review)
+  expect(runAssignmentSchema.parse({ ...review, github }).github).toEqual(github)
+  const digest = 'd'.repeat(64)
+  const benchmark = { sourceCommit: baseBranch, benchmarkDigest: digest, caseId: 'case', fixtureDigest: digest, policyDigest: digest }
+  for (const invalid of [
+    { factoryCheck: { ...factoryCheck, stage: 'verify' } }, { factoryCheck: { ...factoryCheck, reportOnly: false } },
+    { factoryCheck: { ...factoryCheck, inferCommand: true } }, { factoryCheck: { ...factoryCheck, command: 'npm test' } },
+    { verifyCommand: 'npm test' }, { baseBranch: 'main' }, { baseBranch: undefined }, { kind: 'implement' },
+    { policy: undefined }, { policy: defaultRunPolicy() }, { policy: { ...defaultRunPolicy(), readOnly: true } },
+    { policy: { ...policy, permissions: { ...policy.permissions, git_push: 'allow' } } },
+    { benchmark }, { factoryExecuteKind: 'repository' }, { pushBranch: 'topic' },
+    { github: { ...github, branch: 'topic' } }, { github: { ...github, subscribePr: true } }, { github: { ...github, draft: true } },
+  ]) expect(runAssignmentSchema.safeParse({ ...review, ...invalid }).success).toBe(false)
+  const acceptance = { ...base, verifyCommand: 'npm test' }
+  expect(runAssignmentSchema.parse(acceptance)).toEqual(acceptance)
+  expect(runAssignmentSchema.parse({ ...acceptance, benchmark }).benchmark).toEqual(benchmark)
+})
 
 it('requires an explicit thread for task-free work and preserves task claims and credential validation', () => {
   const threadId = crypto.randomUUID()

@@ -24,7 +24,6 @@ export interface MikkaMcpContext {
   profileSkillsDir?: string | null
   repositoryRoot?: string | null
   artifactRoot?: string | null
-  factoryVerify?: Record<string, unknown> | null
   decisionUrl?: string
   decisionToken?: string
   decisionCatalogue?: string
@@ -37,7 +36,6 @@ export interface MikkaMcpProfile {
   decisionCatalogue?: string
   repositorySelection?: boolean
   captures?: boolean
-  factoryVerify?: boolean
   artifactInspection?: boolean
   /** Advertise `load_skill`; the bound context must carry profileSkillsDir. */
   profileSkills?: boolean

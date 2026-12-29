@@ -99,7 +99,6 @@ export interface RunContextOptions extends RunMcpOptions {
   kind?: RunKind
   standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
-  verifyCommand?: string
   worktree: string
   /** The workspace's agent policy (ADR 0028); defaults when absent. */
   policy?: RunPolicy
@@ -237,8 +236,7 @@ export function runMcpProfile(options: RunContextOptions) {
   const readOnlyInspection = !options.factoryCheck && ['implement', 'fix', 'plan'].includes(options.kind ?? '') && runPolicy(options.policy).readOnly === true
   return {
     captures: true, repositorySelection,
-    artifactInspection: Boolean(options.factoryCheck?.reportOnly || readOnlyInspection),
-    factoryVerify: Boolean(options.factoryCheck && (!options.factoryCheck.reportOnly || options.factoryCheck.inferCommand)),
+    artifactInspection: Boolean(options.factoryCheck || readOnlyInspection),
     profileSkills: Boolean(options.profileSkills?.length || options.repositorySkills?.length),
     decisionCatalogue: options.mcp?.decisionCatalogue ? JSON.stringify(options.mcp.decisionCatalogue) : undefined,
   }
@@ -253,7 +251,6 @@ function runMcpServer(options: RunContextOptions, files: Pick<RunContext, 'workt
         MCP_SERVER_SCRIPT, "--handoff", files.handoffFile,
         "--captures", files.capturesDir, "--capture-root", files.worktree, "--capture-root", files.tmpDir,
         ...(profile.profileSkills ? ['--profile-skills', join(files.runDir, PROFILE_SKILLS_DIR)] : []),
-        ...(profile.factoryVerify && options.factoryCheck ? ['--factory-verify', JSON.stringify({ cwd: files.worktree, command: options.verifyCommand ?? null, infer: options.factoryCheck.inferCommand })] : []),
         ...(profile.artifactInspection ? ['--factory-artifacts', files.worktree] : []),
         ...(profile.repositorySelection ? ['--repository-selection', files.worktree] : []),
       ],
@@ -272,9 +269,6 @@ export function runMcpBackendContext(options: RunContextOptions, files: Pick<Run
     ...(profile.repositorySelection ? { repositoryRoot: files.worktree } : {}),
     ...(profile.artifactInspection ? { artifactRoot: files.worktree } : {}),
     ...(profile.profileSkills ? { profileSkillsDir: join(files.runDir, PROFILE_SKILLS_DIR) } : {}),
-    ...(profile.factoryVerify && options.factoryCheck ? {
-      factoryVerify: { cwd: files.worktree, command: options.verifyCommand ?? null, infer: options.factoryCheck.inferCommand },
-    } : {}),
     ...(options.mcp ? { decisionUrl: options.mcp.url, decisionToken: options.mcp.token, decisionTraceparent: options.mcp.traceparent,
       ...(options.mcp.decisionCatalogue ? { decisionCatalogue: JSON.stringify(options.mcp.decisionCatalogue) } : {}) } : {}),
     ...(options.mcpHttpObservationUrl ? { observationUrl: options.mcpHttpObservationUrl } : {}),
@@ -413,6 +407,9 @@ export class RunContext {
     )
     return [
       runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle, this.options.standaloneThread),
+      this.options.factoryCheck
+        ? "Use `inspect_repository` and `inspect_artifact` for read-only observations. Report what you could establish for each criterion with its evidence. Submit a reviewVerdict and identify any missing evidence."
+        : "",
       this.options.kind === "plan" ? planInstructions() : "",
       skills,
       PERSONAL_MESSAGE_INSTRUCTIONS,
@@ -529,15 +526,19 @@ function delivers(github: RunGitHub | undefined, policy: RunPolicy | undefined, 
 /** Appended to the harness's system prompt (or the first message). */
 export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread = false): string {
   const goal = lifecycle === 'goal'
+  const permissions = runPolicy(policy)
+  const readOnly = permissions.readOnly === true
   return [
     "You are running as an Mikka agent, unattended, in a git worktree:",
     `${worktree}`,
     "Rules for this run:",
-    ...policyInstructions(runPolicy(policy)),
+    ...policyInstructions(permissions),
     ...(github ? [
-      "- Git and gh have the person's own GitHub credential, as if they ran `gh auth login`: clone, fetch, commit, push, open pull requests and comment on any repository they authorized, as the task needs. Never print, copy or store the credential.",
+      readOnly
+        ? "- Git and gh have the person's own GitHub credential. Keep the repository and remote unchanged. Never print, copy or store the credential."
+        : "- Git and gh have the person's own GitHub credential, as if they ran `gh auth login`: clone, fetch, commit, push, open pull requests and comment on any repository they authorized, as the task needs. Never print, copy or store the credential.",
     ] : []),
-    ...(standaloneThread ? [
+    ...(readOnly ? [] : standaloneThread ? [
       "- Work in the current thread's directory. Keep changes here for follow-up messages. Only publish changes if the person requests it.",
     ] : delivers(github, policy, kind) ? [
       `- You own delivery to https://github.com/${github.repository}. Keep the current local branch. Commit your tested work and push HEAD to ${github.branch} using the HTTPS repository URL. Never force-push.`,
@@ -559,12 +560,12 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       "- Run every command in the foreground. Codex can continue with another turn until the goal is complete.",
       "- Use the native goal tools to track progress and mark the goal complete after verifying the objective.",
     ] : [
-      "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
+      ...(readOnly ? [] : ["- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends."]),
       "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
     ]),
     standaloneThread
       ? "- Use the thread and existing facts. Include any missing information you need from the person in your reply."
-      : "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval: within the rules above you have full access, so act. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
+      : "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval. Work within the rules above. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
     ...(goal ? [] : ["- Ending your turn without calling one of these tools counts as unfinished work."]),
   ].join("\n")
 }

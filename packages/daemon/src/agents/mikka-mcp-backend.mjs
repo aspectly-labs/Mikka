@@ -1,9 +1,7 @@
 // Shared real Mikka MCP catalogue and business handlers. No CLI or provider proxy.
 import { createHash, randomUUID } from "node:crypto"
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { closeSync, fstatSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, constants } from "node:fs"
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, constants } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
 import { request as httpRequest } from 'node:http'
 import { copyCaptureFd } from './capture-copy.mjs'
@@ -101,8 +99,6 @@ function readPreparedDecisionCatalogue(raw) {
     throw new Error('decision_catalogue_invalid')
   return tool
 }
-
-const VERIFY_TOOL = { name: 'verify_command', description: 'Run this Factory check’s frozen command, or the command inferred from repository scripts when the host explicitly enabled inference. Use this tool for real command observations when native shell is unavailable. It does not submit or accept the task.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, basis: { type: 'string' } }, required: ['command'] } }
 
 const REPOSITORY_TOOL = { name: 'switch_repository', description: 'When this checkout does not match the task, choose the correct owner/repo after inspecting the task, Git origin and repository files. The host rechecks your owner’s live GitHub authorization, preserves this checkout, clones the selected repository into a new bound execution, and continues with the same model and credential. End your turn only if the response confirms a repository selection was recorded. If it reports already_active, continue the task in this checkout. Do not change origin or clone a nested delivery in the wrong worktree. Independent checks cannot switch their fixed candidate.', inputSchema: { type: 'object', properties: { repository: { type: 'string', description: 'Exact GitHub owner/repo or GitHub clone URL.' }, reason: { type: 'string', description: 'Task and repository evidence explaining the mismatch and chosen target.' } }, required: ['repository', 'reason'], additionalProperties: false } }
 
@@ -246,7 +242,6 @@ const TOOLS = [
         spec: SPEC_SCHEMA,
         split: SPLIT_SCHEMA,
         previewDatabaseBranch: { type: "string", description: "Name of the preview database branch you actually created or used; omit when none." },
-        verificationCommand: { type: "object", description: "For a Factory verification with no frozen command: the command inferred from repository scripts, Makefile or CI and its concrete source. Run it and report its actual observations too. If no command can be inferred, mark that criterion unverified with its reason; do not invent a command or ask the person for one.", properties: { command: { type: "string" }, basis: { type: "string" } }, required: ["command", "basis"] },
         reviewVerdict: { type: "string", enum: ["passed", "changes_requested", "needs_judgment"], description: "The task’s single review: clear defects require changes; ambiguous findings go to the person. An unverified observation is not an observed defect." },
         visualEvidence: {
           type: "array", maxItems: 40,
@@ -481,8 +476,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     }
   }
 
-  const factoryVerify = config.factoryVerify ? structuredClone(config.factoryVerify) : null
-
   const artifactRoot = config.artifactRoot ? realpathSync(config.artifactRoot) : null
   // Metadata belongs to the bound worktree, never the CLI's shadow Git context.
   const metadataGitEnv = { PATH: environment.PATH, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
@@ -653,18 +646,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       head: head.stdout.toString().trim(), committedSha256: committed.status === 0 ? hash(committed.stdout) : null,
       contentMatchesGit: committed.status === 0 && bytes.equals(committed.stdout), contentUtf8, textUnavailable,
       ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }) }] }
-  }
-
-  function verifyCommand(args) {
-    const command = typeof args.command === 'string' ? args.command.trim() : ''
-    if (!command || command.length > 2000 || (factoryVerify.command ? command !== factoryVerify.command.trim() : !factoryVerify.infer || !args.basis?.trim())) throw new Error('Use the frozen command, or provide repository evidence for inference.')
-    const home = mkdtempSync(join(tmpdir(), 'mikka-verify-tool-'))
-    try {
-      const env = { PATH: environment.PATH, HOME: home, TMPDIR: home, LANG: 'C.UTF-8' }
-      for (const name of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy','NODE_USE_ENV_PROXY','NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','SSL_CERT_DIR']) if (environment[name]) env[name] = environment[name]
-      const result = spawnSync(command, { shell: true, cwd: factoryVerify.cwd, env, timeout: 300000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] })
-      return { isError: result.status !== 0, content: [{ type: 'text', text: JSON.stringify({ command, exitCode: result.status, signal: result.signal, stdout: result.stdout?.slice(-8000) ?? '', stderr: result.stderr?.slice(-4000) ?? '', ...(result.error ? { error: 'verification_process_failed' } : {}) }) }] }
-    } finally { rmSync(home, { recursive: true, force: true }) }
   }
 
   const handoffFile = config.handoffFile
@@ -854,7 +835,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       ...(Array.isArray(args.criteria) ? { criteria: args.criteria } : {}),
       ...(visualEvidence === undefined ? {} : { visualEvidence: visualEvidence.map(item => ({ captureId: item.captureId, publicSafe: true })) }),
       ...(typeof args.reviewVerdict === "string" ? { reviewVerdict: args.reviewVerdict } : {}),
-      ...(args.verificationCommand ? { verificationCommand: args.verificationCommand } : {}),
       ...(args.repositorySelection ? { repositorySelection: args.repositorySelection } : {}),
       at: new Date().toISOString(),
     }
@@ -887,7 +867,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       case "tools/list":
         return reply(id, { tools: toolCatalogue({
           repositorySelection: repositoryRoot, profileSkills: profileSkillsDir,
-          captures: capturesDir, factoryVerify, artifactInspection: artifactRoot,
+          captures: capturesDir, artifactInspection: artifactRoot,
         }, await decisionTools(), decisionMcpAvailable && preparedDecisionCatalogue !== undefined) })
       case "tools/call": {
         if (decisionMcpAvailable && params?.name === 'record_decision') return reply(id, await recordDecision(params.arguments ?? {}))
@@ -913,10 +893,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         if (artifactRoot && params?.name === INSPECT_REPOSITORY_TOOL.name) {
           try { return reply(id, inspectRepository(params.arguments ?? {})) }
           catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Repository inspection refused or unavailable.' }] }) }
-        }
-        if (factoryVerify && params?.name === VERIFY_TOOL.name) {
-          try { return reply(id, verifyCommand(params.arguments ?? {})) }
-          catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Verification command refused.' }] }) }
         }
         if (profileSkillsDir && params?.name === LOAD_SKILL_TOOL.name) {
           try { return reply(id, loadProfileSkill(params.arguments ?? {})) }
@@ -990,7 +966,7 @@ function toolCatalogue(profile, decisions, includeWorkerTools) {
   return structuredClone([
     ...TOOLS, ...decisions, ...(includeWorkerTools ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
     ...(profile.repositorySelection ? [REPOSITORY_TOOL] : []), ...(profile.profileSkills ? [LOAD_SKILL_TOOL] : []),
-    ...(profile.captures ? [CAPTURE_TOOL] : []), ...(profile.factoryVerify ? [VERIFY_TOOL] : []),
+    ...(profile.captures ? [CAPTURE_TOOL] : []),
     ...(profile.artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
   ])
 }

@@ -1405,7 +1405,6 @@ export class RunSupervisor {
       planTask,
       canAskPlanQuestion,
       factoryCheck: assignment.factoryCheck,
-      verifyCommand: assignment.verifyCommand,
       env: taskExecutionEnv(buildChildEnv({
         adapterAllow: adapter.envAllow,
         runId,

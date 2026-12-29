@@ -605,7 +605,6 @@ export class CodexAdapter implements AgentAdapter {
     const handInTools = new Set(['submit', 'request_help', 'ask_human', 'report_blocked', 'submit_capture',
       ...(mcp.args.includes('--repository-selection') ? ['switch_repository'] : []),
       ...(mcp.args.includes('--factory-artifacts') ? ['inspect_artifact', 'inspect_repository'] : []),
-      ...(mcp.args.includes('--factory-verify') ? ['verify_command'] : []),
     ])
     const registeredMcpTool = (server: string, tool: string) =>
       (server === MCP_SERVER_NAME && handInTools.has(tool)) ||

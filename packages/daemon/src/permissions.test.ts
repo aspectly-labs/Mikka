@@ -11,7 +11,6 @@ import {
 
 import { runInstructions } from "./agents/run-context"
 import {
-  PERMISSION_DEFAULTS,
   classifyWrite,
   claudePermissionRules,
   decide,
@@ -185,9 +184,13 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
     expect(full).toContain("network access is open")
     expect(full).toContain("Never ask anyone for permission or approval")
     expect(full).not.toMatch(/turned off|not allowed|missing permission|chat reply as approval|pre-authorized|Native shell execution/)
-    const check = runInstructions("/wt", { ...policy({}), readOnly: true })
-    expect(check).toContain("read-only check")
-    expect(check).toContain("you have no shell")
+    const github = { endpoint: 'https://mikka.test/api/runs/github-token', repository: 'o/r', runToken: 'mkw_x', issueId: 'i' }
+    for (const remote of [undefined, github]) {
+      const check = runInstructions('/wt', { ...policy({}), readOnly: true }, remote, 'acceptance')
+      expect(check).toContain('read-only check')
+      expect(check).toContain('you have no shell')
+      expect(check).not.toMatch(/full access|run every command|commit, push|open pull requests|commits and pushes/i)
+    }
   })
   it('lets ordinary subscribed runs yield to CI and keeps Goal completion native', () => {
     const github = { endpoint: 'https://mikka.test/api/runs/github-token', repository: 'o/r',

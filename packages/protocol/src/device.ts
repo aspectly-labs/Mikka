@@ -26,7 +26,7 @@ import { taskMcpServerSchema } from './task-mcp'
 import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema } from './mcp-check'
 import { workspaceReadCommand } from './coding-workspace'
 
-import { modelNameSchema, runPolicySchema } from "./agent-policy"
+import { isNoLooserThan, modelNameSchema, readOnlyRunPolicy, runPolicySchema } from "./agent-policy"
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
@@ -601,8 +601,8 @@ export const runAssignmentSchema = z.object({
   pushBranch: z.string().min(1).max(250).optional(),
   /** Run by the daemon in the worktree after the agent submits. */
   verifyCommand: z.string().max(2_000).optional(),
-  /** Host-owned Factory check mode; the model cannot grant a check or skip verification. */
-  factoryCheck: z.object({ stage: z.enum(['review', 'verify']), inferCommand: z.boolean(), reportOnly: z.boolean() }).strict().optional(),
+  /** Factory reviewers inspect the pinned candidate and report their findings. */
+  factoryCheck: z.strictObject({ stage: z.literal('review'), inferCommand: z.literal(false), reportOnly: z.literal(true) }).optional(),
   factoryExecuteKind: z.enum(['repository', 'report', 'deliverable']).optional(),
   /** Run lease in the database: it lasts as long as the device session that claimed the run. */
   leaseExpiresAt: isoTime.optional(),
@@ -724,6 +724,13 @@ export const runAssignmentSchema = z.object({
   .refine(value => !value.subscriptionLease || Boolean(value.subscriptionBinding && value.subscriptionBinding.route === value.subscriptionLease.route &&
     (value.harness === 'codex' ? value.subscriptionLease.route === 'codex_cli' : value.harness === 'claude_code' && value.subscriptionLease.route === 'claude_code_cli')),
   { message: 'A subscription lease belongs to the selected harness and binding', path: ['subscriptionLease'] })
+  .refine(value => !value.factoryCheck || (
+    value.kind === 'acceptance' && /^[a-f0-9]{40}$/.test(value.baseBranch ?? '') &&
+    value.policy?.readOnly === true && isNoLooserThan(readOnlyRunPolicy(value.policy), value.policy) &&
+    value.policy.permissions.git_push === 'deny' && !value.computer && !value.localComputer &&
+    value.verifyCommand === undefined && !value.benchmark && !value.factoryExecuteKind && !value.pushBranch &&
+    !value.github?.branch && value.github?.subscribePr === undefined && value.github?.draft === undefined
+  ), { message: 'A Factory review requires a fixed read-only candidate with no command or publication authority', path: ['factoryCheck'] })
   .refine(value => !value.codexGoal || (value.codexGoal.runId === value.runId && value.harness === 'codex'
     && !value.followUpControl && !value.requireSessionResume && !value.factoryCheck),
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })

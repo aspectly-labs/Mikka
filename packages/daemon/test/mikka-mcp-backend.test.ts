@@ -36,9 +36,9 @@ function fixture(profileSkills = false) {
   execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example/project.git'])
   const config = { handoffFile: join(root, 'handoff.json'), repositoryRoot: repo, capturesDir: captures, captureRoots: [repo],
     profileSkillsDir: profileSkills ? tempDir('mikka-profile-skills-') : undefined,
-    artifactRoot: repo, factoryVerify: { cwd: repo, command: process.execPath + ' --version', infer: false },
+    artifactRoot: repo,
     decisionUrl: 'http://127.0.0.1:1/not-requested', decisionToken: token, decisionCatalogue: catalogue, env: { PATH: process.env.PATH } }
-  const profile = { repositorySelection: true, profileSkills, captures: true, artifactInspection: true, factoryVerify: true, decisionCatalogue: catalogue }
+  const profile = { repositorySelection: true, profileSkills, captures: true, artifactInspection: true, decisionCatalogue: catalogue }
   return { root, repo, captures, config, profile }
 }
 function authority() {
@@ -55,7 +55,7 @@ async function stdio(config: ReturnType<typeof fixture>['config']) {
   const child = spawn(process.execPath, [resolve(import.meta.dirname, '../src/agents/mikka-mcp.mjs'),
     '--handoff', config.handoffFile, '--captures', config.capturesDir, '--capture-root', config.captureRoots[0],
     ...(config.profileSkillsDir ? ['--profile-skills', config.profileSkillsDir] : []),
-    '--factory-artifacts', config.artifactRoot, '--factory-verify', JSON.stringify(config.factoryVerify),
+    '--factory-artifacts', config.artifactRoot,
     '--repository-selection', config.repositoryRoot], { stdio: ['pipe', 'pipe', 'pipe'], env: {
       PATH: process.env.PATH, MIKKA_DECISION_MCP_URL: config.decisionUrl, MIKKA_DECISION_MCP_TOKEN: config.decisionToken,
       MIKKA_DECISION_MCP_CATALOGUE: config.decisionCatalogue,
@@ -114,7 +114,7 @@ it.each([false, true])('keeps the real stdio and official SDK catalogues identic
   expect(actual.tools).toEqual(old.result!.tools)
   expect(actual.tools.map((tool: { name: string }) => tool.name)).toEqual(['submit', 'request_help', 'ask_human', 'report_blocked',
     'record_decision', 'pr_status', 'delegate_subagent', 'watch_pr', 'stop_pr_watch', 'switch_repository',
-    ...(profileSkills ? ['load_skill'] : []), 'submit_capture', 'verify_command', 'inspect_artifact', 'inspect_repository'])
+    ...(profileSkills ? ['load_skill'] : []), 'submit_capture', 'inspect_artifact', 'inspect_repository'])
   f.profile.captures = false // Later edits cannot change the frozen SDK profile sent to the worker.
   await bridge.bind(f.config, authority())
   expect((await client.listTools()).tools).toEqual(actual.tools)

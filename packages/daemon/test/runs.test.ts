@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import { gzipSync } from 'node:zlib'
 import { RepositoryCache } from "../src/repositories"
 import { runPolicy } from "../src/permissions"
+import { readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { runIdHash } from "../src/tracing"
 
 import { DAEMON_RPC_ERRORS, DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
@@ -146,12 +147,17 @@ describe("mock runs", () => {
       report: { summary: 'Repository URL required; dispatch a new thread.' } })
   })
 
-  it.each(['review', 'verify'] as const)('checks a hosted delivery snapshot during %s without interactive computer authority', async stage => {
+  it.each([false, true])('reviews a hosted delivery snapshot without interactive computer authority (pinned origin: %s)', async pinOrigin => {
     const { server, dataDir, repo } = await setup()
     writeFileSync(join(repo, 'DELIVERY.txt'), 'hosted-file-check-marker\n')
     git(repo, 'add', 'DELIVERY.txt')
     git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'delivery snapshot')
     const snapshot = git(repo, 'rev-parse', 'HEAD')
+    const fixturesDir = tempDir()
+    writeFileSync(join(fixturesDir, 'review.jsonl'), JSON.stringify({ t: 0, submit: {
+      summary: 'Inspected the fixed delivery.', reviewVerdict: 'passed',
+      criteria: [{ text: 'DELIVERY.txt is present', passed: true, evidence: 'DELIVERY.txt' }],
+    } }) + '\n')
     const expectedRemote = 'https://github.com/fixture/delivery.git'
     git(repo, 'remote', 'add', 'origin', expectedRemote)
     const link = server.link()
@@ -160,28 +166,30 @@ describe("mock runs", () => {
     // A no-repository cloud workspace has no remote URL. MemoryServer normally
     // supplies a file URL for local fixtures; reproduce the actual claim instead.
     link.claimRun = async (...args) => ({ ...await claim(...args), remoteUrl: undefined,
-      ...(stage === 'verify' ? { expectedRepoRemote: expectedRemote } : {}) })
-    const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, credential: 'cred-1',
+      ...(pinOrigin ? { expectedRepoRemote: expectedRemote } : {}) })
+    const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, fixturesDir, credential: 'cred-1',
       hostedSubscriptions: true, harnesses: [{ harness: 'mock', installed: true, version: 'test' }],
       harnessBinaries: { claude_code: resolve(import.meta.dirname, 'fakes/fake-claude-subscription.mjs') },
       mockSpeed: Number.POSITIVE_INFINITY, quotaSource: null }).start()
     daemons.push(daemon)
     await daemon.syncWithServer()
     const runId = server.queueRun(DEVICE, { issueId: 'hosted-delivery', repoId: 'repo-1', baseBranch: snapshot,
-      harness: 'mock', prompt: 'Independently inspect DELIVERY.txt', kind: 'acceptance', fixture: 'check-pass',
-      factoryCheck: { stage, reportOnly: true, inferCommand: false },
-      policy: { ...runPolicy(undefined), readOnly: true, permissions: { ...runPolicy(undefined).permissions, computer_use: 'deny', git_push: 'deny' } } })
+      harness: 'mock', prompt: 'Independently inspect DELIVERY.txt', kind: 'acceptance', fixture: 'review',
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
+      policy: readOnlyRunPolicy(runPolicy(undefined)) })
     await daemon.syncWithServer()
     await waitFor(() => server.runs.get(runId)?.completion)
     expect(server.runs.get(runId)?.completion, 'File inspection must not require a remote URL or desktop grant').toMatchObject({
-      stopReason: 'submitted', report: { check: { sha: snapshot, readOnly: true }, verify: { status: 'not_run' } },
+      stopReason: 'submitted', report: { check: { sha: snapshot, readOnly: true }, verify: { status: 'not_run' }, reviewVerdict: 'passed' },
     })
     const run = daemon.supervisor.get(runId)
+    expect(server.runs.get(runId)?.completion?.report?.publish).toBeUndefined()
+    expect(server.chunksFor(runId).some(c => c.type === 'tool-input-available' && c.toolName === 'bash')).toBe(false)
     expect(new RunJournal(join(dataDir, 'runs.json')).get(runId)!.assignment.computer).toBeUndefined()
     expect(readFileSync(join(run.worktree!, 'DELIVERY.txt'), 'utf8')).toBe('hosted-file-check-marker\n')
     expect(git(run.worktree!, 'rev-parse', 'HEAD')).toBe(snapshot)
     // Omitting desktop authority must not bypass an approved-origin mismatch.
-    if (stage === 'verify') {
+    if (pinOrigin) {
       link.claimRun = async (...args) => ({ ...await claim(...args), remoteUrl: undefined,
         expectedRepoRemote: 'https://github.com/fixture/another.git' })
       const refused = server.queueRun(DEVICE, { ...server.runs.get(runId)!.assignment, runId: undefined })
@@ -204,8 +212,8 @@ describe("mock runs", () => {
     const daemon = await boot(server, dataDir, Number.POSITIVE_INFINITY, undefined, fixturesDir)
     const runId = server.queueRun(DEVICE, { issueId: 'unfinished-review', repoId: 'repo-1', baseBranch: snapshot,
       harness: 'mock', prompt: 'Independently review the fixed candidate', kind: 'acceptance', fixture: 'unfinished-review',
-      verifyCommand: "node -e 'process.exit(42)'", factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
-      policy: { ...runPolicy(undefined), readOnly: true } })
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
+      policy: readOnlyRunPolicy(runPolicy(undefined)) })
     const run = await runToEnd(daemon, server, runId)
     expect(run.state).toBe('stopped')
     expect(run.stopReason).toBe('turn_ended')

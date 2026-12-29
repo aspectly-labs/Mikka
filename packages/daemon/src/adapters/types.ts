@@ -52,7 +52,7 @@ export interface ExitEvent {
 export type AgentReport = Partial<
   Pick<
     HandoffReport,
-    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
+    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
   >
 >
 
@@ -100,7 +100,6 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   kind?: RunKind
   standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
-  verifyCommand?: string
   /** The run's worktree; the CLI child runs here. */
   cwd: string
   /** Clean env from `buildChildEnv`; spawn with `extendEnv: false`. */
@@ -155,9 +154,9 @@ export function sessionRunContext(options: SessionOptions, harness: 'claude_code
   const context = { harness, github, githubEnvironment, mcp, childPath: options.env.PATH, kind,
     worktree: cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills }
   if (harness === 'cursor') return context
-  const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck, verifyCommand } = options
+  const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck } = options
   return { ...context, mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread,
-    factoryCheck, verifyCommand, mailboxEnabled: Boolean(options.mailbox) }
+    factoryCheck, mailboxEnabled: Boolean(options.mailbox) }
 }
 
 export interface StartOptions extends SessionOptions {

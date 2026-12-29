@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest"
+import { defaultRunPolicy, readOnlyRunPolicy } from "@mikka/protocol/agent-policy"
+import * as fixedChecks from "./check"
 import type { RunAssignment } from "../server-link"
 import { baseReport, finishRun, verifyAndPublish, type PublicationDeps } from "./publication"
 import type { JournalEntry } from "./journal"
@@ -48,8 +50,8 @@ it("admits plans and repository changes only for the assigned work and stop", as
   const blocked = { type: "exit", outcome: "failed", stopReason: "blocked", report } as const
   const implement = { ...runAssignment, kind: "implement" } as const
   const ordinary = { ...baseReport("Still useful"), filesChanged: ["package.json"] }
-  const check = { ...implement, factoryCheck: { stage: "review", reportOnly: true, inferCommand: false } } as const
-  expect((await verifyAndPublish(publicationContext(check), blocked))?.report).toEqual(ordinary)
+  const acceptance = { ...runAssignment, kind: "acceptance" } as const
+  expect((await verifyAndPublish(publicationContext(acceptance), blocked))?.report).toEqual(ordinary)
   expect((await verifyAndPublish(publicationContext(implement), {
     type: "exit", outcome: "succeeded", stopReason: "submitted", report,
   }))?.report).toEqual(ordinary)
@@ -109,14 +111,41 @@ it("bounds text and salvages the first 200 valid criteria, skipping malformed en
   expect(report.nextStep).toHaveLength(2_000)
   expect(report.blockedOn).toHaveLength(500)
   expect(report.previewDatabaseBranch).toEqual("x".repeat(500))
-  expect(report.verificationCommand).toEqual({ command: "x".repeat(2_000), basis: "x".repeat(2_000) })
+  expect(report).not.toHaveProperty("verificationCommand")
   expect(report.criteria).toHaveLength(200)
   expect(report.criteria?.[0]).toEqual({ text: "x".repeat(2_000), passed: false, evidence: "x".repeat(10_000) })
   expect(report.criteria?.at(-1)?.text).toBe("198")
 })
 
-it.each([true, false])("honors the Factory check's command inference setting (%s)", async (inferCommand) => {
-  const assignment: RunAssignment = { ...runAssignment, factoryCheck: { stage: "verify", inferCommand, reportOnly: false } }
+it("reports the pinned review despite a stale setting or model command proposal", async () => {
+  const sha = "c".repeat(40)
+  const fixed = vi.spyOn(fixedChecks, "fixedCheckSnapshot").mockResolvedValue({ sha, tree: "fixed-tree" })
+  try {
+    const assignment: RunAssignment = {
+      ...runAssignment, kind: "acceptance", policy: readOnlyRunPolicy(defaultRunPolicy()), baseBranch: sha,
+      factoryCheck: { stage: "review", inferCommand: false, reportOnly: true }, verifyCommand: "stale",
+    }
+    const context = publicationContext(assignment)
+    const verify = vi.fn(), snapshot = vi.fn(), publish = vi.fn()
+    const result = await verifyAndPublish({
+      ...context, deps: { ...context.deps, verify, publisher: { snapshot, publish } },
+    }, {
+      type: "exit", outcome: "succeeded", stopReason: "submitted",
+      report: { reviewVerdict: "passed", verificationCommand: { command: "npm test", basis: "project script" } },
+    })
+    expect(fixed).toHaveBeenCalledExactlyOnceWith("/repo", "/worktree", sha, context.signal)
+    expect(result?.report).toMatchObject({
+      verify: { status: "not_run" }, check: { sha, readOnly: true }, reviewVerdict: "passed",
+    })
+    expect(result?.report).not.toHaveProperty("verificationCommand")
+    expect(verify).not.toHaveBeenCalled()
+    expect(snapshot).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+  } finally { fixed.mockRestore() }
+})
+
+it.each([true, false])("runs only the host's ordinary command (configured: %s)", async configured => {
+  const assignment: RunAssignment = { ...runAssignment, kind: 'implement', ...(configured ? { verifyCommand: 'host-check' } : {}) }
   const verify = vi.fn<NonNullable<PublicationDeps["verify"]>>(async () => ({
     exitCode: 0, signal: null, timedOut: false, output: "checks passed",
   }))
@@ -134,13 +163,14 @@ it.each([true, false])("honors the Factory check's command inference setting (%s
     report: { verificationCommand: { command: "pnpm test", basis: "package.json test script" } },
   })
 
-  expect(snapshot).toHaveBeenCalledTimes(inferCommand ? 2 : 0)
-  if (inferCommand) {
-    expect(verify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: "pnpm test" }))
+  expect(result?.report).not.toHaveProperty("verificationCommand")
+  expect(snapshot).toHaveBeenCalledTimes(configured ? 2 : 0)
+  if (configured) {
+    expect(verify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: "host-check" }))
     expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tree: "verified-tree" }))
     expect(result?.report).toMatchObject({
       filesChanged: ["package.json"],
-      verify: { status: "passed", command: "pnpm test", inferredFrom: "package.json test script" },
+      verify: { status: "passed", command: "host-check", exitCode: 0 },
       publish: { commit: "a".repeat(40) },
     })
   } else {
