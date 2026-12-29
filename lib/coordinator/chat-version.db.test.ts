@@ -441,6 +441,18 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
     assert.equal((await store.chatVersion(owner, 200, botId)).version, expiredLeaseVersion, 'steady-state failed poll stays unchanged')
     await assertAllAgree(undefined, 'unanswered trailing user message disabled', { enabled: false })
 
+    // Reasoning and tool activity can outlive the lease. Neither is an answer.
+    for (const part of [{ type: 'reasoning', text: 'thinking' },
+      { type: 'tool-call', toolCallId: 'only', toolName: 'read_file', input: {} }]) {
+      const id = randomUUID()
+      await db.insert(schema.coordinatorMessages).values({ id, userId: owner, botId, position: 2,
+        createdAt: new Date('2026-12-28T11:01:30.000Z'), message: { role: 'assistant', content: [part] } })
+      await assertAllAgree({
+        stage: 'triage', stages: ['triage'], needsYou: { kind: 'failed', since: msg1At.toISOString() }, workStatus: 'blocked',
+      }, 'interrupted turn with ' + part.type + ' only')
+      await db.delete(schema.coordinatorMessages).where(eq(schema.coordinatorMessages.id, id))
+    }
+
     // 6. Clean answered reply with trailing tool result AND trailing event row (tail read omits assistant row from tail.items!).
     const replyAt = new Date('2026-12-28T11:02:00.000Z')
     const eventRowAt = new Date('2026-12-28T11:03:00.000Z')
@@ -572,4 +584,3 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
     }, 'welcome failure')
   })
 })
-

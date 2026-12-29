@@ -166,7 +166,8 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
 }
 
 function latestTurnFromItems(items: readonly ChatItem[]): BotChatLatestTurn | null {
-  const item = items.findLast(entry => entry.from !== 'event')
+  const item = items.findLast(entry => entry.from === 'person' || (entry.from === 'coordinator' &&
+    (entry.welcome || entry.stopped || entry.artifacts.length > 0 || entry.text.trim() !== '')))
   if (!item) return null
   if (item.from === 'coordinator') {
     if (item.welcome) return { kind: 'welcome_failed', createdAt: item.createdAt, failure: item.failure! }

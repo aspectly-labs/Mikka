@@ -39,15 +39,13 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
     or ${message}->'content' is null
     or ${message}->'content' in ('null'::jsonb, '[]'::jsonb, '""'::jsonb)
   )`
-  const assistantVisible = sql`(${stopped}
+  // Tool calls and reasoning can be visible without an answer. A stopped turn is
+  // explicit, otherwise wait for committed text or an actual artifact event.
+  const assistantReply = sql`(${stopped}
     or (jsonb_typeof(${message}->'content') = 'string' and btrim(${message}->>'content', ${TRIM_WHITESPACE}) not in ('', ${QUIET_REPLY}))
     or case when jsonb_typeof(${message}->'content') = 'array' then exists (
       select 1 from jsonb_array_elements(${message}->'content') part
       where (part->>'type' = 'text' and btrim(coalesce(part->>'text', ''), ${TRIM_WHITESPACE}) not in ('', ${QUIET_REPLY}))
-        or part->>'type' = 'reasoning'
-        or (part->>'type' = 'tool-call'
-          and coalesce(part->>'toolName', '') not in ('record_attention', 'list_agents')
-          and coalesce(part->'mikkaInvalidToolCall', 'false'::jsonb) is distinct from 'true'::jsonb)
     ) else false end)`
   return sql<string | null>`case
     when not (${notSuperseded}) then null
@@ -74,7 +72,7 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
       else 'person' end
     when ${message}->>'role' = 'assistant' then case
       when ${scheduleEvent} then null
-      when ${assistantVisible} then 'reply'
+      when ${assistantReply} then 'reply'
       else null end
     else null end`
 }
