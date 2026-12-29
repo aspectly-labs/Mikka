@@ -26,8 +26,14 @@ async function bind({ profile, context }) {
 async function close() {
   if (lifetime.signal.aborted) return
   lifetime.abort()
-  await Promise.allSettled([binding, backend?.close()])
-  if (process.connected) process.disconnect()
+  try {
+    if (backend) await backend.close()
+    else await binding
+  } catch {
+    process.exitCode = 1
+  } finally {
+    if (process.connected) process.disconnect()
+  }
 }
 process.on('disconnect', close)
 process.on('SIGTERM', close)
