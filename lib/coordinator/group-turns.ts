@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { CodedError } from '@mikka/protocol/coded-error'
+import { buildFactoryExecutionEnvelope } from '../factory/execution-envelope'
 import { groupTurnRef } from '../usage-turn-ref'
 import { hostedBillingScope } from '@/lib/abuse/context'
 import type { Pool, PoolClient } from 'pg'
@@ -363,7 +364,13 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     const route: GroupRoute = mentioned ? { ...judgment, by: 'mention' } : judgment
     const unknown = route.responders.filter(id => !members.some(m => m.id === id))
     if (unknown.length) throw new UnknownMentionError(unknown)
-    await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(route)])
+    // Inline replies are read-only. Store the decision on the group turn
+    // itself. Delegation seals its own source event after repository lookup.
+    const action = route.action ?? 'reply'
+    const receipt = action === 'reply' || action === 'clarify'
+      ? { ...route, factoryExecution: buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action, taskStatus: 'running' }) }
+      : route
+    await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(receipt)])
     await recordGroupDecisionRoute(client, messageId, route)
     await runGroupRounds(route, input, {
       eligible,
