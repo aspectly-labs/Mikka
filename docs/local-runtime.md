@@ -131,11 +131,13 @@ The command starts these services.
 - the daemon from source with `tsx`. Only the daemon's git sees a rewrite of
   the repository URL to the local origin.
 
-It runs only in local test-account mode (`localTestAccountsMode`,
-`scripts/test-accounts/database-target.mjs`): `MIKKA_LOCAL_TEST_ACCOUNTS=1`,
-`E2E_DATABASE_URL` set, and every database URL a loopback PostgreSQL with a
-user and password and a name ending in `_e2e`. Any `VERCEL` or `VERCEL_ENV`, or
-`NODE_ENV=production`, refuses it. Supply credentials through the cloud
+To enable local test-account mode, set `MIKKA_LOCAL_TEST_ACCOUNTS=1` and
+point `E2E_DATABASE_URL` at a loopback PostgreSQL database with a username,
+password and a name ending in `_e2e`. Missing or empty `MIKKA_DATABASE_URL`
+and `DATABASE_URL` values default to `E2E_DATABASE_URL`. All database URLs
+must use the same host, port and database name, but credentials can differ.
+The command refuses to start with `VERCEL`, `VERCEL_ENV` or
+`NODE_ENV=production`. Supply credentials through the cloud
 process environment. The script also reads existing `.env.development.local`
 and `.env.local` unless `MIKKA_DEV_SKIP_ENV_FILES=1`. Keep credentials out of
 those files.
@@ -160,7 +162,7 @@ What is fake and what is real:
 
 ### Set up one local fixture
 
-1. Start `pnpm dev:local` with `MIKKA_DATABASE_URL` and `DATABASE_URL` set.
+1. Start `pnpm dev:local` with `MIKKA_LOCAL_TEST_ACCOUNTS=1` and `E2E_DATABASE_URL` set.
    When running as root, set `MIKKA_DEV_DAEMON_USER` to an unprivileged Linux
    user for the daemon.
 2. Sign up at `http://localhost:3000/mikka` and approve the device using the

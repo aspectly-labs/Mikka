@@ -2,21 +2,38 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FAKE_MODEL_KEY } from '../../tests/fakes/litellm.mjs'
 import { LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL } from './services.mjs'
-import { devLocalMode } from './guard.mjs'
+import { devLocalDatabaseEnv } from './guard.mjs'
 import { devLocalTarget, installDevLocalTransport } from './transport.mjs'
 
 const db = 'postgres://dev:pw@127.0.0.1:5432/mikka_dev_e2e'
-const local = { MIKKA_LOCAL_TEST_ACCOUNTS: '1', E2E_DATABASE_URL: db, MIKKA_DATABASE_URL: db, DATABASE_URL: db }
+const base = { MIKKA_LOCAL_TEST_ACCOUNTS: '1', E2E_DATABASE_URL: db }
+const local = { ...base, MIKKA_DATABASE_URL: db, DATABASE_URL: db }
 
 test('dev:local holds only in local test-account mode, off any deployment or production build', () => {
-  assert.equal(devLocalMode(local), true)
-  assert.equal(devLocalMode({ ...local, MIKKA_LOCAL_TEST_ACCOUNTS: undefined }), false)
-  assert.equal(devLocalMode({ ...local, E2E_DATABASE_URL: undefined }), false)
-  assert.equal(devLocalMode({ ...local, DATABASE_URL: 'postgres://dev:pw@db.example.com:5432/mikka_dev_e2e' }), false)
-  assert.equal(devLocalMode({ ...local, MIKKA_DATABASE_URL: 'postgres://dev:pw@127.0.0.1:5432/orvilo_mvp' }), false)
-  assert.equal(devLocalMode({ ...local, VERCEL: '1' }), false)
-  assert.equal(devLocalMode({ ...local, VERCEL_ENV: 'preview' }), false)
-  assert.equal(devLocalMode({ ...local, NODE_ENV: 'production' }), false)
+  for (const patch of [
+    { MIKKA_LOCAL_TEST_ACCOUNTS: undefined }, { E2E_DATABASE_URL: undefined },
+    { DATABASE_URL: 'postgres://dev:pw@db.example.com:5432/mikka_dev_e2e' },
+    { MIKKA_DATABASE_URL: 'postgres://dev:pw@127.0.0.1:5432/orvilo_mvp' },
+    { VERCEL: '1' }, { VERCEL_ENV: 'preview' }, { NODE_ENV: 'production' },
+  ]) assert.throws(() => devLocalDatabaseEnv({ ...local, ...patch }), /dev:local needs/)
+})
+
+test('dev:local fills missing app URLs from E2E_DATABASE_URL and keeps explicit credentials', () => {
+  const defaults = { DATABASE_URL: db, MIKKA_DATABASE_URL: db }
+  const app = 'postgresql://app:pw@127.0.0.1:5432/mikka_dev_e2e'
+  assert.deepEqual(devLocalDatabaseEnv(base), defaults)
+  for (const key of ['DATABASE_URL', 'MIKKA_DATABASE_URL']) {
+    assert.deepEqual(devLocalDatabaseEnv({ ...base, [key]: app }), { ...defaults, [key]: app })
+    assert.deepEqual(devLocalDatabaseEnv({ ...local, [key]: '' }), defaults)
+  }
+  assert.deepEqual(devLocalDatabaseEnv({ ...local, MIKKA_DATABASE_URL: app }), { DATABASE_URL: db, MIKKA_DATABASE_URL: app })
+})
+
+test('dev:local rejects conflicting disposable databases without reporting URLs', () => {
+  for (const key of ['DATABASE_URL', 'MIKKA_DATABASE_URL', 'ORVILO_DATABASE_URL']) {
+    assert.throws(() => devLocalDatabaseEnv({ ...local, [key]: 'postgres://dev:pw@127.0.0.1:5432/other_e2e' }),
+      { message: 'FIXTURE_DATABASES_MUST_MATCH' })
+  }
 })
 
 test('only GitHub and the explicitly synthetic LiteLLM and Resend go to the local fake', () => {
