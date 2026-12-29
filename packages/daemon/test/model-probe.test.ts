@@ -11,7 +11,7 @@ import { PassThrough } from "node:stream"
 import type { spawn } from "node:child_process"
 
 import { daemonStatusSchema } from "@mikka/protocol"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { runCli } from "../src/cli"
 import { Daemon } from "../src/main"
@@ -165,16 +165,7 @@ describe("the device report", () => {
     const codex = fakeCli(dir, "codex"), claude = fakeCli(dir, "claude_code")
     const server = new MemoryServer("device-models")
     const link = server.link()
-    let pending: string | undefined
-    // 重新检测 reaches the device on a push: the next commands read names it.
-    const read = link.fetchCommands.bind(link)
-    link.fetchCommands = async (deviceId, wait, options) => {
-      if (pending) {
-        options?.onUpdates?.({ deviceCommands: [{ id: pending, kind: "redetect" }] })
-        pending = undefined
-      }
-      return read(deviceId, wait, options)
-    }
+    const read = vi.spyOn(link, "fetchCommands")
     const daemon = await new Daemon({
       dataDir: tempDir(), flavor: "dev", link, credential: "cred",
       harnesses: [{ harness: "codex", installed: true, version: "fake" }, { harness: "claude_code", installed: true, version: "fake" }],
@@ -192,7 +183,7 @@ describe("the device report", () => {
     for (const data of [[next], []]) {
       fakeCli(dir, "codex", { answer: { result: { data } } })
       const id = randomUUID()
-      pending = id
+      read.mockResolvedValueOnce({ commands: [], deviceCommands: [{ id, kind: "redetect" }] })
       server.pushWork(server.deviceId)
       const receipt = await waitFor(() => server.reports.find(report => report.completedDeviceCommands?.includes(id)))
       expect(receipt.completedDeviceCommands).toEqual([id])

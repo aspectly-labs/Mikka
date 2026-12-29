@@ -121,11 +121,10 @@ export const devicePaths = {
     `/v1/devices/${seg(deviceId)}/runs/${seg(runId)}/claim`,
   commands: (
     deviceId: string,
-    waitSeconds: number,
     skipRuns: readonly string[] = [],
     updates?: { daemonLatest: string; skipDeviceCommands?: readonly string[] },
   ) =>
-    `/v1/devices/${seg(deviceId)}/commands?wait=${waitSeconds}` +
+    `/v1/devices/${seg(deviceId)}/commands?wait=0` +
     (skipRuns.length
       ? `&${COMMANDS_SKIP_PARAM}=${skipRuns.map(seg).join(",")}`
       : "") +
@@ -808,25 +807,12 @@ export const runEventsAccepted = z.object({
 
 // --- Commands for running agents (ADR 0018) --------------------------------
 
-/** Longest a `GET .../commands` long-poll is held open. */
-export const COMMANDS_MAX_WAIT_SECONDS = 25
-
-/**
- * Runs the daemon is already acting on (a stop in progress): their commands
- * are left out of the answer, so the long-poll waits for new ones instead of
- * repeating them. Comma-separated run ids, at most `COMMANDS_MAX_SKIP`.
- */
+/** Runs the daemon is already handling, omitted from this read (comma-separated ids). */
 export const COMMANDS_SKIP_PARAM = "skip"
 export const COMMANDS_MAX_SKIP = 100
-/**
- * The newest daemon release this daemon already knows of (its own version
- * when none). Sending it says the daemon reads `daemonVersions` and
- * `deviceCommands` from this answer: the long-poll then ends as soon as the
- * server knows a newer release, or has a device command outside
- * `COMMANDS_SKIP_DEVICE_COMMANDS_PARAM`.
- */
+/** Sending the newest known release requests daemon versions and pending device commands. */
 export const COMMANDS_DAEMON_LATEST_PARAM = "daemonLatest"
-/** Device commands the daemon already holds (comma-separated ids), so a held update does not end every poll. */
+/** Device commands the daemon already holds (comma-separated ids). */
 export const COMMANDS_SKIP_DEVICE_COMMANDS_PARAM = "skipDeviceCommands"
 export const COMMANDS_MAX_SKIP_DEVICE_COMMANDS = 10
 
@@ -872,12 +858,7 @@ export const runCommandSchema = z.discriminatedUnion("kind", [
 ])
 export type RunCommand = z.infer<typeof runCommandSchema>
 
-/**
- * `GET /v1/devices/:deviceId/commands?wait=<seconds>&skip=<run ids>`:
- * pending commands for runs pinned to this device, except the skipped runs. Answers at once when some are pending,
- * otherwise holds the request up to `wait` seconds (long-poll) and answers
- * with whatever arrived, possibly nothing.
- */
+/** `GET /v1/devices/:deviceId/commands?wait=0` returns pending work immediately. */
 export const runCommandsResponse = z.object({
   commands: z.array(runCommandSchema).max(500),
   /** Owner-scoped reads, delivered only to a daemon advertising protocol v1. */
