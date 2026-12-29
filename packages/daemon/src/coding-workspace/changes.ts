@@ -35,7 +35,12 @@ export function diffFiles(repoId: string, revision: Revision, old: ReadonlyMap<s
     changes.set(file.path, before)
   }
 
-  return [...changes.keys()].sort().map(path => {
+  // Revision hashes require UTF-16 code unit order across daemon locales.
+  const paths = [...changes.keys()].sort((a, b) => {
+    if (a === b) return 0
+    return a < b ? -1 : 1
+  })
+  return paths.map(path => {
     const before = changes.get(path), after = next.get(path)
     const previousPath = before && before.path !== path ? before.path : null
     const unavailableReason = after?.unavailableReason ?? before?.unavailableReason

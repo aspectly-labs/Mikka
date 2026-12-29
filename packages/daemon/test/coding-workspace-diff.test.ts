@@ -401,6 +401,8 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     const baseSha = fixture.freezeBase()
     for (const path of ['deleted.txt', 'duplicate.txt', 'rename.txt']) rmSync(join(fixture.root, path))
     fixture.write('copy.txt', 'delete these bytes\n')
+    fixture.write('Zebra.txt', 'uppercase initial\n')
+    fixture.write('éclair.txt', 'accented initial\n')
     // JavaScript sorts U+10000 first. Git compares UTF-8 bytes and sorts U+E000 first.
     const jsFirst = '\u{10000}.txt', gitFirst = '\ue000.txt'
     for (const path of ['executable.sh', 'tracked.txt', jsFirst, gitFirst]) fixture.write(path, 'unique rename contents\n')
@@ -414,8 +416,9 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     expect(checkpoint.revision.version).not.toBe(committed.revision.version)
     for (const [snapshot, destination] of [[working, jsFirst], [committed, gitFirst]] as const) {
       expect(snapshot.files.map(file => [file.path, file.status, file.previousPath])).toEqual([
-        ['copy.txt', 'added', null], ['deleted.txt', 'deleted', null], ['duplicate.txt', 'deleted', null],
-        ['executable.sh', 'added', null], ['tracked.txt', 'modified', null],
+        ['Zebra.txt', 'added', null], ['copy.txt', 'added', null], ['deleted.txt', 'deleted', null],
+        ['duplicate.txt', 'deleted', null], ['executable.sh', 'added', null], ['tracked.txt', 'modified', null],
+        ['éclair.txt', 'added', null],
         ...[jsFirst, gitFirst].map(path => path === destination ? [path, 'renamed', 'rename.txt'] : [path, 'added', null]),
       ])
       const { source, treeSha, version } = snapshot.revision
