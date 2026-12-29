@@ -108,7 +108,8 @@ export class HarnessInventory {
       const installs = managedHarnessReport(this.host.store)
       const checkDocker = !this.options.harnesses && !this.options.harnessBinaries && !daemonTestMode(process.env)
       const injected = this.options.harnesses?.map(info => this.seed(info))
-      return this.scanLocal(installs, checkDocker, injected)
+      await this.scanLocal(installs, checkDocker, injected)
+      return
     }
     this.facts = hosted.harnesses.filter(harness => this.host.adapters.has(harness)).map(harness => ({
       harness, installed: true, version: null, coordinator: false, subscriptionBroker: true,
@@ -142,14 +143,17 @@ export class HarnessInventory {
   }
 
   private async scanLocal(installs: Installs, checkDocker = true, injected?: HarnessFacts[]) {
+    this.installs = this.options.harnesses ? undefined : installs
+    this.nextScan = Date.now() + HARNESS_RESCAN_MS
     const [docker, facts] = await Promise.all([
       checkDocker && dockerAvailable(),
       Promise.all(this.localOffers(installs, injected).map(info => this.localFacts(info))),
     ])
+    // A download may finish while a scheduled scan is still checking Docker.
+    if (this.installs && this.installs !== installs) return false
     this.docker = docker
     this.facts = facts
-    this.installs = this.options.harnesses ? undefined : installs
-    this.nextScan = Date.now() + HARNESS_RESCAN_MS
+    return true
   }
 
   private async localFacts(info: HarnessFacts): Promise<HarnessFacts> {
@@ -182,12 +186,15 @@ export class HarnessInventory {
    * in progress and takes responsibility for reporting with its receipt. */
   refresh(trigger: "scheduled" | "redetect"): Promise<boolean> | undefined {
     if (trigger === "redetect") this.redetect = true
-    if (this.refreshing) return trigger === "redetect" ? this.refreshing : undefined
     const now = Date.now()
     let scan: Installs | undefined
-    if (!this.redetect && this.installs && now >= this.nextScan) {
+    if (trigger === "scheduled" && this.installs && now >= this.nextScan) {
       this.nextScan = now + HARNESS_RESCAN_MS
       scan = this.changedInstalls()
+    }
+    if (this.refreshing) {
+      if (scan) return this.scanLocal(scan)
+      return trigger === "redetect" ? this.refreshing : undefined
     }
     if (!this.redetect && !scan && (!this.probeEnabled || now < this.nextProbe)) return
     this.refreshing = this.update(scan).finally(() => {
@@ -210,11 +217,13 @@ export class HarnessInventory {
       }))
     }
 
+    // Withdraw lost readiness before a probe can wait on a reinstall.
+    let changed = scan ? await this.scanLocal(scan) : false
     if (!this.redetect || this.host.hosted) {
-      await probeOffers(scan ? this.localOffers(scan) : this.facts)
+      await probeOffers(this.facts)
       // A first install changes readiness even when a probe returns no models.
-      scan = scan ? managedHarnessReport(this.host.store) : this.changedInstalls()
-      if (scan && !this.redetect) await this.scanLocal(scan)
+      const installed = this.changedInstalls()
+      if (installed && !this.redetect) changed = await this.scanLocal(installed)
     }
     // A command can arrive while the earlier preflight is already in progress.
     // Reuse its model work, but sample local readiness after the command.
@@ -222,7 +231,7 @@ export class HarnessInventory {
       await probeOffers(this.localOffers(managedHarnessReport(this.host.store)))
       await this.scanLocal(managedHarnessReport(this.host.store))
     }
-    const changed = Boolean(scan) || !isDeepStrictEqual(this.reports, reports)
+    changed ||= !isDeepStrictEqual(this.reports, reports)
     this.reports = reports
     return !this.redetect && changed
   }

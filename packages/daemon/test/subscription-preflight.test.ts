@@ -6,8 +6,10 @@ import { CodedError } from "@mikka/protocol/coded-error"
 import { buildChildEnv } from "../src/env"
 import * as installer from "../src/harness-install"
 import { HARNESS_PINS, harnessBinaryPath, platformKey, type HarnessStore, type ManagedHarness } from "../src/harness-install"
+import { HarnessInventory } from "../src/harnesses"
 import { createLogger } from "../src/log"
 import { Daemon } from "../src/main"
+import * as probe from "../src/model-probe"
 import { MemoryServer } from "./memory-server"
 import { preflightLocalSubscription } from "../src/subscription-preflight"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
@@ -183,13 +185,19 @@ describe("daemon subscription capability", () => {
     expect(cli.calls()).toHaveLength(3)
   })
 
-  it("redetect rechecks a removed CLI when an earlier preflight is waiting on Docker", async () => {
+  function holdNextDockerCheck() {
     const dir = tempDir(), docker = join(dir, "docker"), started = join(dir, "started"), release = join(dir, "release")
     writeFileSync(docker, `#!/bin/sh
+if [ -f "${started}" ]; then exit 0; fi
 touch "${started}"
 while [ ! -f "${release}" ]; do sleep 0.01; done
 `, { mode: 0o755 })
     vi.stubEnv("PATH", `${dir}:${process.env.PATH}`)
+    return { dir, started, release }
+  }
+
+  it("redetect rechecks a removed CLI when an earlier preflight is waiting on Docker", async () => {
+    const { dir, started, release } = holdNextDockerCheck()
     const server = new MemoryServer(), link = server.link(), codex = fakeCli("codex")
     link.nativeContext = vi.fn()
     link.prepareRunToolApproval = vi.fn()
@@ -214,6 +222,78 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     expect(info?.subscriptionBroker).toBeUndefined()
     expect(info?.subscriptionPreflight).toBe("cli_missing")
     expect(codex.calls()).toHaveLength(2)
+  })
+
+  async function localInventory(store: HarnessStore) {
+    const device = new HarnessInventory({ dataDir: tempDir(), modelProbe: true }, {
+      store, adapters: new Set(["codex", "claude_code"]), log: createLogger({ level: "silent" }),
+      computerBroker: false, toolApproval: true, nativeContext: true,
+    })
+    await device.start()
+    return device
+  }
+
+  it("withdraws missing brokers on each scheduled scan while a reinstall is pending", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0)
+    const store = { root: tempDir() }, codex = fakeCli("codex")
+    const binary = installFake(store, "codex", codex)
+    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
+    const device = await localInventory(store)
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([true, true])
+
+    let start!: () => void, release!: () => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    const download = new Promise<void>(resolve => { release = resolve })
+    vi.spyOn(installer, "ensureHarness").mockImplementation(async (store, harness) => {
+      if (harness === "claude_code") return claude
+      start()
+      await download
+      return installFake(store, harness, codex)
+    })
+    const read = vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
+    rmSync(binary)
+    clock.mockReturnValue(5 * 60_000)
+    const refresh = device.refresh("scheduled")
+    await started
+    const pending = device.harnesses
+    rmSync(claude)
+    clock.mockReturnValue(10 * 60_000)
+    await device.refresh("scheduled")
+    const missing = device.harnesses
+    const runner = device.runner
+    release()
+    await refresh
+
+    expect(runner?.harnesses.map(info => info.state)).toEqual(["not_installed", "not_installed"])
+    expect.soft(pending.map(info => info.subscriptionBroker)).toEqual([true, undefined])
+    expect.soft(missing.map(info => info.subscriptionBroker)).toEqual([undefined, undefined])
+    expect(missing[0].subscriptionModelCatalogue).toBeUndefined()
+    for (const info of missing) expect(info).toMatchObject({ installed: true, subscriptionPreflight: "cli_missing" })
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, true])
+    expect(device.harnesses[1].subscriptionPreflight).toBeUndefined()
+    expect(read.mock.calls.map(([harness]) => harness).sort()).toEqual(["claude_code", "codex"])
+  })
+
+  it("keeps a completed install when an older scan finishes checking Docker", async () => {
+    const store = { root: tempDir() }
+    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
+    const device = await localInventory(store)
+    let finish!: (binary: string) => void
+    const download = new Promise<string>(resolve => { finish = resolve })
+    vi.spyOn(installer, "ensureHarness").mockImplementation(async (_, harness) => harness === "codex" ? download : claude)
+    vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
+    const refresh = device.refresh("scheduled")
+
+    const { started, release } = holdNextDockerCheck()
+    rmSync(claude)
+    vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + 5 * 60_000)
+    const scan = device.refresh("scheduled")
+    await waitFor(() => existsSync(started))
+    finish(installFake(store, "codex", fakeCli("codex")))
+    await refresh
+    writeFileSync(release, "")
+    await scan
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, true])
   })
 
   it("a completed background install rechecks the broker without waiting for anything else", async () => {
