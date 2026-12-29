@@ -192,6 +192,7 @@ export class Daemon {
   supervisor!: RunSupervisor
   private device: DeviceFile = {}
   private inventory!: HarnessInventory
+  private inventoryReady!: Promise<void>
   private server: DaemonStatus["server"] = "unregistered"
   private updating = false
   /** Shared by session passes and RPC so one run has one claim. */
@@ -571,7 +572,8 @@ export class Daemon {
     await this.rpc.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
 
-    await this.inventory.start()
+    this.inventoryReady = this.inventory.start()
+    await this.inventoryReady
     if (this.stopped) throw new Error("daemon stopped during startup")
     // A crash or kill skipped the run-end wipe; resumed runs get fresh credentials.
     sweepRunCredentials(paths.adapterState)
@@ -1620,7 +1622,10 @@ export class Daemon {
 
   private handlers(): RpcHandlers {
     return {
-      "daemon.status": () => this.status(),
+      "daemon.status": async () => {
+        await this.inventoryReady
+        return this.status()
+      },
       "quota.snapshot": async () => {
         if (!this.quota) return unknownQuotaReport()
         await this.quota.refresh()
