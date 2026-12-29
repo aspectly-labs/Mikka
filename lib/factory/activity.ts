@@ -1,3 +1,4 @@
+import { attemptHistory } from '../tenant-data/factory-history'
 import { taskFactoryEvents } from '../task-factory-events'
 import { factoryOutcome } from './contract'
 import type { PoolClient } from 'pg'
@@ -126,20 +127,9 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
        AND e.result->'task'->>'status' IN ('cancelled','revoked')) AS "cancelledAt"
      FROM factory_tasks t WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion ?? null
-  const endedAt = endedAtSource && iso(times[`${endedAtSource}At`])
+  const endedAt = endedAtSource && iso(endedAtSource === 'delivered' ? times.answeredAt : times[`${endedAtSource}At`])
   const observedAt = iso(times.observedAt)!
-  const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
-      a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",
-      COALESCE(a.output->>'requestEpoch',$4::text) AS "requestEpoch",a.output->>'reasonCode' AS "reasonCode",
-      r.status AS "runStatus",r."createdAt" AS "runCreatedAt",r."startedAt",r."finishedAt" AS "runFinishedAt",r."agentId",
-      left(COALESCE(r."agentDefinition"->'agentProfile'->>'name',r."agentDefinition"->>'name',agent.name),200) AS "agentName",
-      left(COALESCE(r."agentDefinition"->>'harness',agent.harness),200) AS harness,left(r."agentDefinition"->>'model',200) AS model,
-      device.id AS "deviceId",left(device.name,200) AS "deviceName",device.kind AS "deviceKind"
-    FROM factory_attempts a
-    LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3
-    LEFT JOIN agents agent ON agent.id=r."agentId" AND agent."userId"=$2
-    LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
-    WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId, task.sourceEventId])
+  const { rows: allAttempts } = await tx.query<AttemptRow>(...attemptHistory(task))
   const { hiddenRuns, scopedWorkspace } = await factoryRunVisibility(task.userId, allAttempts)
   const hiddenAttempts = new Set(allAttempts.filter(attempt => attempt.boundRunId && hiddenRuns.has(attempt.boundRunId)).map(attempt => attempt.id))
   const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))

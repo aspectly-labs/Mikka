@@ -17,23 +17,23 @@ test('#3081 declared matrix: the five user-specified routes resolve exactly', ()
   assert.equal(EXECUTION_ROUTES.length, 5)
   assert.deepEqual(
     resolveExecutionRoute({ place: 'cloud', harness: 'claude_code' }),
-    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.claude_code', place: 'cloud', executor: 'cf_task_machine', harness: 'claude_code', provider: null, declared: true },
+    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.claude_code', place: 'cloud', executor: 'cf_task_machine', harness: 'claude_code', provider: null },
   )
   assert.deepEqual(
     resolveExecutionRoute({ place: 'cloud', harness: 'codex' }),
-    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.codex', place: 'cloud', executor: 'cf_task_machine', harness: 'codex', provider: null, declared: true },
+    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.codex', place: 'cloud', executor: 'cf_task_machine', harness: 'codex', provider: null },
   )
   assert.deepEqual(
     resolveExecutionRoute({ place: 'device', harness: 'claude_code' }),
-    { version: EXECUTION_ROUTE_VERSION, routeId: 'device.claude_code', place: 'device', executor: 'local_daemon', harness: 'claude_code', provider: null, declared: true },
+    { version: EXECUTION_ROUTE_VERSION, routeId: 'device.claude_code', place: 'device', executor: 'local_daemon', harness: 'claude_code', provider: null },
   )
   assert.deepEqual(
     resolveExecutionRoute({ place: 'device', harness: 'codex' }),
-    { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true },
+    { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null },
   )
   assert.deepEqual(
     resolveExecutionRoute({ place: 'cloud', provider: 'custom/openai-compatible' }),
-    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'custom/openai-compatible', declared: true },
+    { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'custom/openai-compatible' },
   )
 })
 
@@ -56,14 +56,15 @@ test('refusals: no silent fallback or substitution for unmatched selections', as
   await unavailable(() => resolveExecutionRoute({ place: 'cloud', provider: 'bad provider!' }))
 })
 
-test('legacy device harnesses resolve so existing tasks stay valid, never on cloud', () => {
-  for (const harness of ['cursor', 'mock'] as const) {
-    const route = resolveExecutionRoute({ place: 'device', harness })
-    assert.equal(route.executor, 'local_daemon')
-    assert.equal(route.declared, false)
-    assert.equal(route.routeId, `device.${harness}`)
-    assert.equal(route.provider, null)
+test('only current execution routes can be dispatched or displayed', async () => {
+  const receipt = resolveExecutionRoute({ place: 'device', harness: 'codex' })
+  for (const harness of ['cursor', 'mock']) {
+    await unavailable(() => resolveExecutionRoute({ place: 'device', harness }))
+    await unavailable(() => executionRouteForRun({ deviceKind: 'local', harness }))
+    assert.equal(executionRouteSchema.safeParse({ ...receipt, harness, routeId: `device.${harness}` }).success, false)
   }
+  for (const change of [{ executor: 'eve_factory' }, { place: 'cloud' }, { provider: 'custom' }, { routeId: 'device.claude_code' }])
+    assert.equal(executionRouteSchema.safeParse({ ...receipt, ...change }).success, false)
 })
 
 test('executionRouteForRun derives the route from the persisted device and frozen harness', () => {
@@ -73,7 +74,6 @@ test('executionRouteForRun derives the route from the persisted device and froze
   assert.equal(deviceKindToPlace(null), null)
   assert.equal(executionRouteForRun({ deviceKind: 'local', harness: 'codex' }).routeId, 'device.codex')
   assert.equal(executionRouteForRun({ deviceKind: 'cloud', harness: 'claude_code' }).routeId, 'cloud.claude_code')
-  assert.equal(executionRouteForRun({ deviceKind: 'local', harness: 'cursor' }).declared, false)
 })
 
 test('executionRouteForRun refuses rows outside the matrix', async () => {
@@ -89,6 +89,6 @@ test('frozen receipt and explicit selection schemas round-trip only valid shapes
   assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud', provider: 'custom' }).success, true)
   assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud', harness: 'codex', provider: 'custom' }).success, false)
   assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud' }).success, false)
-  assert.equal(executionRouteSchema.safeParse({ version: 2, routeId: 'x', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'p', declared: true }).success, false)
-  assert.equal(executionRouteSchema.safeParse({ version: 1, routeId: 'x', place: 'cloud', executor: 'unknown', harness: null, provider: 'p', declared: true }).success, false)
+  assert.equal(executionRouteSchema.safeParse({ version: 2, routeId: 'x', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'p' }).success, false)
+  assert.equal(executionRouteSchema.safeParse({ version: 1, routeId: 'x', place: 'cloud', executor: 'unknown', harness: null, provider: 'p' }).success, false)
 })

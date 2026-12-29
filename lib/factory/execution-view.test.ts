@@ -37,7 +37,7 @@ function fakeTx(rows: unknown[]) {
 }
 
 test('#3087 envelope: task + attempt + run + route + cost assemble into one shape', async () => {
-  const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true }
+  const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
   const threadId = randomUUID()
@@ -84,7 +84,7 @@ test('an invalid route receipt leaves the executor and harness unavailable', asy
 })
 
 test('an Eve receipt keeps its provider and null harness even on a native agent', async () => {
-  const recordedRoute = { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture', declared: true }
+  const recordedRoute = { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture' }
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', recordedRoute }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.executor, 'eve_factory')

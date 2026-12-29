@@ -1,3 +1,4 @@
+import { publicationCandidate } from '../tenant-data/factory-publication'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
@@ -25,16 +26,7 @@ const sameIdentity = (receipt: PublicationEvidence, current: Current) =>
   && receipt.userId === current.userId && receipt.issueId === current.issueId
 
 async function currentCandidate(tx: Query, identity: Identity, lock = false) {
-  const { rows } = await tx.query<Current & { attemptCandidateId: string | null; attemptStatus: string }>(`SELECT t.id AS "taskId",c.id AS "candidateId",r.id AS "runId",c.sha,
-      t."userId",t."issueId",r.report->'visualEvidence' AS "visualEvidence",a."candidateId" AS "attemptCandidateId",a.status AS "attemptStatus"
-    FROM factory_tasks t JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-    JOIN agent_runs r ON r.id=c."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    JOIN factory_attempts a ON a."taskId"=t.id AND a."runId"=r.id AND a.stage='execute'
-    WHERE t."userId"=$1 AND t."issueId"=$2 AND r.id=$3 AND c.sha=$4 AND c.kind='repository'
-      AND t.status NOT IN ('revoked','cancelled') AND r.status='succeeded' AND r."stopReason"='submitted'
-      AND r."stopRequestedAt" IS NULL
-      AND COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text ${lock ? 'FOR UPDATE OF t' : ''}`,
-  [identity.userId, identity.issueId, identity.runId, identity.sha])
+  const { rows } = await tx.query<Current & { attemptCandidateId: string | null; attemptStatus: string }>(...publicationCandidate(identity, lock))
   if (rows.length !== 1) throw rejected()
   const row = rows[0]
   if (row.attemptCandidateId !== row.candidateId || row.attemptStatus !== 'passed') {

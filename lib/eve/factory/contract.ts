@@ -1,3 +1,4 @@
+import { executionRouteSchema, resolveExecutionRoute } from '../../factory/execution-route'
 import { z } from 'zod'
 import { FactoryError } from '../../factory/contract'
 
@@ -43,19 +44,10 @@ export const eveFactoryPlanSchema = z.strictObject({
 })
 export type EveFactoryPlan = z.infer<typeof eveFactoryPlanSchema>
 
-const eveFactoryRouteSchema = z.strictObject({
-  version: z.literal(1),
-  routeId: z.literal('cloud.eve_factory'),
-  place: z.literal('cloud'),
-  executor: z.literal('eve_factory'),
-  harness: z.null(),
-  provider: z.string().min(1).max(128),
-  declared: z.literal(true),
-})
-type EveFactoryRoute = z.infer<typeof eveFactoryRouteSchema>
+const eveFactoryRouteSchema = executionRouteSchema.refine(route => route.executor === 'eve_factory')
 
-export function eveFactoryRouteReceipt(provider: string): EveFactoryRoute {
-  return { version: 1, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider, declared: true }
+export function eveFactoryRouteReceipt(provider: string) {
+  return resolveExecutionRoute({ place: 'cloud', provider })
 }
 
 const readRecordField = <T>(output: unknown, key: string, schema: z.ZodType<T>): T | null => {

@@ -37,30 +37,6 @@ type ExecutorKind = 'cf_task_machine' | 'local_daemon' | 'eve_factory'
 const ROUTE_HARNESSES = ['claude_code', 'codex'] as const
 type RouteHarness = (typeof ROUTE_HARNESSES)[number]
 
-/**
- * Harnesses that predate the #3081 contract and still execute on the person's
- * own daemon. They resolve so existing tasks stay valid, but they are not
- * declared routes and are never admitted on cloud.
- */
-const LEGACY_DEVICE_HARNESSES = ['cursor', 'mock'] as const
-type LegacyDeviceHarness = (typeof LEGACY_DEVICE_HARNESSES)[number]
-export type ExecutionRouteHarness = RouteHarness | LegacyDeviceHarness
-
-export interface ExecutionRoute {
-  version: typeof EXECUTION_ROUTE_VERSION
-  /** Stable id: `cloud.claude_code`, `cloud.codex`, `device.claude_code`,
-   * `device.codex`, `cloud.eve_factory`, or `device.<legacy harness>`. */
-  routeId: string
-  place: ExecutionPlace
-  executor: ExecutorKind
-  /** The native CLI harness driving the run; null only on the Eve provider route. */
-  harness: ExecutionRouteHarness | null
-  /** The third-party provider on the Eve factory route; null elsewhere. */
-  provider: string | null
-  /** True for the declared #3081 matrix; false for a legacy harness continuation. */
-  declared: boolean
-}
-
 interface RouteRow {
   routeId: string
   place: ExecutionPlace
@@ -103,10 +79,14 @@ export const executionRouteSchema = z.strictObject({
   routeId: z.string().trim().min(1).max(64),
   place: z.enum(['cloud', 'device']),
   executor: z.enum(['cf_task_machine', 'local_daemon', 'eve_factory']),
-  harness: z.enum([...ROUTE_HARNESSES, ...LEGACY_DEVICE_HARNESSES] as [ExecutionRouteHarness, ...ExecutionRouteHarness[]]).nullable(),
+  harness: z.enum(ROUTE_HARNESSES).nullable(),
   provider: routeProviderSchema.nullable(),
-  declared: z.boolean(),
-})
+}).refine(receipt => EXECUTION_ROUTES.some(route =>
+  route.routeId === receipt.routeId && route.place === receipt.place &&
+  route.executor === receipt.executor && route.harness === receipt.harness &&
+  (route.executor === 'eve_factory') === (receipt.provider !== null)
+))
+export type ExecutionRoute = z.infer<typeof executionRouteSchema>
 
 const UNAVAILABLE = 'factoryRouteUnavailable'
 
@@ -121,23 +101,16 @@ export function resolveExecutionRoute(selection: {
   harness?: string | null
   provider?: string | null
 }): ExecutionRoute {
-  const provider = typeof selection.provider === 'string' ? selection.provider.trim() : ''
-  const harness = typeof selection.harness === 'string' ? selection.harness.trim() : ''
-  if (provider && harness) throw new FactoryError(UNAVAILABLE)
-  if (provider) {
-    const parsed = routeProviderSchema.safeParse(provider)
-    if (selection.place !== 'cloud' || !parsed.success) throw new FactoryError(UNAVAILABLE)
-    return { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: parsed.data, declared: true }
-  }
-  if (!harness) throw new FactoryError(UNAVAILABLE)
-  const declared = EXECUTION_ROUTES.find(route => route.place === selection.place && route.harness === harness)
-  if (declared) {
-    return { version: EXECUTION_ROUTE_VERSION, routeId: declared.routeId, place: declared.place, executor: declared.executor, harness: harness as RouteHarness, provider: null, declared: true }
-  }
-  if (selection.place === 'device' && (LEGACY_DEVICE_HARNESSES as readonly string[]).includes(harness)) {
-    return { version: EXECUTION_ROUTE_VERSION, routeId: `device.${harness}`, place: 'device', executor: 'local_daemon', harness: harness as LegacyDeviceHarness, provider: null, declared: false }
-  }
-  throw new FactoryError(UNAVAILABLE)
+  const selectionResult = executionRouteSelectionSchema.safeParse({
+    place: selection.place,
+    harness: selection.harness?.trim() || undefined,
+    provider: selection.provider?.trim() || undefined,
+  })
+  if (!selectionResult.success) throw new FactoryError(UNAVAILABLE)
+  const { place, harness, provider } = selectionResult.data
+  const route = EXECUTION_ROUTES.find(row => row.place === place && row.harness === (harness ?? null))
+  if (!route) throw new FactoryError(UNAVAILABLE)
+  return { version: EXECUTION_ROUTE_VERSION, ...route, provider: provider ?? null }
 }
 
 /** `devices.kind` → route place. Any other value resolves no place. */
@@ -161,8 +134,7 @@ export function executionRouteForRun(run: { deviceKind?: string | null; harness?
 
 /**
  * Persist the resolved route on the attempt inside the dispatch transaction.
- * The receipt is the audit/UI record of which route this stage attempt took;
- * attempts written before the contract derive their route on the read path.
+ * Reads without a receipt have no recorded route.
  */
 export async function recordExecutionRoute(
   tx: Pick<PoolClient, 'query'>,

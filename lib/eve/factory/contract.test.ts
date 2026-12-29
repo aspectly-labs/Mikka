@@ -89,7 +89,7 @@ describe('frozen plan and route receipts', () => {
   })
   test('route receipt matches the #3081 cloud.eve_factory shape', () => {
     const receipt = eveFactoryRouteReceipt('openrouter')
-    assert.deepEqual(receipt, { version: 1, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'openrouter', declared: true })
+    assert.deepEqual(receipt, { version: 1, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'openrouter' })
   })
   test('readEveFactoryPlan/readEveFactoryRoute never throw on malformed output', () => {
     assert.equal(readEveFactoryPlan(null), null)
