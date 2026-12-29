@@ -224,14 +224,31 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     expect(codex.calls()).toHaveLength(2)
   })
 
-  async function localInventory(store: HarnessStore) {
-    const device = new HarnessInventory({ dataDir: tempDir(), modelProbe: true }, {
+  async function localInventory(store: HarnessStore, modelProbe = true) {
+    const device = new HarnessInventory({ dataDir: tempDir(), modelProbe }, {
       store, adapters: new Set(["codex", "claude_code"]), log: createLogger({ level: "silent" }),
       computerBroker: false, toolApproval: true, nativeContext: true,
     })
     await device.start()
     return device
   }
+
+  it("redetect rechecks a removal during Docker detection with model probing disabled", async () => {
+    const store = { root: tempDir() }, codex = fakeCli("codex")
+    const binary = installFake(store, "codex", codex)
+    const device = await localInventory(store, false)
+    const { started, release } = holdNextDockerCheck()
+    const refresh = device.refresh("redetect")
+    await waitFor(() => {
+      const version = codex.calls()[1]
+      return version && !existsSync(version.home) && existsSync(started)
+    })
+    rmSync(binary)
+    writeFileSync(release, "")
+    await refresh
+    expect(device.harnesses[1].subscriptionBroker).toBeUndefined()
+    expect(device.harnesses[1].subscriptionPreflight).toBe("cli_missing")
+  })
 
   it.each(["scheduled", "redetect"] as const)("%s withdraws missing brokers while a reinstall is pending", async trigger => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(0)

@@ -225,10 +225,10 @@ export class HarnessInventory {
           probed.add(harness)
           return this.probe(harness, reports)
         }))
-        // An install can change readiness even when the CLI returns no models.
-        const installed = this.changedInstalls()
-        if (installed) refresh.scan = this.scanLocal(installed)
       }
+      // Installations can change during either preflight or a model probe.
+      const installs = this.changedInstalls()
+      if (installs) refresh.scan = this.scanLocal(installs)
     } while (scan !== refresh.scan)
     changed ||= !isDeepStrictEqual(this.reports, reports)
     this.reports = reports
