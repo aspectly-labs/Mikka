@@ -267,8 +267,8 @@ groups like a route.
   with `AsyncLocalStorage.bind`/`snapshot`: entering it would restore the
   request's context over the label. Work that must keep its scheduling
   context when called back from elsewhere (live notifications) passes
-  `retainContext`, which binds outside the job. The only bare `after()` calls left hand over promises
-  already running in their webhook (Slack, Telegram) or flush analytics.
+  `retainContext`, which binds outside the job. The Telegram webhook uses
+  `after(() => task)` to join work already running under the webhook's label.
 - Wrap a cron handler with `cronJob('<name>', handler)`.
 - Workflow step labels still come from `getStepMetadata()`. The registered
   propagator also serializes the bounded Mikka carrier with the Workflow SDK's
