@@ -3,12 +3,12 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { generateText, jsonSchema, stepCountIs, streamText, tool } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { setupLocalAccount, startLocalSetup } from './setup.mjs'
 import { startLocalCron } from './cron.mjs'
-import { refreshQueue } from './refresh-queue.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { stopOwnedServices } from './shutdown.mjs'
-import { grantLocalCredits, localDecision, localModelAnswer, localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_RESEND_KEY, LOCAL_LITELLM_KEY } from './services.mjs'
+import { localDecision, localModelAnswer, localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_RESEND_KEY, LOCAL_LITELLM_KEY } from './services.mjs'
 
 test('the scripted model matches explicit /echo and /tool scripts and refuses unfamiliar prompts', () => {
   const user = text => ({ prompt: [{ role: 'user', content: [{ type: 'text', text }] }], tools: [{ type: 'function', name: 'create_issue' }] })
@@ -32,14 +32,21 @@ test('decisions answer every question with a valid shape', () => {
   assert.deepEqual(answer.answers, [{ type: 'choice', name: 'tier', choice: 'attention' }, { type: 'predicate', name: 'ok', probability: 0.5 }])
 })
 
-test('credit grant covers every workspace once', async () => {
-  const calls = []
-  const pool = { query: async (sql, params) => { calls.push({ sql, params }); return sql.startsWith('SELECT') ? { rows: [{ id: 'a' }, { id: 'b' }] } : { rowCount: 2 } } }
-  assert.equal(await grantLocalCredits(pool), 2)
-  assert.match(calls[1].sql, /INSERT INTO hosted_verifications .* ON CONFLICT DO NOTHING/)
-  assert.match(calls[2].sql, /INSERT INTO hosted_allowances .* ON CONFLICT DO NOTHING/)
-  assert.deepEqual(calls[1].params, [['a', 'b']])
-  assert.equal(await grantLocalCredits({ query: async () => ({ rows: [] }) }), 0)
+test('local setup stays private to its owner and checks the leased identity', async () => {
+  const { stat } = await import('node:fs/promises')
+  const { dirname } = await import('node:path')
+  const env = { MIKKA_LOCAL_TEST_ACCOUNTS: '1', E2E_DATABASE_URL: 'postgres://a:b@127.0.0.1/x_e2e' }
+  await assert.rejects(startLocalSetup({ ...env, NODE_ENV: 'production' }), /dev:local needs/)
+  assert.equal(await startLocalSetup({ ...env, MIKKA_DEV_SKIP_MODEL_SETUP: '1' }), undefined)
+  const setup = await startLocalSetup(env)
+  try {
+    assert.equal((await stat(dirname(setup.socketPath))).mode & 0o777, 0o700)
+    const runtime = { setupSocket: setup.socketPath }
+    const request = async () => Response.json({ currentAccountId: 'peer', workspace: { id: 'invalid' } })
+    await assert.rejects(setupLocalAccount(runtime, { userId: 'owner', request }), /account mismatch/)
+    await assert.rejects(setupLocalAccount(runtime, { userId: 'peer', request }), /Local fixture setup failed/)
+  } finally { await setup.close() }
+  await assert.rejects(stat(dirname(setup.socketPath)), { code: 'ENOENT' })
 })
 
 test('Decisions and Resend calls reach the substitutes', async t => {
@@ -111,33 +118,6 @@ test('the local workspace secrets key is created once, private, and reused', asy
   assert.equal((await stat(directory)).mode & 0o777, 0o700)
   await writeFile(join(directory, 'workspace-secrets-key'), 'not a key\n')
   assert.notEqual(localSecretsKey(directory), key, 'an unusable file is replaced')
-})
-
-test('an immediate refresh includes owners registered during the previous scan', async () => {
-  const owners = ['existing']
-  const scanned = []
-  let release
-  const held = new Promise(resolve => { release = resolve })
-  const refresh = refreshQueue(async () => {
-    const snapshot = [...owners]
-    if (!scanned.length) await held
-    scanned.push(snapshot)
-  })
-  const periodic = refresh()
-  // Let the first query capture its owner list, then register another owner.
-  await Promise.resolve()
-  owners.push('new-owner')
-  const immediate = refresh()
-  release()
-  await Promise.all([periodic, immediate])
-  assert.deepEqual(scanned, [['existing'], ['existing', 'new-owner']])
-})
-
-test('a failed local scan does not poison subsequent refresh requests', async () => {
-  let attempts = 0
-  const refresh = refreshQueue(async () => { if (++attempts === 1) throw new Error('temporary'); return 'ready' })
-  await assert.rejects(refresh(), /temporary/)
-  assert.equal(await refresh(), 'ready')
 })
 
 test('shutdown waits for owned child termination and closes owned resources', async () => {

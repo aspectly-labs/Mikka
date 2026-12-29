@@ -117,15 +117,17 @@ pending rows in `docs/design/decisions.md` are superseded by the accepted
 
 In cloud Linux, `pnpm dev:local` runs Coordinator dispatch, the daemon's push,
 a synthetic pull request and its thread projection against local GitHub
-substitutes, with hot reload. It starts these services.
+substitutes, with hot reload. Startup and signup leave accounts and
+workspaces unseeded. To try a scripted run, [set up one local fixture](#set-up-one-local-fixture).
+
+The command starts these services.
 
 - the local fake services from `tests/mvp/services.mjs` on `127.0.0.1:3191`
   (GitHub API, plus the substitutes in `scripts/dev-local/services.mjs`), with a bare `file://` origin for the repository
   `mikka-e2e/core-loop` (default branch `trunk`);
 - Vite + Nitro through `apps/api/scripts/dev.mjs` on `MIKKA_DEV_PORT` (3000)
   with `scripts/dev-local/preload.mjs`,
-  which sends `https://api.github.com` to the fake, and the AI Gateway and
-  Resend to their substitutes only when no real key for them is set;
+  which routes GitHub, LiteLLM and Resend to local substitutes;
 - the daemon from source with `tsx`. Only the daemon's git sees a rewrite of
   the repository URL to the local origin.
 
@@ -144,48 +146,68 @@ What is fake and what is real:
 | --- | --- |
 | GitHub App, installation, push grant, pull requests | Fake (`tests/mvp/services.mjs`); a fresh App key is generated at start |
 | Repository | A local bare `file://` origin seeded with `README.md` |
-| GitHub identity | Synthetic: every local account is linked to GitHub account `4242`, which the fake lets write |
-| Workspace model key | The seeder stores a fixture key using the normal workspace encryption and selection paths. |
+| GitHub identity | The selected account gets a synthetic GitHub connection to `4242` if needed. Its sign-in methods stay unchanged. |
+| Personal model key | The selected account gets a sealed fixture key through the normal provider validation and selection paths. |
 | Provider model list | The loopback LiteLLM fixture advertises the available models. No provider credentials are required. |
 | Mikka 默认 | The loopback Chat Completions endpoint handles local messages and tool calls. |
 | Decisions (`mikka-decision`, through LiteLLM) | The same loopback fixture answers the first choice of each question, `0.5` for a predicate, and marks its LiteLLM-shaped cost/call receipts as synthetic. |
-| Card verification and credit for Mikka 默认 (Stripe) | Every local workspace gets a verification and a $1000 local allowance, checked every 5 seconds |
-| Verification and password-reset mail ([Resend](https://resend.com/docs/api-reference/emails/send-email)) | Real with a real `RESEND_API_KEY`; otherwise a local outbox at `http://127.0.0.1:3191/mail` (JSON at `/mail.json`), one terminal line per mail |
+| Card verification and credit for Mikka 默认 (Stripe) | The selected workspace gets a synthetic verification and a one-time $1,000 local allowance. |
+| Verification and password-reset mail ([Resend](https://resend.com/docs/api-reference/emails/send-email)) | A local outbox at `http://127.0.0.1:3191/mail` (JSON at `/mail.json`), one terminal line per mail |
 | Cron (the production quarter-hour Worker, `cloudflare/suggestions-cron`) | `scripts/dev-local/cron.mjs` calls the same `/api/cron/*` endpoints on the same schedule against the local API, with `CRON_SECRET` or a local placeholder ([securing cron jobs](https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs)) |
 | [Vercel Workflow](https://useworkflow.dev/docs/deploying/world/local-world) | The local world configured by `apps/api/scripts/dev.mjs` |
 | Device/live gateway | Real in-process built-in gateway; Vite proxies only its canonical socket upgrades |
 | Database, auth, daemon, git clone/worktree/commit/push | Real |
 
+### Set up one local fixture
+
+1. Start `pnpm dev:local` with `MIKKA_DATABASE_URL` and `DATABASE_URL` set.
+   When running as root, set `MIKKA_DEV_DAEMON_USER` to an unprivileged Linux
+   user for the daemon.
+2. Sign up at `http://localhost:3000/mikka` and approve the device using the
+   code printed by the daemon. Select a workspace you own.
+3. Open `/mikka/api/workspace/switcher` in the signed-in browser. Use
+   `currentAccountId` for `ACCOUNT_ID` and `workspace.id` for `WORKSPACE_ID`.
+4. Run the following command as the same Linux user from the checkout
+   running `dev:local`.
+
+   ```sh
+   node scripts/dev-local/setup.mjs ACCOUNT_ID WORKSPACE_ID
+   ```
+
+5. After `Local fixture ready`, try `/echo hello` in Bot chat. Run the
+   command again to configure Bots you add later. It preserves existing
+   model choices, customized dispatch order and remaining credit.
+
+Setup requires active ownership. It runs once through the local stack's
+private Unix socket. Set `MIKKA_DEV_SKIP_MODEL_SETUP=1` at startup to disable
+the setup command.
+
 ### Which model local runs use
 
 `pnpm dev:local` starts the scripted LiteLLM service on loopback. It ignores
 inherited model credentials, service URLs and the retired live-mode switch.
-The local seeder reads the model list through the workspace key and selects
-the first entry returned by the service. It saves that choice for chat in
-`bot_model_choices` and puts the same entry first for coding runs using
-the production model-order writer. An empty list leaves selection pending.
+Explicit setup uses the first model advertised for the personal fixture key.
+It fills missing chat choices for the owner's Bots in the selected workspace
+and puts that model first for coding runs through the production model-order
+writer. An empty model list fails setup.
 
 The [scripted model acceptance decision](acceptance.md#live-model-acceptance)
 covers this setup. It exercises routing, tool execution and persistence.
 It does not demonstrate live model quality, production mappings or billing.
 
-First run: sign up at `http://localhost:3000/mikka`, then approve the device
-with the code the script prints. Ask the Coordinator to change
-`mikka-e2e/core-loop`. Running as root, set `MIKKA_DEV_DAEMON_USER` to an
-unprivileged user for the daemon (bubblewrap).
-
-The placeholders (`MIKKA_LITELLM_MASTER_KEY`, `RESEND_API_KEY`, `CRON_SECRET`) are
-set in the application process only. The test-account environment accepts the
+The owning stack supplies local placeholders for `MIKKA_LITELLM_MASTER_KEY`
+and `RESEND_API_KEY`. The test-account environment accepts the
 exact model and mail placeholders only in local test-account mode after a
 random challenge proves that the current fetch path reaches the local
 transport. Real provider keys remain forbidden by that account harness.
 
-API acceptance can call `POST http://127.0.0.1:3191/refresh` after registering
-an account or creating a Bot to apply local identity, credit and model setup
-immediately. Scans run serially, including requests that arrive during a prior
-scan. `.cache/dev-local/runtime.json` records the application origin, fixture
-repository and daemon data directory without credentials. The script probes
-the daemon API routes before starting login. Set
+The local-loop runner requests setup through `setupLocalAccount` after
+leasing an account or creating Bots. Each request reads the leased account's
+selected workspace through the authenticated switcher. With `--existing`,
+the owning stack performs the same setup using its own secrets.
+`.cache/dev-local/runtime.json` records the application origin, fixture
+repository, setup socket and daemon data directory without credentials.
+The script probes the daemon API routes before starting login. Set
 `MIKKA_DEV_SKIP_ENV_FILES=1` when the owning acceptance harness supplies the
 complete environment and must not read local credential files.
 
