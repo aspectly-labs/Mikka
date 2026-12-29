@@ -184,11 +184,11 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   };
   // Only the direct turn is visible. Never reuse a prior candidate or acceptance receipt.
   const outcome = factoryOutcome(task);
-  const direct = outcome === 'deliverable' && task.issueId === null && task.stage === 'execute' && isThreadEntrypoint(task.route);
+  const direct = task.issueId === null && (task.stage === 'clarify' || task.stage === 'execute') && isThreadEntrypoint(task.route);
   if (outcome === 'answer' || direct) {
     const [state] = (await readFactoryFlowStates(tx, [task])).values();
     const stages: FactoryPublicStage[] = ['triage'];
-    if (direct && state.stage !== 'triage') stages.push('implement');
+    if (direct && outcome === 'deliverable' && task.stage === 'execute' && state.stage !== 'triage') stages.push('implement');
     if (!stages.includes(state.stage)) stages.push(state.stage);
     return { ...identity, ...state, stages,
       review: null, acceptance: null, pullRequest: null };

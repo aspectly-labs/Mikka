@@ -1,4 +1,5 @@
 import { connectForCommitEffects } from '../db/commit-effects'
+import { syncDirectTurn } from '../factory/direct-turn-store'
 import 'server-only'
 import { withRunWorkspace } from '@/lib/run-completion'
 import { assertLockedRunProfileClaim, refreshCloudRunProfileClaim } from '@/lib/factory/profile-admission'
@@ -44,6 +45,7 @@ export async function requeueLocalClaim(pool: Pool, claim: { runId: string; user
     // A later claim pins the subscription again; the pin is keyed by the run, so a kept row would
     // refuse every later claim with a duplicate key.
     await client.query('DELETE FROM byos_native_runs WHERE "runId"=$1', [claim.runId])
+    await syncDirectTurn(client, claim.runId, claim.userId)
     await runListChanged(client, claim.runId)
     await runChanged(client, claim.runId)
     await client.query('COMMIT')
@@ -141,6 +143,7 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       if (subscriptionBindingId) await client.query('INSERT INTO byos_native_runs ("runId","bindingId") VALUES ($1,$2)', [runId, subscriptionBindingId])
       await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
       if (run.issueId) advanceTaskAfterRunStart(client, { ...actor, id: runId, issueId: run.issueId })
+      else if (run.agentDefinition?.factoryExecution?.entrypoint === 'thread') await syncDirectTurn(client, runId, actor.userId)
       // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
       armDueTimerAfterCommit(client, 'run-recovery')
       await runListChanged(client, runId)

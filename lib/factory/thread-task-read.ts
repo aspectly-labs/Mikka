@@ -33,13 +33,16 @@ export async function readThreadFactoryTaskId(database: Pick<PoolClient, 'query'
   // Check the selected task's subject alongside its source. Filtering by the
   // Thread before LIMIT would let an old task resurface on an unrelated chain.
   const matches = primary ? 'AND ($4::uuid IS NULL OR subject.thread_id=$4) AND ($5::uuid[] IS NULL OR subject.id=ANY($5))' : ''
-  const links = primary ? [threadId ?? null, chainRunIds ?? null] : fork ? [chainRunIds] : []
+  const direct = !byIssue && !fork && chainRunIds !== undefined
+  const links = primary ? [threadId ?? null, chainRunIds ?? null] : fork || direct ? [chainRunIds] : []
+  const current = direct ? ' AND a.id=t."attemptId"' : ''
+  const bound = fork || direct ? ` AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id${current} AND a."runId"=ANY($4::uuid[]))` : ''
   const { rows: [task] } = await database.query<ThreadFactoryTaskRow>(
     `SELECT t.id, t."issueId", t."threadId", t."userId", t."workspaceId",
        (${factorySourceAllowed} ${matches}) AS "sourceAllowed"
      FROM factory_tasks t
      ${primary ? issueFactorySubject : ''}
-     WHERE ${subjectFilter} AND t."userId"=$2 AND t."workspaceId"=$3${fork ? ' AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=ANY($4::uuid[]))' : ''}
+     WHERE ${subjectFilter} AND t."userId"=$2 AND t."workspaceId"=$3${bound}
      ORDER BY t."updatedAt" DESC, t.id DESC
      LIMIT 1`,
     [subjectId, viewerId, workspaceId, ...links],

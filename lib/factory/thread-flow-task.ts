@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { agentRuns, bots, threads } from '../db/schema';
+import { visibleDirectAttempt } from '../tenant-data/thread-bindings';
 import { FactoryError } from './contract';
 import { factoryChanged } from '../live/factory';
 import type { FactoryTask, FactoryTaskRecord, ThreadFactoryTask } from './store';
@@ -28,6 +29,8 @@ async function readOwnedThreadFlowTask(
   }
   const query = dialect.sqlToQuery(sql`SELECT 1 FROM ${threads} th
      WHERE th.id = ${task.threadId} AND th.owner_id = ${userId} AND th.workspace_id = ${task.workspaceId}
+       AND th.kind='work' AND th.issue_id IS NULL
+       ${task.reason === 'direct_turn' ? sql`AND ${visibleDirectAttempt(userId, task.workspaceId, task)}` : sql``}
        AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM ${task.botId}::uuid
        AND (${task.botId}::uuid IS NULL OR EXISTS (
          SELECT 1 FROM ${bots} b

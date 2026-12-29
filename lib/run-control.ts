@@ -1,3 +1,4 @@
+import { syncDirectTurn } from './factory/direct-turn-store'
 import { personalRunMessageText } from './personal-run-message'
 import { MAILBOX_NOTIFICATION_LIMIT } from './mailbox-notification-budget'
 import { and, eq, sql } from 'drizzle-orm'
@@ -85,7 +86,7 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
   supersededFactoryQueue?: SupersededFactoryQueue): Promise<boolean> {
   let ended = false
   await database.transaction(async tx => {
-    const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, pauseReason: agentRuns.pauseReason,
+    const [run] = await tx.select({ id: agentRuns.id, issueId: agentRuns.issueId, status: agentRuns.status, pauseReason: agentRuns.pauseReason,
       stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId, workspaceId: agentRuns.workspaceId })
       .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId))).limit(1).for('update')
     if (!run || !UNFINISHED_RUN_STATUSES.some(status => status === run.status)) throw new ActionFailureError('runNotFound')
@@ -128,6 +129,7 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId)))
       await runListChanged(tx, runId)
       ended = true
+      if (!run.issueId) await syncDirectTurn(tx, runId, userId)
       await runChanged(tx, runId)
       return true
     }

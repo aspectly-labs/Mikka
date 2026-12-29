@@ -160,7 +160,12 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         model: { id: entries.find(item => item.harness === harness)!.model },
       })
       const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
+      const turns = async () => (await pool.query(`SELECT a."runId", a.status, a.id=t."attemptId" AS current
+        FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id
+        WHERE t."threadId"=$1 AND t."userId"=$2 AND t."issueId" IS NULL ORDER BY a.position`, [threadId, p.id])).rows
+      assert.deepEqual(await turns(), [{ runId: root.id, status: 'pending', current: true }])
       const first = await claim(p, root.id, { standalone: true })
+      assert.deepEqual(await turns(), [{ runId: root.id, status: 'running', current: true }])
       assert.equal(first.harness, harness)
       assert.equal(first.threadId, threadId)
       assert.equal(first.issueId, null)
@@ -218,6 +223,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.deepEqual((await requestRunStop(p.id, root.id)).stoppedRunIds, [retry.id])
       await persistRunCompletion(p.id, retry.id, { stopReason: 'cancelled' }, p.deviceId)
       assert.equal((await row(retry.id)).status, 'cancelled')
+      assert.deepEqual(await turns(), [
+        { runId: root.id, status: 'passed', current: false },
+        { runId: second.runId, status: 'failed', current: false },
+        { runId: retry.id, status: 'cancelled', current: true },
+      ])
       assert.equal((await pool.query('SELECT 1 FROM run_publications WHERE "userId"=$1', [p.id])).rowCount, 0)
       assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [p.workspaceId])).rowCount, 0)
     })

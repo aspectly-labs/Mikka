@@ -290,8 +290,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       return current
     }
     const run = (await chain()).rootRunId
-    const start = (runId: string) => pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '1 minute'
-      WHERE id=$1 AND status='queued'`, [runId])
+    const { syncDirectTurn } = await import('../lib/factory/direct-turn-store')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const start = (runId: string) => writeTransaction(appPool, async client => {
+      await client.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '1 minute'
+        WHERE id=$1 AND status='queued'`, [runId])
+      await syncDirectTurn(client, runId, id)
+    })
     const finish = (runId: string, stopReason: 'submitted' | 'turn_ended' = 'submitted') => persistRunCompletion(id, runId, { stopReason, report: {
       summary: 'Inspected', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
     } }, deviceId)
@@ -315,14 +320,35 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { threadActionSession } = await import('./support/thread-action-request')
     const { getIssueThread } = await import('../app/actions/agents')
     const { id, ws, botId, threadId, run, deviceId, start, finish } = await standaloneQueue()
+    const tasks = () => pool.query(`SELECT id,"userId","botId","issueId","sourceEventId","candidateId",status,revision,route->>'outcome' AS outcome
+      FROM factory_tasks WHERE "threadId"=$1`, [threadId])
+    const taskId = (await tasks()).rows[0].id
+    const { createFactoryStore } = await import('../lib/factory/store')
+    const { createFactoryHumanStore } = await import('../lib/factory/human-store')
+    const { createFactorySpecApproval } = await import('../lib/factory/spec-approval')
+    const { handleFactoryFlow } = await import('../lib/factory/flow-http')
+    const store = createFactoryHumanStore(pool, bot => createFactoryStore(pool, async () => false, bot))
+    const getFlow = (userId: string) => handleFactoryFlow(pool, store, createFactorySpecApproval(pool, store), {
+      actor: { userId, sessionId: 'test' }, authorization: null, method: 'GET', taskId,
+      origin: null, url: `https://app.invalid/api/factory/tasks/${taskId}/flow`,
+    })
+    assert.equal((await getFlow(a.id)).status, 404)
+    assert.notEqual(taskId, threadId)
+    assert.deepEqual((await tasks()).rows, [{ id: taskId, userId: id, botId, issueId: null, sourceEventId: null,
+      candidateId: null, status: 'running', revision: 2, outcome: 'deliverable' }])
     const blueprint = (bot = botId) => readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId: bot })
     const checkTurn = async (stage: 'triage' | 'implement', status: string) => {
+      const snapshot = await getFlow(id)
+      assert.equal(snapshot.status, 200)
+      const inline = await flow()
+      assert.deepEqual(snapshot.body, { version: 2, id: taskId, threadId, issueId: null, botId,
+        revision: (await tasks()).rows[0].revision, ...inline, review: null, acceptance: null, pullRequest: null })
       const { stageCounts, recentRuns, humanReviewCount } = await blueprint()
       assert.equal(stageCounts[stage].total, 1)
       assert.equal(stageCounts[stage].active, Number(status === 'working'))
       assert.equal(humanReviewCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
-        [[threadId, threadId, null, stage, status, null]])
+        [[taskId, threadId, null, stage, status, null]])
       const directory = await conversationDirectory(appPool, id, ws.id, { botId })
       const current = directory.items.find(item => item.threadId === threadId)
       assert.equal(current?.workStatus, status)
@@ -346,7 +372,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     ], identityMasker)
     await persistRunCompletion(id, run, { stopReason: 'turn_ended', report: emptyRunReport() }, deviceId)
     const first = await detail()
-    assert.equal(first.thread.factoryTaskId, null)
+    assert.equal(first.thread.factoryTaskId, taskId)
+    assert.equal((await tasks()).rows[0].outcome, 'answer')
     assert.deepEqual(first.thread.factoryFlow, answered)
     await checkTurn('triage', 'done')
     assert.equal((await readRunChain(pool, a.id, run)), null)
@@ -363,6 +390,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await finish(change.runId)
     assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
     await checkTurn('implement', 'done')
+    const completed = (await tasks()).rows
+    assert.equal(completed.length, 1)
+    assert.equal(completed[0].outcome, 'deliverable')
+    await finish(run)
+    const { afterRunEnded } = await import('../lib/run-completion-effects')
+    await afterRunEnded(id, run)
+    assert.deepEqual((await tasks()).rows, completed)
     const silent = await sendThreadMessage(id, change.runId, 'Continue', 'user', randomUUID())
     await start(silent.runId)
     await persistRunEventBatch(silent.runId, 0, [{ type: 'text-delta', id: 'blank', delta: ' ' }], identityMasker)
@@ -372,9 +406,39 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(missing?.completion, undefined)
     assert.equal(missing?.workStatus, 'blocked')
     await checkTurn('triage', 'blocked')
+    assert.deepEqual((await pool.query(`SELECT "runId",status,position FROM factory_attempts WHERE "taskId"=$1 ORDER BY position`, [taskId])).rows, [
+      { runId: run, status: 'passed', position: 1 }, { runId: next.runId, status: 'passed', position: 2 },
+      { runId: change.runId, status: 'passed', position: 3 }, { runId: silent.runId, status: 'blocked', position: 4 },
+    ])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=now() WHERE id=$1', [run])
+    assert.equal((await getFlow(id)).status, 404)
+    assert.deepEqual((await blueprint()).recentRuns, [])
+    await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=NULL WHERE id=$1', [run])
+    assert.equal((await getFlow(id)).status, 200)
     await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadId])
     assert.deepEqual((await blueprint()).recentRuns, [])
+    assert.equal((await getFlow(id)).status, 404)
     assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, 0)
+  })
+
+  await t.test('a terminal lease loss and a late outcome update the current attempt, once', async () => {
+    const { reclaimLostRuns } = await import('../lib/run-leases')
+    const { MAX_RUN_ATTEMPTS } = await import('../lib/run-retry')
+    const { afterRunEnded } = await import('../lib/run-completion-effects')
+    const { judgeRunOutcome } = await import('../lib/run-outcome-judge')
+    const { id, run, threadId } = await standaloneQueue()
+    const current = async (key: string) => (await pool.query(`SELECT t.status, t.revision, a.status AS attempt
+      FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."threadId"=$1`, [key])).rows[0]
+    await pool.query(`UPDATE agent_runs SET attempt=$2,"leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [run, MAX_RUN_ATTEMPTS])
+    await reclaimLostRuns(id)
+    assert.deepEqual(await current(threadId), { status: 'failed', revision: 3, attempt: 'failed' })
+    await afterRunEnded(id, run)
+    assert.equal((await current(threadId)).revision, 3)
+    const next = await standaloneQueue()
+    await next.finish(next.run)
+    assert.equal((await current(next.threadId)).status, 'passed')
+    await judgeRunOutcome(next.run, { decision: async () => ({ outcome: 'blocked', decidedBy: 'decision', reason: 'Needs credentials' }) })
+    assert.deepEqual(await current(next.threadId), { status: 'blocked', revision: 4, attempt: 'blocked' })
   })
 
   for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {

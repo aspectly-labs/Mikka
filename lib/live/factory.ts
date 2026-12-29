@@ -55,7 +55,12 @@ export async function factoryChanged(tx: PoolClient, { id, userId, issueId }: Ta
   const key = `factory_task:${id}`
   if (hasCommitEffect(tx, key)) return
   if (issueId != null) await (await import('./project-map')).projectMapIssueChanged(tx, issueId)
-  await publishLiveTargets(tx, key, (database, workspace) => factoryLiveTargets(database, workspace, id, userId))
+  await directTaskChanged(tx, id, userId)
+}
+
+// Native thread attempts are driven by the execution, outside the issue watchdog.
+export function directTaskChanged(tx: object, id: string, userId: string) {
+  return publishLiveTargets(tx, `factory_task:${id}`, (database, workspace) => factoryLiveTargets(database, workspace, id, userId))
 }
 
 /** For provider outcomes and verified webhooks whose UPDATE is already autocommitted. */

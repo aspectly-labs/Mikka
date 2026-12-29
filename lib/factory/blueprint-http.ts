@@ -17,7 +17,7 @@ import {
   type factoryBlueprintSchema,
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
-import { directBlueprintTurns, directTurnFacts } from './blueprint-turns'
+import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
@@ -54,14 +54,12 @@ const flowFacts = z.object({
   merged: z.boolean(), accepted: z.boolean(),
 })
 const count = { cnt: z.number().int().positive() }
-const stageAggRowSchema = z.union([flowFacts.extend(count),
-  z.object({ turn: directTurnFacts, ...count }).transform(({ turn, cnt }) => ({ ...turn, cnt }))])
+const stageAggRowSchema = flowFacts.extend(count)
 const recentFields = {
   id: z.uuid(), issueId: z.uuid().nullable(), threadId: z.uuid().nullable(), title: z.string(),
   workerId: z.string().max(64).nullable(), updatedAt: timestamp,
 }
-const recentRunRowSchema = z.union([flowFacts.extend(recentFields),
-  z.object({ turn: directTurnFacts, ...recentFields }).transform(({ turn, ...row }) => ({ ...turn, ...row, direct: true }))])
+const recentRunRowSchema = flowFacts.extend(recentFields)
 
 const dialect = new PgDialect()
 
@@ -72,7 +70,7 @@ function blueprintQuery({ ownerId, workspaceId, botId }: BlueprintScope) {
 WITH latest_tasks AS (
   SELECT DISTINCT ON ("issueId", CASE WHEN "issueId" IS NULL THEN "threadId" END)
     id, "userId", "workspaceId", "botId", "issueId", "threadId", "sourceEventId", "attemptId", "candidateId",
-    stage, status, "updatedAt", ${jsonbText(sql`route`, 'outcome')} AS outcome,
+    stage, status, reason, "updatedAt", ${jsonbText(sql`route`, 'outcome')} AS outcome,
     ${jsonbText(jsonbPath(sql`route`, 'factoryExecution'), 'entrypoint')} AS entrypoint
   FROM ${factoryTasks}
   WHERE "userId" = ${ownerId} AND "workspaceId" = ${workspaceId}
@@ -96,6 +94,9 @@ scoped_tasks AS (
   WHERE t.status NOT IN ('cancelled', 'revoked')
     ${botId ? sql`AND t."botId"=${botId}` : sql``}
     AND (t."threadId" IS NULL OR th.id IS NOT NULL)
+    AND (t."issueId" IS NOT NULL OR t.reason IS DISTINCT FROM 'direct_turn' OR ${visibleDirectAttempt(ownerId, workspaceId, {
+      id: sql`t.id`, threadId: sql`t."threadId"`, attemptId: sql`t."attemptId"`,
+    })})
     AND (t."issueId" IS NULL OR (
       i.id IS NOT NULL AND i.status NOT IN ('done', 'canceled', 'duplicate')
       AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
@@ -136,19 +137,8 @@ recent AS (
     ORDER BY previous.position DESC LIMIT 1
   ) work ON true
 )
-, direct AS (${directBlueprintTurns({ ownerId, workspaceId, botId })}),
-all_counts AS (
-  SELECT to_jsonb(stage_agg) AS facts FROM stage_agg
-  UNION ALL
-  SELECT jsonb_build_object('turn', turn, 'cnt', count(*)::integer) FROM direct GROUP BY turn
-), all_recent AS (
-  SELECT id, "updatedAt", to_jsonb(recent) AS facts FROM recent
-  UNION ALL
-  SELECT id, "updatedAt", to_jsonb(direct) || jsonb_build_object('threadId',id,'issueId',null,'workerId',null) FROM direct
-  ORDER BY "updatedAt" DESC, id DESC LIMIT ${MAX_RECENT_RUNS}
-)
-SELECT (SELECT COALESCE(jsonb_agg(facts), '[]'::jsonb) FROM all_counts) AS "stageRows",
-  (SELECT COALESCE(jsonb_agg(facts ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM all_recent) AS "recentRows"`)
+SELECT (SELECT COALESCE(jsonb_agg(stage_agg), '[]'::jsonb) FROM stage_agg) AS "stageRows",
+  (SELECT COALESCE(jsonb_agg(recent ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM recent) AS "recentRows"`)
 }
 
 const CORE_BLUEPRINT_VIEW: BlueprintDocumentView = {
@@ -205,7 +195,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
     return {
       id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
-      workerId: row.workerId ?? (!('direct' in row) && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
+      workerId: row.workerId ?? (!row.threadOnly && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
       updatedAt: new Date(row.updatedAt).toISOString(),
     }
   })

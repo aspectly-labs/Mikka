@@ -133,6 +133,14 @@ export async function wakeThreadDelivery(userId: string, runId: string) {
 export async function afterRunEnded(userId: string, runId: string, reconcileFor: FactoryReconcileFor = defaultReconcileFor) {
   // An ended run is due for its outcome, and its task machine for parking, now (#1212).
   armDueTimerSoon('run-recovery')
+  try {
+    const { pool } = await import('./db')
+    const { writeTransaction } = await import('./operations/write-transaction')
+    const { syncDirectTurn } = await import('./factory/direct-turn-store')
+    await writeTransaction(pool, client => syncDirectTurn(client, runId, userId))
+  } catch (error) {
+    console.warn('Direct turn could not follow the terminal receipt', { runId, error: error instanceof Error ? error.constructor.name : typeof error })
+  }
   await wakeThreadDelivery(userId, runId)
   try {
     const { pool } = await import('./db')

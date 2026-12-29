@@ -9,6 +9,7 @@ import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { messageReferences } from '@/lib/composer-references'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
 import { pool } from '@/lib/db'
+import { admitDirectTurn } from '@/lib/factory/direct-turn-store'
 import { agentRuns, devices, runMessages, threads } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
@@ -69,6 +70,7 @@ async function enqueue(client: PoolClient, input: StandaloneAdmission, dispatchK
     eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'),
   )).returning({ id: agentRuns.id })
   if (!saved) throw new ActionFailureError('runInvalid')
+  if (input.botId) await admitDirectTurn(client, runId, input.userId, input.workspaceId)
   return runId
 }
 

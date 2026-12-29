@@ -26,7 +26,12 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
       AND t.issue_id IS NULL AND t.archived_at IS NULL
       AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM t.bot_id AND r."deletedAt" IS NULL
       AND r.kind='implement' AND r."threadRelation" IS NULL AND r."deviceRepoId" IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
+      AND (NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
+        OR EXISTS (SELECT 1 FROM factory_attempts a JOIN factory_tasks ft ON ft.id=a."taskId" AND ft."attemptId"=a.id
+          WHERE a."runId"=r.id AND ft."userId"=r."userId" AND ft."workspaceId"=r."workspaceId"
+            AND ft."threadId"=t.id AND ft."botId"=t.bot_id AND ft."issueId" IS NULL AND ft."sourceEventId" IS NULL
+            AND ft.route#>>'{factoryExecution,entrypoint}'='thread' AND ft."candidateId" IS NULL
+            AND a.stage IN ('clarify','execute') AND ft.stage=a.stage))
       AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{executionIdentity,botId}' IS NOT DISTINCT FROM t.bot_id::text
       AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
@@ -36,6 +41,21 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
         AND root."issueId" IS NULL AND root."botId" IS NOT DISTINCT FROM t.bot_id AND root."deletedAt" IS NULL
         AND root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL)
     ${lock ? sql`FOR SHARE OF t` : sql``}`
+}
+
+// Public direct turns must still belong to the same accessible standalone
+// execution. Hidden/replaced roots stay hidden when a successor is retained.
+export function visibleDirectAttempt(ownerId: string, workspaceId: string, task: {
+  id: string | SQLWrapper; threadId: string | SQLWrapper; attemptId: string | SQLWrapper
+}) {
+  return sql`EXISTS (
+    SELECT 1 FROM ${factoryAttempts} current JOIN ${agentRuns} x ON x.id=current."runId"
+    WHERE current.id=${task.attemptId} AND current."taskId"=${task.id} AND x.thread_id=${task.threadId}
+      AND x."threadReplacedBy" IS NULL AND EXISTS (${standaloneRunBinding(ownerId, workspaceId, sql`current."runId"`)})
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=x.thread_id
+        AND root."userId"=x."userId" AND root."workspaceId"=x."workspaceId" AND root."dispatchKey" LIKE 'standalone:%'
+        AND (root."conversationArchivedAt" IS NOT NULL OR root."threadReplacedBy" IS NOT NULL))
+  )`
 }
 
 const dialect = new PgDialect()

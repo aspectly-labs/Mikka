@@ -1,4 +1,5 @@
 import 'server-only'
+import { admitDirectTurn } from './factory/direct-turn-store'
 import type { ThreadMachineStartMode } from './cloud-computer/thread-machines'
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
@@ -268,6 +269,8 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
       prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, ...retryFields(run, outcome.attempt),
       workspaceId: run.workspaceId, threadId: run.threadId,
     })
+    if (!run.issueId && run.botId && run.workspaceId && run.agentDefinition?.factoryExecution?.entrypoint === 'thread')
+      await admitDirectTurn(tx, retryId, run.userId, run.workspaceId)
     await runListChanged(tx, retryId)
     await runChanged(tx, retryId)
     if (bound) {

@@ -1,4 +1,5 @@
 import 'server-only'
+import { syncDirectTurn } from './factory/direct-turn-store'
 import type { PoolClient } from 'pg'
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
@@ -209,6 +210,7 @@ async function applyFirstRunCompletion(
     finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date(),
   }).where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
   if (!run) return null
+  if (!run.issueId && run.threadId) await syncDirectTurn(client, runId, userId)
   // The daemon's first terminal completion has a report even when PR publication is still pending.
   if (run.finishedAt) scheduleThreadTitle(tx, runId, userId, 'first_run_ended')
   await runListChanged(tx, runId)

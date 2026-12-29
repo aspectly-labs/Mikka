@@ -244,9 +244,9 @@ async function loadThreadAuxiliaries(args: {
     }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
-    row.userId === user.id && row.issueId && row.workspaceId && threadRelation !== 'side'
+    row.userId === user.id && (row.issueId || chain.factoryFlow) && row.workspaceId && threadRelation !== 'side'
       ? import('@/lib/factory/thread-task-read').then(({ readThreadFactoryTaskId }) =>
-        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, workspaceId: row.workspaceId, issue, threadRelation, chainRunIds }))
+        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, threadId: chain.threadId, workspaceId: row.workspaceId, issue, threadRelation, chainRunIds }))
       : null,
   ])
   return { runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId }
