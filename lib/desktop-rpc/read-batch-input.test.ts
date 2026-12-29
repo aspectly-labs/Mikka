@@ -5,6 +5,7 @@ import { createDesktopRpc, type DesktopActions } from './handler'
 import { createReadBatch } from './read-batch'
 import type { ReadBatchCall } from './read-batch-contract'
 import { createReadBatchSchema } from './schema-primitives'
+import { desktopActionSchemas } from './schemas'
 
 type BatchInput = Parameters<ReturnType<typeof createReadBatch>>[0]
 type ExpectFalse<T extends false> = T
@@ -45,4 +46,17 @@ test('a malformed final tuple rejects the batch before any reader runs', async (
   assert.equal(response.status, 400)
   assert.deepEqual(await response.json(), { version: 1, ok: false, error: { code: 'desktop_rpc_request_invalid' } })
   assert.equal(counts.invocations, 0)
+})
+
+test('an unregistered final reader rejects a parsed batch before any reader runs', async () => {
+  const [calls] = desktopActionSchemas['desktop.readBatch'].parse([[
+    { action: 'teams.listTeams', args: [] },
+    { action: 'projects.listProjects', args: [] },
+  ]])
+  let invocations = 0
+  const batch = createReadBatch(() => ({
+    'teams.listTeams': { args: desktopActionSchemas['teams.listTeams'], invoke: async () => { invocations++ } },
+  }))
+  await assert.rejects(batch(calls), { name: 'TypeError', message: 'desktop_rpc_request_invalid' })
+  assert.equal(invocations, 0)
 })

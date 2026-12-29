@@ -3,7 +3,7 @@ import { ActionFailureError } from '../action-error'
 import { WorkspaceError } from '../workspace-error'
 import { withRpcActionLog } from '../request-log'
 import { invokeDesktopAction, type DesktopActions } from './handler'
-import { isBatchReadAction, MAX_READ_BATCH, type ReadBatchItem } from './read-batch-contract'
+import type { ReadBatchItem } from './read-batch-contract'
 import { withReadBatchContext } from './read-batch-context'
 import type { ParsedReadBatch } from './schema-primitives'
 
@@ -11,10 +11,9 @@ const actionErrors = channel('mikka.request.error')
 
 export function createReadBatch(registry: () => DesktopActions) {
   return async (calls: ParsedReadBatch): Promise<ReadBatchItem[]> => {
-    if (!Array.isArray(calls) || calls.length < 1 || calls.length > MAX_READ_BATCH) throw new TypeError('desktop_rpc_request_invalid')
     const actions = registry()
     const prepared = calls.map(call => {
-      if (!call || !isBatchReadAction(call.action) || !Object.hasOwn(actions, call.action)) throw new TypeError('desktop_rpc_request_invalid')
+      if (!Object.hasOwn(actions, call.action)) throw new TypeError('desktop_rpc_request_invalid')
       return { name: call.action, action: actions[call.action], args: call.args as never[] }
     })
     return withReadBatchContext(async () => {
