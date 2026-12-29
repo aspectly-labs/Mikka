@@ -648,4 +648,46 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [sharedIssue])
     assert.equal(await peerDone(), undefined)
   })
+  await t.test('cancelling a later direct turn keeps earlier dismissals visible without reviving them', async () => {
+    const thread = randomUUID(), task = randomUUID(), first = randomUUID(), later = randomUUID()
+    const repo = randomUUID(), agent = randomUUID(), attempt = randomUUID(), latest = randomUUID()
+    const definition = { factoryExecution: { entrypoint: 'thread' }, executionIdentity: { workspaceId: workspace, botId: teamBot },
+      projectExecution: { workspaceId: workspace } }
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id) VALUES($1,$2,$3,$4)', [thread, workspace, owner, teamBot])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId","deviceRepoId",thread_id,"agentDefinition",
+      status,outcome,"dispatchKey","dispatchFingerprint")
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,'failed','failed',$9,$10)`,
+    [first, owner, workspace, agent, teamBot, repo, thread, definition, `standalone:${randomUUID()}`, 'a'.repeat(64)])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","threadId","botId","attemptId",route,stage,status,reason)
+      VALUES($1,$2,$3,$4,$5,$6,$7,'clarify','failed','direct_turn')`, [task, owner, workspace, thread, teamBot, attempt, definition])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
+      VALUES($1,$2,$3,'clarify',1,1,'failed','first')`, [attempt, task, first])
+    const request = { workspaceId: workspace, type: 'conversation' as const, id: first, action: 'dismiss' as const }
+    const done = async () => (await store.list(owner, workspace, 'done', 50, undefined, teamBot)).items.find(row => row.id === first)
+    const before = await store.pendingCounts(owner, workspace, teamBot)
+    await store.command(owner, request)
+    const receipt = await done()
+    assert.deepEqual(receipt?.actions, ['reopen'])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId","deviceRepoId",thread_id,"agentDefinition",
+      status,outcome,"continuesRunId") VALUES($1,$2,$3,$4,$5,$6,$7,$8,'failed','failed',$9)`,
+    [later, owner, workspace, agent, teamBot, repo, thread, definition, first])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
+      VALUES($1,$2,$3,'clarify',2,2,'cancelled','stopped')`, [latest, task, later])
+    await pool.query(`UPDATE factory_tasks SET "attemptId"=$1,status='cancelled' WHERE id=$2`, [latest, task])
+    // The direct task is already cancelled even when the worker reports failure.
+    const previous = await done()
+    assert.deepEqual(previous?.completion, receipt?.completion)
+    assert.deepEqual(previous?.actions, [])
+    assert.equal((await store.pendingCounts(owner, workspace, teamBot)).count, before.count - 1)
+    assert.ok(!(await list()).items.some(row => row.threadId === thread))
+    await assert.rejects(store.command(owner, { ...request, action: 'reopen' }), { code: 'inboxNotFound' })
+    await assert.rejects(store.command(owner, { ...request, id: later }), { code: 'inboxNotFound' })
+    await pool.query("UPDATE agent_runs SET status='cancelled',outcome=NULL WHERE id=$1", [later])
+    assert.deepEqual((await done())?.completion, receipt?.completion)
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [thread])
+    assert.equal(await done(), undefined)
+    await pool.query('UPDATE threads SET archived_at=NULL WHERE id=$1', [thread])
+    await pool.query("UPDATE factory_tasks SET status='revoked' WHERE id=$1", [task])
+    assert.equal(await done(), undefined)
+  })
 })

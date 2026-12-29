@@ -172,21 +172,22 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         r.thread_id,coalesce(t.bot_id,r."botId"),NULL::uuid,NULL::integer,NULL::jsonb
       FROM (
         SELECT ${runFacts}, ${directEvidenceSql('work.standalone')} AS turn,
-          work.archived, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
+          work.archived, "updatedAt", work.current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
         FROM agent_runs JOIN (
           WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}
-          SELECT a.id AS attempt_id,latest.id AS latest_id,
+          -- Cancellation ends attention for this turn. Revocation removes access to the entire Thread.
+          SELECT a.id AS attempt_id,a.id=latest.id AND direct.status IS DISTINCT FROM 'cancelled' AS current,
             (${standaloneReceipt}) AS standalone, root."conversationArchivedAt" IS NOT NULL AS archived
           FROM assigned a JOIN latest USING (root)
           JOIN agent_runs root ON root.id=latest.root
           LEFT JOIN factory_tasks direct ON direct."threadId"=latest.thread_id AND direct."issueId" IS NULL AND direct.reason='direct_turn'
           WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
-            AND (direct.id IS NULL OR ((${standaloneReceipt}) AND direct.status NOT IN ('revoked','cancelled') AND EXISTS (
+            AND (direct.id IS NULL OR ((${standaloneReceipt}) AND direct.status<>'revoked' AND EXISTS (
               SELECT 1 FROM factory_attempts active WHERE active.id=direct."attemptId"
                 AND active."taskId"=direct.id AND active."runId"=latest.id)))
             AND ((${standaloneReceipt}) IS NOT TRUE OR (root."conversationArchivedAt" IS NULL AND EXISTS (${standalone.sql})))
         ) work ON work.attempt_id=id
-        WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
+        WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR work.current)
       ) r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=$2 AND t.owner_id=$1
       CROSS JOIN LATERAL (SELECT CASE
         WHEN r.turn IS NOT NULL AND (r.archived OR t.archived_at IS NOT NULL OR r.status='cancelled'
