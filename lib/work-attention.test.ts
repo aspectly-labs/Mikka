@@ -79,7 +79,7 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
     failureDetails: { schemaVersion: 1, runId: '00000000-0000-4000-8000-000000000001', code: 'run_failed', category: 'api_key', occurredAt: now, appVersion: '1.0.0' },
   }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: null })
   check({ ...base, state: 'failed', runStatus: 'failed' }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: null })
-  check({ ...base, state: 'idle', runStatus: 'succeeded', factoryOutcome: 'answer' }, { workStatus: 'done', attentionKind: null, factoryStage: null })
+  check({ ...base, state: 'idle', runStatus: 'succeeded' }, { workStatus: 'done', attentionKind: null, factoryStage: null })
   check({ ...base, state: 'idle', runStatus: 'succeeded', hasOpenPull: true }, { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage: null })
   check({ ...base, state: 'idle', issueStatus: 'review', runStatus: 'succeeded' }, { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage: null })
 

@@ -134,6 +134,7 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     const directItem = (await conversationDirectory(pool, owner, ws.id, { botId: statusBot })).items.find(row => row.id === directRun)
     assert.equal(directItem?.workStatus, 'done')
     assert.equal(directItem?.attentionKind, null)
+    assert.equal(directItem?.factoryStage, undefined)
   })
 
   await t.test('existing bot defaults remain compatible', async () => {

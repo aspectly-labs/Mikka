@@ -1,5 +1,6 @@
 import type { FactoryStage, FactoryStatus } from './factory/contract'
 import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage } from './factory/public-flow'
+import { turnStatus, type ThreadTurnEvidence } from './factory/thread-turn'
 import type { CompactRunFailure } from './run-failure-view'
 import { attemptBlockReason, type TaskStateRun } from './task-state'
 import type { UserWorkStatus } from './user-work-status'
@@ -44,7 +45,7 @@ export interface DirectoryWorkStatusMeta {
   approval?: boolean
   offline?: boolean
   failureDetails?: CompactRunFailure | null
-  factoryOutcome?: string | null
+  directTurn?: (ThreadTurnEvidence & { finished: boolean; stopRequested: boolean }) | null
   factory?: WorkFactoryEvidence | null
 }
 
@@ -163,6 +164,18 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
     if (factoryFlow.needsYou) {
       return { workStatus: factoryFlow.workStatus, attentionKind: factoryFlow.needsYou.kind, factoryStage }
     }
+  }
+  if (!row.fork && !factoryFlow && row.directTurn && row.runStatus) {
+    const status = turnStatus({
+      status: row.runStatus, outcome: row.runOutcome, pauseReason: row.pauseReason,
+      finished: row.directTurn.finished, stopRequested: row.directTurn.stopRequested,
+    }, row.directTurn)
+    if (status === 'cancelled') return { workStatus: 'done', attentionKind: null, factoryStage: 'cancelled' }
+    const fromRun = projectRunWorkStatus(row, 'triage')
+    if (fromRun) return fromRun
+    if (status === 'passed') return { workStatus: 'done', attentionKind: null, factoryStage: 'completed' }
+    if (status === 'waiting') return { workStatus: 'needs_you', attentionKind: 'question', factoryStage: 'triage' }
+    return { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: 'triage' }
   }
   const fromRun = projectRunWorkStatus(row, factoryStage)
   if (fromRun) return fromRun

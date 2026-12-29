@@ -4,6 +4,7 @@ import { agentRuns, threads } from '@/lib/db/schema'
 import { jsonbText } from '@/lib/primitives/jsonb-predicates'
 import { standaloneRunBinding } from '@/lib/tenant-data/thread-bindings'
 import { latestThreadRunsSql } from '@/lib/threads/history-sql'
+import { standaloneReceipt } from './direct-turn-sql'
 import { turnStatus } from './thread-turn'
 
 // A standalone turn has no Task or attempt. Reuse the same chain selection and
@@ -22,8 +23,13 @@ export function directBlueprintTurns({ ownerId, workspaceId, botId }: {
         'question', x.report ? 'question' OR x.report->'openQuestions' <> '[]'::jsonb) AS turn
     FROM latest JOIN ${agentRuns} x ON x.id=latest.id JOIN ${agentRuns} root ON root.id=latest.root
     JOIN ${threads} th ON th.id=latest.thread_id
-    WHERE root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL
+    WHERE ${sql.raw(standaloneReceipt)}
       AND root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND root."conversationArchivedAt" IS NULL
+      AND x.status <> 'cancelled' AND (x."finishedAt" IS NULL OR x."stopRequestedAt" IS NULL)
+      -- stopped also covers explicit blockers and requests for a reply.
+      AND (x.status <> 'stopped' OR x."stopReason" IN ('blocked', 'asked_human')
+        OR x.outcome IN ('failed','blocked','needs_input') OR x."pauseReason" IN ('human_control','quota_exhausted')
+        OR x.report ? 'question' OR x.report->'openQuestions' <> '[]'::jsonb)
       AND x."threadReplacedBy" IS NULL AND x."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
       ${botId ? sql`AND th.bot_id=${botId}` : sql``}
       AND NOT EXISTS (SELECT 1 FROM latest_tasks t WHERE t."threadId"=th.id)

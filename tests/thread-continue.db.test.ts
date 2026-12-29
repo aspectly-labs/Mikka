@@ -294,6 +294,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     return { id, ws, botId, threadId, run, deviceId, start, finish, chain, enqueue, messages }
   }
 
+  const { conversationDirectory } = await import('../lib/conversation-directory')
+  const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
+  const { InboxStore } = await import('../lib/inbox/store')
+  const inbox = new InboxStore(appPool, (_, __, work) => work({ personal: true }), async () => {}, async () => {})
   await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
     const { emptyRunReport } = await import('@mikka/protocol/run')
     const { persistRunEventBatch } = await import('../lib/secrets/run-events')
@@ -301,7 +305,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { threadActionSession } = await import('./support/thread-action-request')
     const { getIssueThread } = await import('../app/actions/agents')
-    const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
     const { id, ws, botId, threadId, run, deviceId, start, finish } = await standaloneQueue()
     const blueprint = (bot = botId) => readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId: bot })
     const checkTurn = async (stage: 'triage' | 'implement', status: string) => {
@@ -311,6 +314,14 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(humanReviewCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[threadId, threadId, null, stage, status, null]])
+      const directory = await conversationDirectory(appPool, id, ws.id, { botId })
+      const current = directory.items.find(item => item.threadId === threadId)
+      assert.equal(current?.workStatus, status)
+      assert.equal(current?.factoryStage, status === 'done' ? 'completed' : 'triage')
+      const expectedPending = status === 'blocked' ? 1 : 0
+      assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, expectedPending)
+      const pending = await inbox.list(id, ws.id, 'pending', 10, undefined, botId)
+      assert.deepEqual(pending.items.map(item => [item.threadId, item.reason]), expectedPending ? [[threadId, 'blocked']] : [])
       assert.equal((await blueprint(a.botId)).recentRuns.length, 0)
     }
     const session = await threadActionSession(id, ws.id)
@@ -354,6 +365,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await checkTurn('triage', 'blocked')
     await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadId])
     assert.deepEqual((await blueprint()).recentRuns, [])
+    assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, 0)
   })
 
   for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {
@@ -403,7 +415,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     for (const [reason, expected, kind] of [
       ['turn_ended', 'blocked', 'failed'], ['blocked', 'blocked', 'blocked'], ['asked_human', 'needs_you', 'question'],
     ] as const) {
-      const { id, run, deviceId, chain } = await standaloneQueue()
+      const { id, ws, botId, threadId, run, deviceId, chain } = await standaloneQueue()
       const report = emptyRunReport('Partial output')
       if (reason === 'turn_ended') report.verify.status = 'failed'
       await persistRunCompletion(id, run, { stopReason: reason, report }, deviceId)
@@ -412,6 +424,14 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(flow?.workStatus, expected)
       assert.equal(flow?.needsYou?.kind, kind)
       assert.equal(flow?.completion, undefined)
+      const blueprint = await readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId })
+      assert.deepEqual(blueprint.recentRuns.map(item => [item.threadId, item.workStatus]), [[threadId, expected]])
+      assert.equal(blueprint.humanReviewCount, Number(expected === 'needs_you'))
+      const entry = (await conversationDirectory(appPool, id, ws.id, { botId })).items.find(item => item.threadId === threadId)
+      assert.deepEqual([entry?.workStatus, entry?.attentionKind], [expected, kind])
+      const pending = (await inbox.list(id, ws.id, 'pending', 10, undefined, botId)).items
+      assert.deepEqual(pending.map(item => [item.threadId, item.workStatus, item.attentionKind]), [[threadId, expected, kind]])
+      assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, 1)
     }
   })
 

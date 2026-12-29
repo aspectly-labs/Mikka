@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
+import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
@@ -161,16 +162,27 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0,
         r.thread_id,coalesce(t.bot_id,r."botId"),NULL::uuid,NULL::integer,NULL::jsonb
       FROM (
-        SELECT ${runFacts}, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
+        SELECT ${runFacts}, ${directEvidenceSql('agent_runs','work.standalone')} AS turn,
+          work.archived, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
         FROM agent_runs JOIN (
           WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}
-          SELECT a.id AS attempt_id,latest.id AS latest_id FROM assigned a JOIN latest USING (root)
+          SELECT a.id AS attempt_id,latest.id AS latest_id,
+            (${standaloneReceipt}) AS standalone, root."conversationArchivedAt" IS NOT NULL AS archived
+          FROM assigned a JOIN latest USING (root)
           JOIN agent_runs root ON root.id=latest.root
           WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
         ) work ON work.attempt_id=id
         WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
       ) r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=$2 AND t.owner_id=$1
-      CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
+      CROSS JOIN LATERAL (SELECT CASE
+        WHEN r.turn IS NOT NULL AND (r.archived OR t.archived_at IS NOT NULL OR r.status='cancelled'
+          OR r.turn @> '{"finished":true,"stopRequested":true}') THEN NULL
+        ELSE coalesce(${runAttention}, CASE
+          WHEN r.turn->>'stopReason'='blocked' THEN 'blocked'
+          WHEN r.turn->>'stopReason'='asked_human' OR r.turn @> '{"question":true}' THEN 'needsReply'
+          WHEN r.turn IS NOT NULL AND r.status='succeeded' AND (r.outcome='idle'
+            OR r.turn->>'finished'='false' OR coalesce(r.turn->>'outcome','') NOT IN ('answer','deliverable')) THEN 'blocked'
+        END) END AS reason) request
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,
         (s."dismissedAt" IS NULL AND s."createdAt">now()-interval '7 days'),s."rejectedAt",s."rejectedBy",NULL::uuid,NULL::text,0,

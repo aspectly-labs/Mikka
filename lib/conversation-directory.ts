@@ -15,7 +15,7 @@ import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed } from './factory/public-flow'
-import { jsonbText } from './primitives/jsonb-predicates'
+import { directEvidenceSql } from './factory/direct-turn-sql'
 import { threadTitle } from './short-title'
 import { resolvedSettingSql } from './settings/registry'
 import { needsYouKindOf, projectDirectoryWorkStatus, type DirectoryWorkStatusMeta } from './work-attention'
@@ -32,7 +32,7 @@ type Row = {
 // Resolve exactly one authorized conversation per root. A pin or
 // live question survives the idle threshold. A manual restore restarts its clock.
 const dialect = new PgDialect()
-const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline, (${runFailureBrief}) AS failure, (${jsonbText(correlatedColumn(agentRuns.report), 'factoryOutcome')}) AS "factoryOutcome", ${correlatedColumn(agentRuns.status)} AS "runStatus", ${correlatedColumn(agentRuns.outcome)} AS "runOutcome", ${correlatedColumn(agentRuns.pauseReason)} AS "pauseReason", ${correlatedColumn(agentRuns.stopReason)} AS "stopReason", ${correlatedColumn(agentRuns.threadReplacedBy)} IS NOT NULL AS "runReplaced", COALESCE(${correlatedColumn(agentRuns.threadRelation)}, '')='fork' AS "runFork"`)
+const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline, (${runFailureBrief}) AS failure, ${correlatedColumn(agentRuns.status)} AS "runStatus", ${correlatedColumn(agentRuns.outcome)} AS "runOutcome", ${correlatedColumn(agentRuns.pauseReason)} AS "pauseReason", ${correlatedColumn(agentRuns.stopReason)} AS "stopReason", ${correlatedColumn(agentRuns.threadReplacedBy)} IS NOT NULL AS "runReplaced", COALESCE(${correlatedColumn(agentRuns.threadRelation)}, '')='fork' AS "runFork"`)
 const unread = dialect.sqlToQuery(threadUnread)
 
 function directoryFactoryLateralSql(owner: string, workspace: string) {
@@ -64,7 +64,7 @@ const directoryWorkMetaSql = `jsonb_build_object(
         'pauseReason',f."pauseReason",'stopReason',f."stopReason",
         'replaced',(root."threadReplacedBy" IS NOT NULL OR f."runReplaced"),
         'fork',(COALESCE(root."threadRelation", '')='fork' OR f."runFork"),
-        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'factoryOutcome',f."factoryOutcome",
+        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'directTurn',${directEvidenceSql('agent_runs')},
         'factory',CASE WHEN factory.allowed THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
           'merged',factory.merged,'accepted',factory.accepted,'questionSince',factory."questionSince",
