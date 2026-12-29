@@ -29,7 +29,7 @@ test('independent delivery prompt carries host execution observations and usable
     if (sql.includes("UPDATE agent_runs SET kind='acceptance'")) prompt = args[2] as string
     return { rows: [], rowCount: 1 }
   } } as unknown as PoolClient
-  await configureFactoryCheck(tx, { stage: 'verify', status: 'pending', candidateId: 'candidate', id: 'task', userId: 'owner', issueId: 'issue', attemptId: 'attempt' } as FactoryTask, 'check-run')
+  await configureFactoryCheck(tx, { stage: 'review', status: 'pending', candidateId: 'candidate', id: 'task', userId: 'owner', issueId: 'issue', attemptId: 'attempt' } as FactoryTask, 'check-run')
   assert.equal(proofReads, 1, 'command and execution observations share the same continuation check')
   assert.match(prompt, /Persisted producer command observations/)
   assert.match(prompt, /git diff --check/)
@@ -42,10 +42,8 @@ test('independent delivery prompt carries host execution observations and usable
   assert.match(prompt, /sourceCommit/)
   assert.match(prompt, /truncated/)
   assert.match(prompt, /Keep each original acceptance criterion distinct/)
-  assert.match(prompt, /Host-recorded prior review artifact observations for this same fixed candidate/)
-  assert.match(prompt, /does not replace your own new independent artifact and repository inspections/)
-  assert.match(prompt, /prior_review_missing/)
-  assert.match(prompt, /independent observations from the granted artifact or computer tools/)
+  assert.match(prompt, /single review/)
+  assert.match(prompt, /status:"unverified", passed:false and a concrete reason/)
   assert.doesNotMatch(prompt, /using real commands and observations/)
   assert.match(prompt, /If a criterion explicitly requires independent command execution, report the missing capability/)
   assert.match(prompt, /contentUtf8/)

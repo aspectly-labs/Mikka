@@ -6,7 +6,6 @@ import test from "node:test";
 import { Pool, type PoolClient } from "pg";
 import {
   factoryCheckIndependent,
-  FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
 } from "./check-independence";
 import { fixture } from "../../tests/support/check-ancestry-fixture";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -55,7 +54,7 @@ const binding = (f: Graph) => ({
 // assignment records are explicit fixtures; no real OAuth, claim/token issuer,
 // provider, finish/repair implementation or monitor business gate is substituted.
 test(
-  "isolated PG17 + HTTP consumes v2 ancestry for pass/fail without granting a result",
+  "isolated PG17 + HTTP consumes ancestry for pass/fail without granting a result",
   { timeout: 120000 },
   async (t) => {
     const schema = `factory193_contract_${randomUUID().replaceAll("-", "")}`;
@@ -78,7 +77,7 @@ test(
         ).rows[0].server_version_num.slice(0, 2),
         "17",
       );
-      // Exact columns read by v2, in a fresh schema. No shared/application table or
+      // Exact columns read by the predicate, in a fresh schema. No shared/application table or
       // migration is changed. Keep the schema until the existing CI service ends.
       await pool.query(`
       CREATE TABLE factory_tasks(id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"sourceEventId" uuid,stage text,status text,revision int,"attemptId" uuid,"candidateId" uuid);
@@ -298,7 +297,6 @@ test(
           reply(independent ? 200 : 409, {
             independent,
             observedOutcome: row.runStatus,
-            contractVersion: FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
             authority: "ancestry_only",
           });
         } catch (error) {
@@ -332,7 +330,7 @@ test(
             ...override,
           }),
         });
-      for (const stage of ["review", "verify", "monitor"])
+      for (const stage of ["review", "monitor"])
         for (const failed of [false, true])
           await t.test(
             `${stage} ${failed ? "failure" : "pass"} consumes real PG rows over HTTP`,
@@ -345,7 +343,6 @@ test(
                 assert.deepEqual(await response.json(), {
                   independent: true,
                   observedOutcome: failed ? "failed" : "succeeded",
-                  contractVersion: 2,
                   authority: "ancestry_only",
                 });
                 assert.deepEqual(

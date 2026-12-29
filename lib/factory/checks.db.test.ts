@@ -69,26 +69,23 @@ import {
   appendFactoryCheckContinuationContext,
   configureFactoryCheck,
   producerCommandObservations,
-  historicalFactoryCheckAssignment,
   factoryCheckAssignment,
   factoryCheckGates,
   factoryRepairBrief,
   currentFactoryRequest,
 } from "./checks";
-import { readPriorReviewArtifactObservations } from "./prior-review-observations";
 import { reconcileFactoryCheck } from "./reconcile-check";
 import {
   createFactoryCheckRecovery,
   type FactoryCheckRecoveryDependencies,
 } from "./check-recovery";
 
-const priorReviewArtifactObservations = readPriorReviewArtifactObservations.bind(null, historicalFactoryCheckAssignment);
 const createFactoryDispatch: typeof rawDispatch = (...args) => resourceBoundFactoryDispatch(args[0], rawDispatch(...args));
 const createFactoryReconciler: typeof rawReconciler = (source, store, questions, consumers, botId, automatic, boundary) =>
   rawReconciler(source, store, questions, consumers, botId, automatic, boundary ?? factoryResourceWorkspace(source));
 
 test(
-  "actual migrated PG/HTTP: review/verify receipt consumers and bounded repair",
+  "actual migrated PG/HTTP: review receipt consumers and bounded repair",
   // This parent includes migrations/setup and more than 90 sequential PG/HTTP cases.
   // Allow their aggregate work under the normal four-suite CI concurrency;
   // individual SQL, lock and model deadlines and all assertions stay unchanged.
@@ -234,10 +231,6 @@ test(
           // The fixture device is "online" only within the 90 s presence window (lib/device-presence.ts),
           // and this file runs for minutes: keep its heartbeat current so a slow runner cannot age it out.
           review: async (tx, task, id) => {
-            await tx.query(`UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1`, [deviceId]);
-            return configureFactoryCheck(tx, task, id, selectedPolicy);
-          },
-          verify: async (tx, task, id) => {
             await tx.query(`UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1`, [deviceId]);
             return configureFactoryCheck(tx, task, id, selectedPolicy);
           },
@@ -389,14 +382,13 @@ test(
       };
       const reconcile = createFactoryReconciler(db, store, questions, {
         review: reconcileFactoryCheck,
-        verify: reconcileFactoryCheck,
       }, coordinatorBot);
-      async function pendingReview(kind: 'repository' | 'report' | 'deliverable' = 'repository', legacy = true, producer?: (runId: string, issueId: string) => Promise<void>, options: { visual?: boolean; publication?: boolean } = {}) {
+      async function pendingReview(kind: 'repository' | 'report' | 'deliverable' = 'repository', producer?: (runId: string, issueId: string) => Promise<void>, options: { visual?: boolean; publication?: boolean } = {}) {
         const issueId = randomUUID(),
           sourceEventId = randomUUID();
         await db.query(
           `INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope) VALUES ($1,'owner','Check fixture',$2,'todo','normal',$3,'bound','workspace')`,
-          [issueId,emitPresentation ? JSON.stringify({type:'doc',content:[]}) : '{}',billingWorkspaceId],
+          [issueId,JSON.stringify({type:'doc',content:[]}),billingWorkspaceId],
         );
         await db.query(
           `INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,'owner',$3,'user_message',$2,'{"text":"Check original request"}')`,
@@ -411,12 +403,6 @@ test(
           missingPermissions: [],
           needsSpec: false,
         });
-        if (legacy) {
-          // Materialize the historical contract before any work: these existing
-          // fixtures keep exercising retained Verify receipts after the upgrade.
-          await db.query(`UPDATE factory_tasks SET route=route-'flowVersion' WHERE id=$1`, [state.task.id]);
-          await db.query(`UPDATE factory_events SET result=jsonb_set(result,'{task,route}',(result#>'{task,route}')-'flowVersion') WHERE "taskId"=$1`, [state.task.id]);
-        }
         const execute = await dispatch("owner", {
           binding: factoryBinding(state.task),
           agentId,
@@ -498,14 +484,14 @@ test(
         const report = {
           summary: "Synthetic terminal report",
           filesChanged: [],
-          verify: {
-            status: failed ? "failed" : "passed",
+          verify: failed ? {
+            status: "failed",
             command,
-            exitCode: failed ? 17 : 0,
+            exitCode: 17,
             signal: null,
             timedOut: false,
-            output: failed ? "ACTUAL_FIXTURE_EXIT_17" : "FIXTURE_PASS",
-          },
+            output: "ACTUAL_FIXTURE_EXIT_17",
+          } : { status: "not_run" },
           check: { sha, readOnly: true },
           criteria: [
             {
@@ -634,290 +620,6 @@ test(
         assert.equal(finished.task.candidateId, null);
         assert.deepEqual(finished.candidates, []);
       });
-      // Native events are synthetic fixtures in the already migrated isolated PG.
-      // The production dispatch, assignment and observation readers remain real.
-      const handoffText = 'mikka-group-policy-v3\npath=claude-code\nstatus=ready\n';
-      const handoffHash = createHash('sha256').update(handoffText).digest('hex');
-      const handoffBase = 'b'.repeat(40);
-      async function artifactInspectionChunks(runId: string, format: 'claude' | 'codex' = 'claude') {
-        const encode = (value: unknown) => format === 'claude'
-          ? JSON.stringify(value) : [{ type: 'text', text: JSON.stringify(value) }];
-        const records = [
-          {
-            toolName: 'mcp__mikka__inspect_artifact',
-            input: { path: 'delivery.txt', expectedUtf8: handoffText },
-            output: encode({ path: 'delivery.txt', bytes: 52, sha256: handoffHash, head: sha,
-              committedSha256: handoffHash, contentMatchesGit: true, matchesExpectedUtf8: true,
-              contentUtf8: handoffText, textUnavailable: null }),
-          },
-          {
-            toolName: 'mcp__mikka__inspect_repository',
-            input: { path: '.', baseCommit: handoffBase },
-            output: encode({ path: '.', head: sha, repository: null,
-              comparison: { baseCommit: handoffBase, head: sha,
-                changes: [{ status: 'A', path: 'delivery.txt' }], truncated: false } }),
-          },
-        ].map((record, index) => ({ ...record, toolCallId: randomUUID(), inputChunkId: randomUUID(),
-          outputChunkId: randomUUID(), inputSeq: 1 + index * 2, outputSeq: 2 + index * 2 }));
-        for (const record of records) for (const [id, seq, chunk] of [
-          [record.inputChunkId, record.inputSeq, { type: 'tool-input-available', toolName: record.toolName,
-            toolCallId: record.toolCallId, input: record.input }],
-          [record.outputChunkId, record.outputSeq, { type: 'tool-output-available',
-            toolCallId: record.toolCallId, output: record.output }],
-        ] as const) await db.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
-          SELECT $1,id,$3,$4,"finishedAt"-interval '500 milliseconds'+($3::int*interval '1 millisecond')
-          FROM agent_runs WHERE id=$2`, [id, runId, seq, JSON.stringify(chunk)]);
-        return records;
-      }
-      async function priorReviewFixture(format: 'claude' | 'codex' = 'claude') {
-        let producerRunId = '';
-        const pending = await pendingReview('deliverable', true, async runId => {
-          producerRunId = runId;
-          await db.query(`UPDATE agent_runs SET report=jsonb_set(report,'{sourceCommit}',to_jsonb($2::text)) WHERE id=$1`,
-            [runId, handoffBase]);
-        });
-        const review = await start(pending.task);
-        const reviewBefore = await state(pending.task.id);
-        const reviewCheck = reviewBefore.attempts.find(a => a.runId === review.runId)!.output.check;
-        assert.ok(reviewCheck);
-        assert.equal(Object.hasOwn(reviewCheck as object, 'priorReviewArtifactObservation'), false,
-          'review must not depend on a future verify observation');
-        const reviewPrompt = (await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId])).rows[0].prompt;
-        assert.doesNotMatch(reviewPrompt, /Host-recorded prior review artifact observations/);
-        const reviewSession = `review-artifact-${pending.task.id}`;
-        await terminal(review.runId, reviewSession, false, report => {
-          report.verify = { status: 'not_run' };
-          report.summary = 'FORGED_REVIEW_REPORT_ONLY_SUCCESS';
-          report.criteria = [{ text: 'Independent artifact inspection', passed: true,
-            evidence: 'FORGED_REVIEW_REPORT_ONLY_SUCCESS' }];
-        });
-        const records = await artifactInspectionChunks(review.runId, format);
-        await reconcile.run('owner', review.runId);
-        const beforeVerify = await state(pending.task.id);
-        assert.equal(beforeVerify.task.stage, 'verify');
-        assert.equal(beforeVerify.task.status, 'pending');
-        const verify = await start(beforeVerify.task);
-        const current = await state(pending.task.id);
-        const candidate = { id: pending.task.candidateId!, executionSha: sha,
-          producerExecution: { runId: producerRunId, sessionId: `execute-${pending.task.issueId}` } };
-        return { task: current.task, candidate, review, verify, reviewSession, records,
-          reviewAttemptId: beforeVerify.attempts.find(a => a.runId === review.runId)!.id };
-      }
-      await t.test('prior review handoff carries real paired artifact observations into verify, which still inspects independently', async () => {
-        for (const format of ['claude', 'codex'] as const) {
-          const fixture = await priorReviewFixture(format);
-          const observed = await priorReviewArtifactObservations(db, fixture.task, fixture.verify.runId, fixture.candidate);
-          assert.equal(observed.data.complete, true);
-          assert.deepEqual(observed.data.incompleteReasons, []);
-          assert.deepEqual([observed.data.taskId, observed.data.requestEpoch, observed.data.candidateId, observed.data.candidateSha],
-            [fixture.task.id, fixture.task.sourceEventId, fixture.candidate.id, sha]);
-          assert.deepEqual([observed.data.review?.attemptId, observed.data.review?.runId, observed.data.review?.sessionId],
-            [fixture.reviewAttemptId, fixture.review.runId, fixture.reviewSession]);
-          assert.equal(observed.data.review?.continuesRunId, null);
-          assert.equal(observed.data.review?.questionContinuationPresent, false);
-          assert.equal(observed.data.records.length, 2);
-          for (const [i, original] of fixture.records.entries()) {
-            const actual = observed.data.records[i];
-            for (const key of ['toolName', 'toolCallId', 'inputChunkId', 'outputChunkId', 'inputSeq', 'outputSeq', 'input', 'output'] as const)
-              assert.deepEqual(actual[key], original[key], `${format}: preserve actual ${key}`);
-          }
-          const run = (await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [fixture.verify.runId])).rows[0];
-          assert.ok(run.prompt.includes(JSON.stringify(observed.data)), 'the actual verify prompt must contain this admitted collection');
-          assert.match(run.prompt, /does not replace your own new independent artifact and repository inspections/);
-          assert.doesNotMatch(run.prompt, /FORGED_REVIEW_REPORT_ONLY_SUCCESS/);
-          const saved = (await state(fixture.task.id)).attempts.find(a => a.runId === fixture.verify.runId)!.output.check as {
-            priorReviewArtifactObservation: { digest: string };
-          };
-          assert.equal(saved.priorReviewArtifactObservation.digest, observed.digest);
-          assert.equal((await db.query('SELECT count(*)::int AS n FROM run_chunks WHERE "runId"=$1', [fixture.verify.runId])).rows[0].n, 0,
-            'the host must not turn historical review chunks into verifier-owned observations');
-          await terminal(fixture.verify.runId, `verify-artifact-${fixture.task.id}`, false, report => {
-            report.verify = { status: 'not_run' };
-            report.criteria = [{ text: 'Independent artifact inspection', passed: true,
-              evidence: 'Synthetic verifier has its own paired native artifact observations.' }];
-          });
-          const fresh = await artifactInspectionChunks(fixture.verify.runId, format);
-          assert.ok(fresh.every(pair => fixture.records.every(old => old.inputChunkId !== pair.inputChunkId && old.outputChunkId !== pair.outputChunkId)));
-          await reconcile.run('owner', fixture.verify.runId);
-          const complete = await state(fixture.task.id);
-          assert.equal(complete.task.stage, 'approval');
-          assert.equal(complete.task.status, 'pending');
-          assert.equal(complete.task.candidateId, fixture.candidate.id);
-          assert.deepEqual(complete.attempts.filter(a => ['review', 'verify'].includes(a.stage)).map(a => a.status), ['passed', 'passed']);
-        }
-      });
-      await t.test('prior review observations retain owner, candidate, epoch, independent SID and latest-review fences', async () => {
-        const fixture = await priorReviewFixture();
-        const tx = await db.connect();
-        const incomplete = (result: Awaited<ReturnType<typeof priorReviewArtifactObservations>>) => {
-          assert.equal(result.data.complete, false);
-          assert.ok(result.data.incompleteReasons.length > 0);
-          assert.deepEqual(result.data.records, []);
-        };
-        try {
-          await tx.query('BEGIN');
-          const original = await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate);
-          await tx.query('SAVEPOINT prior_review_continuation_projection');
-          try {
-            // Test only the reader's projection of continuation metadata on an
-            // already passed review. This does not establish a question/answer
-            // chain, bypass an independence gate, or reconcile this variant.
-            const predecessorId = randomUUID();
-            await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,
-              "baseBranch","agentDefinition",status,"stopReason","sessionId",prompt,"startedAt","finishedAt")
-              SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,
-                "baseBranch","agentDefinition",'stopped','asked_human',"sessionId",'Earlier projection-only segment fixture',
-                "startedAt"-interval '2 seconds',"startedAt"-interval '1 second' FROM agent_runs WHERE id=$1`,
-              [fixture.review.runId, predecessorId]);
-            await tx.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt")
-              SELECT gen_random_uuid(),$2,seq,chunk,"createdAt"-interval '2 seconds' FROM run_chunks WHERE "runId"=$1`,
-              [fixture.review.runId, predecessorId]);
-            await tx.query('UPDATE agent_runs SET "continuesRunId"=$2,"questionContinuation"=$3 WHERE id=$1',
-              [fixture.review.runId, predecessorId, JSON.stringify({ originRunId: predecessorId,
-                originSessionId: fixture.reviewSession, requireSessionResume: true })]);
-            const projected = await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate);
-            assert.equal(projected.data.complete, true, 'continuation metadata alone must not globally suppress the reader');
-            assert.equal(projected.data.review?.runId, fixture.review.runId);
-            assert.equal(projected.data.review?.continuesRunId, predecessorId);
-            assert.equal(projected.data.review?.questionContinuationPresent, true);
-            assert.deepEqual(projected.data.records, original.data.records, 'exclude native records in earlier segments');
-          } finally { await tx.query('ROLLBACK TO SAVEPOINT prior_review_continuation_projection'); }
-          for (const [task, candidate] of [
-            [{ ...fixture.task, userId: 'other' }, fixture.candidate],
-            [{ ...fixture.task, issueId: randomUUID() }, fixture.candidate],
-            [{ ...fixture.task, sourceEventId: randomUUID() }, fixture.candidate],
-            [fixture.task, { ...fixture.candidate, id: randomUUID() }],
-            [fixture.task, { ...fixture.candidate, executionSha: 'c'.repeat(40) }],
-          ] as const) incomplete(await priorReviewArtifactObservations(tx, task, fixture.verify.runId, candidate));
-          const mutations: [string, (tx: import('pg').PoolClient) => Promise<unknown>][] = [
-            ['review no longer binds this candidate', client => client.query('UPDATE factory_attempts SET "candidateId"=NULL WHERE id=$1', [fixture.reviewAttemptId])],
-            ['native review did not succeed', client => client.query("UPDATE agent_runs SET status='failed',\"stopReason\"='error' WHERE id=$1", [fixture.review.runId])],
-            ['verifier reuses review SID', client => client.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [fixture.verify.runId, fixture.reviewSession])],
-            ['attempt SID differs from native SID', client => client.query('UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [fixture.reviewAttemptId, 'wrong-review-session'])],
-            ['review reuses producer SID', async client => {
-              await client.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [fixture.review.runId, fixture.candidate.producerExecution.sessionId]);
-              await client.query('UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [fixture.reviewAttemptId, fixture.candidate.producerExecution.sessionId]);
-            }],
-            ['latest review belongs to another request epoch', client => client.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`,
-              [fixture.reviewAttemptId, randomUUID()])],
-            ['newer failed review must hide the earlier passed review', async client => {
-              await client.query('UPDATE factory_attempts SET position=position+1 WHERE id=$1', [fixture.task.attemptId]);
-              await client.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
-                SELECT $2,"taskId",'review',ordinal+1,position+1,'failed',"candidateId",'Newer failed review fixture',output
-                FROM factory_attempts WHERE id=$1`, [fixture.reviewAttemptId, randomUUID()]);
-            }],
-          ];
-          for (const [label, mutate] of mutations) {
-            await tx.query('SAVEPOINT prior_review_fence');
-            try { await mutate(tx); incomplete(await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate)); }
-            finally { await tx.query('ROLLBACK TO SAVEPOINT prior_review_fence'); }
-            assert.equal((await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate)).data.complete, true, label);
-          }
-          for (const [attemptId, read] of [
-            [fixture.reviewAttemptId, () => priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate)],
-            [fixture.task.attemptId, () => factoryCheckAssignment(tx, 'owner', fixture.verify.runId)],
-          ] as const) for (const [path, value] of [
-            ['{check,sha}', 'd'.repeat(40)], ['{check,candidateId}', randomUUID()],
-            ['{check,requestEpoch}', randomUUID()], ['{check,policy,readOnly}', false],
-            ['{check,command}', 'node unexpected.mjs'], ['{check,inferCommand}', true], ['{check,reportOnly}', false],
-          ] as const) {
-            await tx.query('SAVEPOINT check_assignment');
-            try {
-              await tx.query('UPDATE factory_attempts SET output=jsonb_set(output,$2::text[],$3::jsonb) WHERE id=$1',
-                [attemptId, path, JSON.stringify(value)]);
-              await assert.rejects(read(), { code: 'factoryCheckBindingMismatch' }, path);
-            } finally { await tx.query('ROLLBACK TO SAVEPOINT check_assignment'); }
-          }
-        } finally { await tx.query('ROLLBACK'); tx.release(); }
-      });
-      await t.test('prior review native IO is all-or-incomplete for missing, ambiguous, failed, over-budget or redacted records', async () => {
-        const fixture = await priorReviewFixture();
-        const exhausted = await priorReviewArtifactObservations(db, fixture.task, fixture.verify.runId, fixture.candidate, 0);
-        assert.equal(exhausted.data.complete, false);
-        assert.deepEqual(exhausted.data.records, []);
-        assert.deepEqual(exhausted.data.incompleteReasons, ['prior_review_records_omitted'], 'prior review cannot displace authenticated instructions when the shared evidence budget is exhausted');
-        const pair = fixture.records[0];
-        const tx = await db.connect();
-        const mutateOutput = (client: import('pg').PoolClient, output: unknown) => client.query(
-          `UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}',$2::jsonb) WHERE id=$1`, [pair.outputChunkId, JSON.stringify(output)]);
-        const mutations: [string, string, (tx: import('pg').PoolClient) => Promise<unknown>][] = [
-          ['missing output', 'prior_review_pair_incomplete', client => client.query('DELETE FROM run_chunks WHERE id=$1', [pair.outputChunkId])],
-          ['duplicate output outside the run window', 'prior_review_pair_incomplete', client => client.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
-            SELECT $2,"runId",90,chunk,"createdAt"+interval '1 hour' FROM run_chunks WHERE id=$1`, [pair.outputChunkId, randomUUID()])],
-          ['duplicate native input', 'prior_review_pair_incomplete', client => client.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
-            SELECT $2,"runId",91,chunk,"createdAt" FROM run_chunks WHERE id=$1`, [pair.inputChunkId, randomUUID()])],
-          ['tool error', 'prior_review_content_incomplete', client => client.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{type}','"tool-output-error"'::jsonb) WHERE id=$1`, [pair.outputChunkId])],
-          ['oversized input', 'prior_review_content_incomplete', client => client.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input}',$2::jsonb) WHERE id=$1`,
-            [pair.inputChunkId, JSON.stringify({ path: 'delivery.txt', expectedUtf8: 'x'.repeat(4100) })])],
-          ['oversized output', 'prior_review_content_incomplete', client => mutateOutput(client, 'x'.repeat(12100))],
-          ['redacted output', 'prior_review_content_redacted', client => mutateOutput(client, 'password=fixture-private-prior-review')],
-          ['persisted redaction marker', 'prior_review_content_redacted', client => mutateOutput(client, '[REDACTED]')],
-          ['persisted secret reference', 'prior_review_content_redacted', client => mutateOutput(client, '[secret:fixture-private-prior-review]')],
-          ['collection budget', 'prior_review_records_omitted', async client => {
-            for (const item of fixture.records) await client.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}',$2::jsonb) WHERE id=$1`,
-              [item.outputChunkId, JSON.stringify('x'.repeat(8500))]);
-          }],
-          ['pair count bound', 'prior_review_records_omitted', async client => {
-            for (let i = 0; i < 15; i++) {
-              const toolCallId = randomUUID();
-              for (const [id, seq, chunk] of [
-                [randomUUID(), 10 + 2 * i, { type: 'tool-input-available', toolName: pair.toolName, toolCallId, input: pair.input }],
-                [randomUUID(), 11 + 2 * i, { type: 'tool-output-available', toolCallId, output: pair.output }],
-              ] as const) await client.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
-                SELECT $1,id,$3,$4,"finishedAt"-interval '100 milliseconds' FROM agent_runs WHERE id=$2`,
-                [id, fixture.review.runId, seq, JSON.stringify(chunk)]);
-            }
-          }],
-        ];
-        try {
-          await tx.query('BEGIN');
-          for (const [label, reason, mutate] of mutations) {
-            await tx.query('SAVEPOINT prior_review_content');
-            try {
-              await mutate(tx);
-              const result = await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate);
-              assert.equal(result.data.complete, false, label);
-              assert.ok(result.data.incompleteReasons.includes(reason), label);
-              assert.deepEqual(result.data.records, [], 'do not present the surviving valid repository pair as a complete collection');
-              assert.doesNotMatch(JSON.stringify(result.data), /fixture-private-prior-review/);
-            } finally { await tx.query('ROLLBACK TO SAVEPOINT prior_review_content'); }
-          }
-        } finally { await tx.query('ROLLBACK'); tx.release(); }
-      });
-      await t.test('verify continuation retains frozen prior-review identity and rejects native content or digest drift', async () => {
-        const fixture = await priorReviewFixture();
-        const observed = await priorReviewArtifactObservations(db, fixture.task, fixture.verify.runId, fixture.candidate);
-        const tx = await db.connect();
-        try {
-          await tx.query('BEGIN');
-          const followUp = await appendFactoryCheckContinuationContext(tx, fixture.task, fixture.verify.runId, 'Original saved answer');
-          assert.ok(followUp.includes(JSON.stringify(observed.data)), 'continuation gets the exact admitted historical observations');
-          assert.match(followUp, /^Original saved answer/);
-          for (const value of ['0'.repeat(64), 'not-a-digest']) {
-            await tx.query('SAVEPOINT prior_review_digest');
-            try {
-              await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{check,priorReviewArtifactObservation,digest}',to_jsonb($2::text)) WHERE id=$1`,
-                [fixture.task.attemptId, value]);
-              await assert.rejects(appendFactoryCheckContinuationContext(tx, fixture.task, fixture.verify.runId, 'Original saved answer'),
-                { code: 'factoryCheckBindingMismatch' });
-            } finally { await tx.query('ROLLBACK TO SAVEPOINT prior_review_digest'); }
-          }
-          await tx.query('SAVEPOINT prior_review_raw_drift');
-          try {
-            await tx.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}',$2::jsonb) WHERE id=$1`,
-              [fixture.records[0].outputChunkId, JSON.stringify('Changed actual native observation')]);
-            const changed = await priorReviewArtifactObservations(tx, fixture.task, fixture.verify.runId, fixture.candidate);
-            assert.equal(changed.data.complete, true, 'complete collection is not a synthesized semantic pass');
-            assert.notEqual(changed.digest, observed.digest);
-            await assert.rejects(appendFactoryCheckContinuationContext(tx, fixture.task, fixture.verify.runId, 'Original saved answer'),
-              { code: 'factoryCheckBindingMismatch' });
-          } finally { await tx.query('ROLLBACK TO SAVEPOINT prior_review_raw_drift'); }
-          await tx.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [fixture.review.runId, 'replacement-review-session']);
-          await tx.query('UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [fixture.reviewAttemptId, 'replacement-review-session']);
-          await assert.rejects(appendFactoryCheckContinuationContext(tx, fixture.task, fixture.verify.runId, 'Original saved answer'),
-            { code: 'factoryCheckBindingMismatch' });
-        } finally { await tx.query('ROLLBACK'); tx.release(); }
-      });
       await t.test('a stale local heartbeat rejects direct dispatch until the same pending check receives a real fresh heartbeat', async () => {
         const pending = await pendingReview();
         const before = await state(pending.task.id);
@@ -963,7 +665,7 @@ test(
         } finally { tx.release(); }
       }
       for (const kind of ['repository','report','deliverable'] as const) await t.test(`${kind} report-only completion is durably blocked before handoff`, async () => {
-        const blocked = await pendingReview(kind,false,undefined,{visual:false});
+        const blocked = await pendingReview(kind,undefined,{visual:false});
         assert.equal(blocked.task.stage,'execute');
         assert.equal(blocked.task.status,'blocked');
         assert.equal(blocked.refusal?.code,'factory_visual_evidence_required');
@@ -976,7 +678,7 @@ test(
           (error:unknown)=>error instanceof FactoryError && error.code==='factoryTransition');
       });
       await t.test('retrying a visual-evidence refusal creates a fresh producer candidate and preserves the blocked history',async()=>{
-        const blocked=await pendingReview('repository',false,undefined,{visual:false});
+        const blocked=await pendingReview('repository',undefined,{visual:false});
         const previous=blocked.attempts.find(attempt=>attempt.id===blocked.task.attemptId)!;
         const retried=await store.apply('owner',factoryBinding(blocked.task),randomUUID(),{action:'retry',reason:'Record the implementation verification'});
         assert.equal(retried.task.candidateId,null);
@@ -999,7 +701,7 @@ test(
         // these repairs retain the original repository identity and PR gate.
         const repairRepoId=randomUUID();
         await db.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl","verifyCommand") VALUES($1,$2,'owner','/fixture/public-evidence-repair','/fixture/repo',$3)`,[repairRepoId,deviceId,command]);
-        const pending=await pendingReview('repository',false);
+        const pending=await pendingReview('repository');
         const review=await start(pending.task);
         await terminal(review.runId,`public-retry-review-${pending.task.id}`);
         await reconcile.run('owner',review.runId);
@@ -1029,7 +731,7 @@ test(
         assert.ok(current?.candidates.some(candidate=>candidate.id===blocked.task.candidateId));
       });
       await t.test('only a ready media object from the exact producer session and candidate SHA passes the visual gate',async()=>{
-        const pending = await pendingReview('repository',false);
+        const pending = await pendingReview('repository');
         const producer = pending.candidates.find(candidate=>candidate.id===pending.task.candidateId)!;
         const {rows:[capture]} = await db.query('SELECT id FROM run_captures WHERE "runId"=$1',[producer.runId]);
         const tx=await db.connect();
@@ -1057,7 +759,7 @@ test(
         } finally {await tx.query('ROLLBACK');tx.release();}
       });
       await t.test('reviewer media cannot replace missing producer evidence at the handoff transition',async()=>{
-        const pending=await pendingReview('repository',false);
+        const pending=await pendingReview('repository');
         const producer=pending.candidates.find(candidate=>candidate.id===pending.task.candidateId)!;
         await db.query('DELETE FROM run_captures WHERE "runId"=$1',[producer.runId]);
         const review=await start(pending.task);
@@ -1075,7 +777,7 @@ test(
         assert.equal(blocked.attempts.find(attempt=>attempt.runId===review.runId)?.status,'passed','the review advice remains immutable');
       });
       await t.test('a repaired candidate cannot inherit the previous implementation video',async()=>{
-        const pending=await pendingReview('repository',false,async runId=>{await addFactoryVisualEvidence(db,runId,{kind:'video'});});
+        const pending=await pendingReview('repository',async runId=>{await addFactoryVisualEvidence(db,runId,{kind:'video'});});
         const original=pending.candidates.find(candidate=>candidate.id===pending.task.candidateId)!;
         const repair=await store.apply('owner',factoryBinding(pending.task),randomUUID(),{action:'repair',reason:'Produce the corrected implementation'});
         const execution=await start(repair.task);
@@ -1091,7 +793,7 @@ test(
         assert.equal((await db.query('SELECT id FROM run_captures WHERE "runId"=$1',[execution.runId])).rowCount,0);
       });
       await t.test('retrying an old approval without media returns HTTP 409 and keeps it blocked',async()=>{
-        const pending=await pendingReview('report',false);
+        const pending=await pendingReview('report');
         const review=await start(pending.task);
         await terminal(review.runId,`retry-approval-${pending.task.id}`);
         await reconcile.run('owner',review.runId);
@@ -1107,7 +809,7 @@ test(
       });
       await t.test('a playable producer video hands off only after its exact PR receipt is published, then resumes once without repeating review',async()=>{
         let producerRun='';
-        const pending=await pendingReview('repository',false,async runId=>{
+        const pending=await pendingReview('repository',async runId=>{
           producerRun=runId;
           await addFactoryVisualEvidence(db,runId,{kind:'video'});
         },{publication:false});
@@ -1128,30 +830,27 @@ test(
         assert.equal(ready?.attempts.filter(attempt=>attempt.stage==='approval').length,1);
         assert.equal(await store.resumeEvidenceHandoff('owner',producerRun),null,'duplicate publication events cannot create a second handoff');
       });
-      await t.test('new host-frozen flow hands a single review to the person without a Verify run', async () => {
-        const pending = await pendingReview('repository', false);
-        assert.equal(pending.task.route.flowVersion, 2);
+      await t.test('review receives the producer’s recorded validation before handoff without a command grant', async () => {
+        const pending = await pendingReview('repository', async id => toolChunks(id));
         const review = await start(pending.task);
-        const single = await state(pending.task.id);
-        assert.equal(Object.hasOwn(single.attempts.find(a => a.runId === review.runId)!.output.check as object, 'priorReviewArtifactObservation'), false);
-        assert.doesNotMatch((await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId])).rows[0].prompt,
-          /Host-recorded prior review artifact observations/);
+        const prompt = (await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId])).rows[0].prompt;
+        assert.match(prompt, /Persisted producer command observations/);
+        assert.match(prompt, /Fixture child output/);
         const extras = await factoryCheckAssignment(db, 'owner', review.runId);
         assert.equal(extras.factoryCheck.reportOnly, true);
-        assert.equal(extras.verifyCommand, undefined);
+        assert.equal('verifyCommand' in extras, false);
         await terminal(review.runId, `single-review-${pending.task.id}`, false, report => { report.verify = { status: 'not_run' }; });
         await reconcile('owner');
         const ready = await state(pending.task.id);
         assert.equal(ready.task.stage, 'approval');
         assert.equal(ready.task.status, 'pending');
         assert.equal(ready.attempts.filter(a => a.stage === 'review').length, 1);
-        assert.equal(ready.attempts.filter(a => a.stage === 'verify').length, 0);
         const evidence = await currentEvidence(pending.task.id);
         assert.deepEqual([...new Set(evidence.manifest.artifacts.map(a => a.stage))], ['execute', 'review']);
         assert.deepEqual(evidence.manifest.reviewHistory, []);
       });
       await t.test('single review hands unverified observations to the person with their reason instead of asking for a command', async () => {
-        const pending = await pendingReview('repository', false);
+        const pending = await pendingReview('repository');
         await db.query('UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1', [repoId]);
         try {
           const review = await start(pending.task);
@@ -1166,7 +865,6 @@ test(
           assert.equal(ready.task.stage, 'approval');
           assert.equal(ready.task.status, 'pending');
           assert.equal(ready.attempts.filter(a => a.stage === 'review').length, 1);
-          assert.equal(ready.attempts.filter(a => a.stage === 'verify').length, 0);
           assert.equal((await db.query('SELECT id FROM factory_questions WHERE "taskId"=$1', [pending.task.id])).rowCount, 0);
           const detail = await store.read('owner', pending.task.id);
           const criterion = detail.checks!.find(c => c.runId === review.runId)!.criteria[0] as { status?: string; reason?: string; passed: boolean };
@@ -1177,7 +875,7 @@ test(
         } finally { await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1', [repoId, command]); }
       });
       for (const kind of ['report', 'deliverable'] as const) await t.test(`${kind} human acceptance completes the public flow through its real receipt without changing the review verdict`, async () => {
-        const pending = await pendingReview(kind, false);
+        const pending = await pendingReview(kind);
         const review = await start(pending.task);
         await terminal(review.runId, `accepted-${pending.task.id}`, false, report => {
           report.verify = { status: 'not_run' }; report.reviewVerdict = 'needs_judgment';
@@ -1222,7 +920,7 @@ test(
         try {
           const captureId = randomUUID();
           let producerRun = '';
-          const initial = await pendingReview('repository',false,async (runId,issueId) => {
+          const initial = await pendingReview('repository',async (runId,issueId) => {
             producerRun = runId;
             const report = { summary: 'Implemented a readable report', filesChanged: ['README.md'], sourceCommit: sha, publish: { commit: sha, pushed: true }, verify: { status: 'not_run' },
               criteria: [ { text: 'End-to-end execution', passed: false, status: 'unverified', reason: 'No executable test command exists in this repository.' },
@@ -1301,7 +999,7 @@ test(
       await t.test('acceptance history survives live run cleanup and keeps task and Artifact deletion semantics', async () => {
         emitPresentation=true;
         try {
-          const pending=await pendingReview('repository',false,async runId=>{
+          const pending=await pendingReview('repository',async runId=>{
             await db.query('UPDATE agent_runs SET report=$2 WHERE id=$1',[runId,JSON.stringify({summary:'Retained acceptance receipt',filesChanged:[],sourceCommit:sha,publish:{commit:sha,pushed:true},verify:{status:'passed'},
               criteria:[{text:'Retained observation',passed:true,status:'passed',evidence:'Observed before live run cleanup.'}]})]);
           });
@@ -1329,7 +1027,7 @@ test(
         emitPresentation=true;
         try {
           const criterionId=randomUUID();
-          const pending=await pendingReview('repository',false,async runId=>{
+          const pending=await pendingReview('repository',async runId=>{
             await db.query('UPDATE agent_runs SET report=$2 WHERE id=$1',[runId,JSON.stringify({summary:'Implementation observed one success',filesChanged:[],sourceCommit:sha,publish:{commit:sha,pushed:true},verify:{status:'passed'},
               criteria:[{criterionId,text:'Behavior',passed:true,status:'passed',evidence:'Implementation fixture passed.'}]})]);
           });
@@ -1434,7 +1132,7 @@ test(
       });
 
       await t.test('single review can hand an ambiguous finding to the person without starting a repair or a second review', async () => {
-        const pending = await pendingReview('repository', false);
+        const pending = await pendingReview('repository');
         const review = await start(pending.task);
         await terminal(review.runId, `judgment-review-${pending.task.id}`, false, report => {
           report.verify = { status: 'not_run' };
@@ -1448,7 +1146,7 @@ test(
         assert.equal((ready.attempts.find(a => a.id === review.task.attemptId)?.output.completion as { reviewVerdict?: string } | undefined)?.reviewVerdict, 'needs_judgment');
       });
       await t.test('single-review repair hands off its new candidate and keeps earlier findings tied to the old SHA', async () => {
-        const pending = await pendingReview('repository', false);
+        const pending = await pendingReview('repository');
         const review = await start(pending.task);
         await terminal(review.runId, `single-review-failed-${pending.task.id}`, true);
         await reconcile('owner');
@@ -1471,7 +1169,6 @@ test(
         assert.equal(ready.task.stage, 'approval');
         assert.equal(ready.task.status, 'pending');
         assert.equal(ready.attempts.filter(a => a.stage === 'review').length, 1);
-        assert.equal(ready.attempts.filter(a => a.stage === 'verify').length, 0);
         const evidence = await currentEvidence(pending.task.id);
         assert.equal(evidence.manifest.candidate.sha, repairedSha);
         assert.deepEqual([...new Set(evidence.manifest.artifacts.map(a => a.stage))], ['execute']);
@@ -1483,82 +1180,60 @@ test(
         assert.equal(evidence.manifest.reviewHistory![0].status, 'failed');
         assert.ok(evidence.evidence.every(a => a.candidateId === ready.task.candidateId));
       });
-      for (const stage of ["review", "verify"] as const) {
-        for (const prerequisite of ["harness"] as const) {
-          await t.test(
-            `${stage} missing ${prerequisite} persists blocked after rollback, without an orphan run`,
-            async () => {
-              let pending = await pendingReview();
-              if (stage === "verify") {
-                const review = await start(pending.task);
-                await terminal(review.runId, `review-${pending.task.id}`);
-                await reconcile("owner");
-                pending = await state(pending.task.id);
-              }
-              const beforeRuns = (await db.query(
-                'SELECT id FROM agent_runs WHERE "issueId"=$1 ORDER BY id',
-                [pending.task.issueId],
-              )).rows;
-              const code = "factoryCheckHarnessUnavailable";
-              if (prerequisite === "harness")
-                await db.query("UPDATE devices SET harnesses='[]' WHERE id=$1", [deviceId]);
-              else
-                await db.query('UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1', [repoId]);
-              try {
-                await assert.rejects(
-                  observeFactoryCheckDispatch(store, dispatch)("owner", {
-                    binding: {
-                      ...factoryBinding(pending.task),
-                      taskId:pending.task.id.toUpperCase(),
-                      issueId:pending.task.issueId.toUpperCase(),
-                      attemptId:pending.task.attemptId.toUpperCase(),
-                      candidateId:pending.task.candidateId!.toUpperCase(),
-                    }, agentId:agentId.toUpperCase(), deviceRepoId: repoId.toUpperCase(),
-                  }),
-                  (error: unknown) => error instanceof FactoryError && error.code === code,
-                );
-              } finally {
-                if (prerequisite === "harness")
-                  await db.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify([{harness:"codex",installed:true}])]);
-                else
-                  await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1', [repoId, command]);
-              }
-              const blocked = await state(pending.task.id);
-              assert.equal(blocked.task.status, "blocked");
-              assert.equal(blocked.task.stage, stage);
-              assert.equal(blocked.task.candidateId, pending.task.candidateId);
-              assert.equal(blocked.task.attemptId, pending.task.attemptId);
-              assert.equal(blocked.task.revision, pending.task.revision + 1);
-              const attempt = blocked.attempts.find(a => a.id === pending.task.attemptId)!;
-              assert.equal(attempt.runId, null);
-              assert.deepEqual(attempt.output.dispatch, {code,agentId,deviceRepoId:repoId});
-              assert.deepEqual((await db.query('SELECT id FROM agent_runs WHERE "issueId"=$1 ORDER BY id',[pending.task.issueId])).rows,beforeRuns);
-              // Repeating the stale request creates neither another run nor a
-              // second blocked observation; it is not a successful replay.
-              await assert.rejects(observeFactoryCheckDispatch(store,dispatch)("owner",{
-                binding:factoryBinding(pending.task),agentId,deviceRepoId:repoId,
-              }));
-              assert.deepEqual(await state(pending.task.id),blocked);
-            },
-          );
-        }
-      }
-      for (const stage of ["review","verify"] as const) await t.test(`${stage} missing command queues an independent inference check instead of blocking dispatch`, async () => {
-        let pending = await pendingReview();
-        if (stage === "verify") {
-          const review = await start(pending.task);
-          await terminal(review.runId, `review-${pending.task.id}`);
-          await reconcile("owner");
-          pending = await state(pending.task.id);
-        }
+      await t.test(
+      "Missing review harness persists blocked after rollback without an orphan run",
+        async () => {
+          const pending = await pendingReview();
+          const beforeRuns = (await db.query(
+            'SELECT id FROM agent_runs WHERE "issueId"=$1 ORDER BY id',
+            [pending.task.issueId],
+          )).rows;
+          const code = "factoryCheckHarnessUnavailable";
+          await db.query("UPDATE devices SET harnesses='[]' WHERE id=$1", [deviceId]);
+          try {
+            await assert.rejects(
+              observeFactoryCheckDispatch(store, dispatch)("owner", {
+                binding: {
+                  ...factoryBinding(pending.task),
+                  taskId:pending.task.id.toUpperCase(),
+                  issueId:pending.task.issueId.toUpperCase(),
+                  attemptId:pending.task.attemptId.toUpperCase(),
+                  candidateId:pending.task.candidateId!.toUpperCase(),
+                }, agentId:agentId.toUpperCase(), deviceRepoId: repoId.toUpperCase(),
+              }),
+              (error: unknown) => error instanceof FactoryError && error.code === code,
+            );
+          } finally {
+            await db.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify([{harness:"codex",installed:true}])]);
+          }
+          const blocked = await state(pending.task.id);
+          assert.equal(blocked.task.status, "blocked");
+          assert.equal(blocked.task.stage, "review");
+          assert.equal(blocked.task.candidateId, pending.task.candidateId);
+          assert.equal(blocked.task.attemptId, pending.task.attemptId);
+          assert.equal(blocked.task.revision, pending.task.revision + 1);
+          const attempt = blocked.attempts.find(a => a.id === pending.task.attemptId)!;
+          assert.equal(attempt.runId, null);
+          assert.deepEqual(attempt.output.dispatch, {code,agentId,deviceRepoId:repoId});
+          assert.deepEqual((await db.query('SELECT id FROM agent_runs WHERE "issueId"=$1 ORDER BY id',[pending.task.issueId])).rows,beforeRuns);
+          // Repeating the stale request creates neither another run nor a
+          // second blocked observation; it is not a successful replay.
+          await assert.rejects(observeFactoryCheckDispatch(store,dispatch)("owner",{
+            binding:factoryBinding(pending.task),agentId,deviceRepoId:repoId,
+          }));
+          assert.deepEqual(await state(pending.task.id),blocked);
+        },
+      );
+      await t.test('a missing repository command never grants inference to a reviewer', async () => {
+        const pending = await pendingReview();
         await db.query('UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1',[repoId]);
         try {
           const dispatched = await start(pending.task);
           const snapshot = await state(pending.task.id);
           const check = snapshot.attempts.find(a => a.runId === dispatched.runId)!.output.check as {inferCommand:boolean;reportOnly:boolean;command:string|null};
           assert.equal(snapshot.task.status,"running");
-          assert.equal(check.inferCommand,true);
-          assert.equal(check.reportOnly,stage === "review");
+          assert.equal(check.inferCommand,false);
+          assert.equal(check.reportOnly,true);
           assert.equal(check.command,null);
         } finally { await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1',[repoId,command]); }
       });
@@ -1577,13 +1252,8 @@ test(
           assert.equal((failed.attempts.find(a => a.runId === review.runId)!.output.completion as {trustedFailureProvenance:boolean}).trustedFailureProvenance, true);
         } finally { await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1',[repoId,command]); }
       });
-      for (const stage of ["review","verify","conflict"] as const) await t.test(stage === "conflict" ? "a quota child with conflicting frozen routing is blocked" : `${stage} quota fallback restarts independently and preserves the exact candidate assignment`, async () => {
-        let pending = await pendingReview();
-        if (stage === "verify") {
-          const review = await start(pending.task);
-          await terminal(review.runId, `review-${pending.task.id}`);
-          await reconcile("owner"); pending = await state(pending.task.id);
-        }
+      for (const stage of ["review","conflict"] as const) await t.test(stage === "conflict" ? "a quota child with conflicting frozen routing is blocked" : `${stage} quota fallback restarts independently and preserves the exact candidate assignment`, async () => {
+        const pending = await pendingReview();
         const original = await start(pending.task);
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
         const childId = randomUUID();
@@ -1681,7 +1351,7 @@ test(
             const base = defaultRunPolicy();
             selectedPolicy = {
               ...base,
-              permissions: { ...base.permissions, network: decision },
+              permissions: { ...base.permissions, network: decision, git_push: "allow" },
               networkAllow: ["allowed.example.invalid"],
             };
             let dispatched: Awaited<ReturnType<typeof dispatch>>;
@@ -1703,6 +1373,9 @@ test(
                 (extras.policy as RunPolicy).permissions.network,
                 decision,
               );
+              assert.equal((extras.policy as RunPolicy).permissions.git_push, "deny");
+              const frozen = (await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [pending.task.attemptId])).rows[0];
+              assert.equal(frozen.output.check.policy.permissions.git_push, "deny");
               assert.deepEqual((extras.policy as RunPolicy).networkAllow, [
                 "allowed.example.invalid",
               ]);
@@ -1728,7 +1401,7 @@ test(
               d.runId,
             );
             assert.equal(extras.baseBranch, sha);
-            assert.equal(extras.verifyCommand, command);
+            assert.equal('verifyCommand' in extras, false);
             // No domain list: network access is open (ADR 2026-11-27-1615).
             assert.deepEqual((extras.policy as any).networkAllow, []);
             await tx.query("ROLLBACK");
@@ -1809,11 +1482,11 @@ test(
           );
           await terminal(d.runId, `review-${r.task.id}`);
           await reconcile("owner");
-          assert.equal((await state(r.task.id)).task.stage, "verify");
+          assert.equal((await state(r.task.id)).task.stage, "approval");
         },
       );
       await t.test(
-        "separate review/verify pass reaches approval only with paired original verifier chunks",
+        "review hands off both capture kinds from its own session with no invented command receipts",
         async () => {
           const r = await pendingReview(),
             review = await start(r.task);
@@ -1824,55 +1497,37 @@ test(
           );
           await terminal(review.runId, `review-${r.task.id}`);
           await capture(shot, review.runId, "image");
-          await reconcile("owner");
-          const verify = await start((await state(r.task.id)).task);
-          await terminal(verify.runId, `verify-${r.task.id}`);
-          await capture(clip, verify.runId, "video");
-          await toolChunks(verify.runId);
+          await capture(clip, review.runId, "video");
           await reconcile("owner");
           const done = await state(r.task.id);
           assert.equal(done.task.stage, "approval");
           assert.equal(done.task.status, "pending");
-          for (const [stage, captureId, kind] of [["review", shot, "screenshot"], ["verify", clip, "video"]]) {
-            const refs = done.attempts.find(a => a.stage === stage)!.evidence as { artifact: string; kind: string }[];
-            assert.deepEqual(refs.filter(e => e.artifact.startsWith("run-capture:")).map(e => [e.artifact, e.kind]), [[`run-capture:${captureId}`, kind]]);
-          }
-          const evidence = done.attempts.find((a) => a.stage === "verify")!
-            .evidence as any[];
-          assert.equal(
-            evidence.filter((e) => e.artifact.startsWith("run-chunk:")).length,
-            2,
-          );
+          const refs = done.attempts.find(a => a.stage === 'review')!.evidence;
+          assert.deepEqual(refs.filter(e => e.artifact.startsWith('run-capture:')).map(e => [e.artifact, e.kind]).sort(),
+            [[`run-capture:${shot}`, 'screenshot'], [`run-capture:${clip}`, 'video']].sort());
+          assert.equal(refs.some(e => e.artifact.startsWith('run-chunk:')), false);
           assert.equal(
             new Set(
               done.attempts.filter((a) => a.runId).map((a) => a.sessionId),
             ).size,
-            3,
+            2,
           );
         },
       );
       for (const mode of [
         "model-only",
         "wrong-sha",
-        "missing-chunks",
-        "tool-error",
-        "post-finish-chunks",
+        "unearned-command-pass",
+        "missing-evidence",
+        "unverified-without-reason",
+        "writable-check",
         "forged-failure",
       ] as const)
         await t.test(
           `reject ${mode} without advance or automatic repair`,
           async () => {
             const r = await pendingReview();
-            let d = await start(r.task);
-            if (
-              mode === "missing-chunks" ||
-              mode === "tool-error" ||
-              mode === "post-finish-chunks"
-            ) {
-              await terminal(d.runId, `review-${r.task.id}`);
-              await reconcile("owner");
-              d = await start((await state(r.task.id)).task);
-            }
+            const d = await start(r.task);
             await terminal(
               d.runId,
               `negative-${r.task.id}`,
@@ -1880,32 +1535,30 @@ test(
               (report) => {
                 if (mode === "model-only" || mode === "forged-failure")
                   delete report.check;
+                if (mode === "unearned-command-pass") report.verify = { status: "passed", command, exitCode: 0 };
                 if (mode === "wrong-sha") report.check.sha = "b".repeat(40);
+                if (mode === "missing-evidence") report.criteria[0].evidence = " ";
+                if (mode === "unverified-without-reason") report.criteria = [{ text: 'Unknown', passed: false, status: 'unverified' }];
+                if (mode === "writable-check") report.check.readOnly = false;
               },
             );
-            if (mode === "tool-error") await toolChunks(d.runId, true);
-            if (mode === "post-finish-chunks")
-              await toolChunks(d.runId, false, true);
             await reconcile("owner");
             const result = await state(r.task.id);
             assert.equal(result.task.status, "blocked");
+            const rejected = result.attempts.find(a => a.runId === d.runId)!;
+            assert.equal(Object.hasOwn(rejected.output.completion as object, 'reviewVerdict'), false);
             assert.equal(
               result.attempts.filter((a) => a.stage === "execute").length,
               1,
             );
           },
         );
-      for (const phase of ['review', 'verify'] as const) for (const machineState of ['running', 'paused'] as const)
+      for (const machineState of ['running', 'paused'] as const)
         for (const kind of ['repository', 'deliverable'] as const)
-        for (const hosted of (kind === 'repository' && phase === 'review' && machineState === 'paused' ? [false,true] : [false]))
-        await t.test((hosted ? 'Cloudflare ' : '') + kind + ' ' + phase + ' question continuation keeps its owned ' + machineState + ' VM, issue, candidate and original session without a parent runtime', async () => {
+        for (const hosted of (kind === 'repository' && machineState === 'paused' ? [false,true] : [false]))
+        await t.test((hosted ? 'Cloudflare ' : '') + kind + ' review question continuation keeps its owned ' + machineState + ' VM, issue, candidate and original session without a parent runtime', async () => {
           const pending = await pendingReview(kind);
-          let origin = await start(pending.task);
-          if (phase === 'verify') {
-            await terminal(origin.runId, 'review-' + pending.task.id);
-            await reconcile('owner');
-            origin = await start((await state(pending.task.id)).task);
-          }
+          const origin = await start(pending.task);
           let outputChunkId: string | undefined;
           if (kind === 'deliverable') {
             // The native checker already has the old empty collection. A fresh
@@ -1998,7 +1651,7 @@ test(
             assert.ok(run.questionContinuation.followUp.includes(outputChunkId));
             assert.match(run.questionContinuation.followUp, /52 REPORT.md/);
             assert.doesNotMatch(run.questionContinuation.followUp, /Original issue and standing instructions|Producing run report \(observations/);
-          } else assert.doesNotMatch(run.questionContinuation.followUp, /Current host-recorded command evidence/);
+          } else assert.match(run.questionContinuation.followUp, /Current host-recorded command evidence/);
           assert.equal((await state(pending.task.id)).task.candidateId, pending.task.candidateId);
           assert.deepEqual((await db.query('SELECT to_jsonb(r) AS run FROM agent_runs r WHERE id=$1', [origin.runId])).rows, beforeRun);
           assert.deepEqual((await db.query('SELECT to_jsonb(c) AS candidate FROM factory_candidates c WHERE id=$1', [pending.task.candidateId])).rows, beforeCandidate);
@@ -2051,8 +1704,8 @@ test(
               assert.equal(extras.requireSessionResume, true);
               assert.equal(extras.resumeSessionId, nativeSession);
               assert.equal(extras.baseBranch, sha);
-              assert.deepEqual(extras.factoryCheck, { stage: phase, inferCommand: false, reportOnly: kind === 'deliverable' });
-              assert.equal(extras.verifyCommand, kind === 'deliverable' ? undefined : command);
+              assert.deepEqual(extras.factoryCheck, { stage: 'review', inferCommand: false, reportOnly: true });
+              assert.equal(extras.verifyCommand, undefined);
               assert.equal((extras.policy as RunPolicy).readOnly, true);
               assert.equal(extras.followUp, run.questionContinuation.followUp, 'the actual native message receives the fresh host evidence');
               if (outputChunkId) {
@@ -2084,7 +1737,12 @@ test(
             const recovery = { requestId: randomUUID(), ...blocked.recoverReference! };
             const failedBefore = (await db.query('SELECT to_jsonb(r) AS run FROM agent_runs r WHERE id=$1', [run.id])).rows;
             const answerBefore = (await db.query('SELECT answer,"answerFingerprint",result FROM factory_questions WHERE id=$1', [q.id])).rows;
-            const recovered = await cloudQuestions.recover({ source: 'human', userId: 'owner', sessionId: browserSessionId }, recovery);
+            const actor = { source: 'human' as const, userId: 'owner', sessionId: browserSessionId };
+            const original = (await db.query('SELECT output FROM factory_attempts WHERE id=$1', [resumed.task.attemptId])).rows[0];
+            await db.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{check,reportOnly}','false') WHERE id=$1`, [resumed.task.attemptId]);
+            await assert.rejects(cloudQuestions.recover(actor, recovery), { code: 'factoryCheckBindingMismatch' });
+            await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [resumed.task.attemptId, original.output]);
+            const recovered = await cloudQuestions.recover(actor, recovery);
             const recoveryRun = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [recovered.continuationRunId])).rows[0];
             assert.ok(recoveryRun.questionContinuation.followUp.includes(outputChunkId!));
             assert.doesNotMatch(recoveryRun.questionContinuation.followUp, /Answer to execution question|Original issue and standing instructions/);
@@ -2130,288 +1788,266 @@ test(
             return;
           }
           await terminal(run.id, nativeSession);
-          if (phase === 'verify' && kind === 'repository') await toolChunks(run.id);
           await reconcile('owner');
-          assert.equal((await state(pending.task.id)).task.stage, phase === 'review' ? 'verify' : 'approval');
+          assert.equal((await state(pending.task.id)).task.stage, 'approval');
         });
-      for (const kind of ['deliverable', 'report'] as const)
-        for (const phase of ['review', 'verify'] as const)
-          await t.test(`a ${kind} ${phase} question cannot turn an Owner explanation into a verification command`, async () => {
-            const pending = await pendingReview(kind);
-            let running = await start(pending.task);
-            if (phase === 'verify') {
-              await terminal(running.runId, `review-${pending.task.id}`);
-              await reconcile('owner');
-              running = await start((await state(pending.task.id)).task);
+      for (const kind of ['repository', 'deliverable', 'report'] as const)
+        await t.test(`a ${kind} review question cannot turn an Owner explanation into a verification command`, async () => {
+          const pending = await pendingReview(kind);
+          const running = await start(pending.task);
+          const origin = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [running.runId])).rows[0];
+          const sessionId = `artifact-question-${running.runId}`, questionId = randomUUID();
+          const report = { summary: 'Missing recorded evidence, not a missing repository command.',
+            question: { questionId, kind: 'decision', purpose: 'verification_command',
+              question: 'May I continue inspecting this candidate after the evidence becomes available?', options: [] } };
+          await db.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,
+            "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
+            [running.runId, sessionId, JSON.stringify(report)]);
+          const recorded = await questions.record('owner', running.runId);
+          const q = await questions.escalate('owner', { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' });
+          assert.equal((q.request as any).handoff.purpose, 'verification_command', 'record retains the authentic handoff, including its mistake');
+          const oldAttempt = (await db.query('SELECT * FROM factory_attempts WHERE id=$1', [running.task.attemptId])).rows[0];
+          assert.deepEqual([oldAttempt.output.check.reportOnly, oldAttempt.output.check.inferCommand, oldAttempt.output.check.command],
+            [true, false, null], 'the host configured the artifact check before the model asked');
+          const browserSessionId = randomUUID();
+          await db.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
+            VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`, [browserSessionId, randomUUID()]);
+          const answer = { reference: q.reference, answerId: randomUUID(),
+            text: kind === 'repository' ? 'Continue inspecting the same candidate.\nThis is an explanation, not a command.' : 'Continue inspecting the same candidate. This is an explanation, not a command.' };
+          const post = (userId = 'owner') => handleFactoryQuestion(questions, {
+            actor: { userId, sessionId: browserSessionId }, authorization: null, method: 'POST',
+            questionId, origin: 'http://127.0.0.1', url: 'http://127.0.0.1', body: answer,
+          });
+          const snapshot = async () => (await db.query(`SELECT to_jsonb(t) AS task,to_jsonb(q) AS question,
+            (SELECT count(*)::int FROM agent_runs WHERE "issueId"=t."issueId") AS runs,
+            (SELECT count(*)::int FROM factory_events WHERE "taskId"=t.id) AS events,
+            (SELECT "verifyCommand" FROM device_repos WHERE id=$2) AS command,
+            (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s."remoteKey"),'[]'::jsonb) FROM repository_settings s WHERE "userId"='owner') AS settings
+            FROM factory_tasks t JOIN factory_questions q ON q."taskId"=t.id AND q.id=$3 WHERE t.id=$1`,
+            [running.task.id, repoId, questionId])).rows[0];
+          const before = await snapshot();
+          await assert.rejects(factoryCheckAssignment(db, 'owner', running.runId), { code: 'factoryCheckBindingMismatch' },
+            'the normal claim reader must still reject waiting checks');
+          assert.equal((await post('other')).status, 404);
+          assert.deepEqual(await snapshot(), before);
+          if (kind === 'report') {
+            const rejects = [
+              ['missing', null], ['contradictory inference', { ...oldAttempt.output.check, inferCommand: true }],
+              ['not report-only', { ...oldAttempt.output.check, reportOnly: false }],
+              ['unexpected command', { ...oldAttempt.output.check, command: 'node forbidden.mjs' }],
+              ['wrong stage', { ...oldAttempt.output.check, stage: 'execute' }],
+              ['wrong candidate', { ...oldAttempt.output.check, candidateId: randomUUID() }],
+              ['wrong SHA', { ...oldAttempt.output.check, sha: 'b'.repeat(40) }],
+              ['wrong repository', { ...oldAttempt.output.check, repository: '/another/repo' }],
+              ['wrong device repository', { ...oldAttempt.output.check, deviceRepoId: randomUUID() }],
+              ['wrong environment', { ...oldAttempt.output.check, environment: 'device:another' }],
+              ['wrong epoch', { ...oldAttempt.output.check, requestEpoch: randomUUID() }],
+              ['writable policy', { ...oldAttempt.output.check, policy: { ...oldAttempt.output.check.policy, readOnly: false } }],
+            ] as const;
+            for (const [label, check] of rejects) {
+              await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [oldAttempt.id, JSON.stringify({ ...oldAttempt.output, check })]);
+              try {
+                const response = await post();
+                assert.equal(response.status, 409, label);
+                assert.deepEqual(await snapshot(), before, `${label} must roll back without recording an answer or command`);
+              } finally { await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [oldAttempt.id, JSON.stringify(oldAttempt.output)]); }
             }
-            const origin = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [running.runId])).rows[0];
-            const sessionId = `artifact-question-${running.runId}`, questionId = randomUUID();
-            const report = { summary: 'Missing recorded evidence, not a missing repository command.',
-              question: { questionId, kind: 'decision', purpose: 'verification_command',
-                question: 'May I continue inspecting this candidate after the evidence becomes available?', options: [] } };
-            await db.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,
-              "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
-              [running.runId, sessionId, JSON.stringify(report)]);
-            const recorded = await questions.record('owner', running.runId);
-            const q = await questions.escalate('owner', { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' });
-            assert.equal((q.request as any).handoff.purpose, 'verification_command', 'record retains the authentic handoff, including its mistake');
-            const oldAttempt = (await db.query('SELECT * FROM factory_attempts WHERE id=$1', [running.task.attemptId])).rows[0];
-            assert.deepEqual([oldAttempt.output.check.reportOnly, oldAttempt.output.check.inferCommand, oldAttempt.output.check.command],
-              [true, false, null], 'the host configured the artifact check before the model asked');
-            const browserSessionId = randomUUID();
-            await db.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
-              VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`, [browserSessionId, randomUUID()]);
-            const answer = { reference: q.reference, answerId: randomUUID(),
-              text: phase === 'verify' && kind === 'report' ? 'Continue inspecting the same candidate.\nThis is an explanation, not a command.' : 'Continue inspecting the same candidate. This is an explanation, not a command.' };
-            const post = (userId = 'owner') => handleFactoryQuestion(questions, {
-              actor: { userId, sessionId: browserSessionId }, authorization: null, method: 'POST',
-              questionId, origin: 'http://127.0.0.1', url: 'http://127.0.0.1', body: answer,
-            });
-            const snapshot = async () => (await db.query(`SELECT to_jsonb(t) AS task,to_jsonb(q) AS question,
-              (SELECT count(*)::int FROM agent_runs WHERE "issueId"=t."issueId") AS runs,
-              (SELECT count(*)::int FROM factory_events WHERE "taskId"=t.id) AS events,
-              (SELECT "verifyCommand" FROM device_repos WHERE id=$2) AS command,
-              (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s."remoteKey"),'[]'::jsonb) FROM repository_settings s WHERE "userId"='owner') AS settings
-              FROM factory_tasks t JOIN factory_questions q ON q."taskId"=t.id AND q.id=$3 WHERE t.id=$1`,
-              [running.task.id, repoId, questionId])).rows[0];
-            const before = await snapshot();
-            await assert.rejects(factoryCheckAssignment(db, 'owner', running.runId), { code: 'factoryCheckBindingMismatch' },
-              'the normal claim reader must still reject waiting checks');
-            assert.equal((await post('other')).status, 404);
-            assert.deepEqual(await snapshot(), before);
-            if (kind === 'report' && phase === 'review') {
-              const rejects = [
-                ['missing', null], ['contradictory inference', { ...oldAttempt.output.check, inferCommand: true }],
-                ['not report-only', { ...oldAttempt.output.check, reportOnly: false }],
-                ['unexpected command', { ...oldAttempt.output.check, command: 'node forbidden.mjs' }],
-                ['wrong stage', { ...oldAttempt.output.check, stage: phase === 'review' ? 'verify' : 'review' }],
-                ['wrong candidate', { ...oldAttempt.output.check, candidateId: randomUUID() }],
-                ['wrong SHA', { ...oldAttempt.output.check, sha: 'b'.repeat(40) }],
-                ['wrong repository', { ...oldAttempt.output.check, repository: '/another/repo' }],
-                ['wrong device repository', { ...oldAttempt.output.check, deviceRepoId: randomUUID() }],
-                ['wrong environment', { ...oldAttempt.output.check, environment: 'device:another' }],
-                ['wrong epoch', { ...oldAttempt.output.check, requestEpoch: randomUUID() }],
-                ['writable policy', { ...oldAttempt.output.check, policy: { ...oldAttempt.output.check.policy, readOnly: false } }],
-              ] as const;
-              for (const [label, check] of rejects) {
-                await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [oldAttempt.id, JSON.stringify({ ...oldAttempt.output, check })]);
-                try {
-                  const response = await post();
-                  assert.equal(response.status, 409, label);
-                  assert.deepEqual(await snapshot(), before, `${label} must roll back without recording an answer or command`);
-                } finally { await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [oldAttempt.id, JSON.stringify(oldAttempt.output)]); }
+            const otherWorkspaceId = randomUUID(), otherBotId = randomUUID();
+            await db.query(`INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,'owner','Another owned workspace',$2)`, [otherWorkspaceId, otherWorkspaceId]);
+            await db.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,'owner','Other scope')`, [otherBotId, otherWorkspaceId]);
+            await assert.rejects(db.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [running.runId, otherBotId]),
+              { code: '23514', message: 'taskWorkspaceMismatch' }, 'same owner cannot bind the runtime to another workspace');
+            assert.equal((await db.query('SELECT "botId" FROM agent_runs WHERE id=$1', [running.runId])).rows[0].botId, origin.botId);
+            assert.deepEqual(await snapshot(), before, 'a rejected runtime transfer records no answer or command');
+            await db.query("UPDATE factory_tasks SET status='running' WHERE id=$1", [running.task.id]);
+            try { assert.equal((await post()).status, 409, 'not a waiting question'); }
+            finally { await db.query("UPDATE factory_tasks SET status='waiting' WHERE id=$1", [running.task.id]); }
+          }
+          const response = await post();
+          assert.equal(response.status, 200, JSON.stringify(response.body));
+          const resumed = response.body as { continuationRunId: string; replayed: boolean };
+          const after = await snapshot();
+          assert.equal(after.command, before.command);
+          assert.deepEqual(after.settings, before.settings, 'even a multiline Owner explanation never becomes repository settings');
+          assert.deepEqual(after.question.request, before.question.request);
+          assert.equal(after.question.originRunId, running.runId);
+          assert.equal(after.question.originSessionId, sessionId);
+          assert.equal(after.task.candidateId, before.task.candidateId);
+          assert.equal(after.task.stage, 'review');
+          const child = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.continuationRunId])).rows[0];
+          assert.equal(child.agentDefinition.definitionDigest, origin.agentDefinition.definitionDigest);
+          assert.equal(child.questionContinuation.originSessionId, sessionId);
+          assert.equal(child.questionContinuation.requireSessionResume, true);
+          assert.deepEqual((await db.query('SELECT report FROM agent_runs WHERE id=$1', [running.runId])).rows[0].report, report);
+          const replay = await post();
+          assert.equal(replay.status, 200);
+          assert.equal((replay.body as typeof resumed).continuationRunId, resumed.continuationRunId);
+          assert.equal((replay.body as typeof resumed).replayed, true);
+          assert.deepEqual(await snapshot(), after, 'same answer replay does not make a second run or update settings');
+          await factoryResourceWorkspace(db)('owner', running.task.id, async () => {
+            const tx = await db.connect();
+            try {
+              await tx.query('BEGIN');
+              const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId);
+              assert.equal(extras.requireSessionResume, true);
+              assert.equal(extras.resumeSessionId, sessionId);
+              assert.equal(extras.verifyCommand, undefined);
+              assert.deepEqual(extras.factoryCheck, { stage: 'review', inferCommand: false, reportOnly: true });
+              await tx.query('ROLLBACK');
+            } finally { await tx.query('ROLLBACK'); tx.release(); }
+          });
+          await terminal(resumed.continuationRunId, sessionId);
+          await reconcile('owner');
+          assert.equal((await questions.read('owner', questionId)).status, 'resolved');
+          const completed = await state(running.task.id);
+          assert.equal(completed.task.candidateId, before.task.candidateId);
+          assert.equal(completed.attempts.find(a => a.runId === running.runId)!.status, 'waiting', 'old waiting attempt is not rewritten as passed');
+          assert.equal(completed.task.stage, 'approval');
+        });
+
+      for (const failed of [false, true])
+        await t.test(
+          `review trusted same-session human question resumes and ${failed ? "retains failure for the model recovery choice" : "advances"}`,
+          async () => {
+            const r = await pendingReview();
+            const d = await start(r.task);
+            const session = `question-${r.task.id}`,
+              questionId = randomUUID();
+            await db.query(
+              `UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,report=$3 WHERE id=$1`,
+              [
+                d.runId,
+                session,
+                JSON.stringify({
+                  question: {
+                    questionId,
+                    kind: "decision",
+                    question: "Which acceptance path?",
+                    options: ["A", "B"],
+                  },
+                }),
+              ],
+            );
+            const q = await questions.record("owner", d.runId),
+              browserSessionId = randomUUID();
+            // The real human-answer guard requires its persisted, unexpired session.
+            // This row/token is confined to this disposable test database, not OAuth.
+            await db.query(
+              `INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`,
+              [browserSessionId, randomUUID()],
+            );
+            const server = createServer(async (req, res) => {
+              try {
+                let body = "";
+                for await (const chunk of req) body += chunk;
+                const origin = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+                const result = await handleFactoryQuestion(questions, {
+                  actor: { userId: "owner", sessionId: browserSessionId },
+                  authorization: null,
+                  method: req.method!,
+                  questionId: q.id,
+                  origin: req.headers.origin ?? null,
+                  url: origin,
+                  body: JSON.parse(body),
+                });
+                res.writeHead(result.status, {
+                  "content-type": "application/json",
+                });
+                res.end(JSON.stringify(result.body));
+              } catch (error) {
+                res.writeHead(500);
+                res.end(String(error));
               }
-              const otherWorkspaceId = randomUUID(), otherBotId = randomUUID();
-              await db.query(`INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,'owner','Another owned workspace',$2)`, [otherWorkspaceId, otherWorkspaceId]);
-              await db.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,'owner','Other scope')`, [otherBotId, otherWorkspaceId]);
-              await assert.rejects(db.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [running.runId, otherBotId]),
-                { code: '23514', message: 'taskWorkspaceMismatch' }, 'same owner cannot bind the runtime to another workspace');
-              assert.equal((await db.query('SELECT "botId" FROM agent_runs WHERE id=$1', [running.runId])).rows[0].botId, origin.botId);
-              assert.deepEqual(await snapshot(), before, 'a rejected runtime transfer records no answer or command');
-              await db.query("UPDATE factory_tasks SET status='running' WHERE id=$1", [running.task.id]);
-              try { assert.equal((await post()).status, 409, 'not a waiting question'); }
-              finally { await db.query("UPDATE factory_tasks SET status='waiting' WHERE id=$1", [running.task.id]); }
+            });
+            server.listen(0, "127.0.0.1");
+            await once(server, "listening");
+            let resumed: any;
+            try {
+              const origin = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+              const response = await fetch(origin, {
+                method: "POST",
+                headers: { origin, "content-type": "application/json" },
+                body: JSON.stringify({
+                  reference: q.reference,
+                  answerId: randomUUID(),
+                  text: "A",
+                }),
+              });
+              const result = await response.json();
+              assert.equal(response.status, 200, JSON.stringify(result));
+              resumed = result;
+            } finally {
+              server.close();
+              await once(server, "close");
             }
-            const response = await post();
-            assert.equal(response.status, 200, JSON.stringify(response.body));
-            const resumed = response.body as { continuationRunId: string; replayed: boolean };
-            const after = await snapshot();
-            assert.equal(after.command, before.command);
-            assert.deepEqual(after.settings, before.settings, 'even a multiline Owner explanation never becomes repository settings');
-            assert.deepEqual(after.question.request, before.question.request);
-            assert.equal(after.question.originRunId, running.runId);
-            assert.equal(after.question.originSessionId, sessionId);
-            assert.equal(after.task.candidateId, before.task.candidateId);
-            assert.equal(after.task.stage, phase);
-            const child = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.continuationRunId])).rows[0];
-            assert.equal(child.agentDefinition.definitionDigest, origin.agentDefinition.definitionDigest);
-            assert.equal(child.questionContinuation.originSessionId, sessionId);
-            assert.equal(child.questionContinuation.requireSessionResume, true);
-            assert.deepEqual((await db.query('SELECT report FROM agent_runs WHERE id=$1', [running.runId])).rows[0].report, report);
-            const replay = await post();
-            assert.equal(replay.status, 200);
-            assert.equal((replay.body as typeof resumed).continuationRunId, resumed.continuationRunId);
-            assert.equal((replay.body as typeof resumed).replayed, true);
-            assert.deepEqual(await snapshot(), after, 'same answer replay does not make a second run or update settings');
-            await factoryResourceWorkspace(db)('owner', running.task.id, async () => {
+            await factoryResourceWorkspace(db)('owner', r.task.id, async () => {
               const tx = await db.connect();
               try {
-                await tx.query('BEGIN');
-                const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId);
-                assert.equal(extras.requireSessionResume, true);
-                assert.equal(extras.resumeSessionId, sessionId);
-                assert.equal(extras.verifyCommand, undefined);
-                assert.deepEqual(extras.factoryCheck, { stage: phase, inferCommand: false, reportOnly: true });
-                await tx.query('ROLLBACK');
-              } finally { await tx.query('ROLLBACK'); tx.release(); }
-            });
-            await terminal(resumed.continuationRunId, sessionId);
-            await reconcile('owner');
-            assert.equal((await questions.read('owner', questionId)).status, 'resolved');
-            const completed = await state(running.task.id);
-            assert.equal(completed.task.candidateId, before.task.candidateId);
-            assert.equal(completed.attempts.find(a => a.runId === running.runId)!.status, 'waiting', 'old waiting attempt is not rewritten as passed');
-            assert.equal(completed.task.stage, phase === 'review' ? 'verify' : 'approval');
-          });
-
-      for (const phase of ["review", "verify"] as const)
-        for (const failed of [false, true])
-          await t.test(
-            `${phase} trusted same-session human question resumes and ${failed ? "retains failure for the model recovery choice" : "advances"}`,
-            async () => {
-              const r = await pendingReview();
-              let d = await start(r.task);
-              if (phase === "verify") {
-                await terminal(d.runId, `review-${r.task.id}`);
-                await reconcile("owner");
-                d = await start((await state(r.task.id)).task);
-              }
-              const missingCommand = phase === "verify" && !failed;
-              if (missingCommand) {
-                await db.query('UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1',[repoId]);
-                await db.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{check,command}','null'::jsonb) || jsonb_build_object('check',(output->'check') || '{"command":null,"inferCommand":true}'::jsonb) WHERE id=$1`,[d.task.attemptId]);
-              }
-              const session = `question-${r.task.id}`,
-                questionId = randomUUID();
-              await db.query(
-                `UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,report=$3 WHERE id=$1`,
-                [
-                  d.runId,
-                  session,
-                  JSON.stringify({
-                    question: {
-                      questionId,
-                      kind: "decision",
-                      ...(missingCommand ? { purpose: "verification_command" } : {}),
-                      question: missingCommand ? "Reply with the exact verification command only." : "Which acceptance path?",
-                      options: ["A", "B"],
-                    },
-                  }),
-                ],
-              );
-              const q = await questions.record("owner", d.runId),
-                browserSessionId = randomUUID();
-              // The real human-answer guard requires its persisted, unexpired session.
-              // This row/token is confined to this disposable test database, not OAuth.
-              await db.query(
-                `INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`,
-                [browserSessionId, randomUUID()],
-              );
-              const server = createServer(async (req, res) => {
-                try {
-                  let body = "";
-                  for await (const chunk of req) body += chunk;
-                  const origin = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
-                  const result = await handleFactoryQuestion(questions, {
-                    actor: { userId: "owner", sessionId: browserSessionId },
-                    authorization: null,
-                    method: req.method!,
-                    questionId: q.id,
-                    origin: req.headers.origin ?? null,
-                    url: origin,
-                    body: JSON.parse(body),
-                  });
-                  res.writeHead(result.status, {
-                    "content-type": "application/json",
-                  });
-                  res.end(JSON.stringify(result.body));
-                } catch (error) {
-                  res.writeHead(500);
-                  res.end(String(error));
-                }
-              });
-              server.listen(0, "127.0.0.1");
-              await once(server, "listening");
-              let resumed: any;
-              try {
-                const origin = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
-                const response = await fetch(origin, {
-                  method: "POST",
-                  headers: { origin, "content-type": "application/json" },
-                  body: JSON.stringify({
-                    reference: q.reference,
-                    answerId: randomUUID(),
-                    text: missingCommand ? command : "A",
-                  }),
-                });
-                const result = await response.json();
-                assert.equal(response.status, 200, JSON.stringify(result));
-                resumed = result;
-                if (missingCommand) assert.equal((await db.query('SELECT "verifyCommand" FROM device_repos WHERE id=$1',[repoId])).rows[0].verifyCommand,command);
-              } finally {
-                server.close();
-                await once(server, "close");
-              }
-              await factoryResourceWorkspace(db)('owner', r.task.id, async () => {
-                const tx = await db.connect();
-                try {
-                  await tx.query("BEGIN");
-                  const extras = await claim(
-                    tx,
-                    "owner",
-                    deviceId,
-                    resumed.continuationRunId,
-                  );
-                  assert.equal(extras.requireSessionResume, true);
-                  assert.equal(extras.resumeSessionId, session);
-                  assert.equal(extras.verifyCommand, command);
-                  assert.equal(Object.hasOwn(extras, 'factoryExecuteKind'), false);
-                  await tx.query("ROLLBACK");
-                } finally {
-                  await tx.query("ROLLBACK");
-                  tx.release();
-                }
-              });
-              await terminal(resumed.continuationRunId, session, failed);
-              if (phase === "verify")
-                await toolChunks(resumed.continuationRunId, failed);
-              await reconcile("owner");
-              const result = await state(r.task.id);
-              assert.equal(
-                result.attempts.find((a) => a.runId === d.runId)!.status,
-                "waiting",
-              );
-              if (failed) {
-                assert.equal(result.task.stage, phase);
-                assert.equal(result.task.status, "failed");
-                const selected = await recover(
+                await tx.query("BEGIN");
+                const extras = await claim(
+                  tx,
                   "owner",
-                  {
-                    binding: factoryBinding(result.task),
-                    choice: "repair_code",
-                    rationale:
-                      "Synthetic model decision based on original failed command evidence",
-                  },
-                  undefined,
+                  deviceId,
+                  resumed.continuationRunId,
                 );
-                assert.equal(selected.task.stage, "execute");
-                assert.equal(selected.task.status, "pending");
-                assert.equal(selected.task.candidateId, null);
-                const failedAttempt = result.attempts.find(
-                  (a) => a.runId === resumed.continuationRunId,
-                )!;
-                assert.equal(failedAttempt.status, "failed");
-                assert.equal(
-                  (failedAttempt.output.completion as any).verify.exitCode,
-                  17,
-                );
-                const repair = await start(selected.task);
-                const {
-                  rows: [run],
-                } = await db.query(
-                  'SELECT prompt,"agentDefinition" FROM agent_runs WHERE id=$1',
-                  [repair.runId],
-                );
-                assert.match(run.prompt, new RegExp(failedAttempt.id));
-                assert.match(run.prompt, /ACTUAL_FIXTURE_EXIT_17/);
-                assert.ok(run.agentDefinition.promptDigest);
-              } else
-                assert.equal(
-                  result.task.stage,
-                  phase === "review" ? "verify" : "approval",
-                );
-            },
-          );
+                assert.equal(extras.requireSessionResume, true);
+                assert.equal(extras.resumeSessionId, session);
+                assert.equal(extras.verifyCommand, undefined);
+                assert.equal(Object.hasOwn(extras, 'factoryExecuteKind'), false);
+                await tx.query("ROLLBACK");
+              } finally {
+                await tx.query("ROLLBACK");
+                tx.release();
+              }
+            });
+            await terminal(resumed.continuationRunId, session, failed);
+            await reconcile("owner");
+            const result = await state(r.task.id);
+            assert.equal(
+              result.attempts.find((a) => a.runId === d.runId)!.status,
+              "waiting",
+            );
+            if (failed) {
+              assert.equal(result.task.stage, "review");
+              assert.equal(result.task.status, "failed");
+              const selected = await recover(
+                "owner",
+                {
+                  binding: factoryBinding(result.task),
+                  choice: "repair_code",
+                  rationale:
+                    "Synthetic model decision based on original failed command evidence",
+                },
+                undefined,
+              );
+              assert.equal(selected.task.stage, "execute");
+              assert.equal(selected.task.status, "pending");
+              assert.equal(selected.task.candidateId, null);
+              const failedAttempt = result.attempts.find(
+                (a) => a.runId === resumed.continuationRunId,
+              )!;
+              assert.equal(failedAttempt.status, "failed");
+              assert.equal(
+                (failedAttempt.output.completion as any).verify.exitCode,
+                17,
+              );
+              const repair = await start(selected.task);
+              const {
+                rows: [run],
+              } = await db.query(
+                'SELECT prompt,"agentDefinition" FROM agent_runs WHERE id=$1',
+                [repair.runId],
+              );
+              assert.match(run.prompt, new RegExp(failedAttempt.id));
+              assert.match(run.prompt, /ACTUAL_FIXTURE_EXIT_17/);
+              assert.ok(run.agentDefinition.promptDigest);
+            } else
+              assert.equal(
+                result.task.stage,
+                "approval",
+              );
+          },
+        );
       await t.test(
         "unadopted retry, cancel and access loss reject before claim and token callback",
         async () => {
@@ -2482,6 +2118,7 @@ test(
           const result = await state(r.task.id);
           assert.equal(result.task.stage, "review");
           assert.equal(result.task.status, "failed");
+          const calls = modelCalls;
           await assert.rejects(
             recover(
               "owner",
@@ -2496,6 +2133,7 @@ test(
               e instanceof FactoryError &&
               e.code === "factoryRecoveryBudgetExceeded",
           );
+          assert.equal(modelCalls, calls, "an exhausted execution budget must not spend a model invocation");
           assert.equal(
             result.attempts.filter((a) => a.stage === "execute").length,
             4,
@@ -2510,7 +2148,7 @@ test(
         },
       );
       await t.test(
-        "model-selected transient retry keeps SHA, immutable failure, fresh run/session and idempotent receipt",
+        "model repair keeps the original failure immutable and replays the same receipt",
         async () => {
           const r = await pendingReview(),
             d = await start(r.task);
@@ -2522,9 +2160,9 @@ test(
           assert.equal(failed.task.status, "failed");
           const input = {
             binding: factoryBinding(failed.task),
-            choice: "retry_check",
+            choice: "repair_code",
             rationale:
-              "Synthetic model judges retry appropriate from original persisted evidence",
+              "Synthetic model chooses a repair from original persisted evidence",
           };
           nullModel = true;
           assert.equal(
@@ -2544,75 +2182,28 @@ test(
             }),
             (e) => e instanceof FactoryError && e.code === "factoryInvalid",
           );
-          const judge = undefined,
-            retry = await recover("owner", input, judge);
-          assert.equal(retry.task.stage, "review");
-          assert.equal(retry.task.candidateId, failed.task.candidateId);
-          assert.deepEqual(
-            retry.attempts.find((a) => a.id === original.id),
-            original,
-          );
-          assert.deepEqual(await recover("owner", input, judge), retry);
-          await assert.rejects(
-            recoverRaw("owner", { ...input, choice: "repair_code" }),
-            (e) => e instanceof FactoryError && e.code === "factoryInvalid",
-          );
-          const next = await start(retry.task);
+          const repair = await recover("owner", input);
+          assert.equal(repair.task.stage, "execute");
+          assert.equal(repair.task.candidateId, null);
+          assert.deepEqual(repair.attempts.find(a => a.id === original.id), original);
+          assert.deepEqual(await recover("owner", input), repair);
+          await assert.rejects(recoverRaw("owner", input), { code: 'factoryInvalid' });
+          const next = await start(repair.task);
           assert.notEqual(next.runId, d.runId);
-          assert.equal(
-            (
-              await db.query(
-                'SELECT "baseBranch" FROM agent_runs WHERE id=$1',
-                [next.runId],
-              )
-            ).rows[0].baseBranch,
-            sha,
-          );
-          await terminal(next.runId, `fresh-retry-${r.task.id}`);
-          await reconcile("owner");
           const final = await state(r.task.id);
-          assert.equal(final.task.stage, "verify");
-          assert.equal(final.task.candidateId, failed.task.candidateId);
-          assert.deepEqual(
-            final.attempts.find((a) => a.id === original.id),
-            original,
-          );
+          assert.equal(final.attempts.filter(a => a.stage === 'review').length, 1);
+          assert.deepEqual(final.attempts.find(a => a.id === original.id), original);
         },
       );
       await t.test(
-        "model recovery preserves cancellation, ownership and shared retry budget fences",
+        "model recovery preserves cancellation and ownership fences",
         async () => {
           const r = await pendingReview();
-          let d = await start(r.task);
-          for (let n = 0; n < 3; n++) {
-            await terminal(d.runId, `budget-${r.task.id}-${n}`, true);
-            await reconcile("owner");
-            const failed = await state(r.task.id);
-            const next = await recover(
-              "owner",
-              {
-                binding: factoryBinding(failed.task),
-                choice: "retry_check",
-                rationale: "Explicit synthetic model retry choice",
-              },
-              undefined,
-            );
-            d = await start(next.task);
-          }
-          await terminal(d.runId, `budget-final-${r.task.id}`, true);
+          const d = await start(r.task);
+          await terminal(d.runId, `cancelled-${r.task.id}`, true);
           await reconcile("owner");
-          const failed = await state(r.task.id),
-            input = {
-              binding: factoryBinding(failed.task),
-              choice: "retry_check",
-              rationale: "Another model choice",
-            };
-          await assert.rejects(
-            recover("owner", input, undefined),
-            (e) =>
-              e instanceof FactoryError &&
-              e.code === "factoryRecoveryBudgetExceeded",
-          );
+          const failed = await state(r.task.id);
+          const input = { binding: factoryBinding(failed.task), choice: "repair_code" };
           await assert.rejects(
             recover("other", input, undefined),
             (e) => e instanceof FactoryError && e.code === "factoryNotFound",
@@ -2629,65 +2220,56 @@ test(
           );
         },
       );
-      for (const choice of ["retry_check", "repair_code"] as const)
-        await t.test(
-          `a recorded timeout stays blocked until the model chooses ${choice}`,
-          async () => {
-            const r = await pendingReview(),
-              d = await start(r.task);
-            await terminal(d.runId, `timeout-${r.task.id}`, true, (report) => {
-              report.verify.exitCode = null;
-              report.verify.signal = "SIGTERM";
-              report.verify.timedOut = true;
-            });
-            await db.query(
-              'UPDATE agent_runs SET "stopReason"=$2 WHERE id=$1',
-              [d.runId, "timeout"],
-            );
-            await reconcile("owner");
-            const blocked = await state(r.task.id);
-            assert.equal(blocked.task.status, "blocked");
-            assert.equal(blocked.task.stage, "review");
-            const next = await recover(
-              "owner",
-              {
-                binding: factoryBinding(blocked.task),
-                choice,
-                rationale:
-                  "Synthetic model assesses the same timeout evidence and selects recovery",
-              },
-              undefined,
-            );
-            assert.equal(
-              next.task.candidateId,
-              choice === "retry_check" ? blocked.task.candidateId : null,
-            );
-            assert.equal(
-              next.task.stage,
-              choice === "retry_check" ? "review" : "execute",
-            );
-            assert.equal(next.task.status, "pending");
-            if (choice === 'repair_code') {
-              const tx = await db.connect();
-              try {
-                await tx.query('BEGIN');
-                const failed = blocked.attempts.find(a => a.id === blocked.task.attemptId)!;
-                await drizzle(tx).update(factoryAttempts).set({ position: failed.position + 20 }).where(eq(factoryAttempts.id, failed.id));
-                const id = randomUUID();
-                await drizzle(tx).insert(agentRuns).values({ id, userId: 'owner', botId: coordinatorBot, issueId: next.task.issueId,
-                  deviceId, deviceRepoId: repoId, agentId });
-                await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' },
-                  'the model cannot replay an unrelated timeout as the repair source');
-                await drizzle(tx).update(factoryAttempts).set({ position: failed.position, reason: 'Rewritten after completion' })
-                  .where(eq(factoryAttempts.id, failed.id));
-                await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factorySourceMismatch' },
-                  'the repair prompt cannot use a finding edited after the canonical completion');
-              } finally { await tx.query('ROLLBACK'); tx.release(); }
-            }
-            const selectedRun = await start(next.task);
-            assert.ok(selectedRun.runId);
-          },
-        );
+      await t.test(
+        "a recorded timeout remains blocked until the model selects an implementation repair",
+        async () => {
+          const r = await pendingReview(),
+            d = await start(r.task);
+          await terminal(d.runId, `timeout-${r.task.id}`, true, (report) => {
+            report.verify.exitCode = null;
+            report.verify.signal = "SIGTERM";
+            report.verify.timedOut = true;
+          });
+          await db.query(
+            'UPDATE agent_runs SET "stopReason"=$2 WHERE id=$1',
+            [d.runId, "timeout"],
+          );
+          await reconcile("owner");
+          const blocked = await state(r.task.id);
+          assert.equal(blocked.task.status, "blocked");
+          assert.equal(blocked.task.stage, "review");
+          const next = await recover(
+            "owner",
+            {
+              binding: factoryBinding(blocked.task),
+              choice: "repair_code",
+              rationale:
+                "Synthetic model assesses the same timeout evidence and selects recovery",
+            },
+            undefined,
+          );
+          assert.equal(next.task.candidateId, null);
+          assert.equal(next.task.stage, "execute");
+          assert.equal(next.task.status, "pending");
+          const tx = await db.connect();
+          try {
+            await tx.query('BEGIN');
+            const failed = blocked.attempts.find(a => a.id === blocked.task.attemptId)!;
+            await drizzle(tx).update(factoryAttempts).set({ position: failed.position + 20 }).where(eq(factoryAttempts.id, failed.id));
+            const id = randomUUID();
+            await drizzle(tx).insert(agentRuns).values({ id, userId: 'owner', botId: coordinatorBot, issueId: next.task.issueId,
+              deviceId, deviceRepoId: repoId, agentId });
+            await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' },
+              'the model cannot replay an unrelated timeout as the repair source');
+            await drizzle(tx).update(factoryAttempts).set({ position: failed.position, reason: 'Rewritten after completion' })
+              .where(eq(factoryAttempts.id, failed.id));
+            await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factorySourceMismatch' },
+              'the repair prompt cannot use a finding edited after the canonical completion');
+          } finally { await tx.query('ROLLBACK'); tx.release(); }
+          const selectedRun = await start(next.task);
+          assert.ok(selectedRun.runId);
+        },
+      );
       await t.test(
         "model-selected repair forwards a redacted excerpt and keeps the immutable original receipt",
         async () => {
@@ -2728,10 +2310,11 @@ test(
           await addFactoryVisualEvidence(db,repair.runId);
           await reconcile.run('owner', repair.runId);
           const next = (await state(r.task.id)).task;
-          assert.equal(next.stage, 'review');
+          assert.equal(next.stage, 'approval');
           assert.equal(next.status, 'pending');
           assert.notEqual(next.candidateId, failed.task.candidateId);
-          assert.ok((await start(next)).runId, 'ordinary model-selected repair still reaches the next independent check');
+          const reviews = (await state(next.id)).attempts.filter(attempt => attempt.stage === 'review');
+          assert.deepEqual(reviews, [original], 'the original advice remains intact and is never rerun');
         },
       );
 
@@ -2788,7 +2371,7 @@ test(
           // The thread’s task range moved past the prepended Factory guidance (lib/thread-prompt.ts).
           assert.ok(Array.from(run.prompt as string).slice(run.promptTaskStart).join('').startsWith(queuedRepairPrompt));
         });
-        await t.test('saved Owner answer survives automatic repair and the new candidate checks through canonical same-epoch ancestry', async () => {
+        await t.test('saved Owner answer survives automatic repair and the new candidate handoff through canonical same-epoch ancestry', async () => {
           const pending = await pendingReview();
           const candidate = pending.candidates.find(c => c.id === pending.task.candidateId)!;
           const producerAttempt = pending.attempts.find(a => a.runId === candidate.runId)!;
@@ -2798,11 +2381,12 @@ test(
           const ownerText = `The answered target is exactly 85 bytes, SHA256 ${expectedHash}. Keep all other requirements. token=fixture-private`;
           const nativeSession = `execute-${pending.task.issueId}`;
           await db.query('UPDATE factory_attempts SET position=3 WHERE id=$1', [pending.task.attemptId]);
-          await db.query(`UPDATE factory_attempts SET position=2,ordinal=2,output=output-'requestEpoch' WHERE id=$1`, [producerAttempt.id]);
+          await db.query(`UPDATE factory_attempts SET position=2,ordinal=2 WHERE id=$1`, [producerAttempt.id]);
           await db.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,"stopReason","sessionId","agentDefinition",prompt)
             SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId","botId",'stopped','asked_human',"sessionId","agentDefinition",'Original owner task' FROM agent_runs WHERE id=$1`, [candidate.runId, originId]);
-          await db.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason)
-            VALUES($1,$2,'execute',1,1,'waiting',$3,$4,'Owner answer required')`, [originAttemptId, pending.task.id, originId, nativeSession]);
+          await db.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason,output)
+            VALUES($1,$2,'execute',1,1,'waiting',$3,$4,'Owner answer required',jsonb_build_object('requestEpoch',$5::text))`,
+            [originAttemptId, pending.task.id, originId, nativeSession, pending.task.sourceEventId]);
           await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1::uuid,'owner',$2,'run_question',$1::text,'{}')`, [questionEventId, coordinatorBot]);
           const waiting = { taskId: pending.task.id, issueId: pending.task.issueId, attemptId: originAttemptId, candidateId: null, revision: 2 };
           const input = humanQuestionAnswerSchema.parse({ answerId, text: ownerText, reference: { questionId, questionRevision: 1, binding: waiting, originRunId: originId, originSessionId: nativeSession } });
@@ -2858,9 +2442,10 @@ test(
           await terminal(repairRun.id, `new-repair-session-${pending.task.id}`, false, report => { report.publish = { commit: sha }; report.sourceCommit = sha; });
           await addFactoryVisualEvidence(db,repairRun.id);
           await reconcile.run('owner', repairRun.id);
+          await addFactoryPublicationEvidence(db,pending.task.id);
+          await store.resumeEvidenceHandoff('owner',repairRun.id);
           const repaired = await state(pending.task.id);
-          await addFactoryPublicationEvidence(db,repaired.task.id);
-          assert.equal(repaired.task.stage, 'review');
+          assert.equal(repaired.task.stage, 'approval');
           assert.equal(repaired.task.status, 'pending');
           assert.notEqual(repaired.task.candidateId, candidate.id);
           assert.equal(repaired.candidates.find(c => c.id === repaired.task.candidateId)!.runId, repairRun.id);
@@ -2886,38 +2471,23 @@ test(
               await assert.rejects(currentFactoryRequest(guard, repaired.task), (error: unknown) => error instanceof FactoryError && error.code === 'factorySourceMismatch', label);
             } finally { await guard.query('ROLLBACK'); guard.release(); }
           }
-          for (const stage of ['review', 'verify'] as const) {
-            const current = (await state(pending.task.id)).task;
-            assert.equal(current.stage, stage);
-            const independent = await start(current);
-            const run = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [independent.runId])).rows[0];
-            assertAnswer(run.prompt);
-            assert.equal(run.agentDefinition.promptDigest, (await import('../agent-kit/definition')).digest(run.prompt));
-            await terminal(run.id, `after-repair-${stage}-${pending.task.id}`, false, report => { report.verify = { status: 'not_run' }; });
-            await reconcile.run('owner', run.id);
-          }
-          assert.equal((await state(pending.task.id)).task.stage, 'approval');
+          assert.equal(repaired.attempts.filter(a => a.stage === 'review').length, 1);
+          assertAnswer(await currentFactoryRequest(db, repaired.task));
           assert.deepEqual(await originalHistory(), before, 'the native producer, original execute attempt and saved Owner answer are immutable');
           assert.deepEqual((await state(pending.task.id)).attempts.find(a => a.id === failedAttempt.id), failedAttempt);
           assert.deepEqual((await db.query('SELECT * FROM agent_runs WHERE id=$1', [check.runId])).rows[0], failedRun);
         });
-        for (const [version, stage] of [[1, "review"], [1, "verify"], [2, "review"]] as const) await t.test(
-          `v${version} automatic ${stage} repair keeps original criteria separate from false findings and preserves immutable history`,
+        await t.test(
+          "automatic review repair keeps original criteria separate from false findings and preserves immutable history",
           async () => {
-            let pending = await pendingReview('repository', version === 1);
+            const pending = await pendingReview();
             const producerId = pending.candidates.find(c => c.id === pending.task.candidateId)!.runId;
             const [producer] = await drizzle(db).select({ prompt: agentRuns.prompt }).from(agentRuns).where(eq(agentRuns.id, producerId));
             assert.match(producer.prompt, /Every implementation must produce at least one ready visual capture, video by default/);
             assert.match(producer.prompt, /report_blocked with the specific reason/);
             assert.match(producer.prompt, /submit_result\.visualEvidence/);
-            assert.equal(producer.prompt.includes('Factory implementation owns validation'), version === 2);
+            assert.equal(producer.prompt.includes('Factory implementation owns validation'), true);
             assert.doesNotMatch(producer.prompt, /automatic repair|Failed review attempt|Coordinator model decision/);
-            if (stage === "verify") {
-              const review = await start(pending.task);
-              await terminal(review.runId, `before-verify-${pending.task.id}`);
-              await reconcile("owner");
-              pending = await state(pending.task.id);
-            }
             const check = await start(pending.task);
             await terminal(check.runId, `false-finding-${pending.task.id}`, false, report => {
               report.criteria = [{ text: failedRepairClaim, passed: false, evidence: 'Observed 31 bytes; token=synthetic-private-finding\n' + 'observation '.repeat(700) }];
@@ -2935,31 +2505,29 @@ test(
             const tx = await db.connect();
             try {
               await tx.query("BEGIN");
-              if (stage === 'review') {
-                // Exercise the actual repair receipt and queued prompt before handoff and freeze.
-                await tx.query('SAVEPOINT brief');
-                const next = await store.apply('owner', factoryBinding(failed.task), factoryEventId('check-repair', failedAttempt.id),
-                  { action: 'repair', reason: failed.task.reason }, tx);
-                const id = randomUUID();
-                const runs = drizzle(tx);
-                const readPrompt = async () => (await runs.select({ text: agentRuns.prompt }).from(agentRuns).where(eq(agentRuns.id, id)))[0].text;
-                const full = 'x'.repeat(100_000);
-                await runs.insert(agentRuns).values({ id, userId: 'owner', botId: coordinatorBot, issueId: failed.task.issueId,
-                  deviceId, agentId, prompt: originalRepairRequest });
-                await assert.rejects(factoryRepairBrief(tx, { ...next.task, userId: 'other' }, id), { code: 'factorySourceMismatch' });
-                await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
-                assert.equal(await readPrompt(), originalRepairRequest, 'a missing host repository leaves the prompt untouched');
-                await runs.update(agentRuns).set({ deviceRepoId: repoId, prompt: full }).where(eq(agentRuns.id, id));
-                await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
-                assert.equal(await readPrompt(), full, 'mandatory guidance cannot displace the admitted request');
-                const long = originalRepairRequest + 'x'.repeat(96_000) + '\nKeep the final constraint.';
-                await runs.update(agentRuns).set({ prompt: long }).where(eq(agentRuns.id, id));
-                assert.deepEqual(await factoryRepairBrief(tx, next.task, id), { preservePrompt: true });
-                const prompt = await readPrompt();
-                assert.ok(prompt.length <= 100_000 && prompt.endsWith(long));
-                assert.match(prompt, /Failure excerpt truncated/);
-                await tx.query('ROLLBACK TO SAVEPOINT brief');
-              }
+              // Exercise the actual repair receipt and queued prompt before handoff and freeze.
+              await tx.query('SAVEPOINT brief');
+              const next = await store.apply('owner', factoryBinding(failed.task), factoryEventId('check-repair', failedAttempt.id),
+                { action: 'repair', reason: failed.task.reason }, tx);
+              const id = randomUUID();
+              const runs = drizzle(tx);
+              const readPrompt = async () => (await runs.select({ text: agentRuns.prompt }).from(agentRuns).where(eq(agentRuns.id, id)))[0].text;
+              const full = 'x'.repeat(100_000);
+              await runs.insert(agentRuns).values({ id, userId: 'owner', botId: coordinatorBot, issueId: failed.task.issueId,
+                deviceId, agentId, prompt: originalRepairRequest });
+              await assert.rejects(factoryRepairBrief(tx, { ...next.task, userId: 'other' }, id), { code: 'factorySourceMismatch' });
+              await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
+              assert.equal(await readPrompt(), originalRepairRequest, 'a missing host repository leaves the prompt untouched');
+              await runs.update(agentRuns).set({ deviceRepoId: repoId, prompt: full }).where(eq(agentRuns.id, id));
+              await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
+              assert.equal(await readPrompt(), full, 'mandatory guidance cannot displace the admitted request');
+              const long = originalRepairRequest + 'x'.repeat(96_000) + '\nKeep the final constraint.';
+              await runs.update(agentRuns).set({ prompt: long }).where(eq(agentRuns.id, id));
+              assert.deepEqual(await factoryRepairBrief(tx, next.task, id), { preservePrompt: true });
+              const prompt = await readPrompt();
+              assert.ok(prompt.length <= 100_000 && prompt.endsWith(long));
+              assert.match(prompt, /Failure excerpt truncated/);
+              await tx.query('ROLLBACK TO SAVEPOINT brief');
               const afterCommit = await automaticFactoryDispatch(db)(tx, store, failed.task, oldRun);
               assert.equal(typeof afterCommit, 'function', 'the local device wake remains deferred until the owner commits');
               await tx.query("COMMIT");
@@ -2975,12 +2543,12 @@ test(
             assert.equal(repairAttempt.position, failedAttempt.position + 1);
             assert.equal(repairAttempt.output.recovery, undefined, "automatic repair must not invent a Coordinator model choice");
             const { rows: [repairRun] } = await db.query('SELECT * FROM agent_runs WHERE id=$1', [repairAttempt.runId]);
-            assert.equal(repairRun.prompt.includes('Factory implementation owns validation'), version === 2);
+            assert.equal(repairRun.prompt.includes('Factory implementation owns validation'), true);
             assert.match(repairRun.prompt, /Every implementation must produce at least one ready visual capture, video by default/);
             assert.match(repairRun.prompt, /submit_result\.visualEvidence/);
             assert.ok(repairRun.prompt.includes(producerId));
             assert.match(repairRun.prompt, /Factory stage: execute \(automatic repair\)/);
-            assert.match(repairRun.prompt, new RegExp(`Failed ${stage} attempt ${failedAttempt.id}, run ${check.runId}, session ${oldRun.sessionId}`));
+            assert.match(repairRun.prompt, new RegExp(`Failed review attempt ${failedAttempt.id}, run ${check.runId}, session ${oldRun.sessionId}`));
             assert.match(repairRun.prompt, new RegExp(failed.task.candidateId!));
             assert.match(repairRun.prompt, new RegExp(sha));
             assert.match(repairRun.prompt, /Current host repository: \/fixture\/repo/);
@@ -3053,8 +2621,6 @@ test(
           await reconcile('owner');
           const failed = await state(pending.task.id);
           assert.equal(failed.task.status, 'failed');
-          // Exercise the legacy backfill as well as the explicit epoch fence.
-          await db.query(`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [failed.task.attemptId]);
           await db.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{text}',$2::jsonb) WHERE id=$1`, [failed.task.sourceEventId, JSON.stringify('Standing constraint: never change unrelated files.')]);
           const sourceEventId = randomUUID(), nextRepoId = randomUUID();
           const currentRequest = 'Use /fixture/new-repo for this new request, with an exact 44 byte target.';
@@ -3093,7 +2659,7 @@ test(
             WHERE id=$1 AND "taskId"=$2 AND "runId"=$3`,
           [r.task.attemptId, r.task.id, d.runId],
         );
-        await terminal(d.runId, "receipt-v2-" + r.task.id, true);
+        await terminal(d.runId, "review-receipt-" + r.task.id, true);
         await reconcile("owner");
         return { snapshot: await state(r.task.id), runId: d.runId };
       }
@@ -3102,12 +2668,12 @@ test(
         assert.equal(process.env.AI_GATEWAY_API_KEY, undefined);
         assert.ok(process.env.MIKKA_LITELLM_URL);
         assert.ok(process.env.MIKKA_LITELLM_MASTER_KEY);
-        chosenAction = "retry_check";
+        chosenAction = "repair_code";
         const before = networkRequests.length;
         const recoverDefault = createFactoryCheckRecovery(db, store);
         const next = await modelDatabase!.run(() => recoverDefault("owner", { binding: factoryBinding(snapshot.task) }));
         assert.ok("task" in next, JSON.stringify(next));
-        assert.equal(next.task.stage, "review");
+        assert.equal(next.task.stage, "execute");
         assert.equal(next.task.status, "pending");
         assert.equal(networkRequests.length, before + 1);
         const recovery = next.attempts.find(attempt => attempt.id === next.task.attemptId)!.output.recovery as { execution: { modelId: string } };
@@ -3134,7 +2700,7 @@ test(
             const { snapshot } = await failedReview(),
               input = { binding: factoryBinding(snapshot.task) };
             const initialCalls = modelCalls;
-            chosenAction = mode === "defer" ? "defer" : "retry_check";
+            chosenAction = mode === "defer" ? "defer" : "repair_code";
             nullModel = mode === "null";
             if (mode === "refusal")
               replyAnswers = [{ type: "refusal", name: "recovery" }];
@@ -3175,7 +2741,7 @@ test(
           const { snapshot } = await failedReview(),
             input = { binding: factoryBinding(snapshot.task) },
             count = modelCalls;
-          chosenAction = "retry_check";
+          chosenAction = "repair_code";
           replyConfidence = 0;
           try {
             const next = await recoverRaw(
@@ -3184,7 +2750,7 @@ test(
               "actual-test-context",
             );
             assert.ok("task" in next);
-            assert.equal(next.task.stage, "review");
+            assert.equal(next.task.stage, "execute");
             assert.equal(next.task.status, "pending");
             const data = next.attempts.find(
               (a) => a.id === next.task.attemptId,
@@ -3215,7 +2781,7 @@ test(
             input = { binding: factoryBinding(snapshot.task) };
           const ready = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
-          chosenAction = "retry_check";
+          chosenAction = "repair_code";
           const count = modelCalls;
           beforeModel = async () => {
             beforeModel = undefined;
@@ -3234,7 +2800,7 @@ test(
           }
           const winner = await first;
           assert.ok("task" in winner);
-          assert.equal(winner.task.stage, "review");
+          assert.equal(winner.task.stage, "execute");
           assert.deepEqual(await recoverRaw("owner", input), winner);
           assert.equal(modelCalls, count + 1);
         },
@@ -3245,7 +2811,7 @@ test(
           async () => {
             const { snapshot } = await failedReview(),
               input = { binding: factoryBinding(snapshot.task) };
-            chosenAction = "retry_check";
+            chosenAction = "repair_code";
             beforeModel = async () => {
               if (mode === "changed-observation")
                 await db.query("UPDATE factory_attempts SET reason=$2 WHERE id=$1", [
@@ -3320,8 +2886,8 @@ test(
         } finally {
           await db.query('UPDATE hosted_allowances SET remaining=$2 WHERE "workspaceId"=$1',[billingWorkspaceId,allowance.remaining]);
         }
-        const recovered=await recover("owner",{binding,choice:"retry_check"});
-        assert.equal(recovered.task.stage,"review");
+        const recovered=await recover("owner",{binding,choice:"repair_code"});
+        assert.equal(recovered.task.stage,"execute");
         assert.equal(networkRequests.length,before+1,"positive balance restores the real loopback request");
         const{rows:[receipt]}=await db.query(`SELECT state,"costMicroUsd","reservedFree","reservedPurchased","reservedUnpaid"
           FROM hosted_usage WHERE "workspaceId"=$1 ORDER BY "createdAt" DESC LIMIT 1`,[billingWorkspaceId]);
@@ -3330,9 +2896,9 @@ test(
         assert.equal((await usage.balance(billingWorkspaceId)).free,Number(allowance.remaining)-1);
       });
       await modelDatabase!.run(() => exerciseFactoryRecoveryEntry(t, {
-        db, botId: coordinatorBot, failedReview, modelInvoke,
+        db, botId: coordinatorBot, failedReview, modelInvoke, state,
         callCount: () => modelCalls,
-        chooseRetry: () => { chosenAction = "retry_check"; },
+        chooseRepair: () => { chosenAction = "repair_code"; },
         latestRequest: () => networkRequests.at(-1),
       }));
       await t.test(
@@ -3447,7 +3013,7 @@ test(
             const candidateBefore = (await db.query('SELECT to_jsonb(c) AS value FROM factory_candidates c WHERE id=$1', [current.task.candidateId])).rows[0].value;
             const automatic = automaticFactoryDispatch(db);
             const cloudQuestions = bindFactoryQuestionsWorkspace(db, rawQuestions(db, cloudStore, initialDispatch), botId);
-            const cloudReconcile = createFactoryReconciler(db, cloudStore, cloudQuestions, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, botId);
+            const cloudReconcile = createFactoryReconciler(db, cloudStore, cloudQuestions, { review: reconcileFactoryCheck }, botId);
             for (const stage of ['review'] as const) {
               assert.equal(current.task.stage, stage);
               assert.equal(current.task.status, 'pending');
@@ -3532,9 +3098,7 @@ test(
               assert.deepEqual(await parent(), beforeParent, 'parent state, heartbeat and empty capability report are unchanged');
             }
             assert.equal(queuedHandoffs.length, 1);
-            assert.equal(current.task.route.flowVersion, 2);
             assert.equal(current.attempts.filter(attempt => attempt.stage === 'review').length, 1);
-            assert.equal(current.attempts.filter(attempt => attempt.stage === 'verify').length, 0);
             assert.deepEqual(createdTaskRuns, [execute.runId], 'the producer creates one task VM and the single-review stage reuses it');
             const taskDecisions = networkRequests.slice(providerCount) as { model?: unknown }[];
             assert.ok(taskDecisions.every(request => request.model === DECISION_MODEL),
@@ -3600,7 +3164,7 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     // are synthetic fixtures, not a live provider acceptance.
     await db.query(`CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"sessionId" text,status text,"startedAt" timestamptz,"finishedAt" timestamptz,report jsonb,"questionContinuation" jsonb);
       CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"candidateId" uuid,"sourceEventId" uuid,"botId" uuid,stage text);
-      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text);
+      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text,"sessionId" text,status text);
       CREATE TABLE factory_candidates (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,kind text,sha text);
       CREATE TABLE factory_events ("taskId" uuid,"eventId" uuid,request jsonb,result jsonb,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE run_chunks (id uuid PRIMARY KEY,"runId" uuid,seq int,chunk jsonb,"createdAt" timestamptz)`)
@@ -3608,7 +3172,7 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     const producer = { runId: randomUUID(), sessionId: 'native-fixture-session' }
     const candidate = { id: randomUUID(), executionSha: 'b'.repeat(40), producerExecution: producer }
     await db.query(`INSERT INTO agent_runs VALUES ($1,$2,$3,$4,'succeeded',now()-interval '20 seconds',now()-interval '2 seconds',$5)`, [producer.runId, task.userId, task.issueId, producer.sessionId, JSON.stringify({ deliverableCommit: candidate.executionSha })])
-    await db.query('INSERT INTO factory_tasks (id,"userId","issueId") VALUES ($1,$2,$3)', [task.id, task.userId, task.issueId])
+    await db.query('INSERT INTO factory_tasks (id,"userId","issueId","candidateId") VALUES ($1,$2,$3,$4)', [task.id, task.userId, task.issueId, candidate.id])
     await db.query(`INSERT INTO factory_candidates VALUES ($1,$2,$3,'deliverable',NULL)`, [candidate.id, task.id, producer.runId])
     const insert = async (seq: number, chunk: unknown, timing = "now()-interval '10 seconds'") => db.query(`INSERT INTO run_chunks VALUES ($1,$2,$3,$4,${timing})`, [randomUUID(), producer.runId, seq, JSON.stringify(chunk)])
     await insert(1, { type: 'tool-input-available', toolName: 'bash', toolCallId: 'head', input: { command: 'git rev-parse HEAD' } })
@@ -3634,6 +3198,9 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
       [task, { ...candidate, executionSha: 'c'.repeat(40) }],
       [task, { ...candidate, producerExecution: { ...producer, sessionId: 'different-session' } }],
     ] as const) assert.deepEqual(JSON.parse((await producerCommandObservations(db, scope, bound)).text).records, [])
+    await db.query('UPDATE factory_tasks SET "candidateId"=NULL WHERE id=$1', [task.id])
+    assert.deepEqual(JSON.parse((await producerCommandObservations(db, task, candidate)).text).records, [], 'a superseded candidate cannot supply current commands')
+    await db.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [task.id, candidate.id])
     await insert(9, { type: 'tool-input-available', toolName: 'bash', toolCallId: 'large', input: { command: 'x'.repeat(4100) + 'password=hidden-large-secret' } })
     await insert(10, { type: 'tool-output-available', toolCallId: 'large', output: { exitCode: 0, output: 'x'.repeat(6100) + 'password=hidden-large-secret' } })
     const limited = JSON.parse((await producerCommandObservations(db, task, candidate)).text)

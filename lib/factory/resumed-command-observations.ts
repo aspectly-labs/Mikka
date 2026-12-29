@@ -1,9 +1,13 @@
 import type { PoolClient } from 'pg'
-import type { ObservedCandidate } from './prior-review-observations'
 import type { FactoryTask } from './store'
 import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot'
 import { questionExecutionContinuation } from './questions/execution-continuation'
 
+export type ObservedCandidate = {
+  id: string
+  executionSha: string
+  producerExecution: { runId: string; sessionId: string }
+}
 type Query = Pick<PoolClient, 'query'>
 export type ObservationTask = Pick<FactoryTask, 'id' | 'userId' | 'issueId'>
 export const observationTime = (value: unknown) => value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : NaN
@@ -18,9 +22,10 @@ export async function completedQuestionExecution(tx: Query, task: ObservationTas
     FROM factory_tasks t JOIN factory_candidates c ON c."taskId"=t.id AND c.id=t."candidateId"
     JOIN agent_runs p ON p.id=c."runId" AND p."userId"=t."userId" AND p."issueId"=t."issueId"
     JOIN factory_attempts pa ON pa."taskId"=t.id AND pa."runId"=p.id AND pa.stage='execute'
+      AND pa."sessionId"=p."sessionId" AND pa.status IN ('passed','blocked')
     WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND c.id=$4 AND p.id=$5 AND p."sessionId"=$6
       AND p."questionContinuation"->>'questionId' IS NOT NULL
-      AND t.stage IN ('review','verify') AND c.kind='deliverable'`,
+      AND t.stage='review' AND c.kind='deliverable'`,
   [task.id, task.userId, task.issueId, candidate.id, producer.runId, producer.sessionId])
   if (!bound || await resolveFactoryCandidateSha(tx, task, bound, bound.reportedSha) !== candidate.executionSha) return null
   const edge = await questionExecutionContinuation(tx, { ...task, sourceEventId: bound.sourceEventId, botId: bound.botId }, bound.producerAttemptId)
@@ -33,6 +38,8 @@ export async function completedQuestionExecution(tx: Query, task: ObservationTas
       pn."bindingId" AS "producerBindingId",sn."bindingId" AS "sourceBindingId"
     FROM agent_runs p JOIN agent_runs s ON s.id=$2
       AND s."userId"=p."userId" AND s."issueId"=p."issueId"
+    JOIN factory_attempts sa ON sa.id=$9 AND sa."taskId"=$6 AND sa."runId"=s.id AND sa."sessionId"=s."sessionId"
+      AND sa.status IN ('waiting','blocked','failed')
     JOIN factory_questions q ON q.id=$7 AND q."userId"=p."userId" AND q."issueId"=p."issueId" AND q."taskId"=$6
     JOIN factory_events e ON e."taskId"=q."taskId" AND e."eventId"=$8
     LEFT JOIN byos_native_runs pn ON pn."runId"=p.id LEFT JOIN byos_native_runs sn ON sn."runId"=s.id
@@ -46,7 +53,7 @@ export async function completedQuestionExecution(tx: Query, task: ObservationTas
       AND p."worktreePath" IS NOT NULL AND p."worktreePath"=s."worktreePath"
       AND COALESCE(s."agentDefinition"->'policy'->>'readOnly','false')<>'true'
       AND COALESCE(s."agentDefinition"->>'readOnly','false')<>'true'`,
-  [producer.runId, edge.sourceRunId, task.userId, task.issueId, producer.sessionId, task.id, edge.questionId, edge.recoveryEventId])
+  [producer.runId, edge.sourceRunId, task.userId, task.issueId, producer.sessionId, task.id, edge.questionId, edge.recoveryEventId, edge.originAttemptId])
   if (!row || row.sourceStatus !== (edge.kind === 'question_resume' ? 'stopped' : 'failed')) return null
   if (row.subscription && (row.producerBindingId !== row.subscription.bindingId || row.sourceBindingId !== row.subscription.bindingId)) return null
   const started = observationTime(row.sourceStartedAt), finished = observationTime(row.sourceFinishedAt), answered = observationTime(row.answeredAt)

@@ -1,4 +1,3 @@
-import { factoryFlowVersion } from './contract'
 import { executionMatchesCandidate } from './execution-receipt'
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -298,20 +297,19 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
   );
   if (!candidate) throw new FactoryError("factoryEvidenceRequired");
   const { rows } = await tx.query(
-    "SELECT * FROM factory_attempts WHERE \"taskId\"=$1 AND \"candidateId\"=$2 AND stage IN ('execute','review','verify') ORDER BY position",
+    "SELECT * FROM factory_attempts WHERE \"taskId\"=$1 AND \"candidateId\"=$2 AND stage IN ('execute','review') ORDER BY position",
     [task.id, candidate.id],
   );
-  const singleReview = factoryFlowVersion(task) === 2;
   // An earlier review is historical feedback on its original candidate. It is
   // shown separately and never becomes evidence that the repaired head passed.
-  const history = singleReview ? (await tx.query(`SELECT a.id,a.status,a."candidateId",c.sha,a."runId",a."sessionId",a.reason,a.output,a.evidence
+  const history = (await tx.query(`SELECT a.id,a.status,a."candidateId",c.sha,a."runId",a."sessionId",a.reason,a.output,a.evidence
     FROM factory_attempts a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     WHERE a."taskId"=$1 AND a.stage='review' AND a."candidateId"<>$2 AND a."runId" IS NOT NULL
-      AND a.status IN ('passed','failed','blocked','waiting') ORDER BY a.position`, [task.id, candidate.id])).rows : [];
+      AND a.status IN ('passed','failed','blocked','waiting') ORDER BY a.position`, [task.id, candidate.id])).rows;
   const currentReview = rows.filter(a => a.stage === 'review').at(-1);
-  const stages = singleReview ? ['execute', ...(currentReview ? ['review'] : [])] : ['execute', 'review', 'verify'];
-  if (singleReview && !currentReview && !history.length) throw new FactoryError('factoryIndependentEvidenceRequired');
-  const latest = stages.map(stage => rows.filter(a => a.stage === stage).at(-1));
+  if (!currentReview && !history.length) throw new FactoryError('factoryIndependentEvidenceRequired');
+  const latest = [rows.filter(a => a.stage === 'execute').at(-1)];
+  if (currentReview) latest.push(currentReview);
   const reviewHistory = history.map(a => ({
     attemptId: a.id, candidateId: a.candidateId, sha: a.sha, status: a.status,
     runId: a.runId, sessionId: a.sessionId, appliesToCurrentCandidate: false as const,
@@ -374,7 +372,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
     candidateId: candidate.id,
     candidate: candidateIdentity(candidate),
     artifacts,
-    ...(singleReview ? { reviewHistory } : {}),
+    reviewHistory,
   };
   return {
     manifest,

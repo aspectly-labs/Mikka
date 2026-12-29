@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { base, head, targetText, retainedDeliverySuite, url } from '../../tests/helpers/factory-retained-delivery'
-import { factoryBinding } from './dispatch'
+import { base, head, retainedDeliverySuite, url } from '../../tests/helpers/factory-retained-delivery'
 import { handleFactory } from './http'
-import { factoryCheckAssignment } from './checks'
 import { approvalEvidence } from './evidence'
 import { factoryEventId } from './event-id'
 import { retainedDeliverableForRecovery } from './deliverable-recovery'
 import { readDeliverableSnapshotReceipt, resolveFactoryCandidateSha } from './deliverable-snapshot'
 
-test('legacy delivery snapshot recovery binds a fresh live observation without rewriting the successful producer or failed review', { skip: !url, timeout: 180_000 }, async t => {
+test('retained delivery snapshot recovery binds a fresh live observation without rewriting the successful producer or failed review', { skip: !url, timeout: 180_000 }, async t => {
   await retainedDeliverySuite(t, async ({ pool, fixture }) => {
     for (const stage of ['question', 'lease', 'pause', 'handoff']) await t.test(`custody is rechecked after a real lock wait (${stage})`, async sub => {
       const f = await fixture(sub), control = await pool.connect()
@@ -60,18 +58,16 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       }
     })
 
-    await t.test('single-review retained delivery on an additive image hands off the observed snapshot without rewriting old evidence', async sub => {
-      const f = await fixture(sub, 'single-review')
+    await t.test('retained delivery on an additive image hands off the observed snapshot without rewriting old evidence', async sub => {
+      const f = await fixture(sub)
       await pool.query('UPDATE thread_machines SET "snapshotId"=$2,"templateKind"=$3 WHERE "runId"=$1', [f.oldReviewId, 'retired-derived-desktop', 'desktop'])
       const before = await f.historical()
-      assert.equal(f.task.route.flowVersion, 2)
       const response = await handleFactory(f.human(), f.request)
       assert.equal(response.status, 200)
       const result = response.body as Awaited<ReturnType<typeof f.store.read>>
       assert.equal(result.task.stage, 'approval')
       assert.equal(result.task.status, 'pending')
       assert.equal(result.attempts.filter(a => a.stage === 'review').length, 1)
-      assert.equal(result.attempts.filter(a => a.stage === 'verify').length, 0)
       assert.notEqual(result.task.candidateId, f.oldCandidateId)
       assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 0, startCount: 0 })
       const candidate = result.candidates.find(c => c.id === result.task.candidateId)!
@@ -92,7 +88,7 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
     })
 
     await t.test('Owner snapshot retry refuses missing producer media before creating a candidate or handing off', async sub => {
-      const f = await fixture(sub, 'single-review')
+      const f = await fixture(sub)
       await pool.query('DELETE FROM run_captures WHERE "runId"=$1', [f.producerRunId])
       const before = await f.historical()
       const service = f.human()
@@ -136,12 +132,12 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       assert.equal(recovered.status, 200)
       const result = recovered.body as Awaited<ReturnType<typeof f.store.read>>
       assert.notEqual(result.task.candidateId, f.oldCandidateId)
-      assert.equal(result.task.stage, 'review')
-      assert.equal(result.task.status, 'running')
+      assert.equal(result.task.stage, 'approval')
+      assert.equal(result.task.status, 'pending')
       assert.deepEqual(await f.historical(), before)
-      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 1, startCount: 1 })
+      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 0, startCount: 0 })
       assert.deepEqual(await handleFactory(service, f.request), recovered, 'receipt replay performs no VM read or dispatch')
-      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 1, startCount: 1 })
+      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 0, startCount: 0 })
       assert.equal((await handleFactory(service, { ...f.request, body: { ...f.request.body, reason: 'different intent' } })).status, 409)
       const candidate = result.candidates.find(c => c.id === result.task.candidateId)!
       assert.equal(candidate.runId, f.producerRunId)
@@ -150,28 +146,10 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       assert.equal((await f.questions.read('owner', f.question.id)).status, 'superseded')
       assert.deepEqual(await f.historical(), before, 'GET derives superseded without updating the old question')
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\'', [f.task.id])).rows[0].n, 2, 'only the historical origin and producer execute attempts exist')
-      for (const stage of ['review', 'verify'] as const) {
-        const task = (await f.store.read('owner', f.task.id)).task
-        assert.equal(task.stage, stage)
-        const run = (await pool.query('SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id WHERE a.id=$1', [task.attemptId])).rows[0]
-        const assignment = await factoryCheckAssignment(pool, 'owner', run.id)
-        assert.equal(assignment.baseBranch, head)
-        assert.equal(assignment.policy.readOnly, true)
-        assert.equal(run.continuesRunId, null)
-        assert.equal(run.questionContinuation, null)
-        assert.ok(run.prompt.includes(targetText), 'the exact saved Owner answer reaches the new independent check')
-        assert.ok(run.prompt.indexOf('85 UTF-8 bytes') < run.prompt.indexOf('Historical original target was 56 bytes.'))
-        const sessionId = `fresh-${stage}-${run.id}`
-        await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,"startedAt"=now()-interval '1 minute',"finishedAt"=clock_timestamp(),report=$3 WHERE id=$1`, [run.id, sessionId, JSON.stringify({ check: { sha: head, readOnly: true }, verify: { status: 'not_run' }, filesChanged: [], criteria: [{ text: '85-byte exact target', passed: true, evidence: 'Synthetic isolated database check observation' }] })])
-        const finishedAt = (await pool.query('SELECT "finishedAt" FROM agent_runs WHERE id=$1', [run.id])).rows[0].finishedAt
-        const done = await f.store.apply('owner', factoryBinding(task), randomUUID(), { action: 'finish', status: 'passed', reason: 'Synthetic independent check', output: {}, evidence: [{ artifact: `run-report:${run.id}`, kind: 'report', runId: run.id, sessionId, candidateId: candidate.id, sha: null, environment: candidate.environment, recordedAt: finishedAt.toISOString() }] })
-        const next = await f.store.apply('owner', factoryBinding(done.task), randomUUID(), { action: 'advance', stage: stage === 'review' ? 'verify' : 'approval', reason: 'Independent checks complete' })
-        if (stage === 'review') await f.checkDispatch('owner', { binding: factoryBinding(next.task), agentId: f.agentId, deviceRepoId: f.repoId })
-      }
       const ready = (await f.store.read('owner', f.task.id)).task, client = await pool.connect()
       try {
         const accepted = await approvalEvidence(client, ready)
-        assert.deepEqual(accepted.manifest.artifacts.map(entry => entry.stage), ['execute', 'review', 'verify'])
+        assert.deepEqual(accepted.manifest.artifacts.map(entry => entry.stage), ['execute'])
         assert.deepEqual(accepted.captures.map(entry => entry.runId), [f.producerRunId])
         const producerEvidence = accepted.manifest.artifacts[0]
         assert.equal(producerEvidence.runId, f.producerRunId)
@@ -181,7 +159,7 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
         assert.equal(producerEvidence.originalEvidenceCandidateId, f.oldCandidateId)
         assert.equal(producerEvidence.deliverableSnapshotSha, head)
         assert.match(producerEvidence.deliverableSnapshotReceiptDigest!, /^[a-f0-9]{64}$/)
-        assert.equal(new Set(accepted.manifest.artifacts.map(entry => entry.sessionId)).size, 3)
+        assert.equal(new Set(accepted.manifest.artifacts.map(entry => entry.sessionId)).size, 1)
         assert.deepEqual(await f.historical(), before)
         // A normal later write-path status projection must not invalidate the
         // immutable snapshot proof or mutate the original answered question.
@@ -207,7 +185,7 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       } finally { client.release() }
     })
 
-    await t.test('a concurrent duplicate never observes or dispatches twice, and replays the committed result afterward', async sub => {
+    await t.test('a concurrent duplicate observes once without dispatching another review, and replays the committed result afterward', async sub => {
       const f = await fixture(sub)
       let enter!: () => void, proceed!: () => void
       const entered = new Promise<void>(resolve => { enter = resolve })
@@ -223,7 +201,7 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       const finished = await first
       assert.equal(finished.status, 200)
       assert.deepEqual(await handleFactory(service, f.request), finished)
-      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 1, startCount: 1 })
+      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 0, startCount: 0 })
     })
 
     await t.test('only the successful unverified question producer receives the exact legacy journal allowance', async sub => {
@@ -309,18 +287,6 @@ test('legacy delivery snapshot recovery binds a fresh live observation without r
       assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='owner_deliverable_snapshot_recovery'`, [f.task.id])).rows[0].n, 0)
       if (fault === 'operation_transfer' || fault === 'sandbox_transfer') assert.ok((await pool.query('SELECT "workerLeaseId" FROM thread_machines WHERE "runId"=$1', [f.oldReviewId])).rows[0].workerLeaseId)
       if (fault === 'lease_transfer') assert.equal((await pool.query('SELECT "workerLeaseId" FROM thread_machines WHERE "runId"=$1', [f.oldReviewId])).rows[0].workerLeaseId, replacement, 'cleanup cannot clear a replacement owner lease')
-    })
-
-    await t.test('failed normal review admission rolls back candidate, receipt and attempt; the same Owner retry can recover later', async sub => {
-      const f = await fixture(sub), before = await f.historical()
-      await assert.rejects(handleFactory(f.human(f.observer(), true), f.request), /Synthetic check admission unavailable/)
-      assert.deepEqual(await f.historical(), before)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_candidates WHERE "taskId"=$1', [f.task.id])).rows[0].n, 1)
-      assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='owner_deliverable_snapshot_recovery'`, [f.task.id])).rows[0].n, 0)
-      assert.equal((await handleFactory(f.human(), f.request)).status, 200)
-      assert.equal(f.counts().observedCount, 2)
-      assert.equal(f.counts().startCount, 1)
-      assert.deepEqual(await f.historical(), before)
     })
 
     await t.test('browser JSON cannot provide a candidate SHA or host snapshot', async sub => {

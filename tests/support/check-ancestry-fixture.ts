@@ -9,11 +9,11 @@ const base = {
   userId: "fixture-owner",
   issueId: uuid(2),
   sourceEventId: uuid(3),
-  stage: "verify",
+  stage: "review",
   status: "running",
   candidateId: uuid(4),
 };
-export function fixture(depth = 2, failed = false, stage = "verify") {
+export function fixture(depth = 2, failed = false, stage = "review") {
   const task: FactoryCheckTaskIdentity = {
     ...base,
     stage,

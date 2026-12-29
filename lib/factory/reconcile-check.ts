@@ -5,11 +5,11 @@ import type { PoolClient } from "pg";
 import type { RunReport } from "@mikka/protocol/run";
 import {
   FactoryError,
-  factoryFlowVersion,
   factoryBinding,
   type FactoryEvidence,
 } from "./contract";
-import { factoryCheckAssignment, verifierCommandEvidence } from "./checks";
+import { factoryCheckAssignment } from "./checks";
+import { factoryNextStage } from "./flow";
 import { factoryCheckIndependent } from "./check-independence";
 import { factoryEventId } from "./event-id";
 import { runCaptureEvidence } from "./evidence";
@@ -36,8 +36,7 @@ export async function reconcileFactoryCheck(
     'SELECT r.* FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND r.id=$3 AND r."userId"=$4 AND r."issueId"=$5 FOR UPDATE OF r',
     [task.attemptId,task.id,input.id,task.userId,task.issueId],
   );
-  if (!run) throw new FactoryError("factoryCheckBindingMismatch");
-  if (!["review", "verify"].includes(task.stage))
+  if (!run || task.stage !== "review")
     throw new FactoryError("factoryCheckBindingMismatch");
   if (
     run.stopRequestedAt ||
@@ -78,10 +77,8 @@ export async function reconcileFactoryCheck(
           },
         ]
       : [];
-  const singleReview = task.stage === "review" && factoryFlowVersion(task) === 2;
-  const reviewVerdict = singleReview && run.report ? factoryReviewVerdict(run.report) : undefined;
+  const reviewVerdict = run.report?.verify?.status ? factoryReviewVerdict(run.report) : undefined;
   const output = {
-    ...(reviewVerdict ? { reviewVerdict } : {}),
     runId: run.id,
     decisionWarnings: await factoryDecisionWarnings(tx, task),
     stopReason: run.stopReason,
@@ -96,36 +93,17 @@ export async function reconcileFactoryCheck(
     knownIssues: run.report?.knownIssues?.slice(0, 5),
     trustedFailureProvenance: false,
   };
-  if (
-    task.stage === "verify" &&
-    evidence.length &&
-    (attempt?.output?.check?.command || run.report?.verify?.command)
-  ) {
-    for (const id of await verifierCommandEvidence(
-      tx,
-      run.id,
-      attempt.output.check.command ?? run.report!.verify.command!,
-      true,
-    ))
-      evidence.push({
-        ...evidence[0],
-        artifact: `run-chunk:${id}`,
-        kind: "log",
-      });
-  }
   // Screenshots and recordings the check took are run captures; reference them.
   if (evidence.length)
     evidence.push(
       ...(await runCaptureEvidence(tx, { id: run.id, userId: task.userId }, evidence[0], 100 - evidence.length)),
     );
-  const completion = { ...attempt?.output, completion: output };
   let status: "passed" | "failed" | "blocked" | "waiting" = "passed";
-  let reason =
-    "Independent check passed on the fixed candidate";
+  let reason: string;
   if (
     !run.sessionId ||
     !validTiming ||
-    !run.report ||
+    !run.report?.verify?.status ||
     !attempt?.candidateId ||
     (run.status === "stopped" && run.stopReason !== "asked_human") ||
     ["blocked", "device_lost", "timeout"].includes(run.stopReason)
@@ -137,13 +115,11 @@ export async function reconcileFactoryCheck(
     reason = "Independent check awaits question assessment; gate remains closed";
   } else if (
     run.status !== "succeeded" ||
-    run.report.verify?.status === "failed" ||
-    (singleReview ? reviewVerdict === "changes_requested" : run.report.criteria?.some(c => c.passed === false))
+    reviewVerdict === "changes_requested"
   ) {
     status = "failed";
     reason = `Independent ${task.stage} failed: ${run.error ?? run.report.criteria?.find((c) => !c.passed)?.text ?? run.report.verify?.output ?? run.stopReason}`;
-  }
-  if (status === "passed" && singleReview) reason = reviewVerdict === 'needs_judgment'
+  } else reason = reviewVerdict === 'needs_judgment'
     ? 'Single review completed; the person must judge its ambiguous findings'
     : run.report?.criteria?.some(c => criterionVerificationStatus(c) === 'unverified')
       ? 'Single review completed with unverified observations and their reasons'
@@ -157,13 +133,8 @@ export async function reconcileFactoryCheck(
         !(await factoryCheckIndependent(tx, task, run.id)) ||
         run.report?.check?.sha !== assignment.baseBranch ||
         run.report.check.readOnly !== true ||
-        (!assignment.factoryCheck.reportOnly && run.report.verify.command !== (assignment.verifyCommand ?? run.report.verify.command)) ||
         run.report.filesChanged?.length !== 0 ||
-        !validTiming ||
-        (!assignment.factoryCheck.reportOnly && (
-          !(Number.isFinite(run.report.verify.exitCode) || run.report.verify.exitCode === null) ||
-          typeof run.report.verify.timedOut !== "boolean" ||
-          !(run.report.verify.signal === null || typeof run.report.verify.signal === "string")))
+        !validTiming
       )
         throw new FactoryError("factoryCheckBindingMismatch");
       output.trustedFailureProvenance = true;
@@ -175,6 +146,15 @@ export async function reconcileFactoryCheck(
       }
     }
   }
+  // A rejected receipt may retain the reported data for diagnosis, but it
+  // cannot advertise a verdict. Build it after each gate decision.
+  const receipt = () => ({
+    ...attempt?.output,
+    completion: {
+      ...output,
+      ...(status === 'passed' || (status === 'failed' && reviewVerdict === 'changes_requested') ? { reviewVerdict } : {}),
+    },
+  });
   const event = factoryEventId("check-completion", run.id);
   let finished;
   try {
@@ -189,7 +169,7 @@ export async function reconcileFactoryCheck(
         status,
         reason: reason.slice(0, 4000),
         evidence,
-        output: completion,
+        output: receipt(),
       },
       tx,
     );
@@ -217,25 +197,22 @@ export async function reconcileFactoryCheck(
         status,
         reason: `Independent check evidence rejected: ${error.code}; trusted recovery required`,
         evidence,
-        output: completion,
+        output: receipt(),
       },
       tx,
     );
   }
   if (status === "passed") {
+    const stage = await factoryNextStage(tx, finished.task);
+    if (stage !== "approval") throw new FactoryError("factoryTransition");
     await store.apply(
       task.userId,
       factoryBinding(finished.task),
       factoryEventId("check-advance", run.id),
       {
         action: "advance",
-        stage: task.stage === "review" && factoryFlowVersion(task) === 1 ? "verify" : "approval",
-        reason:
-          factoryFlowVersion(task) === 2
-            ? "Review complete; the candidate and implementation validation are ready for the person"
-            : task.stage === "review"
-              ? "Candidate awaits a separate verification session"
-              : "Independent review and verification passed; existing authorization gate pending",
+        stage,
+        reason: "Review complete; the candidate and implementation validation are ready for the person",
       },
       tx,
     );

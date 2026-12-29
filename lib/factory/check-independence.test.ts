@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
   factoryCheckIndependent,
 } from "./check-independence";
 
@@ -52,9 +51,8 @@ async function independent(f: Fixture) {
   return result;
 }
 
-test("v2 exports an actual read-only predicate; both terminal outcomes use identical ancestry rules", async (t) => {
-  assert.equal(FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION, 2);
-  for (const stage of ["review", "verify", "monitor"])
+test("Both terminal outcomes use identical ancestry rules", async (t) => {
+  for (const stage of ["review", "monitor"])
     for (const failed of [false, true]) {
       await t.test(
         `${stage} ${failed ? "failure" : "pass"} supports zero, one and multiple questions`,
@@ -94,10 +92,10 @@ const corruptions: Record<string, (f: Fixture) => void> = {
     f.questions[0].candidateId = uuid(90);
   },
   "phase mismatch": (f) => {
-    f.attempts[0].stage = f.task.stage === "review" ? "verify" : "review";
+    f.attempts[0].stage = f.task.stage === "review" ? "monitor" : "review";
   },
   "question phase mismatch": (f) => {
-    f.questions[0].stage = f.task.stage === "review" ? "verify" : "review";
+    f.questions[0].stage = f.task.stage === "review" ? "monitor" : "review";
   },
   "origin attempt mismatch": (f) => {
     f.questions[0].attemptId = uuid(90);
@@ -194,9 +192,9 @@ const corruptions: Record<string, (f: Fixture) => void> = {
     f.runId = uuid(90);
   },
 };
-test("v2 denies corrupt or unrelated continuation ancestry for success AND failure", async (t) => {
+test("Independence denies corrupt or unrelated continuation ancestry for success AND failure", async (t) => {
   for (const [name, mutate] of Object.entries(corruptions))
-    for (const stage of ["review", "verify", "monitor"])
+    for (const stage of ["review", "monitor"])
       for (const failed of [false, true]) {
         await t.test(
           `${stage}: ${name} (${failed ? "failure" : "pass"})`,
@@ -220,7 +218,7 @@ test("ordinary same-phase retry or cross-phase reuse never acquires a question e
   f.attempts.at(-1)!.stage = "execute";
   assert.equal(await independent(f), false);
 });
-test("v2 does not grant execute/approval/publish or permission/check-result authority", async () => {
+test("Independence does not grant execute/approval/publish or permission/check-result authority", async () => {
   for (const stage of ["execute", "approval", "publish"]) {
     const f = fixture(0);
     f.task.stage = stage;

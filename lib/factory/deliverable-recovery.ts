@@ -103,7 +103,7 @@ const recoverySql = new PgDialect().sqlToQuery(sql`SELECT to_jsonb(producer) AS 
     JOIN ${runCheckpoints} cp ON cp."runId"=producer.id AND cp."userId"=t."userId"
     WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND t."attemptId"=$4 AND t."candidateId"=$5 AND t.revision=$6 AND t."sourceEventId"=$7
       AND t.stage='review' AND t.status='waiting' AND a.stage='review' AND a.status='waiting' AND a."candidateId"=c.id
-      AND COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text
+      AND a.output->>'requestEpoch'=t."sourceEventId"::text
       AND c.kind='deliverable' AND c.sha IS NULL AND c.repository=repo."repoPath" AND c.environment='device:'||d.id::text AND c.scope='issue:'||t."issueId"::text
       AND producer.status='succeeded' AND producer."stopReason"='submitted' AND producer."stopRequestedAt" IS NULL AND producer."sessionId" IS NOT NULL
       AND producer.report IS NOT NULL AND producer.report->>'deliverableCommit' IS NULL
@@ -128,7 +128,7 @@ const recoverySql = new PgDialect().sqlToQuery(sql`SELECT to_jsonb(producer) AS 
       AND NOT EXISTS(SELECT 1 FROM ${agentRuns} active WHERE active."deviceId"=d.id AND active.status NOT IN ('succeeded','completed','failed','stopped','cancelled'))
       AND NOT EXISTS(SELECT 1 FROM thread_machines other WHERE other."sandboxId"=m."sandboxId" AND other."runId"<>m."runId" AND other.state<>'ended')
       AND NOT EXISTS(SELECT 1 FROM factory_attempts done WHERE done."taskId"=t.id AND
-        (done.stage IN ('approval','publish','monitor') OR (done."candidateId"=c.id AND done.stage IN ('review','verify') AND done.status='passed')))
+        (done.stage IN ('approval','publish','monitor') OR (done."candidateId"=c.id AND done.stage='review' AND done.status='passed')))
       AND NOT EXISTS(SELECT 1 FROM factory_approvals approved WHERE approved."taskId"=t.id)
       AND NOT EXISTS(SELECT 1 FROM factory_deliverable_acceptances accepted WHERE accepted."taskId"=t.id)
       AND NOT EXISTS(SELECT 1 FROM factory_publications publication WHERE publication."taskId"=t.id AND publication.status IN ('reserved','uncertain','succeeded'))

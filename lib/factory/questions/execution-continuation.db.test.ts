@@ -57,7 +57,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
     }
 
-    async function fixture(options: { native?: boolean; withoutBot?: boolean; separateChat?: boolean; local?: boolean; harness?: 'codex' | 'claude_code'; legacy?: boolean } = {}) {
+    async function fixture(options: { native?: boolean; withoutBot?: boolean; separateChat?: boolean; local?: boolean; harness?: 'codex' | 'claude_code' } = {}) {
       const harness = options.harness ?? 'codex', model = options.native ? (harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5') : 'deepseek-flash'
       const route = harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
       const workspaceId = randomUUID(), runtimeBotId = randomUUID(), issueId = randomUUID(), sourceEventId = randomUUID()
@@ -79,10 +79,6 @@ test('real PG: question receipts preserve one execution without opening a repair
         ...(options.native ? { subscription: { bindingId, route, modelId: model } } : { apiKey: { credentialId: 'synthetic-reference' }, subscription: null }) }
       const store = createFactoryStore(pool, authorize, botId, {})
       let task = (await store.route('owner', { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic execution history' })).task
-      if (options.legacy) {
-        await pool.query(`UPDATE factory_tasks SET route=route-'flowVersion' WHERE id=$1`, [task.id])
-        task = (await store.read('owner', task.id)).task
-      }
       const run = async (tx: Pick<PoolClient, 'query'>, parent: string | null = null) => {
         const id = randomUUID()
         await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","continuesRunId") VALUES($1,'owner',$2,$3,$4,$5,$6,'implement','queued','Synthetic task','main',$7,$8)`, [id, issueId, agentId, deviceId, repoId, runBotId, JSON.stringify(definition), parent])
@@ -455,7 +451,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(await questionExecutionContinuation(pool, { ...child.task, id: randomUUID() }, child.task.attemptId), null)
     })
 
-    await t.test('one legacy recovery receipt joins its original, failed source and queued child without admitting another repair', async () => {
+    await t.test('one recovery receipt joins its original, failed source and queued child without admitting another repair', async () => {
       const f = await fixture({ native: true, withoutBot: true }), first = await f.createContinuation()
       await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`, [first.runId, f.sessionId])
       await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)', [first.runId, f.bindingId])
@@ -472,9 +468,6 @@ test('real PG: question receipts preserve one execution without opening a repair
         await tx.query(`INSERT INTO factory_events("taskId","eventId",request,result) VALUES($1,$2,$3,$4)`, [bound.id, eventId,
           JSON.stringify({ kind: 'question_recover', userId: 'owner', input: { requestId, expectedFailedRunId: first.runId, reference } }),
           JSON.stringify({ questionId: f.questionId, continuationRunId: runId, historyRunId: first.runId, originRunId: f.originRunId, originSessionId: f.sessionId, task: bound, replayed: false })])
-        // Legacy answer() had no dedicated question_resume receipt. Its later
-        // immutable recover receipt still binds all three execution segments.
-        await tx.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [bound.id, first.eventId])
         return { task: bound, runId, eventId }
       })
       const edge = await questionExecutionContinuation(pool, recovered.task, recovered.task.attemptId)
@@ -501,8 +494,8 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.deepEqual(await f.store.read('owner', exhausted.id), before)
     })
 
-    for (const harness of ['codex', 'claude_code'] as const) await t.test(`${harness}: legacy v1 completed command provenance requires actual native resume, fixed SHA and a complete source record set`, async () => {
-      const f = await fixture({ native: true, harness, legacy: true }), child = await f.createContinuation()
+    for (const harness of ['codex', 'claude_code'] as const) await t.test(`${harness}: completed command provenance requires actual native resume, fixed SHA and a complete source record set`, async () => {
+      const f = await fixture({ native: true, harness }), child = await f.createContinuation()
       const head = 'b'.repeat(40), base = 'a'.repeat(40), worktree = `/tmp/fixture-${child.runId}`
       const epoch = Date.now() - 600_000, at = (seconds: number) => new Date(epoch + seconds * 1000).toISOString()
       await pool.query(`UPDATE agent_runs SET "startedAt"=$2,"finishedAt"=$3,"worktreePath"=$4 WHERE id=$1`, [f.originRunId, at(0), at(120), worktree])
@@ -568,15 +561,14 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(observations.inheritedRecords[0].candidateSha, head)
       assert.doesNotMatch(JSON.stringify(observations), /fixture-value/)
       assert.deepEqual(await snapshot(), before, 'reading evidence never rewrites an attempt, report, receipt or verdict')
-      const observe = async (tx: Pick<PoolClient, 'query'>, watermark?: ExecutionObservationWatermark, maxLength?: number, version?: 1 | 2) =>
-        questionExecutionObservations(tx, await completedQuestionExecution(tx, task, candidate), watermark, maxLength, version)
+      const observe = async (tx: Pick<PoolClient, 'query'>, watermark?: ExecutionObservationWatermark, maxLength?: number) =>
+        questionExecutionObservations(tx, await completedQuestionExecution(tx, task, candidate), watermark, maxLength)
       const execution = await observe(pool)
       assert.ok(execution.data && 'question' in execution.data)
       assert.equal(execution.data.lifecycleComplete, true)
       assert.equal(execution.data.question.text, exactQuestion)
       assert.equal(execution.data.question.nativeQuestion?.inputChunkId, askInputId)
       assert.equal(execution.data.question.nativeQuestion?.outputChunkId, askOutputId)
-      assert.equal(execution.data.schemaVersion, 2)
       assert.equal(execution.data.question.nativeQuestion?.summary, exactSummary, 'the exact paired ask_human input preserves every newline')
       assert.equal(execution.data.question.nativeQuestion?.summaryStatus, 'complete')
       assert.equal(execution.data.question.waitEventId, waitEventId)
@@ -586,19 +578,9 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.deepEqual(execution.data.producerToolActivity.tools.map(tool => tool.toolName), ['ToolSearch', 'mcp__mikka__submit'])
       assert.doesNotMatch(JSON.stringify(execution), /untrusted summary|fixture-value/)
       assert.deepEqual(await snapshot(), before)
-      const legacy = await observe(pool, undefined, undefined, 1)
-      assert.ok(legacy.data && 'question' in legacy.data)
-      const expectedLegacy = { ...execution.data, schemaVersion: 1, question: { ...execution.data.question, nativeQuestion: {
-        ...execution.data.sourceToolActivity.tools.find(tool => tool.inputChunkId === askInputId),
-        kind: 'decision', question: exactQuestion, output: harness === 'codex' ? [{ type: 'text', text: 'Recorded. End your turn now.' }] : 'Recorded. End your turn now.',
-      } } }
-      assert.deepEqual(legacy.data, expectedLegacy, 'v1 must preserve the pre-summary fields and content, without new keys; JSONB may reorder object keys')
-      assert.equal(legacy.digest, digest(expectedLegacy))
-      assert.notEqual(execution.digest, legacy.digest, 'the new projection must not reuse a v1 digest')
-      for (const [version, recorded] of [[1, legacy], [2, execution]] as const) {
-        const replay = await observe(pool, recorded.watermark ?? undefined, undefined, version)
-        assert.deepEqual(replay, recorded, 'each version reproduces its own frozen data, watermark and digest')
-      }
+      assert.equal(execution.digest, digest(execution.data))
+      assert.deepEqual(await observe(pool, execution.watermark ?? undefined), execution,
+        'replaying the recorded stream reproduces its frozen data, watermark and digest')
       const summaryCases: [string, unknown, string][] = [
         ['missing optional summary', undefined, 'missing'],
         ['empty summary', '', 'missing'],
@@ -619,9 +601,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.equal(actual.data.question.nativeQuestion?.summary, status === 'complete' ? summary : null, label)
         assert.equal(actual.data.lifecycleComplete, true, 'an optional summary cannot invalidate the independently verified question lifecycle: ' + label)
         assert.deepEqual(actual.data.lifecycleIncompleteReasons, [], label)
-        assert.notEqual(actual.digest, execution.digest, 'v2 binds the summary observation: ' + label)
-        assert.equal((await observe(tx, legacy.watermark ?? undefined, undefined, 1)).digest, legacy.digest,
-          'v1 does not acquire summary fields after dispatch: ' + label)
+        assert.notEqual(actual.digest, execution.digest, 'The digest binds the summary observation: ' + label)
         assert.doesNotMatch(JSON.stringify(actual), /synthetic-summary-secret|untrusted summary|Synthetic complete report|plausible recap/, label)
       }, true)
       const summaryPrompt = questionExecutionObservationPrompt(execution.data)
@@ -811,7 +791,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.match(first, /stream_not_closed/, 'an incomplete stream does not prevent an ordinary artifact check')
         const frozen = (await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [incomplete.task.attemptId])).rows[0].output.check.questionExecutionObservation
         assert.deepEqual(frozen.watermark, { source: 7, producer: 4 })
-        assert.equal(frozen.projectionVersion, 2)
+        assert.match(frozen.commandsDigest, /^[a-f0-9]{64}$/)
         for (const chunk of tail) await tx.query('INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,$3,$4,$5)',
           [chunk.id, chunk.runId, chunk.seq, JSON.stringify(chunk.chunk), chunk.createdAt])
         assert.equal(await appendFactoryCheckContinuationContext(tx, incomplete.task, incomplete.runId, 'Continue the same check.'), first,
@@ -836,27 +816,16 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.doesNotMatch(followUp, /fixture-value|Original issue and standing instructions/)
       assert.deepEqual(await snapshot(), beforeFollowUp, 'building the native message cannot rewrite frozen evidence or verdicts')
       const currentDescriptor = (await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [checking.task.attemptId])).rows[0].output.check.questionExecutionObservation
-      assert.equal(currentDescriptor.projectionVersion, 2)
-      await transaction(async tx => {
-        // An actual pre-upgrade descriptor carries the v1 digest and has no
-        // version key. Merely removing the key from a v2 descriptor is invalid.
-        const descriptor = { watermark: legacy.watermark, digest: legacy.digest }
-        await tx.query("UPDATE factory_attempts SET output=jsonb_set(output,'{check,questionExecutionObservation}',$2::jsonb) WHERE id=$1",
-          [checking.task.attemptId, JSON.stringify(descriptor)])
-        const resumed = await appendFactoryCheckContinuationContext(tx, checking.task, checking.runId, originalFollowUp)
-        assert.ok(resumed.includes(JSON.stringify(legacy.data)), 'an existing waiting check receives its exact admitted v1 evidence')
-        assert.ok(!resumed.includes(JSON.stringify(execution.data)), 'legacy continuation cannot silently adopt the new projection')
-        await tx.query("UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,summary}',to_jsonb($2::text)) WHERE id=$1", [askInputId, 'Summary changed after an old v1 check.'])
-        assert.equal(await appendFactoryCheckContinuationContext(tx, checking.task, checking.runId, originalFollowUp), resumed,
-          'a field absent from v1 cannot invalidate that version’s historical digest')
-      }, true)
+      assert.equal(currentDescriptor.digest, execution.digest)
+      assert.match(currentDescriptor.commandsDigest, /^[a-f0-9]{64}$/)
       for (const [label, sql, args] of [
         ['missing immutable receipt', 'DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, child.eventId]],
         ['different original SID', 'UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [f.originRunId, 'different-native-session']],
         ['changed fixed candidate', `UPDATE agent_runs SET report=jsonb_set(report,'{deliverableCommit}',to_jsonb($2::text)) WHERE id=$1`, [child.runId, 'c'.repeat(40)]],
         ['changed admitted question', `UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,question}','"Changed after dispatch"') WHERE id=$1`, [askInputId]],
         ['changed admitted summary', "UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,summary}',to_jsonb($2::text)) WHERE id=$1", [askInputId, 'Changed after dispatch']],
-        ['unknown projection version', "UPDATE factory_attempts SET output=jsonb_set(output,'{check,questionExecutionObservation,projectionVersion}','3'::jsonb) WHERE id=$1", [checking.task.attemptId]],
+        ['changed command output', "UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output,exitCode}','1'::jsonb) WHERE id=$1", [outputId]],
+        ['missing command digest', "UPDATE factory_attempts SET output=output#-'{check,questionExecutionObservation,commandsDigest}' WHERE id=$1", [checking.task.attemptId]],
         ['changed frozen digest', `UPDATE factory_attempts SET output=jsonb_set(output,'{check,questionExecutionObservation,digest}',to_jsonb($2::text)) WHERE id=$1`, [checking.task.attemptId, '0'.repeat(64)]],
         ['records after a closed snapshot', `INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,8,'{"type":"text-delta","delta":"Late activity"}',$3)`, [randomUUID(), child.runId, at(539)]],
       ] as [string, string, unknown[]][]) await transaction(async tx => {

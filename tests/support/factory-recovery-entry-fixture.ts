@@ -19,9 +19,10 @@ export async function exerciseFactoryRecoveryEntry(
     /** The person's Coordinator bot row, which the review's factory task belongs to. */
     botId: string;
     failedReview: (options?: { requiresVisual: boolean }) => Promise<{ snapshot: FactorySnapshot; runId: string }>;
+    state: (taskId: string) => Promise<FactorySnapshot>;
     modelInvoke: NonNullable<FactoryCheckRecoveryDependencies["invoke"]>;
     callCount: () => number;
-    chooseRetry: () => void;
+    chooseRepair: () => void;
     latestRequest: () => unknown;
   },
 ) {
@@ -150,11 +151,16 @@ export async function exerciseFactoryRecoveryEntry(
       const { snapshot, runId } = await fixture.failedReview();
       const input = { binding: factoryBinding(snapshot.task) };
       const count = fixture.callCount();
-      fixture.chooseRetry();
-      const result = (await tools.recover_factory_check.execute!(input, call)) as FactorySnapshot;
-      assert.equal(result.task.stage, "review");
+      fixture.chooseRepair();
+      const action = await tools.recover_factory_check.execute!(input, call);
+      const result = await fixture.state(snapshot.task.id);
+      assert.ok(action && typeof action === "object" && "binding" in action && "readTask" in action, JSON.stringify(action));
+      assert.deepEqual(action.binding, factoryBinding(result.task));
+      assert.deepEqual(action.readTask, { tool: "get_factory_task", input: { taskId: result.task.id } });
+      assert.equal("attempts" in action, false, "the registered tool returns a public action receipt");
+      assert.equal(result.task.stage, "execute");
       assert.equal(result.task.status, "pending");
-      assert.equal(result.task.candidateId, snapshot.task.candidateId);
+      assert.equal(result.task.candidateId, null);
       const receipt = result.attempts.find(a => a.id === result.task.attemptId)!.output.recovery as {
         sdkToolCallId: string; execution: DecisionExecution; imageSources: unknown[];
       };
@@ -172,8 +178,9 @@ export async function exerciseFactoryRecoveryEntry(
       assert.deepEqual(hostObservation.imageSources, []);
       assert.deepEqual(
         await tools.recover_factory_check.execute!(input, { ...call, toolCallId: "fixture-replay-context" }),
-        result,
+        action,
       );
+      assert.deepEqual(await fixture.state(snapshot.task.id), result);
       assert.equal(fixture.callCount(), count + 1);
     });
     await t.test("registered recovery leaves a required visual judgment pending before reservation", async () => {

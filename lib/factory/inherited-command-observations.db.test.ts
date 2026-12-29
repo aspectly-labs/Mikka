@@ -3,27 +3,27 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { head, targetHash, retainedDeliverySuite, url } from '../../tests/helpers/factory-retained-delivery'
-import { handleFactory } from './http'
 import { configureFactoryCheck, producerCommandObservations } from './checks'
-import { readDeliverableSnapshotReceipt } from './deliverable-snapshot'
 
 test('isolated PG: direct question recovery exposes historical native observations without rewriting or passing the producer', { skip: !url, timeout: 180_000 }, async t => {
-  await retainedDeliverySuite(t, async ({ pool, fixture }) => {
-    const f = await fixture(t, 'native')
-    const recovered = await handleFactory(f.human(), f.request)
-    assert.equal(recovered.status, 200)
-    const result = recovered.body as Awaited<ReturnType<typeof f.store.read>>
+  await retainedDeliverySuite(t, async ({ pool, nativeReview }) => {
+    const f = await nativeReview(t)
+    const result = await f.store.read('owner', f.task.id)
+    assert.equal(result.task.stage, 'review')
+    assert.equal(result.task.status, 'running')
     const candidate = { id: result.task.candidateId!, executionSha: head, producerExecution: { runId: f.producerRunId, sessionId: 'original-native-session' } }
     const read = async (tx: Pick<PoolClient, 'query'> = pool, selected = candidate) => JSON.parse((await producerCommandObservations(tx, result.task, selected)).text)
     const history = async (tx: Pick<PoolClient, 'query'> = pool) => ({
-      original: await f.historical(),
+      runs: (await tx.query('SELECT to_jsonb(r) AS row FROM agent_runs r WHERE "issueId"=$1 ORDER BY id', [f.task.issueId])).rows,
+      questions: (await tx.query('SELECT to_jsonb(q) AS row FROM factory_questions q WHERE "taskId"=$1 ORDER BY id', [f.task.id])).rows,
+      events: (await tx.query('SELECT to_jsonb(e) AS row FROM factory_events e WHERE "taskId"=$1 ORDER BY "eventId"', [f.task.id])).rows,
       task: (await tx.query('SELECT to_jsonb(t) AS row FROM factory_tasks t WHERE id=$1', [f.task.id])).rows,
       attempts: (await tx.query('SELECT to_jsonb(a) AS row FROM factory_attempts a WHERE "taskId"=$1 ORDER BY id', [f.task.id])).rows,
       candidates: (await tx.query('SELECT to_jsonb(c) AS row FROM factory_candidates c WHERE "taskId"=$1 ORDER BY id', [f.task.id])).rows,
       chunks: (await tx.query('SELECT to_jsonb(c) AS row FROM run_chunks c WHERE "runId"=ANY($1::uuid[]) ORDER BY id', [[f.historyRunId, f.producerRunId]])).rows,
     })
-    assert.ok(await readDeliverableSnapshotReceipt(pool, result.task, candidate.id))
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\' AND output->>\'requestEpoch\' IS NULL', [f.task.id])).rows[0].n, 3, 'legacy attempts really have no epoch field; the host recovery receipt is the explicit proof')
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1
+      AND stage='execute' AND output->>'requestEpoch'=$2`, [f.task.id, f.sourceEventId])).rows[0].n, 3)
 
     await t.test('an independent check may use the receipt-bound predecessor as the same execution, with frozen source provenance', async () => {
       const { rows: [attempt] } = await pool.query('SELECT output,"runId" FROM factory_attempts WHERE id=$1', [result.task.attemptId]);
@@ -77,9 +77,9 @@ test('isolated PG: direct question recovery exposes historical native observatio
       }
     })
 
-    await t.test('a real migrated legacy graph exposes only the direct inherited pair with explicit failed-source attribution', async () => {
+    await t.test('a recovered producer exposes only the direct inherited pair with explicit failed-source attribution', async () => {
       const before = await history(), observed = await read()
-      assert.deepEqual(observed.records, [], '390 has no new persisted command; inherited observations never fill that array')
+      assert.deepEqual(observed.records, [], 'the producer has no new persisted command')
       assert.ok(Array.isArray(observed.inheritedRecords), 'direct recovery history must be a separate typed collection')
       assert.equal(observed.inheritedRecords.length, 1)
       const inherited = observed.inheritedRecords[0]
@@ -89,7 +89,6 @@ test('isolated PG: direct question recovery exposes historical native observatio
       assert.equal(inherited.sourceStatus, 'failed')
       assert.equal(inherited.sourceStopReason, 'error')
       assert.equal(inherited.recoveryEventId, f.recoveryEventId)
-      assert.equal(inherited.snapshotRecoveryEventId, f.request.body.eventId)
       assert.equal(inherited.questionId, f.originalQuestionId)
       assert.equal(inherited.answerId, f.answerId)
       assert.equal(inherited.requestEpoch, f.sourceEventId)
@@ -105,7 +104,7 @@ test('isolated PG: direct question recovery exposes historical native observatio
       assert.doesNotMatch(JSON.stringify(observed), /fixture-secret-must-not-leak/)
       assert.equal(Object.hasOwn(inherited, 'passed'), false)
       assert.deepEqual(await history(), before, 'the read leaves old rows and the current task unchanged')
-      assert.deepEqual(f.counts(), { observedCount: 1, releaseCount: 1, dispatchCount: 1, startCount: 1 }, 'reading history performs no observer or worker work')
+      assert.equal(result.attempts.filter(attempt => attempt.stage === 'review').length, 1)
     })
 
     const corruptions: [string, string, unknown[]][] = [
@@ -114,6 +113,8 @@ test('isolated PG: direct question recovery exposes historical native observatio
       ['wrong history run', `UPDATE factory_events SET result=jsonb_set(result,'{historyRunId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.recoveryEventId, f.originId]],
       ['wrong original execute attempt', `UPDATE factory_events SET result=jsonb_set(result,'{task,attemptId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.recoveryEventId, result.task.attemptId]],
       ['wrong explicit epoch', `UPDATE factory_events SET result=jsonb_set(result,'{task,sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.recoveryEventId, randomUUID()]],
+      ['wrong producer attempt status', `UPDATE factory_attempts SET status='failed' WHERE id=$1`, [f.producerAttemptId]],
+      ['changed delivered commit', `UPDATE agent_runs SET report=jsonb_set(report,'{deliverableCommit}',to_jsonb($2::text)) WHERE id=$1`, [f.producerRunId, 'd'.repeat(40)]],
       ['wrong source attempt stage', `UPDATE factory_attempts SET stage='spec' WHERE id=$1`, [f.historyAttemptId]],
       ['wrong source attempt status', `UPDATE factory_attempts SET status='passed' WHERE id=$1`, [f.historyAttemptId]],
       ['wrong source attempt session', 'UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [f.historyAttemptId, 'different-native-session']],
@@ -135,7 +136,7 @@ test('isolated PG: direct question recovery exposes historical native observatio
       ['wrong source base', 'UPDATE agent_runs SET "baseBranch"=$2 WHERE id=$1', [f.historyRunId, 'different-base']],
       ['wrong source worktree', 'UPDATE agent_runs SET "worktreePath"=$2 WHERE id=$1', [f.historyRunId, '/different-worktree']],
       ['source cancellation', 'UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [f.historyRunId]],
-      ['different current candidate', 'UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [f.task.id, f.oldCandidateId]],
+      ['different current candidate', 'UPDATE factory_tasks SET "candidateId"=NULL WHERE id=$1', [f.task.id]],
       ['command predates answer', `UPDATE run_chunks SET "createdAt"=now()-interval '124 minutes' WHERE id=$1`, [f.inputId]],
       ['output follows source finish', `UPDATE run_chunks SET "createdAt"=now()-interval '120 minutes' WHERE id=$1`, [f.outputId]],
       ['unpaired tool result', `UPDATE run_chunks SET chunk=jsonb_set(chunk,'{toolCallId}','"another-call"') WHERE id=$1`, [f.outputId]],
@@ -213,24 +214,6 @@ test('isolated PG: direct question recovery exposes historical native observatio
         assert.deepEqual(observed.records, [])
         assert.equal(observed.inheritedRecords[0].output.exitCode, 7)
         assert.equal(Object.hasOwn(observed.inheritedRecords[0], 'passed'), false)
-      } finally { await tx.query('ROLLBACK'); tx.release() }
-    })
-
-    await t.test('a changed original producer attempt status invalidates the canonical snapshot evidence', async () => {
-      const tx = await pool.connect()
-      await tx.query('BEGIN')
-      try {
-        await tx.query(`UPDATE factory_attempts SET status='passed' WHERE id=$1`, [f.producerAttemptId])
-        await assert.rejects(read(tx), /factoryDeliverableSnapshotUnavailable/)
-      } finally { await tx.query('ROLLBACK'); tx.release() }
-    })
-
-    await t.test('a corrupted current snapshot is refused before any historical evidence can be relied on', async () => {
-      const tx = await pool.connect()
-      await tx.query('BEGIN')
-      try {
-        await tx.query(`UPDATE factory_events SET result=jsonb_set(result,'{snapshotRecovery,snapshot,diffSha256}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.request.body.eventId, 'd'.repeat(64)])
-        await assert.rejects(read(tx), /factoryDeliverableSnapshotUnavailable/)
       } finally { await tx.query('ROLLBACK'); tx.release() }
     })
   })

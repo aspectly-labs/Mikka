@@ -1,8 +1,7 @@
 import { seedFixtureWorkspace } from './task-workspace'
 import { withFixtureAppDatabase, bindFixtureWorkspaceDatabase } from './workspace-database'
-import { createLegacyFactoryStore as createFactoryStore } from './factory-legacy'
 import { addFactoryVisualEvidence } from './factory-visual-evidence'
-import { createFactoryStore as createCurrentFactoryStore } from '../../lib/factory/store'
+import { createFactoryStore } from '../../lib/factory/store'
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { createHash, randomUUID } from 'node:crypto'
@@ -86,8 +85,7 @@ async function setup(t: TestContext) {
   await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Fixture','snapshot@example.invalid',true,now(),now())`)
 
   const { factoryAuthorize } = await import('../../lib/factory/authorize')
-  async function fixture(test: TestContext, kind: 'legacy' | 'single-review' | 'native' = 'legacy') {
-    const native = kind === 'native'
+  async function seedProducer(test: TestContext, native: boolean) {
     const issueId = randomUUID(), sourceEventId = randomUUID(), workspaceId = randomUUID(), botId = randomUUID()
     const deviceId = randomUUID(), repoId = randomUUID(), agentId = randomUUID()
     const sandbox = await Sandbox.create('desktop', services.e2bOptions), { sandboxId } = sandbox
@@ -97,7 +95,7 @@ async function setup(t: TestContext) {
     const repoPath = `/home/user/.mikka/bot-workspaces/${botId}`, worktreePath = `/home/user/.mikka/worker/worktrees/${randomUUID()}`
     await seedFixtureWorkspace(pool, 'owner', 'team', workspaceId)
     await fixtureQuery(pool, sql`INSERT INTO ${issues}(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
-      VALUES (${issueId},'owner','Synthetic legacy delivery','{"type":"doc","content":[]}','todo','normal',${workspaceId},'bound','workspace')`)
+      VALUES (${issueId},'owner','Synthetic retained delivery','{"type":"doc","content":[]}','todo','normal',${workspaceId},'bound','workspace')`)
     await fixtureQuery(pool, sql`INSERT INTO ${bots}(id,"workspaceId","ownerId",name) VALUES(${botId},${workspaceId},'owner','Fixture Bot')`)
     await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES($1,'owner','Fixture cloud','cloud',now(),'[{"harness":"codex","installed":true}]',now())`, [deviceId])
     await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,'owner',$3,'codex',$2)`, [agentId, deviceId, `Fixture Codex ${agentId}`])
@@ -114,7 +112,7 @@ async function setup(t: TestContext) {
       await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"credentialVersion","secretName","secretDigest","providerSubject") VALUES($1,'owner',$2,'codex','connected',2,1,$3,$4,'synthetic-subject')`, [connectionId, randomUUID(), `synthetic-credential-name-${connectionId}`, 'a'.repeat(64)])
       for (const id of [bindingId, alternateBindingId]) await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES($1,'owner',$2,$3,$4,2,'codex_cli','gpt-5.6-luna')`, [id, workspaceId, agentId, connectionId])
     }
-    const store = (kind === 'single-review' ? createCurrentFactoryStore : createFactoryStore)(pool, factoryAuthorize, botId, { independent: factoryCheckIndependent, gates: factoryCheckGates })
+    const store = createFactoryStore(pool, factoryAuthorize, botId, { independent: factoryCheckIndependent, gates: factoryCheckGates })
     const queue = async (tx: Pick<PoolClient, 'query'>, userId: string, input: Parameters<FactoryQueue>[2], runtimeBot: string | null) => {
       const runId = randomUUID()
       await fixtureQuery(tx, sql`INSERT INTO ${agentRuns}(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt)
@@ -132,9 +130,9 @@ async function setup(t: TestContext) {
     const producerRunId = producer.runId, producerAttemptId = producer.task.attemptId
     const captureId = await addFactoryVisualEvidence(pool, producerRunId)
     await fixtureQuery(pool, sql`UPDATE ${runCaptures} SET "createdAt"=now()-interval '119 minutes',"updatedAt"=now()-interval '119 minutes' WHERE id=${captureId}`)
-    const report = { sourceCommit: base, summary: 'Original completed report remains unchanged.', verify: { status: 'not_run' } }
+    const report = { sourceCommit: base, ...(native ? { deliverableCommit: head } : {}), summary: 'Original completed report remains unchanged.', verify: { status: 'not_run' } }
     await fixtureQuery(pool, sql`UPDATE ${agentRuns} SET status='succeeded',"stopReason"='submitted',"sessionId"='original-native-session',
-      "startedAt"=now()-interval '2 hours',"finishedAt"=now()-interval '118 minutes',"worktreePath"=${worktreePath},report=${JSON.stringify(report)} WHERE id=${producerRunId}`)
+      "baseBranch"='main',"startedAt"=now()-interval '2 hours',"finishedAt"=now()-interval '118 minutes',"worktreePath"=${worktreePath},report=${JSON.stringify(report)} WHERE id=${producerRunId}`)
     const clock = Date.now()
     for (const minutes of [0, 3, 8, 17]) await sweepFactoryWatchdog(pool, {
       runtime: () => ({ store, reconcile: { run: async () => { throw new Error('Synthetic historical dispatch failure') } } }),
@@ -157,7 +155,7 @@ async function setup(t: TestContext) {
       await pool.query(`INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES($1,$2,$3,'owner')`, [historyRunId, botId, workspaceId])
       for (const runId of [historyRunId, producerRunId]) await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)', [runId, bindingId])
       await fixtureQuery(pool, sql`UPDATE ${agentRuns} SET "continuesRunId"=${historyRunId} WHERE id=${producerRunId}`)
-      await pool.query('UPDATE factory_attempts SET position=3,ordinal=3,output=output-\'requestEpoch\' WHERE id=$1', [producerAttemptId])
+      await pool.query('UPDATE factory_attempts SET position=3,ordinal=3 WHERE id=$1', [producerAttemptId])
     } else {
       await fixtureQuery(pool, sql`UPDATE ${agentRuns} SET "continuesRunId"=${originId} WHERE id=${producerRunId}`)
       await pool.query('UPDATE factory_attempts SET position=2,ordinal=2 WHERE id=$1', [producerAttemptId])
@@ -165,11 +163,12 @@ async function setup(t: TestContext) {
     await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason) VALUES($1,$2,'execute',1,1,'waiting',$3,'original-native-session','Original question')`, [originAttemptId, blocked.id, originId])
     if (native) await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason,output) VALUES($1,$2,'execute',2,2,'blocked',$3,'original-native-session','Historical failed continuation','{}')`, [historyAttemptId, blocked.id, historyRunId])
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1::uuid,'owner',$2,'run_question',$1::text,'{}')`, [originalQuestionEventId, botId])
+    await pool.query(`UPDATE factory_attempts SET output=output||jsonb_build_object('requestEpoch',$2::text) WHERE "taskId"=$1 AND stage='execute'`, [blocked.id, sourceEventId])
     const waiting = { taskId: blocked.id, issueId, attemptId: originAttemptId, candidateId: null, revision: 2 }
     const answerInput = humanQuestionAnswerSchema.parse({ answerId, text: `Exact target is 85 UTF-8 bytes, SHA256 ${targetHash}.\n${targetText}`, reference: { questionId: originalQuestionId, questionRevision: 1, binding: waiting, originRunId: originId, originSessionId: 'original-native-session' } })
     const answer = { source: 'human', userId: 'owner', input: answerInput }
     await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,context,request,status,revision,reason,"sourceEventId","answerId","answerSource",answer,"answerFingerprint","answeredAt","continuationRunId",result)
-      VALUES($1,'owner',$2,$3,$4,'execute',$5,'original-native-session',1,$6,'external','Which exact target?','Historical context','{}','resolved',3,'Answered',$7,$8,'human',$9,$10,now()-interval '123 minutes',$11,'{"legacyResult":"preserved"}')`,
+      VALUES($1,'owner',$2,$3,$4,'execute',$5,'original-native-session',1,$6,'external','Which exact target?','Historical context','{}','resolved',3,'Answered',$7,$8,'human',$9,$10,now()-interval '123 minutes',$11,'{"originalResult":"preserved"}')`,
     [originalQuestionId, issueId, blocked.id, originAttemptId, originId, JSON.stringify(waiting), originalQuestionEventId, answerId, JSON.stringify(answer), questionFingerprint(answer), producerRunId])
     const inputId = randomUUID(), outputId = randomUUID()
     if (native) {
@@ -189,21 +188,42 @@ async function setup(t: TestContext) {
     const { task: pending } = await createFactoryHumanStore(pool, () => store).apply('owner', factoryBinding(blocked),
       completionEventId, { action: 'retry', reason: 'Synthetic historical completion recovery' })
     assert.equal(pending.stage, 'review')
+    await pool.query(`INSERT INTO workspace_computer_policies("workspaceId",permission,version) VALUES($1,'allow',1)`, [workspaceId])
+    const checkDispatch = createFactoryDispatch(pool, store, queue, defaultFactoryDispatchAdapters)
+    return {
+      checkDispatch, pending, store, queue, issueId, agentId, repoId, botId, deviceId, workspaceId, sandboxId, sandbox,
+      worktreePath, checkpoint, sourceEventId, repoPath, producerRunId, producerAttemptId, originId, originAttemptId,
+      originalQuestionId, historyRunId, historyAttemptId, completionEventId, connectionId, bindingId, alternateBindingId,
+      answerId, recoveryEventId, inputId, outputId,
+    }
+  }
+
+  async function nativeReview(test: TestContext) {
+    const f = await seedProducer(test, true)
+    const queued = await f.checkDispatch('owner', { binding: factoryBinding(f.pending), agentId: f.agentId, deviceRepoId: f.repoId })
+    return { ...f, task: queued.task }
+  }
+
+  async function fixture(test: TestContext) {
+    const seed = await seedProducer(test, false)
+    const {
+      checkDispatch, pending, store, queue, issueId, agentId, repoId, botId, deviceId, workspaceId, sandboxId, sandbox,
+      worktreePath, checkpoint, sourceEventId, repoPath, producerRunId, producerAttemptId, originId, originAttemptId,
+      originalQuestionId, historyRunId, historyAttemptId,
+    } = seed
     const oldCandidateId = pending.candidateId!
     // This is the historical defect being recovered: the past reviewer was
     // assigned the diff baseline before the new no-fallback check existed.
     const oldReviewId = (await queue(pool, 'owner', { issueId, agentId, deviceRepoId: repoId }, botId)).runId
     await fixtureQuery(pool, sql`UPDATE ${agentRuns} SET kind='acceptance',"baseBranch"=${base} WHERE id=${oldReviewId}`)
-    await pool.query('UPDATE factory_attempts SET output=output||$2::jsonb WHERE id=$1', [pending.attemptId, JSON.stringify({ check: { stage: 'review', requestEpoch: sourceEventId, candidateId: oldCandidateId, sha: base, repository: repoPath, environment: `device:${deviceId}`, deviceRepoId: repoId, command: null, reportOnly: true, policy: readOnlyRunPolicy(defaultRunPolicy()) } })])
+    await pool.query('UPDATE factory_attempts SET output=output||$2::jsonb WHERE id=$1', [pending.attemptId, JSON.stringify({ check: { stage: 'review', requestEpoch: sourceEventId, candidateId: oldCandidateId, sha: base, repository: repoPath, environment: `device:${deviceId}`, deviceRepoId: repoId, candidateEnvironment: `device:${deviceId}`, command: null, inferCommand: false, reportOnly: true, policy: readOnlyRunPolicy(defaultRunPolicy()) } })])
     await store.apply('owner', factoryBinding(pending), randomUUID(), { action: 'bind_run', runId: oldReviewId })
     const reviewReport = { summary: 'Artifact inspection refused or unavailable.', blockedOn: 'mikka.inspect_artifact_unavailable', check: { sha: base, readOnly: true }, verify: { status: 'not_run' }, filesChanged: [] }
     await fixtureQuery(pool, sql`UPDATE ${agentRuns} SET status='stopped',"stopReason"='blocked',"sessionId"='old-independent-review',
       "startedAt"=now()-interval '5 minutes',"finishedAt"=now()-interval '3 minutes',report=${JSON.stringify(reviewReport)} WHERE id=${oldReviewId}`)
-    const checkDispatch = createFactoryDispatch(pool, store, queue, defaultFactoryDispatchAdapters)
     const questions = createFactoryQuestions(pool, store, checkDispatch)
     const question = await questions.record('owner', oldReviewId)
     await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId") VALUES($1,$2,'owner',$3,$4,$5,'desktop',$6,'paused',$7,$8)`, [oldReviewId, workspaceId, botId, issueId, sandboxId, randomUUID(), deviceId, repoId])
-    await pool.query(`INSERT INTO workspace_computer_policies("workspaceId",permission,version) VALUES($1,'allow',1)`, [workspaceId])
     await bindE2BResource('owner', 'sandbox', sandboxId, environmentSnapshotScope(), pool)
     const state = await store.read('owner', pending.id)
     assert.equal(state.task.stage, 'review')
@@ -218,7 +238,7 @@ async function setup(t: TestContext) {
       receipts: (await pool.query('SELECT to_jsonb(e) AS row FROM factory_events e WHERE "taskId"=$1 AND "eventId"=ANY($2::uuid[]) ORDER BY "eventId"', [state.task.id, oldEvents])).rows,
     })
     const request = { userId: 'owner', method: 'POST', taskId: state.task.id, origin: 'https://fixture.invalid', url: `https://fixture.invalid/api/factory/tasks/${state.task.id}`,
-      body: { binding: { taskId: state.task.id, revision: state.task.revision }, eventId: randomUUID(), action: 'retry', reason: 'Inspect the original retained delivery and retry review' } }
+      body: { binding: { taskId: state.task.id, revision: state.task.revision }, eventId: randomUUID(), action: 'retry', reason: 'Inspect the original retained delivery for approval' } }
 
     const value = {
       head, tree, diffSha256: createHash('sha256').update(patch).digest('hex'), diffBytes: patch.length,
@@ -243,23 +263,20 @@ async function setup(t: TestContext) {
       await options.duringObservation?.()
       return { ...observed, release: async () => { releaseCount++; await observed.release() } }
     }
-    const human = (observe = observer(), failDispatch = false) => createFactoryHumanStore(pool, () => store, async (tx, _store, task, previousRun) => {
+    const human = (observe = observer()) => createFactoryHumanStore(pool, () => store, async (tx, _store, task, previousRun) => {
       dispatchCount++
       assert.equal(previousRun.id, oldReviewId, 'the durable handoff starts from the current paused check VM')
-      if (failDispatch) throw new Error('Synthetic check admission unavailable')
       await checkDispatch('owner', { binding: factoryBinding(task), agentId, deviceRepoId: repoId }, tx)
       return async () => { startCount++ }
     }, observe)
     return {
-      sourceEventId, answerId, recoveryEventId, historyRunId, historyAttemptId, inputId, outputId, completionEventId,
-      producerRunId, producerAttemptId, originId, originalQuestionId, oldReviewId, oldReviewAttemptId: pending.attemptId, oldCandidateId,
-      bindingId, connectionId, alternateBindingId, deviceId, agentId, repoId, botId, workspaceId, sandboxId, worktreePath,
-      store, questions, checkDispatch, question, task: state.task, request, historical, observer, human,
+      ...seed, oldReviewId, oldReviewAttemptId: pending.attemptId, oldCandidateId,
+      questions, question, task: state.task, request, historical, observer, human,
       observe, run, providerState, connect, pause, info, sandbox, value, output,
       counts: () => ({ observedCount, releaseCount, dispatchCount, startCount }),
     }
   }
-  return { pool, fixture, live }
+  return { pool, fixture, nativeReview, live }
 }
 
 export async function retainedDeliverySuite(t: TestContext, run: (suite: Awaited<ReturnType<typeof setup>>) => Promise<void>) {

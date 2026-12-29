@@ -5,7 +5,7 @@ import { threadRunModel } from '../computer/run-model'
 import { workerDefinitionDigest } from '../agent-kit/worker-digest'
 import { intersectRunPolicy } from '../run-assignment-policy'
 import { factoryBlockedCheckAssignment } from './checks'
-import { FactoryError, factoryFlowVersion } from './contract'
+import { FactoryError } from './contract'
 import { factoryEventId } from './event-id'
 import type { FactoryTask } from './store'
 
@@ -26,7 +26,7 @@ export type FactoryCheckStartRecovery = FrozenFactoryCheck & { kind: 'unstarted'
 /** Under the caller's task/access fence, classify the same blocked attempt
  * once. The write repeats this read under the task and run locks. */
 export async function checkStartForRecovery(tx: Pick<PoolClient, 'query'>, task: FactoryTask, lock = false): Promise<FactoryCheckStartRecovery | null> {
-  if (task.status !== 'blocked' || !['review', 'verify'].includes(task.stage) || !task.candidateId) return null
+  if (task.status !== 'blocked' || task.stage !== 'review' || !task.candidateId) return null
   const { rows: [run] } = await tx.query(`SELECT r.*,a.output AS "checkOutput",a."sessionId" AS "attemptSessionId",
       a.stage AS "attemptStage",a.status AS "attemptStatus",a."candidateId" AS "attemptCandidateId",d.kind AS "deviceKind"
     FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId"
@@ -42,7 +42,7 @@ export async function checkStartForRecovery(tx: Pick<PoolClient, 'query'>, task:
         ['startedAt', 'sessionId', 'leaseExpiresAt', 'attemptSessionId'].some(key => run[key] !== null) ||
         run.lastReply || run.lastReplyPart || run.lastReplyAt) return null
   } else {
-    if (task.stage !== 'review' || factoryFlowVersion(task) !== 2 || run.status !== 'stopped' || run.stopReason !== 'turn_ended' || run.error !== null) return null
+    if (run.status !== 'stopped' || run.stopReason !== 'turn_ended' || run.error !== null) return null
     const started = new Date(run.startedAt ?? '').getTime(), finished = new Date(run.finishedAt ?? '').getTime()
     if (!Number.isFinite(started) || !Number.isFinite(finished) || finished < started ||
         typeof run.sessionId !== 'string' || !run.sessionId || run.attemptSessionId !== run.sessionId ||
@@ -64,16 +64,14 @@ export async function checkStartForRecovery(tx: Pick<PoolClient, 'query'>, task:
       EXISTS(SELECT 1 FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId"
         WHERE a."taskId"=$2 AND r.status NOT IN ('succeeded','completed','failed','stopped','cancelled')) AS active`, [run.id, task.id])
     if (evidence.executed || evidence.question || evidence.active) return null
-    // Every other ended v2 review still consumes the one-review budget. Only a
+    // Every other ended review still consumes the one-review budget. Only a
     // prior host-qualified retry receipt proves that another attempt never began.
-    if (factoryFlowVersion(task) === 2 && task.stage === 'review') {
-      const previous = await tx.query(`SELECT 1 FROM factory_attempts a WHERE a."taskId"=$1 AND a.id<>$2
-        AND a.stage='review' AND a."runId" IS NOT NULL AND a.status IN ('passed','failed','blocked','waiting')
-        AND NOT EXISTS(SELECT 1 FROM factory_events e WHERE e."taskId"=a."taskId"
-          AND e.request->>'kind'='owner_check_start_recovery' AND e.request->>'attemptId'=a.id::text
-          AND e.request->>'runId'=a."runId"::text) LIMIT 1`, [task.id, task.attemptId])
-      if (previous.rowCount) return null
-    }
+    const previous = await tx.query(`SELECT 1 FROM factory_attempts a WHERE a."taskId"=$1 AND a.id<>$2
+      AND a.stage='review' AND a."runId" IS NOT NULL AND a.status IN ('passed','failed','blocked','waiting')
+      AND NOT EXISTS(SELECT 1 FROM factory_events e WHERE e."taskId"=a."taskId"
+        AND e.request->>'kind'='owner_check_start_recovery' AND e.request->>'attemptId'=a.id::text
+        AND e.request->>'runId'=a."runId"::text) LIMIT 1`, [task.id, task.attemptId])
+    if (previous.rowCount) return null
   } else if (!await unsubmittedReviewEvidence(tx, task, run)) return null
   try {
     const assignment = await factoryBlockedCheckAssignment(tx, task.userId, run.id)
@@ -86,7 +84,7 @@ export async function checkStartForRecovery(tx: Pick<PoolClient, 'query'>, task:
   }
 }
 
-/** Owner-only completion of a v2 Review that ended without submitting a result.
+/** Owner-only completion of a review that ended without submitting a result.
  * ADR 2026-11-04-2200 permits one Review, not a second opinion on a verdict.
  * The old execution stays stopped and its failure provenance is never upgraded.
  * The caller rechecks this exact capability under the authorized task lock. */

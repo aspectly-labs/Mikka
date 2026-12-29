@@ -22,9 +22,6 @@ test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, time
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
   overrideDeploymentSwitch('factoryRouting', true)
   overrideDeploymentSwitch('factoryLifecycle', true)
-  // Exercise the real daemon format without typechecking its separate package under the web tsconfig.
-  const { codexItemChunks } = await import(new URL('../packages/daemon/src/adapters/codex.ts', import.meta.url).href)
-  const { claudeChunks } = await import(new URL('../packages/daemon/src/adapters/claude.ts', import.meta.url).href)
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const steps = await import('../workflows/coordinator/steps')
@@ -86,28 +83,17 @@ test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, time
   const sha = 'a'.repeat(40)
   const finish = async (id: string, check: boolean) => {
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`, [id, `independent-${id}`])
-    if (check) {
-      const call = { id: `check-${id}`, type: 'mcpToolCall' as const, server: 'mikka', tool: 'verify_command', arguments: { command }, status: 'completed' as const,
-        result: { content: [{ type: 'text', text: JSON.stringify({ exitCode: 0 }) }], structuredContent: null }, error: null };
-      const chunks = [...codexItemChunks('started', call, new Set(), '/tmp'), ...codexItemChunks('completed', call, new Set(), '/tmp')];
-      for (const [seq, chunk] of chunks.entries()) await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,$3,$4)', [randomUUID(), id, seq + 1, JSON.stringify(chunk)])
-      const { verifierCommandEvidence } = await import('../lib/factory/checks');
-      // A failed or malformed MCP response cannot attest a passing command.
-      for (const text of [JSON.stringify({ exitCode: 1 }), 'not-json']) {
-        await pool.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}', $2::jsonb) WHERE "runId"=$1 AND seq=2`, [id, JSON.stringify([{ type: 'text', text }])]);
-        await pool.query(`UPDATE agent_runs SET "finishedAt"=clock_timestamp() WHERE id=$1`, [id]);
-        assert.deepEqual(await verifierCommandEvidence(pool, id, command), []);
-      }
-      await pool.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}', $2::jsonb) WHERE "runId"=$1 AND seq=2`, [id, JSON.stringify(call.result.content)]);
-      assert.equal((await verifierCommandEvidence(pool, id, command)).length, 2, 'actual Codex content blocks');
-      const [claude] = claudeChunks({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: call.id, content: call.result.content }] } });
-      await pool.query('UPDATE run_chunks SET chunk=$2 WHERE "runId"=$1 AND seq=2', [id, JSON.stringify(claude)]);
-      assert.equal((await verifierCommandEvidence(pool, id, command)).length, 2, 'actual Claude flattened JSON text');
+    if (!check) {
+      const toolCallId = randomUUID()
+      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3),($4,$2,2,$5)', [
+        randomUUID(), id, JSON.stringify({ type: 'tool-input-available', toolName: 'shell', toolCallId, input: { command } }),
+        randomUUID(), JSON.stringify({ type: 'tool-output-available', toolCallId, output: { exitCode: 0, output: 'Fixture: tax rounding regression passed' } }),
+      ])
     }
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [id, JSON.stringify({
       summary: 'Checked tax rounding with concrete evidence.', filesChanged: [], openQuestions: [], nextStep: null, sourceCommit: sha,
-      verify: check ? { status: 'passed', command, exitCode: 0, signal: null, timedOut: false, output: 'passed' } : { status: 'not_run' },
-      ...(check ? { check: { sha, readOnly: true }, criteria: [{ text: 'Tax rounds to the cent', passed: true, evidence: 'The fixture command passed.', command, exitCode: 0 }] } : { publish: { commit: sha, pushed: true, branch: 'mikka/fixture', remote: 'origin' } }),
+      verify: check ? { status: 'not_run' } : { status: 'passed', command, exitCode: 0, signal: null, timedOut: false, output: 'Fixture: tax rounding regression passed' },
+      ...(check ? { check: { sha, readOnly: true }, criteria: [{ text: 'Tax rounds to the cent', passed: true, evidence: 'Inspected the fixed rounding calculation and the producer’s recorded test result.' }] } : { publish: { commit: sha, pushed: true, branch: 'mikka/fixture', remote: 'origin' } }),
     })])
     if (!check) await addFactoryVisualEvidence(pool, id)
     await runtime.reconcile.run(userId, id)
@@ -124,15 +110,20 @@ test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, time
   assert.equal(review.baseBranch, sha)
   assert.equal(review.agentDefinition.readOnly, true)
   assert.notEqual(review.runId, dispatched.runId)
+  const { factoryCheckAssignment } = await import('../lib/factory/checks')
+  const assignment = await factoryCheckAssignment(pool, userId, review.runId)
+  assert.deepEqual(assignment.factoryCheck, { stage: 'review', reportOnly: true, inferCommand: false })
+  assert.equal('verifyCommand' in assignment, false)
+  const prompt = (await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId])).rows[0].prompt
+  assert.match(prompt, /Persisted producer command observations/)
+  assert.match(prompt, /Fixture: tax rounding regression passed/)
   await finish(review.runId, true)
   const acceptance = await current()
-  assert.equal(acceptance.route.flowVersion, 2, 'new dispatches retain the host-frozen single-review flow')
   assert.equal(acceptance.stage, 'approval')
   assert.equal(acceptance.status, 'pending', 'only the person may accept')
   const attempts = (await pool.query('SELECT stage,"runId" FROM factory_attempts WHERE "taskId"=$1 ORDER BY position', [acceptance.id])).rows
   assert.deepEqual(attempts.map(attempt => attempt.stage), ['execute', 'review', 'approval'])
   assert.equal(attempts.filter(attempt => attempt.stage === 'review').length, 1)
-  assert.equal(attempts.filter(attempt => attempt.stage === 'verify').length, 0)
   assert.equal(new Set(attempts.slice(0, 2).map(attempt => attempt.runId)).size, 2)
   assert.equal(attempts.at(-1)?.runId, null, 'human acceptance does not dispatch another worker')
 
@@ -158,7 +149,7 @@ test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, time
   const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
   const { automaticFactoryDispatch } = await import('../lib/factory/automatic-dispatch')
   let interruptions = 0
-  const recovery = { runtime: factoryRuntimeForBot, dispatch: automaticFactoryDispatch(pool), wake: async () => { interruptions++ } }
+  const recovery = { runtime: factoryRuntimeForBot, dispatch: automaticFactoryDispatch(pool), wake: async (owner: string) => { if (owner === userId) interruptions++ } }
   await sweepFactoryWatchdog(pool, recovery)
   const stopped = (await pool.query('SELECT "stopRequestedAt",status FROM agent_runs WHERE id=$1', [continued.runId])).rows[0]
   assert.ok(stopped.stopRequestedAt)

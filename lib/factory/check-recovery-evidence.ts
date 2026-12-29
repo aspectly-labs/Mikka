@@ -15,7 +15,7 @@ export async function readFactoryCheckFailure(
 ) {
   if (
     !["failed", "blocked"].includes(task.status) ||
-    !["review", "verify"].includes(task.stage) ||
+    task.stage !== "review" ||
     !task.candidateId
   )
     throw new FactoryError("factoryTransition");
@@ -73,20 +73,19 @@ export async function readFactoryCheckFailure(
     attempt.output?.completion?.trustedFailureProvenance !== true ||
     attempt.output.completion.runId !== run.id ||
     check?.stage !== task.stage ||
-    (check?.requestEpoch != null && check.requestEpoch !== task.sourceEventId) ||
-    (attempt.output?.requestEpoch != null && attempt.output.requestEpoch !== task.sourceEventId) ||
+    check.requestEpoch !== task.sourceEventId ||
+    attempt.output.requestEpoch !== task.sourceEventId ||
     check.candidateId !== candidate.id ||
     run.kind !== "acceptance" ||
     run.baseBranch !== sha ||
     check.sha !== sha ||
     check.repository !== candidate.repository ||
     check.environment !== `device:${run.deviceId}` ||
-    (check.candidateEnvironment ?? check.environment) !== candidate.environment ||
+    check.candidateEnvironment !== candidate.environment ||
     check.deviceRepoId !== run.deviceRepoId ||
     report?.check?.sha !== sha ||
     report.check.readOnly !== true ||
-    (check.reportOnly !== true && (!check.command || report.verify?.command !== check.command ||
-      !(Number.isFinite(report.verify?.exitCode) || report.verify?.exitCode === null))) ||
+    check.reportOnly !== true || check.command !== null || check.inferCommand !== false ||
     !isDeepStrictEqual(
       attempt.output,
       finish.result.attempts.find((a: { id: string }) => a.id === attempt.id)
@@ -104,29 +103,15 @@ export async function readFactoryCheckFailure(
 
 export const MAX_FIX_ATTEMPTS = 3;
 
-export async function checkFactoryRecoveryBudget(
-  tx: PoolClient,
-  task: FactoryTask,
-  choice?: string,
-) {
-  const {
-    rows: [budget],
-  } = await tx.query(
-    `SELECT count(*)::int AS count FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='factory_check_recovery' AND request->'input'->'binding'->>'candidateId'=$2`,
-    [task.id, task.candidateId],
-  );
-  if (budget.count >= MAX_FIX_ATTEMPTS)
-    throw new FactoryError("factoryRecoveryBudgetExceeded");
-  if (choice === "repair_code") await checkFactoryRepairBudget(tx, task);
-}
 /** At most MAX_FIX_ATTEMPTS new execute attempts beyond the first per
  * authenticated request. Host-verified question resume/recovery segments are
- * one execution; unreceipted legacy attempts keep counting conservatively. */
+ * one execution; unreceipted attempts keep counting conservatively. */
 export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<FactoryTask, "id">) {
   const { rows } = await tx.query<Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'sourceEventId' | 'botId'> & { attemptId: string; continuation: boolean }>(
     `SELECT t.id,t."userId",t."issueId",t."sourceEventId",t."botId",a.id AS "attemptId",r."questionContinuation" IS NOT NULL AS continuation
       FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" LEFT JOIN agent_runs r ON r.id=a."runId"
-      WHERE a."taskId"=$1 AND a.stage='execute' AND COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text
+      WHERE a."taskId"=$1 AND a.stage='execute'
+        AND (a.output->>'requestEpoch' IS NULL OR a.output->>'requestEpoch'=t."sourceEventId"::text)
         AND NOT (COALESCE(a.output->>'recovery','')='provider_failure' AND EXISTS (
           SELECT 1 FROM agent_runs failed WHERE failed.id=a."runId" AND failed."userId"=t."userId" AND failed."issueId"=t."issueId"
             AND failed.status='failed' AND failed."stopReason"='provider_failure' AND failed."stopRequestedAt" IS NULL))`, [task.id]);
@@ -142,7 +127,7 @@ export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<Factor
     if (!row.continuation) continue;
     const edge = await questionExecutionContinuation(tx, row, row.attemptId);
     if (!edge) continue;
-    // Legacy recovery binds the original question, failed direct predecessor
+    // A recovery binds the original question, failed direct predecessor
     // and recovered child. This union affects budget only, never command reads.
     const group = [edge.questionOriginAttemptId, edge.originAttemptId, edge.continuationAttemptId];
     if (group.some(id => !parents.has(id))) continue;
