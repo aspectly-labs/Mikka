@@ -21,6 +21,7 @@ import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
 import { activeFactoryQuestion, factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
+import { evaluateBlueprintNextStage } from './blueprint-engine'
 
 type BlueprintQuery = Pick<Pool, 'query'>
 type CoreBlueprintStageId = Exclude<FactoryPublicStage, 'completed' | 'cancelled'>
@@ -28,6 +29,7 @@ interface StageCountBucket { active: number; waiting: number; failed: number; to
 interface BlueprintStageRun {
   id: string; issueId: string | null; threadId: string | null; title: string; stage: CoreBlueprintStageId
   internalStage: FactoryStage; status: FactoryStatus; workStatus: UserWorkStatus; workerId: string | null; updatedAt: string
+  transitionIds: string[]
 }
 type BlueprintDocumentView = z.infer<typeof factoryBlueprintSchema> & { digest: string; yaml: string }
 interface WorkspaceBlueprintsResponse {
@@ -59,6 +61,7 @@ const stageAggRowSchema = flowFacts.extend(count)
 const recentFields = {
   id: z.uuid(), issueId: z.uuid().nullable(), threadId: z.uuid().nullable(), title: z.string(),
   workerId: z.string().max(64).nullable(), updatedAt: timestamp,
+  transitionIds: z.array(z.string().max(80)).max(64),
 }
 const recentRunRowSchema = flowFacts.extend(recentFields)
 
@@ -77,8 +80,9 @@ WITH latest_tasks AS (
   WHERE "userId" = ${ownerId} AND "workspaceId" = ${workspaceId}
   ORDER BY "issueId", CASE WHEN "issueId" IS NULL THEN "threadId" END, "updatedAt" DESC, id DESC
 ),
-scoped_tasks AS (
+authorized AS (
   SELECT t.id, t."userId", t."workspaceId", t."botId", t."issueId", t."threadId", t."attemptId",
+    t."sourceEventId", i.status AS "issueStatus",
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
     t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
@@ -102,12 +106,17 @@ scoped_tasks AS (
       id: sql`t.id`, threadId: sql`t."threadId"`, attemptId: sql`t."attemptId"`,
     })})
     AND (t."issueId" IS NULL OR (
-      i.id IS NOT NULL AND i.status NOT IN ('done', 'canceled', 'duplicate')
+      i.id IS NOT NULL AND i.status NOT IN ('canceled', 'duplicate')
       AND ${jsonbText(sql`coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')`, 'deletedAt')} IS NULL
       AND mikka_resource_acl_allowed('account',t."userId",i."workspaceId",'task',i.id,'canReadContent')
       AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=t."botId" AND b."archivedAt" IS NULL))
     ))
     AND ${sql.raw(factorySourceAllowed)}
+),
+scoped_tasks AS (
+  SELECT * FROM authorized
+  WHERE "issueStatus" IS DISTINCT FROM 'done' OR merged OR accepted
+    OR (stage='execute' AND outcome='answer' AND status='passed')
 ),
 stage_agg AS (
   SELECT stage, status, outcome, "threadOnly", entrypoint, merged, accepted,
@@ -118,6 +127,15 @@ recent AS (
   SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
     left(coalesce(nullif(t."threadTitle",''), work.title, t."issueTitle", ''), 200) AS title,
     t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
+    ARRAY(
+      SELECT edge.id FROM ${factoryAttempts} visit
+      CROSS JOIN LATERAL jsonb_array_elements_text(${jsonbPath(sql`visit.output`, 'blueprint', 'transitionIds')}) WITH ORDINALITY AS edge(id, position)
+      WHERE visit."taskId"=t.id
+        AND ${jsonbText(jsonbPath(sql`visit.output`, 'blueprint'), 'digest')}=${CORE_BLUEPRINT_VIEW.digest}
+        AND CASE WHEN t."threadOnly" THEN visit.id=t."attemptId"
+          ELSE ${jsonbText(sql`visit.output`, 'requestEpoch')}=t."sourceEventId"::text END
+      ORDER BY visit.position, edge.position
+    ) AS "transitionIds",
     coalesce(${jsonbText(jsonbPath(sql`a.output`, 'eveFactory'), 'workerId')}, profile.id::text) AS "workerId"
   FROM (SELECT * FROM scoped_tasks ORDER BY "updatedAt" DESC, id DESC LIMIT ${MAX_RECENT_RUNS}) t
   JOIN ${factoryAttempts} a ON a.id=t."attemptId" AND a."taskId"=t.id
@@ -160,8 +178,22 @@ function projectStage(row: z.infer<typeof flowFacts>) {
     turnKind: row.turnKind, turnSince: row.turnSince,
   })
   // Completed work stays on its last visited node. Terminal states aren't diagram nodes.
-  const stage = publicFactoryStage(row.stage, 'pending', false, outcome) as CoreBlueprintStageId
+  const stage = publicFactoryStage(row.stage, 'pending', false, row.threadOnly && outcome === 'answer') as CoreBlueprintStageId
   return { stage, workStatus }
+}
+
+/** Once a result is committed we can include the final edge. Never infer it
+ * from a completed run, a missing pull request, or a different request. */
+function recordedTransitions(row: z.infer<typeof recentRunRowSchema>, workStatus: UserWorkStatus) {
+  const ids = row.transitionIds
+  if (!ids.length || row.threadOnly || workStatus !== 'done') return ids
+  const outcome = factoryOutcome({ route: { outcome: row.outcome } })
+  const closed = row.accepted || row.merged
+  if (!closed && (outcome !== 'answer' || row.stage !== 'execute' || row.status !== 'passed')) return ids
+  const exit = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: closed ? 'publish' : 'execute', outcome,
+  })
+  return [...ids, ...exit.transitionIds]
 }
 
 function emptyStageCounts(): Record<CoreBlueprintStageId, StageCountBucket> {
@@ -200,6 +232,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
     return {
       id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
+      transitionIds: recordedTransitions(row, workStatus),
       workerId: row.workerId ?? (!row.threadOnly && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
       updatedAt: new Date(row.updatedAt).toISOString(),
     }

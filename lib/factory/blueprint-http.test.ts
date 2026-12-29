@@ -11,7 +11,7 @@ function row(stage: string, status: string, outcome = 'pull_request') {
   return {
     id: randomUUID(), issueId: randomUUID(), threadId: randomUUID(), title: 'A task',
     stage, status, outcome, threadOnly: false, entrypoint: null, workerId: null,
-    merged: false, accepted: false, questionSince: null, turnKind: null, turnSince: null, updatedAt: now,
+    transitionIds: [] as string[], merged: false, accepted: false, questionSince: null, turnKind: null, turnSince: null, updatedAt: now,
   }
 }
 
@@ -42,16 +42,16 @@ test('Blueprint counts and recent work use the same public stage, status and hum
   assert.ok(result.blueprint.yaml.includes('id: core'))
 
   assert.deepEqual(result.stageCounts, {
-    triage: { active: 1, waiting: 1, failed: 0, total: 3 },
+    triage: { active: 0, waiting: 1, failed: 0, total: 1 },
     spec: { active: 0, waiting: 2, failed: 0, total: 2 },
-    implement: { active: 1, waiting: 3, failed: 0, total: 4 },
+    implement: { active: 2, waiting: 3, failed: 0, total: 6 },
     review: { active: 1, waiting: 0, failed: 2, total: 3 },
     handoff: { active: 0, waiting: 1, failed: 0, total: 3 },
   })
   assert.equal(result.needsYouCount, 4)
   assert.deepEqual(result.recentRuns.map(r => [r.stage, r.workStatus, r.workerId]), [
-    ['triage', 'working', 'triager'],
-    ['triage', 'done', null],
+    ['implement', 'working', 'implementer'],
+    ['implement', 'done', null],
     ['triage', 'needs_you', null],
     ['spec', 'needs_you', null],
     ['spec', 'waiting', null],

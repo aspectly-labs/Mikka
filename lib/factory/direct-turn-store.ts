@@ -9,7 +9,7 @@ import { jsonbText } from '../primitives/jsonb-predicates'
 import { readCompactRunFailure, runFailureBrief } from '../run-failure-projection'
 import type { TaskStateRun } from '../task-state'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
-import { turnStatus } from './thread-turn'
+import { directThreadReceipt, turnStatus } from './thread-turn'
 
 type Transaction = PoolClient | Pick<NodePgDatabase, 'execute'>
 function writer(tx: Transaction) {
@@ -53,8 +53,9 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
     await db.execute(sql`INSERT INTO ${factoryTasks} (id, "userId", "workspaceId", "botId", "threadId", "attemptId", stage, status, route, reason)
       VALUES (${id},${userId},${workspaceId},${run.botId},${run.threadId},${attemptId},'clarify','pending',${route},'direct_turn')`)
   }
-  await db.execute(sql`INSERT INTO ${factoryAttempts} (id, "taskId", ordinal, position, stage, status, "runId", reason)
-    VALUES (${attemptId},${id},${position},${position},'clarify','pending',${runId},'direct_turn')`)
+  await db.execute(sql`INSERT INTO ${factoryAttempts} (id, "taskId", ordinal, position, stage, status, "runId", reason, output)
+    VALUES (${attemptId},${id},${position},${position},'clarify','pending',${runId},'direct_turn',
+      jsonb_build_object('blueprint',${JSON.stringify(directThreadReceipt())}::jsonb))`)
   await directTaskChanged(tx, id, userId)
 }
 
@@ -86,10 +87,11 @@ export async function syncDirectTurn(tx: Transaction, runId: string, userId: str
   const attemptStatus = status === 'blocked' && row.status === 'failed' ? 'failed' : status
   if (status === row.state && attemptStatus === row.attemptState) return
   const stage = status === 'passed' ? 'execute' : 'clarify'
-  const outcome = status === 'passed' ? row.result : 'deliverable'
+  const completed = status === 'passed' && (row.result === 'deliverable' || row.result === 'answer') ? row.result : undefined
+  const outcome = completed ?? 'deliverable'
   await db.execute(sql`UPDATE ${factoryAttempts} SET stage=${stage}, status=${attemptStatus},
     "finishedAt"=(SELECT "finishedAt" FROM ${agentRuns} WHERE id=${runId}),
-    output=jsonb_build_object('outcome',${outcome}::text) WHERE id=${row.attemptId} AND "taskId"=${row.id}`)
+    output=jsonb_build_object('outcome',${outcome}::text,'blueprint',${JSON.stringify(directThreadReceipt(completed))}::jsonb) WHERE id=${row.attemptId} AND "taskId"=${row.id}`)
   if (status === row.state) return
   await db.execute(sql`UPDATE ${factoryTasks} SET stage=${stage}, status=${status}, revision=revision+1,
     route=jsonb_set(route,'{outcome}',to_jsonb(${outcome}::text)), "updatedAt"=clock_timestamp()

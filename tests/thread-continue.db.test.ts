@@ -360,6 +360,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(needsYouCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[taskId, threadId, null, stage, status, null]])
+      const entry = ['start', 'start:work']
+      const completedEdges = stage === 'implement' ? ['triage:2', 'implement:1', 'work:1'] : ['triage:0', 'work:0']
+      assert.deepEqual(recentRuns[0].transitionIds, status === 'done' ? [...entry, ...completedEdges] : entry)
       const directory = await conversationDirectory(appPool, id, ws.id, { botId })
       const current = directory.items.find(item => item.threadId === threadId)
       assert.equal(current?.workStatus, status)

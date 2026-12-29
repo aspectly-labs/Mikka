@@ -8,7 +8,9 @@ import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { fenceFactoryRuns } from '../tenant-data/thread-bindings'
 import { requiresSpecApproval } from './flow'
-import { FactoryError } from './contract'
+import { FactoryError, factoryOutcome } from './contract'
+import { resolveBlueprintIntake } from './blueprint-engine'
+import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { factoryEventId } from './event-id'
 import { factoryDispatchDatabase } from './transaction'
 import type { FactoryTask } from './store'
@@ -83,7 +85,6 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   if (typeof source?.payload?.text !== 'string' || !source.payload.text.trim() || source.payload.text.length > 10000)
     throw new FactoryError('factorySourceMismatch')
   const previousEpoch = task.sourceEventId
-  await tx.query(`UPDATE factory_attempts SET output=output || $2::jsonb WHERE "taskId"=$1 AND NOT(output ? 'requestEpoch')`, [task.id, JSON.stringify({ requestEpoch: previousEpoch })])
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.
   const { rows: fencedRuns } = await fenceFactoryRuns(tx, task)
@@ -107,12 +108,14 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
     WHERE id=$1 AND "taskId"=$2 AND status IN ('pending','running','waiting')`,
   [task.attemptId, task.id, JSON.stringify({ supersededBy: sourceEventId, requestEpoch: previousEpoch })])
   const attemptId = randomUUID()
+  const { stage, transitionIds } = resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { outcome: factoryOutcome(task) })
+  if (stage !== 'execute') throw new FactoryError('factoryTransition')
   await tx.query(`UPDATE factory_questions SET status='superseded',reason='The owner supplied a new request epoch',revision=revision+1,"updatedAt"=now()
     WHERE "taskId"=$1 AND "userId"=$2 AND status IN ('open','waiting_user','answered','resuming')`, [task.id, task.userId])
   await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output)
     SELECT $1,$2,'execute',COALESCE(max(ordinal) FILTER(WHERE stage='execute'),0)+1,COALESCE(max(position),0)+1,
       'pending','Continue the current owner request',$3 FROM factory_attempts WHERE "taskId"=$2`,
-  [attemptId, task.id, JSON.stringify({ requestEpoch: sourceEventId, previousRequestEpoch: previousEpoch })])
+  [attemptId, task.id, JSON.stringify({ requestEpoch: sourceEventId, previousRequestEpoch: previousEpoch, blueprint: blueprintReceipt(transitionIds) })])
   const { rows: [next] } = await tx.query<FactoryTask>(`UPDATE factory_tasks SET "sourceEventId"=$2,"attemptId"=$3,
     "candidateId"=NULL,stage='execute',status='pending',revision=revision+1,
     reason='Owner continued this task with a new request',"updatedAt"=now() WHERE id=$1 RETURNING *`, [task.id, sourceEventId, attemptId])

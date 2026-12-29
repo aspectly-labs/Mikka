@@ -104,7 +104,7 @@ async function unsubmittedReviewEvidence(tx: Pick<PoolClient, 'query'>, task: Fa
   const change = finish?.request?.change
   if (finish?.request?.binding?.taskId !== task.id || finish.request.binding.revision !== task.revision - 1 ||
       change?.action !== 'finish' || change.status !== 'blocked' ||
-      !isDeepStrictEqual(change.output, run.checkOutput) || !isDeepStrictEqual(attempt?.output, run.checkOutput) ||
+      !isDeepStrictEqual(change.output, { completion }) || !isDeepStrictEqual(attempt?.output, run.checkOutput) ||
       recorded?.id !== task.id || recorded.userId !== task.userId || recorded.issueId !== task.issueId ||
       recorded.sourceEventId !== task.sourceEventId || recorded.attemptId !== task.attemptId || recorded.candidateId !== task.candidateId ||
       recorded.revision !== task.revision || recorded.stage !== 'review' || recorded.status !== 'blocked' ||

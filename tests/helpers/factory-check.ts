@@ -1,3 +1,6 @@
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../../lib/db/schema'
+import { pgStatement } from '../../lib/tenant-data/pg-statement'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { runPolicySchema } from '@mikka/protocol/agent-policy'
@@ -19,9 +22,8 @@ export function claimFixtureFactoryCheck(pool: Pool, store: ReturnType<typeof cr
       const policy = runPolicySchema.parse(assignment.policy)
       const baseBranch = z.string().parse(assignment.baseBranch)
       const updated = await tx.query(
-        `UPDATE agent_runs SET status='preparing', "startedAt"=now(), "leaseExpiresAt"=$2, "updatedAt"=now()
-          WHERE id=$1 AND status='queued' AND "stopRequestedAt" IS NULL`,
-        [runId, leaseExpiresAt],
+        ...pgStatement(sql`UPDATE ${agentRuns} SET status='preparing', "startedAt"=now(), "leaseExpiresAt"=${leaseExpiresAt}, "updatedAt"=now()
+          WHERE id=${runId} AND "userId"=${userId} AND "deviceId"=${deviceId} AND status='queued' AND "stopRequestedAt" IS NULL`),
       )
       if (updated.rowCount !== 1) throw new FactoryError('factoryRunMismatch')
       await tx.query('COMMIT')

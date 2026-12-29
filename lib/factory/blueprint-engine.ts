@@ -10,6 +10,8 @@ import {
 interface BlueprintTransitionResult {
   nextInternalStage: FactoryStage | undefined
   matchedTransition: BlueprintTransition
+  /** Public diagram keys, in execution order. Changes inside a stage draw no edge. */
+  transitionIds: string[]
 }
 
 function findEntryForInternalStage(entries: readonly FlattenedBlueprintStage[], internalStage: FactoryStage): FlattenedBlueprintStage | null {
@@ -106,32 +108,38 @@ export function evaluateBlueprintNextStage(
   // A handoff needs the owner's decision before publication. A change request
   // leaves it immediately. Monitoring is entered only by publication events.
   if (input.currentInternalStage === 'approval' && !ctx.repair && current.ownedInternalStages.includes('publish')) {
-    return { nextInternalStage: 'publish', matchedTransition: matched }
+    return { nextInternalStage: 'publish', matchedTransition: matched, transitionIds: [] }
   }
+  const transitionIds = [current.stage.id + ':' + current.stage.to.indexOf(matched)]
   const scope = current.scope
   if (scope && !scope.stageIds.includes(matched.to) && scope.to.length) {
     const exit = firstMatch(scope.to, ctx)
     if (exit.to !== matched.to) throw new FactoryError('factoryTransition')
+    transitionIds.push(scope.id + ':' + scope.to.indexOf(exit))
   }
 
   return {
     nextInternalStage: resolveTargetInternalStage(blueprint, matched.to, ctx),
-    matchedTransition: matched,
+    matchedTransition: matched, transitionIds,
   }
 }
 
-/** Resolve the initial internal FactoryStage from the blueprint's entry point. */
-export function resolveBlueprintInitialStage(
-  blueprint: FactoryBlueprint,
-  input: { missingInformation?: readonly string[]; missingPermissions?: readonly string[]; needsSpec?: boolean; outcome?: FactoryOutcome },
-): FactoryStage {
+type Intake = { missingInformation?: readonly string[]; missingPermissions?: readonly string[]; needsSpec?: boolean; outcome?: FactoryOutcome }
+
+export function blueprintStart(blueprint: FactoryBlueprint) {
+  const scope = blueprint.scopes.find(item => item.id === blueprint.entry)
+  return scope ? ['start', 'start:' + scope.id] : ['start']
+}
+
+export function resolveBlueprintIntake(blueprint: FactoryBlueprint, input: Intake) {
+  const transitionIds = blueprintStart(blueprint)
   const outcome = input.outcome ?? 'detect'
   const needsSpec = outcome !== 'answer' && Boolean(input.needsSpec)
   const entryStage = resolveTargetInternalStage(blueprint, blueprint.entry, {
     outcome, needsSpec, reviewed: false, repair: false, directAnswer: false, directDelivery: false,
   })
   if (!entryStage) throw new FactoryError('factoryTransition')
-  if ((input.missingInformation?.length ?? 0) > 0 || (input.missingPermissions?.length ?? 0) > 0) return entryStage
+  if ((input.missingInformation?.length ?? 0) > 0 || (input.missingPermissions?.length ?? 0) > 0) return { stage: entryStage, transitionIds }
   if (entryStage === 'clarify') {
     const resolved = evaluateBlueprintNextStage(blueprint, {
       currentInternalStage: 'clarify',
@@ -140,7 +148,11 @@ export function resolveBlueprintInitialStage(
       needsSpec,
     })
     if (!resolved.nextInternalStage) throw new FactoryError('factoryTransition')
-    return resolved.nextInternalStage
+    return { stage: resolved.nextInternalStage, transitionIds: [...transitionIds, ...resolved.transitionIds] }
   }
-  return entryStage
+  return { stage: entryStage, transitionIds }
+}
+
+export function resolveBlueprintInitialStage(blueprint: FactoryBlueprint, input: Intake): FactoryStage {
+  return resolveBlueprintIntake(blueprint, input).stage
 }

@@ -625,6 +625,10 @@ test("run completion enters review without the Coordinator; replays do not advan
       const ready = await currentStore.read('owner', old.task.id);
       assert.equal(ready.task.stage, 'approval');
       assert.equal(ready.task.status, 'pending');
+      const receipt = (id: string) => ready.attempts.find(a => a.id === id)?.output.blueprint as {transitionIds:string[]}
+      assert.deepEqual(receipt(after.task.attemptId).transitionIds, ['implement:3'])
+      assert.equal(receipt(reviewer.id), undefined, 'retrying the same review is not a second transition')
+      assert.deepEqual(receipt(ready.task.attemptId).transitionIds, ['review:1', 'work:2'])
       assert.equal(ready.task.candidateId, after.task.candidateId);
       assert.equal(ready.attempts.find(attempt => attempt.id === reviewer.id)!.status, 'passed');
       assert.deepEqual(ready.attempts.filter(attempt => attempt.runId).map(attempt => attempt.stage), ['execute', 'review']);
@@ -832,9 +836,9 @@ test("run completion enters review without the Coordinator; replays do not advan
         SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId",'stopped','asked_human','s1',"agentDefinition",'Original owner task' FROM agent_runs WHERE id=$1`, [f.runId, originId]);
       await pool.query(`UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1`, [f.runId,
         JSON.stringify({ questionId, originRunId: originId, originSessionId: 's1', requireSessionResume: true })]);
-      await pool.query(`UPDATE factory_attempts SET position=2,ordinal=2,output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId]);
-      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason)
-        VALUES($1,$2,'execute',1,1,'waiting',$3,'s1','Owner answer required')`, [originAttemptId, f.task.id, originId]);
+      await pool.query(`UPDATE factory_attempts SET position=2,ordinal=2 WHERE id=$1`, [f.task.attemptId]);
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason,output)
+        VALUES($1,$2,'execute',1,1,'waiting',$3,'s1','Owner answer required',jsonb_build_object('requestEpoch',$4::text))`, [originAttemptId, f.task.id, originId, f.task.sourceEventId]);
       await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1::uuid,'owner','run_question',$1::text,'{}')`, [questionEventId]);
       const waiting = { taskId: f.task.id, issueId: f.task.issueId, attemptId: originAttemptId, candidateId: null, revision: 2 };
       const input = humanQuestionAnswerSchema.parse({ answerId, text: ownerText, reference: { questionId, questionRevision: 1, binding: waiting, originRunId: originId, originSessionId: 's1' } });
@@ -855,7 +859,8 @@ test("run completion enters review without the Coordinator; replays do not advan
         await checkDispatch('owner', { binding: factoryBinding(current), agentId, deviceRepoId: deliverableRepo }, tx);
         return undefined;
       });
-      assert.equal((await handleFactory(human, f.request)).status, 200);
+      const response = await handleFactory(human, f.request);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
       const pending = await checkedStore.read('owner', f.task.id);
       const [candidate] = pending.candidates;
       const current = pending.task;

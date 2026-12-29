@@ -202,6 +202,13 @@ export function blueprintDigest(bp: FactoryBlueprint): string {
   return digest(bp)
 }
 
+const coreDigest = blueprintDigest(CORE_FACTORY_BLUEPRINT)
+
+/** An index is meaningful only in the exact ordered definition that produced it. */
+export function blueprintReceipt(transitionIds: readonly string[]) {
+  return { digest: coreDigest, transitionIds }
+}
+
 export function blueprintToYaml(bp: FactoryBlueprint): string {
   return dumpYaml(bp, { noRefs: true, lineWidth: 100, sortKeys: false })
 }

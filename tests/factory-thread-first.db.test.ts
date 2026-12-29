@@ -658,6 +658,7 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       return await response.json() as Awaited<ReturnType<typeof readWorkspaceBlueprints>>
     }
     const selected = await get(botB)
+    assert.deepEqual(selected.recentRuns.map(r => r.transitionIds), [[],[],[]], 'stage alone never proves a transition')
     assert.deepEqual(selected.recentRuns.map(r => [r.threadId, r.issueId, r.title, r.stage, r.workStatus]), [
       [waiting.id, null, 'Waiting for a reply', 'triage', 'needs_you'],
       [answer.id, null, 'Direct question', 'triage', 'done'],

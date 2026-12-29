@@ -1,3 +1,4 @@
+import { reviewPolicyForRun } from '../tenant-data/factory-attempts'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { JSONContent } from '@tiptap/core'
@@ -243,10 +244,7 @@ export async function providerContinuationPolicy(tx: PoolClient, userId: string,
   if (source.computerUse) policy.permissions.computer_use = source.computerUse
   else delete policy.permissions.computer_use
   if (source.readOnly || policy.readOnly) policy = readOnlyRunPolicy(policy)
-  const { rows: assignments } = await tx.query<{ stage: string; policy: unknown }>(`SELECT a.stage,a.output->'check'->'policy' AS policy
-    FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
-    JOIN agent_runs r ON r.id=a."runId" AND r."issueId"=t."issueId" AND r."userId"=t."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND a.stage IN ('review','monitor')`, [sourceRunId, userId])
+  const { rows: assignments } = await tx.query<{ stage: string; policy: unknown }>(...reviewPolicyForRun(userId, sourceRunId))
   for (const assignment of assignments) {
     if (assignment.stage !== 'monitor') policy = intersectRunPolicy(policy, runPolicySchema.parse(assignment.policy))
     policy = readOnlyRunPolicy(policy)

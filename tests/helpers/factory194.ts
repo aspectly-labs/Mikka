@@ -1,3 +1,6 @@
+import { sql } from 'drizzle-orm'
+import { agentRuns, coordinatorEvents, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCaptures, runChunks } from '../../lib/db/schema'
+import { pgStatement } from '../../lib/tenant-data/pg-statement'
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -86,19 +89,7 @@ export async function seedFactory194Candidate(
       recordedAt,
     };
     await db.query(
-      `INSERT INTO agent_runs (id,"userId","issueId","sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt","stopReason","workspaceId",kind,"agentId","deviceId",prompt) VALUES ($1,$2,$3,$4,'succeeded',NULL,$5,$6,$6,'submitted',$7,$8,$9,$10,'Synthetic fixture')`,
-      [
-        runId,
-        task.userId,
-        task.issueId,
-        sessionId,
-        JSON.stringify(reports[stage]),
-        recordedAt,
-        task.workspaceId,
-        stage === 'execute' ? 'implement' : 'acceptance',
-        options.agentId,
-        options.deviceId,
-      ],
+      ...pgStatement(sql`INSERT INTO ${agentRuns} (id,"userId","issueId","sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt","stopReason","workspaceId",kind,"agentId","deviceId",prompt) VALUES (${runId},${task.userId},${task.issueId},${sessionId},'succeeded',NULL,${JSON.stringify(reports[stage])},${recordedAt},${recordedAt},'submitted',${task.workspaceId},${stage === 'execute' ? 'implement' : 'acceptance'},${options.agentId},${options.deviceId},'Synthetic fixture')`),
     );
     const evidenceList: Record<string, unknown>[] = [evidence];
     if (stage === 'execute') {
@@ -107,7 +98,7 @@ export async function seedFactory194Candidate(
     }
     if (options.capture && stage === 'execute') {
       captureId = await addFactoryVisualEvidence(db, runId);
-      await db.query(`UPDATE run_captures SET title='Home' WHERE id=$1`, [captureId]);
+      await db.query(...pgStatement(sql`UPDATE ${runCaptures} SET title='Home' WHERE id=${captureId} AND "userId"=${task.userId} AND "runId"=${runId}`));
       evidenceList.push({ ...evidence, artifact: `run-capture:${captureId}`, kind: "screenshot" });
     }
     await db.query(
@@ -157,26 +148,26 @@ export async function factory194Fixture(connectionString: string) {
     options: `-c search_path=${schema}`,
   });
   observePoolCommits(pool);
-  await pool.query(`
-    CREATE TABLE issues (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"ownershipState" text NOT NULL DEFAULT 'pending',title text,content jsonb,revision integer,status text NOT NULL DEFAULT 'todo',scope text NOT NULL DEFAULT 'personal',"scopeVersion" integer NOT NULL DEFAULT 1);
-    CREATE TABLE coordinator_events (id uuid PRIMARY KEY,"userId" text,"botId" uuid,"issueId" uuid,kind text,payload jsonb);
+  await pool.query(...pgStatement(sql`
+    CREATE TABLE ${issues} (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"ownershipState" text NOT NULL DEFAULT 'pending',title text,content jsonb,revision integer,status text NOT NULL DEFAULT 'todo',scope text NOT NULL DEFAULT 'personal',"scopeVersion" integer NOT NULL DEFAULT 1);
+    CREATE TABLE ${coordinatorEvents} (id uuid PRIMARY KEY,"userId" text,"botId" uuid,"issueId" uuid,kind text,payload jsonb);
     CREATE TABLE "session" (id text PRIMARY KEY,"userId" text,"expiresAt" timestamptz);
     CREATE TABLE account (id text,"userId" text,"providerId" text);
     CREATE TABLE "user" (id text PRIMARY KEY,name text);
-    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"issueId" uuid,"attemptId" uuid,"candidateId" uuid,revision integer,stage text,status text,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,reason text NOT NULL DEFAULT '',"threadId" uuid);
-    CREATE TABLE factory_candidates (id uuid PRIMARY KEY,"taskId" uuid,sha text,repository text,environment text,scope text,"runId" uuid,kind text NOT NULL DEFAULT 'repository',UNIQUE("taskId",id));
-    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,stage text,position integer,"runId" uuid,"sessionId" text,status text,evidence jsonb,output jsonb,"finishedAt" timestamptz,reason text NOT NULL DEFAULT '',ordinal integer DEFAULT 1,UNIQUE("taskId",id));
-    CREATE TABLE factory_events ("taskId" uuid,"eventId" uuid,request jsonb NOT NULL DEFAULT '{}',result jsonb NOT NULL DEFAULT '{}',PRIMARY KEY("taskId","eventId"));
-    CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"issueId" uuid,"sessionId" text,status text,"stopRequestedAt" timestamptz,report jsonb,"startedAt" timestamptz,"finishedAt" timestamptz,"stopReason" text);
-    ALTER TABLE agent_runs ADD COLUMN "deviceId" uuid, ADD COLUMN "agentId" uuid, ADD COLUMN prompt text, ADD COLUMN "agentDefinition" jsonb, ADD COLUMN "leaseExpiresAt" timestamptz, ADD COLUMN kind text NOT NULL DEFAULT 'implement', ADD COLUMN "botId" uuid, ADD COLUMN "questionContinuation" jsonb;
+    CREATE TABLE ${factoryTasks} (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"issueId" uuid,"attemptId" uuid,"candidateId" uuid,revision integer,stage text,status text,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,reason text NOT NULL DEFAULT '',"threadId" uuid);
+    CREATE TABLE ${factoryCandidates} (id uuid PRIMARY KEY,"taskId" uuid,sha text,repository text,environment text,scope text,"runId" uuid,kind text NOT NULL DEFAULT 'repository',UNIQUE("taskId",id));
+    CREATE TABLE ${factoryAttempts} (id uuid PRIMARY KEY,"taskId" uuid,"candidateId" uuid,stage text,position integer,"runId" uuid,"sessionId" text,status text,evidence jsonb,output jsonb,"finishedAt" timestamptz,reason text NOT NULL DEFAULT '',ordinal integer DEFAULT 1,UNIQUE("taskId",id));
+    CREATE TABLE ${factoryEvents} ("taskId" uuid,"eventId" uuid,request jsonb NOT NULL DEFAULT '{}',result jsonb NOT NULL DEFAULT '{}',PRIMARY KEY("taskId","eventId"));
+    CREATE TABLE ${agentRuns} (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"issueId" uuid,"sessionId" text,status text,"stopRequestedAt" timestamptz,report jsonb,"startedAt" timestamptz,"finishedAt" timestamptz,"stopReason" text);
+    ALTER TABLE ${agentRuns} ADD COLUMN "deviceId" uuid, ADD COLUMN "agentId" uuid, ADD COLUMN prompt text, ADD COLUMN "agentDefinition" jsonb, ADD COLUMN "leaseExpiresAt" timestamptz, ADD COLUMN kind text NOT NULL DEFAULT 'implement', ADD COLUMN "botId" uuid, ADD COLUMN "questionContinuation" jsonb;
     CREATE TABLE devices (id uuid PRIMARY KEY,"ownerId" text,enabled boolean);
     CREATE TABLE run_tokens (id uuid PRIMARY KEY,"runId" uuid,"userId" text,"tokenHash" text,"revokedAt" timestamptz,"expiresAt" timestamptz);
-    CREATE TABLE run_chunks (id uuid PRIMARY KEY,"runId" uuid,chunk jsonb,"createdAt" timestamptz,seq integer NOT NULL DEFAULT 1);
-    CREATE TABLE run_captures (id uuid PRIMARY KEY,"userId" text NOT NULL,"runId" uuid NOT NULL,"issueId" uuid,kind text NOT NULL,"contentType" text NOT NULL,source text NOT NULL DEFAULT 'local',status text NOT NULL,title text NOT NULL,size integer,sha256 text,"storageKey" text,"inlineContent" bytea,"durationMs" integer,"createdAt" timestamptz NOT NULL DEFAULT now(),"updatedAt" timestamptz NOT NULL DEFAULT now());
+    CREATE TABLE ${runChunks} (id uuid PRIMARY KEY,"runId" uuid,chunk jsonb,"createdAt" timestamptz,seq integer NOT NULL DEFAULT 1);
+    CREATE TABLE ${runCaptures} (id uuid PRIMARY KEY,"userId" text NOT NULL,"runId" uuid NOT NULL,"issueId" uuid,kind text NOT NULL,"contentType" text NOT NULL,source text NOT NULL DEFAULT 'local',status text NOT NULL,title text NOT NULL,size integer,sha256 text,"storageKey" text,"inlineContent" bytea,"durationMs" integer,"createdAt" timestamptz NOT NULL DEFAULT now(),"updatedAt" timestamptz NOT NULL DEFAULT now());
     CREATE TABLE run_capture_shares (id uuid PRIMARY KEY,"captureId" uuid,"tokenHash" text,"createdBy" text,"revokedAt" timestamptz);
     CREATE TABLE run_publications ("runId" uuid PRIMARY KEY,"userId" text,"issueId" uuid,"remoteUrl" text,"remoteKey" text,status text,"pullRequest" jsonb);
     CREATE TABLE run_capture_steps (id uuid PRIMARY KEY,"captureId" uuid NOT NULL,"userId" text NOT NULL,"atMs" integer NOT NULL,label text NOT NULL,source text NOT NULL,"createdAt" timestamptz NOT NULL DEFAULT now());
-  `);
+  `));
   await pool.query(
     await readFile(
       new URL("../fixtures/factory194-ledgers.sql", import.meta.url),

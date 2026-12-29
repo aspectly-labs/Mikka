@@ -117,10 +117,10 @@ async function emit(tx: PoolClient, task: FactoryTask, runId: string, questionId
   return id
 }
 
-function finish(tx: PoolClient, store: Store, task: FactoryTask, questionId: string, output: Record<string, unknown>,
+function finish(tx: PoolClient, store: Store, task: FactoryTask, questionId: string,
   status: 'waiting' | 'blocked', reason: string, eventId: string) {
   return store.apply(task.userId, factoryBinding(task), eventId, {
-    action: 'finish', status, reason, evidence: [], output: { ...output, questionId },
+    action: 'finish', status, reason, evidence: [], output: { questionId },
   }, tx)
 }
 
@@ -157,7 +157,7 @@ async function record(tx: PoolClient, store: Store, userId: string, runId: strin
   if (task.status !== 'running' || !['spec', 'execute', 'review', 'monitor'].includes(task.stage))
     throw new FactoryError('factoryTransition')
   const { rows: [attempt] } = await tx.query(
-    'SELECT "candidateId",output FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3',
+    'SELECT "candidateId" FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3',
     [task.attemptId, task.id, runId])
   if (!attempt || attempt.candidateId !== task.candidateId) throw new FactoryError('factoryQuestionRunMismatch')
 
@@ -165,7 +165,7 @@ async function record(tx: PoolClient, store: Store, userId: string, runId: strin
     ...handoff, reason: question, taskId: task.id, originRunId: runId,
     originSessionId: run.sessionId, assessment: 'orchestrator_first',
   })
-  const state = await finish(tx, store, task, questionId, attempt.output, 'waiting', question, factoryEventId('question-wait', questionId))
+  const state = await finish(tx, store, task, questionId, 'waiting', question, factoryEventId('question-wait', questionId))
   const { rows: [q] } = await tx.query<FactoryQuestion>(`INSERT INTO factory_questions
     (id,"userId","issueId","taskId","attemptId","candidateId",stage,"originRunId","originSessionId","originRevision",
       "waitingBinding",kind,question,context,options,request,status,reason,"sourceEventId","expiresAt")
@@ -217,8 +217,8 @@ async function settle(tx: PoolClient, store: Store, userId: string, runId: strin
   const updated = await transition(tx, task, q.id, status, reason)
   if (status === 'blocked' && task.status === 'running') {
     const { rows: [attempt] } = await tx.query(
-      'SELECT output FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3', [task.attemptId, task.id, runId])
-    if (attempt) await finish(tx, store, task, q.id, attempt.output, 'blocked', reason,
+      'SELECT id FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3', [task.attemptId, task.id, runId])
+    if (attempt) await finish(tx, store, task, q.id, 'blocked', reason,
       factoryEventId('question-resume-failed', `${q.id}:${runId}`))
   }
   return view(updated)

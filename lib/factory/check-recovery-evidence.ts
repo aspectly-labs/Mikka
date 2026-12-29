@@ -1,3 +1,4 @@
+import { repairAttempts } from '../tenant-data/factory-attempts'
 import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot';
 import { questionExecutionContinuation } from './questions/execution-continuation';
 import type { PoolClient } from "pg";
@@ -106,15 +107,9 @@ export const MAX_FIX_ATTEMPTS = 3;
 /** At most MAX_FIX_ATTEMPTS new execute attempts beyond the first per
  * authenticated request. Host-verified question resume/recovery segments are
  * one execution; unreceipted attempts keep counting conservatively. */
-export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<FactoryTask, "id">) {
+export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<FactoryTask, "id" | "userId" | "issueId">) {
   const { rows } = await tx.query<Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'sourceEventId' | 'botId'> & { attemptId: string; continuation: boolean }>(
-    `SELECT t.id,t."userId",t."issueId",t."sourceEventId",t."botId",a.id AS "attemptId",r."questionContinuation" IS NOT NULL AS continuation
-      FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" LEFT JOIN agent_runs r ON r.id=a."runId"
-      WHERE a."taskId"=$1 AND a.stage='execute'
-        AND (a.output->>'requestEpoch' IS NULL OR a.output->>'requestEpoch'=t."sourceEventId"::text)
-        AND NOT (COALESCE(a.output->>'recovery','')='provider_failure' AND EXISTS (
-          SELECT 1 FROM agent_runs failed WHERE failed.id=a."runId" AND failed."userId"=t."userId" AND failed."issueId"=t."issueId"
-            AND failed.status='failed' AND failed."stopReason"='provider_failure' AND failed."stopRequestedAt" IS NULL))`, [task.id]);
+    ...repairAttempts(task));
   const parents = new Map(rows.map(row => [row.attemptId, row.attemptId]));
   const root = (id: string): string => {
     const parent = parents.get(id)!;

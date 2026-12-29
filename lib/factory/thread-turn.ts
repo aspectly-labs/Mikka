@@ -4,8 +4,8 @@ import type { CoordinatorChatState } from '../coordinator/chat-state'
 import type { agentRuns } from '../db/schema'
 import { attemptBlockReason, type TaskStateRun } from '../task-state'
 import type { FactoryOutcome, FactoryStatus } from './contract'
-import { evaluateBlueprintNextStage } from './blueprint-engine'
-import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
+import { blueprintStart, evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
+import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { factoryWorkStatus, publicFactoryState, type FactoryFlowView } from './public-flow'
 
 type TurnOutcome = Extract<FactoryOutcome, 'answer' | 'deliverable'>
@@ -36,11 +36,22 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
     report.publish?.pushed || report.plan || report.reviewVerdict || report.check || report.visualEvidence?.length)
   if (!delivered && !report.summary.trim() && !run.lastReply?.trim()) return
   const outcome = delivered ? 'deliverable' : 'answer'
-  const { matchedTransition } = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
-    currentInternalStage: delivered ? 'execute' : 'clarify', outcome,
-    directDelivery: delivered && run.issueId === null, directAnswer: !delivered,
+  if (turnCompletion(outcome, run.issueId === null).matchedTransition.to === 'completed') return outcome
+}
+
+function turnCompletion(outcome: TurnOutcome, standalone: boolean) {
+  return evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: outcome === 'answer' ? 'clarify' : 'execute', outcome,
+    directDelivery: standalone && outcome === 'deliverable', directAnswer: outcome === 'answer',
   })
-  if (matchedTransition?.to === 'completed') return outcome
+}
+
+/** Only the owning turn can record its path. A pending result proves entry, not delivery. */
+export function directThreadReceipt(outcome?: TurnOutcome) {
+  const entry = outcome === 'deliverable'
+    ? resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { outcome }).transitionIds
+    : blueprintStart(CORE_FACTORY_BLUEPRINT)
+  return blueprintReceipt(outcome ? [...entry, ...turnCompletion(outcome, true).transitionIds] : entry)
 }
 
 type CurrentTurn = Pick<TaskStateRun, 'failureDetails' | 'deviceOffline' | 'pauseReason'> & {

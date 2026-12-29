@@ -76,10 +76,10 @@ function isThreadEntrypoint(route: unknown): boolean {
   return Boolean(exec && typeof exec === 'object' && !Array.isArray(exec) && (exec as Record<string, unknown>).entrypoint === 'thread');
 }
 
-export function publicFactoryStage(stage: FactoryTaskRecord['stage'], status: FactoryTaskRecord['status'], completed: boolean, outcome?: FactoryOutcome): FactoryPublicStage {
+export function publicFactoryStage(stage: FactoryTaskRecord['stage'], status: FactoryTaskRecord['status'], completed: boolean, directAnswer = false): FactoryPublicStage {
   if (status === 'cancelled' || status === 'revoked') return 'cancelled';
   if (completed) return 'completed';
-  if (stage === 'clarify' || (stage === 'execute' && outcome === 'answer')) return 'triage';
+  if (stage === 'clarify' || (stage === 'execute' && directAnswer)) return 'triage';
   return stage === 'execute' ? 'implement' : isHandoffStage(stage) ? 'handoff' : stage;
 }
 const iso = (value: Date | string) => new Date(value).toISOString();
@@ -134,7 +134,7 @@ export function publicFactoryState(
     task.stage,
     task.status,
     evidence.merged === true || evidence.accepted === true || answered || threadDeliverable,
-    outcome,
+    task.issueId === null && outcome === 'answer',
   );
   const { turnKind } = evidence;
   const active = turnKind === 'queued' || turnKind === 'running';
@@ -199,7 +199,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   if (outcome === 'answer' || direct) {
     const [state] = (await readFactoryFlowStates(tx, [task])).values();
     const stages: FactoryPublicStage[] = ['triage'];
-    if (direct && outcome === 'deliverable' && task.stage === 'execute' && state.stage !== 'triage') stages.push('implement');
+    // An issue answered by a dispatched worker did enter implementation. A direct reply did not.
+    if (task.stage === 'execute' && (!direct || outcome === 'deliverable')) stages.push('implement');
     if (!stages.includes(state.stage)) stages.push(state.stage);
     return { ...identity, ...state, stages,
       review: null, acceptance: null, pullRequest: null };

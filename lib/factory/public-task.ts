@@ -79,7 +79,7 @@ export async function readFactoryTaskView(pool: Pool, store: Pick<ReturnType<typ
        FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL AND ($3::text IS NULL OR output->>'requestEpoch'=$3)
        ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT, outcome === 'answer' ? task.sourceEventId : null])
     const attempts = rows.reverse().flatMap(attempt => {
-      const stage = publicFactoryStage(attempt.stage, 'pending', false, outcome)
+      const stage = publicFactoryStage(attempt.stage, 'pending', false, task.issueId === null && outcome === 'answer')
       return flow.stages.includes(stage) ? [{ id: attempt.id, stage, status: attempt.status,
         candidateId: attempt.candidateId, runId: attempt.runId, position: attempt.position, reason: text(attempt.reason, 1000, mask), evidence: evidenceReferences(attempt.evidence, mask) }] : []
     })

@@ -21,21 +21,27 @@ export function requiresSpecApproval(task: RoutedTask) {
 }
 
 /** Repair eligibility and custody are checked under the task lock. */
-export function factoryRepairStage(task: RoutedTask) {
+export function factoryRepairTransition(task: RoutedTask) {
   if (factoryOutcome(task) === 'answer') throw new FactoryError('factoryTransition')
   const repair = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
     currentInternalStage: task.stage, outcome: factoryOutcome(task), repair: true,
   })
   if (repair.nextInternalStage !== 'execute') throw new FactoryError('factoryTransition')
-  return repair.nextInternalStage
+  return repair
 }
 
-export async function factoryNextStage(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id' | 'stage' | 'route'>) {
+type CurrentTask = Pick<FactoryTask, 'id' | 'stage' | 'route'>
+
+export async function factoryTransition(tx: Pick<PoolClient, 'query'>, task: CurrentTask) {
   const outcome = factoryOutcome(task)
   const reviewed = outcome !== 'answer' && task.stage === 'execute' && await factoryReviewPerformed(tx, task)
   return evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
     currentInternalStage: task.stage,
     outcome,
     reviewed,
-  }).nextInternalStage
+  })
+}
+
+export async function factoryNextStage(tx: Pick<PoolClient, 'query'>, task: CurrentTask) {
+  return (await factoryTransition(tx, task)).nextInternalStage
 }

@@ -1,3 +1,6 @@
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../../lib/db/schema'
+import { pgStatement } from '../../lib/tenant-data/pg-statement'
 import { randomUUID } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
 import type { Browser, Page, Route } from '@playwright/test'
@@ -66,9 +69,8 @@ async function seedThread(email: string, title: string) {
       verify: { status: 'passed', command, exitCode: 0, output: commandOutput },
     }
     await pool.query('INSERT INTO agents (id, "userId", harness, name) VALUES ($1, $2, $3, $4)', [agentId, user.id, 'codex', 'Mikka Frontend'])
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",kind,status,prompt,"startedAt","finishedAt","stopReason","sessionId",report)
-      VALUES ($1,$2,$3,$4,'implement','succeeded',$5,now(),now(),'submitted',$6,$7)`,
-    [runId, user.id, issue.id, agentId, THREAD, sessionId, JSON.stringify(report)])
+    await pool.query(...pgStatement(sql`INSERT INTO ${agentRuns} (id,"userId","issueId","agentId",kind,status,prompt,"startedAt","finishedAt","stopReason","sessionId",report)
+      VALUES (${runId},${user.id},${issue.id},${agentId},'implement','succeeded',${THREAD},now(),now(),'submitted',${sessionId},${JSON.stringify(report)})`))
     await pool.query('INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 1, $3)', [randomUUID(), runId, JSON.stringify({ type: 'text-delta', id: runId, delta: '首屏图片改成懒加载，字体做了子集。' })])
     await pool.query('INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 2, $3)', [logId, runId, JSON.stringify({ type: 'text-delta', id: logId, delta: commandOutput })])
     return { runId, sessionId, log: `run-chunk:${logId}` }

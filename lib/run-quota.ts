@@ -229,7 +229,7 @@ async function quotaAttempt(client: PoolClient, run: Run) {
   const { rows: [attempt] } = await client.query<{ sourceEventId: string; current: boolean; revoked: boolean; adoptedId: string | null }>(`
     SELECT t."sourceEventId",adopted."runId" AS "adoptedId",t.status IN ('cancelled','revoked') AS revoked,
       t.status='running' AND t."attemptId"=prior.id
-        AND COALESCE(prior.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text AS current
+        AND prior.output->>'requestEpoch'=t."sourceEventId"::text AS current
     FROM factory_attempts prior JOIN factory_tasks t ON t.id=prior."taskId"
     LEFT JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$5 AND e.request->>'priorRunId'=prior."runId"::text
       AND prior.stage='review'

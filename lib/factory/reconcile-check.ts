@@ -52,9 +52,9 @@ export async function reconcileFactoryCheck(
     );
     return;
   }
-  // Read the frozen assignment and candidate together after acquiring the run lock.
+  // The store merges the completion into the locked attempt, preserving its assignment and route.
   const { rows: [attempt] } = await tx.query(
-    `SELECT a.output, c.id AS "candidateId", c.sha, c.environment
+    `SELECT c.id AS "candidateId", c.sha, c.environment
      FROM factory_attempts a LEFT JOIN factory_candidates c ON c.id=$3 AND c."taskId"=a."taskId"
      WHERE a.id=$1 AND a."taskId"=$2`,
     [task.attemptId, task.id, task.candidateId],
@@ -149,7 +149,6 @@ export async function reconcileFactoryCheck(
   // A rejected receipt may retain the reported data for diagnosis, but it
   // cannot advertise a verdict. Build it after each gate decision.
   const receipt = () => ({
-    ...attempt?.output,
     completion: {
       ...output,
       ...(status === 'passed' || (status === 'failed' && reviewVerdict === 'changes_requested') ? { reviewVerdict } : {}),

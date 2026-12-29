@@ -151,7 +151,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
       e.result->'task'->>'id' AS "taskId",e.result->'task'->>'candidateId' AS "receiptCandidateId"
     FROM factory_events e WHERE e."taskId"=$1 AND e.result->'task'->>'id'=$1::text
     ORDER BY e."createdAt",revision,e."eventId"`, [task.id])
-  const presentation = projectFactoryAttempts(current, events, outcome)
+  const presentation = projectFactoryAttempts(current, events)
   const timelineAttempts = current.map(attempt => ({ id: attempt.id, runId: attempt.runId, candidateId: attempt.candidateId,
     position: attempt.position, ...presentation.get(attempt.id)!, status: attempt.status,
     artifactIds: [] as string[], plan: null as PlanReference | null,

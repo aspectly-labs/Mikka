@@ -4,16 +4,45 @@ import test from 'node:test'
 import {
   evaluateBlueprintNextStage,
   resolveBlueprintInitialStage,
+  resolveBlueprintIntake,
   resolveBlueprintStageId,
   stageRequiresGate,
 } from './blueprint-engine'
 import { CORE_FACTORY_BLUEPRINT as core, factoryBlueprintSchema } from './blueprint-spec'
-import { FACTORY_STAGES, type FactoryStage } from './contract'
-import { factoryNextStage, factoryRepairStage } from './flow'
+import { changeSchema, FACTORY_STAGES, type FactoryStage } from './contract'
+import { factoryNextStage, factoryRepairTransition } from './flow'
 
 const invalid = { name: 'FactoryError', code: 'factoryTransition' }
 const next = (currentInternalStage: FactoryStage, facts: Omit<Parameters<typeof evaluateBlueprintNextStage>[1], 'currentInternalStage'> = {}) =>
   evaluateBlueprintNextStage(core, { currentInternalStage, ...facts })
+
+test('the exact ordered rule and scope exit are recorded, even when destinations coincide', () => {
+  const entry = ['start', 'start:work']
+  const intake = (input: Parameters<typeof resolveBlueprintIntake>[1]) => resolveBlueprintIntake(core, input).transitionIds
+  assert.deepEqual(intake({ missingInformation: ['Which repository?'] }), entry)
+  assert.deepEqual(intake({ outcome: 'answer' }), [...entry, 'triage:1'])
+  assert.deepEqual(intake({ outcome: 'deliverable' }), [...entry, 'triage:2'])
+  assert.deepEqual(intake({ needsSpec: true }), [...entry, 'triage:3'])
+  assert.deepEqual(next('spec').transitionIds, ['spec:0'])
+  assert.deepEqual(next('clarify', { outcome: 'answer', directAnswer: true }).transitionIds, ['triage:0', 'work:0'])
+  assert.deepEqual(next('execute', { outcome: 'answer' }).transitionIds, ['implement:0', 'work:0'])
+  assert.deepEqual(next('execute', { outcome: 'deliverable', directDelivery: true }).transitionIds, ['implement:1', 'work:1'])
+  assert.deepEqual(next('execute', { reviewed: true }).transitionIds, ['implement:2', 'work:2'])
+  assert.deepEqual(next('execute').transitionIds, ['implement:3'])
+  assert.deepEqual(next('review', { repair: true }).transitionIds, ['review:0'])
+  assert.deepEqual(next('review').transitionIds, ['review:1', 'work:2'])
+  assert.deepEqual(next('approval', { repair: true }).transitionIds, ['handoff:0'])
+  assert.deepEqual(next('approval').transitionIds, [])
+  assert.deepEqual(next('publish').transitionIds, ['handoff:1'])
+})
+
+test('completion output cannot claim the host’s route or the identity of a different request', () => {
+  const finish = { action: 'finish', status: 'passed', reason: 'Submitted' }
+  assert.ok(changeSchema.safeParse({ ...finish, output: { completion: {} } }).success)
+  for (const output of [{ blueprint: { transitionIds: ['handoff:1'] } }, { requestEpoch: randomUUID() }]) {
+    assert.equal(changeSchema.safeParse({ ...finish, output }).success, false)
+  }
+})
 
 test('missing context takes priority over planning, direct answers and immediate execution', () => {
   const start = (input: Parameters<typeof resolveBlueprintInitialStage>[1]) => resolveBlueprintInitialStage(core, input)
@@ -63,9 +92,9 @@ test('plan and handoff each stop once at the declared gate and repairs return to
       assert.equal(stageRequiresGate(core, stage, outcome), expected)
     }
     for (const stage of ['review', 'approval', 'monitor'] as const) {
-      assert.equal(factoryRepairStage({ stage, route: { outcome } as never }), 'execute')
+      assert.equal(factoryRepairTransition({ stage, route: { outcome } as never }).nextInternalStage, 'execute')
       assert.equal(next(stage, { outcome, repair: true }).matchedTransition.rule?.repair, true)
-      assert.throws(() => factoryRepairStage({ stage, route: { outcome: 'answer' } as never }), invalid)
+      assert.throws(() => factoryRepairTransition({ stage, route: { outcome: 'answer' } as never }), invalid)
     }
   }
 })

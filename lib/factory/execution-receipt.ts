@@ -1,6 +1,6 @@
 import type { RunReport } from '@mikka/protocol/run'
 
-/** Execution fixes the candidate; independent review/verify still gate acceptance.
+/** Execution fixes the candidate; independent review gates acceptance.
  * Without an executor verify command, only a daemon-confirmed push can proceed. */
 export function executionMatchesCandidate(
   report: Pick<RunReport,'publish'|'verify'|'sourceCommit'> | null | undefined,

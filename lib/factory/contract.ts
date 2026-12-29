@@ -133,7 +133,9 @@ export const changeSchema = z.discriminatedUnion("action", [
       status: z.enum(["passed", "failed", "blocked", "waiting"]),
       reason,
       evidence: z.array(evidenceSchema).max(100).default([]),
-      output: z.record(z.string(), z.unknown()).default({}),
+      output: z.record(z.string(), z.unknown())
+        .refine(value => !Object.hasOwn(value, 'blueprint') && !Object.hasOwn(value, 'requestEpoch'))
+        .default({}),
     })
     .strict(),
   z

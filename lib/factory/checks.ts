@@ -1,3 +1,4 @@
+import { consumedAnswer, executionObservations, continuedReview } from '../tenant-data/factory-observations'
 import { factoryReviewCriteriaComplete, factoryReviewVerdict } from './validation';
 import { codeReviewConfiguration } from '../code-review/settings-storage';
 import { factoryRunBotMatches } from './run-scope'
@@ -108,26 +109,7 @@ async function consumedFactoryAnswer(tx: Query, task: FactoryTask, inheritedId?:
   for (let repairs = inheritedId ? 1 : 0; candidateId; repairs++) {
     if (seen.has(candidateId) || repairs > MAX_FIX_ATTEMPTS) throw new FactoryError('factoryRecoveryBudgetExceeded');
     seen.add(candidateId);
-    const { rows: [row] } = await tx.query(`SELECT producer.id AS "runId",producer."sessionId",producer."questionContinuation",a.id AS "producerAttemptId",
-        producer.status='succeeded' AND producer."stopReason"='submitted' AND producer."stopRequestedAt" IS NULL AS "producerComplete",
-        a.output->>'requestEpoch'=t."sourceEventId"::text AS "epochMatches",
-        q.id,q.status,q.stage,q."attemptId",q."candidateId",q."originRunId",q."originSessionId",q."waitingBinding",
-        q."answerId",q."answerSource",q."answerSourceEventId",q.answer,q."answerFingerprint",q."answeredAt",
-        EXISTS(SELECT 1 FROM agent_runs origin JOIN factory_attempts previous ON previous."runId"=origin.id
-          WHERE previous.id=q."attemptId" AND previous."taskId"=t.id AND previous.stage='execute'
-            AND origin.id=q."originRunId" AND origin."userId"=t."userId" AND origin."issueId"=t."issueId"
-            AND origin.status='stopped' AND origin."stopRequestedAt" IS NULL AND origin."sessionId"=q."originSessionId") AS "originMatches",
-        EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=q."answerSourceEventId" AND e."userId"=t."userId"
-          AND e.kind='user_message' AND (e."issueId" IS NULL OR e."issueId"=t."issueId") AND e."botId" IS NOT DISTINCT FROM t."botId"
-          AND e.payload->>'humanSessionId' IS NOT NULL AND e.payload->>'text'=q.answer->'input'->>'text'
-          AND e."createdAt">=q."createdAt" AND (e.payload->>'questionId' IS NULL OR e.payload->>'questionId'=q.id::text)) AS "ownerEventMatches"
-      FROM factory_tasks t JOIN factory_candidates c ON c.id=$4 AND c."taskId"=t.id
-      JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
-      JOIN factory_attempts a ON a."taskId"=t.id AND a."runId"=producer.id AND a.stage='execute'
-      LEFT JOIN factory_questions q ON q."continuationRunId"=producer.id AND q."userId"=t."userId" AND q."taskId"=t.id AND q."issueId"=t."issueId"
-      WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND t."sourceEventId"=$5
-        AND t."candidateId" IS NOT DISTINCT FROM $6::uuid AND t."attemptId"=$7`,
-      [task.id, task.userId, task.issueId, candidateId, task.sourceEventId, task.candidateId, task.attemptId]);
+    const { rows: [row] } = await tx.query(...consumedAnswer(task, candidateId));
     if (!row && repairs === 0) return '';
     if (!row || (repairs > 0 && (!row.producerComplete || !row.epochMatches))) throw new FactoryError('factorySourceMismatch');
     if (!row.questionContinuation && !row.id) {
@@ -209,18 +191,7 @@ export async function producerCommandObservations(tx: Query, task: ObservationTa
     WHERE r.id=$1 AND r."sessionId"=$2 AND r.status='succeeded' AND t."userId"=$3 AND t."issueId"=$4 AND c.id=$5 AND t.id=$6`,
   [producer.runId, producer.sessionId, task.userId, task.issueId, candidate.id, task.id])
   const fixedSha = bound ? await resolveFactoryCandidateSha(tx, task, bound, bound.reportedSha) : null
-  const { rows } = fixedSha === candidate.executionSha ? await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,i.chunk->>'toolName' AS "toolName",
-      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
-      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
-      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
-    FROM run_chunks i JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
-    JOIN agent_runs r ON r.id=i."runId" AND r.id=$1 AND r."sessionId"=$2 AND r."userId"=$3 AND r."issueId"=$4 AND r.status='succeeded'
-    JOIN factory_candidates c ON c."runId"=r.id AND c.id=$5 AND c."taskId"=$6
-    JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=$3 AND t."issueId"=$4
-    WHERE i.chunk->>'type'='tool-input-available' AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
-      AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
-      AND i."createdAt">=r."startedAt" AND o."createdAt">=i."createdAt" AND o."createdAt"<=r."finishedAt"
-    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [producer.runId, producer.sessionId, task.userId, task.issueId, candidate.id, task.id]) : { rows: [] }
+  const { rows } = fixedSha === candidate.executionSha ? await tx.query(...executionObservations(task, candidate.id, producer)) : { rows: [] }
   const records = rows.slice(0, 32).reverse().map(({ inputJson, outputJson, ...record }) => ({ ...record,
     input: record.inputTruncated ? null : redactArtifact(JSON.parse(inputJson ?? 'null')),
     output: record.outputTruncated ? null : redactArtifact(JSON.parse(outputJson ?? 'null')) }))
@@ -289,15 +260,7 @@ export async function appendFactoryCheckContinuationContext(
   tx: Query, task: FactoryTask, runId: string, followUp: string,
 ): Promise<string> {
   if (task.stage !== 'review') return followUp;
-  const { rows: [row] } = await tx.query(`SELECT c.id,c.kind,producer.id AS "producerRunId",producer."sessionId" AS "producerSessionId",
-      COALESCE(a.output->'check'->'questionCommandSources','[]'::jsonb) AS sources,
-      a.output->'check'->'questionExecutionObservation' AS "executionObservation"
-    FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-    JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-    JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
-    WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND a."runId"=$4
-      AND t."attemptId"=$5 AND t."sourceEventId"=$6 AND t."candidateId"=$7 AND t.stage=$8`,
-    [task.id, task.userId, task.issueId, runId, task.attemptId, task.sourceEventId, task.candidateId, task.stage]);
+  const { rows: [row] } = await tx.query(...continuedReview(task, runId));
   if (!row) throw new FactoryError('factoryCheckBindingMismatch');
   const assignment = await factoryCheckAssignment(tx, task.userId, runId);
   const { sections } = await checkObservations(tx, task, {

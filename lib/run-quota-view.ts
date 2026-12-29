@@ -1,3 +1,4 @@
+import { reviewFallbacks } from './tenant-data/factory-attempts'
 import 'server-only'
 import { pool } from '@/lib/db'
 import { modelFallbackRecordSchema, projectModelFallback, type ThreadModelFallbackView } from './run-model-fallback-view'
@@ -73,25 +74,7 @@ export async function threadModelFallbackState(userId: string, runIds: readonly 
     return receipt?.state === 'switched' && receipt.retryRunId && receipt.nextDefinitionDigest && !chain.has(receipt.retryRunId)
       ? [{ sourceId: row.id, childId: receipt.retryRunId, digest: receipt.nextDefinitionDigest, eventId: factoryEventId('provider-check-continuation', row.id) }] : []
   })
-  const independent = new Map(receipts.length ? (await pool.query<{ sourceId: string; childId: string }>(`
-    WITH wanted AS (
-      SELECT * FROM unnest($2::uuid[],$3::uuid[],$4::text[],$5::uuid[]) AS receipt("sourceId","childId",digest,"eventId")
-    )
-    SELECT source.id AS "sourceId",child.id AS "childId" FROM wanted w
-    JOIN agent_runs source ON source.id=w."sourceId" AND source."userId"=$1
-    JOIN agent_runs child ON child.id=w."childId" AND child."userId"=source."userId" AND child."issueId"=source."issueId"
-    JOIN factory_attempts prior ON prior."runId"=source.id AND prior.stage IN ('review','monitor')
-    JOIN factory_attempts adopted ON adopted."runId"=child.id AND adopted."taskId"=prior."taskId" AND adopted.stage=prior.stage
-      AND adopted."candidateId" IS NOT DISTINCT FROM prior."candidateId"
-    JOIN factory_tasks task ON task.id=prior."taskId" AND task."userId"=source."userId" AND task."issueId"=source."issueId"
-    JOIN factory_events event ON event."taskId"=task.id AND event."eventId"=w."eventId"
-      AND event.request->>'priorRunId'=source.id::text AND event.result->>'runId'=child.id::text
-    WHERE child."retryOf" IS NULL AND source."stopReason"='provider_failure'
-      AND child."agentDefinition"->>'definitionDigest'=w.digest
-      AND source.report->'modelFallback'->>'state'='switched'
-      AND source.report->'modelFallback'->>'retryRunId'=child.id::text
-      AND source.report->'modelFallback'->>'nextDefinitionDigest'=w.digest`,
-  [userId, receipts.map(item => item.sourceId), receipts.map(item => item.childId), receipts.map(item => item.digest), receipts.map(item => item.eventId)])).rows
+  const independent = new Map(receipts.length ? (await pool.query<{ sourceId: string; childId: string }>(...reviewFallbacks(userId, receipts))).rows
     .map(row => [row.sourceId, row.childId]) : [])
   const notices = rows.flatMap(row => {
     const child = independent.get(row.id)

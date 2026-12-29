@@ -1,4 +1,4 @@
-import type { FactoryOutcome, FactoryStage } from './contract';
+import type { FactoryStage } from './contract';
 import { maskFactoryNote } from './note-mask';
 import { publicFactoryStage, type FactoryPublicStage } from './public-flow';
 
@@ -58,7 +58,6 @@ const REPAIR_FAILURES = new Set(['run_failed', 'factoryEvidenceMismatch']);
 export function projectFactoryAttempts(
   attempts: readonly FactoryAttemptViewSource[],
   transitions: readonly FactoryAttemptTransitionSource[] = [],
-  outcome?: FactoryOutcome,
 ): Map<string, FactoryAttemptPresentation> {
   const ordered = [...attempts].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
   const byId = new Map(ordered.map(attempt => [attempt.id, attempt]));
@@ -79,7 +78,7 @@ export function projectFactoryAttempts(
     const sameEpoch = Boolean(parent && (parent.requestEpoch ?? null) === (attempt.requestEpoch ?? null));
     const inherited = sameEpoch && parent ? result.get(parent.id) : undefined;
     const epoch = attempt.requestEpoch ?? null;
-    const stage = publicFactoryStage(attempt.stage, 'pending', false, outcome);
+    const stage = publicFactoryStage(attempt.stage, 'pending', false);
     let role = stage === 'triage' ? null : roleForStage(attempt.stage), revisionOf: string | null = null;
     if (role === 'implement' && transition?.kind !== 'request_epoch') {
       const repair = sameEpoch && (transition?.action === 'repair' ||

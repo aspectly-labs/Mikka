@@ -2110,8 +2110,8 @@ test(
           // Additional historical attempts are explicit fixtures; the real consumer counts them.
           for (let n = 2; n <= 4; n++)
             await db.query(
-              `INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason) VALUES ($1,$2,'execute',$3,$4,'failed','Historical bounded repair fixture')`,
-              [randomUUID(), r.task.id, n, n + 1],
+              `INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output) VALUES ($1,$2,'execute',$3,$4,'failed','Historical bounded repair fixture',jsonb_build_object('requestEpoch',$5::text))`,
+              [randomUUID(), r.task.id, n, n + 1, r.task.sourceEventId],
             );
           await terminal(d.runId, `bounded-${r.task.id}`, true);
           await reconcile("owner");
