@@ -17,7 +17,7 @@ import { pushDecision, runPolicy } from "../permissions"
 import type { DeviceRepo, RunAssignment } from "../server-link"
 import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
-import { fixedCheckSnapshot } from "./check"
+import { fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { quotaStopApplies } from "./quota-exhausted"
 import type { JournalEntry, RunJournal } from "./journal"
 
@@ -484,16 +484,4 @@ function skillPromptOf(assignment: RunAssignment): RunSkillPrompt | undefined {
     inlined: plan.inlined.map(entry => entry.name),
     deferred: plan.degraded.map(entry => entry.name),
   }
-}
-
-/** A fixed acceptance run checks one immutable commit under a read-only policy. */
-export function fixedCandidateSha(assignment: RunAssignment): string | undefined {
-  const sha = assignment.baseBranch
-  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) {
-    if (assignment.factoryCheck) throw new Error("Factory review requires a fixed acceptance candidate")
-    return
-  }
-  if (runPolicy(assignment.policy).readOnly !== true)
-    throw new Error("Check assignment is missing its read-only policy")
-  return sha
 }

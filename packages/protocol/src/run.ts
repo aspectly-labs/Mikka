@@ -12,6 +12,13 @@ import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
 import { isClaudeGoalControl } from "./slash-commands"
 
+/**
+ * What an agent run is for (ADR 0012, ADR ORV-205). Must match `RUN_KINDS` in
+ * packages/db, which owns the column.
+ */
+export const RUN_KINDS = ["implement", "acceptance", "fix", "plan"] as const
+export type RunKind = (typeof RUN_KINDS)[number]
+
 export type ThreadGoalDefinition = {
   harness?: string
   followUpControl?: { kind: string; name?: string }

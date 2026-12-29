@@ -9,7 +9,7 @@ import {
   type RunPolicy,
 } from "@mikka/protocol/agent-policy"
 
-import { runInstructions } from "./agents/run-context"
+import { runInstructions } from "./agents/instructions"
 import {
   classifyWrite,
   claudePermissionRules,

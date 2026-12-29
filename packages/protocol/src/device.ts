@@ -30,7 +30,7 @@ import { isNoLooserThan, modelNameSchema, readOnlyRunPolicy, runPolicySchema } f
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
-import { codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
+import { RUN_KINDS, codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
 import { MAX_PROFILE_SKILLS_PER_RUN, MAX_SKILLS_PER_RUN, profileRunSkillSchema, runSkillSchema } from "./skill"
 import { skillAssignmentReceiptSchema } from './skill-artifact'
 import { sanitizeTraceContext } from './trace-context'
@@ -499,13 +499,6 @@ export const deviceReposResponse = z.object({
 
 /** `GET /v1/devices/:deviceId/runs?state=queued` */
 export const pendingRunsResponse = z.object({ runIds: z.array(id) })
-
-/**
- * What an agent run is for (ADR 0012, ADR ORV-205). Must match `RUN_KINDS` in
- * packages/db, which owns the column.
- */
-export const RUN_KINDS = ["implement", "acceptance", "fix", "plan"] as const
-export type RunKind = (typeof RUN_KINDS)[number]
 
 /** `POST /v1/devices/:deviceId/runs/:runId/claim`: what the daemon gets. */
 export const runAssignmentSchema = z.object({

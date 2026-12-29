@@ -41,7 +41,7 @@ import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bri
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
-import { fixedCheckSnapshot } from "./check"
+import { fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 import { runPaths } from "../agents/run-context"
@@ -114,7 +114,7 @@ import type { RunDrive } from '../run-drive'
 import { daemonTracer, runIdHash, type DaemonStartupTiming, type SpanHandle } from '../tracing'
 import { runDiagnosticsEnabled, runRuntimeTimings, type RunRuntimeObservation, type RunRuntimeTiming } from '../run-runtime-timing'
 
-import { baseReport, finishRun, fixedCandidateSha, verifyAndPublish, type PublicationDeps } from './publication'
+import { baseReport, finishRun, verifyAndPublish, type PublicationDeps } from './publication'
 import { WorkspaceWaitCancelledError, type WorkspaceControl } from './workspace-control'
 import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 

@@ -1,3 +1,5 @@
+import type { RunAssignment } from "@mikka/protocol"
+import { runPolicy } from "../permissions"
 // Daemon-owned receipt for the existing read-only check. Agent reports cannot set it.
 import { execa } from "execa"
 import { worktreeGitDir } from "../agents/publish"
@@ -39,4 +41,16 @@ export async function fixedCheckSnapshot(
       "Check worktree contains changes outside the fixed candidate"
     )
   return { sha, tree: await git("rev-parse", `${sha}^{tree}`) }
+}
+
+/** A fixed acceptance run checks one immutable commit under a read-only policy. */
+export function fixedCandidateSha(assignment: RunAssignment): string | undefined {
+  const sha = assignment.baseBranch
+  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) {
+    if (assignment.factoryCheck) throw new Error("Factory review requires a fixed acceptance candidate")
+    return
+  }
+  if (runPolicy(assignment.policy).readOnly !== true)
+    throw new Error("Check assignment is missing its read-only policy")
+  return sha
 }
