@@ -5,7 +5,6 @@ import { changeQueuedThreadReply } from '@/app/actions/_internal/agents-thread-w
 import * as threadWorkspace from '@/app/actions/_internal/agents-workspace'
 import * as appPolicy from '@/app/actions/app-policy'
 import * as artifacts from '@/app/actions/artifacts'
-import * as auditLog from '@/app/actions/audit-log'
 import * as automations from '@/app/actions/automations'
 import * as billing from '@/app/actions/billing'
 import * as bots from '@/app/actions/bots'
@@ -66,7 +65,6 @@ const modules: Record<string, Record<string, Handler>> = {
   agents: { ...agents, ...threadWorkspace, changeQueuedThreadReply },
   'app-policy': appPolicy,
   artifacts,
-  'audit-log': auditLog,
   automations,
   billing,
   bots: {
