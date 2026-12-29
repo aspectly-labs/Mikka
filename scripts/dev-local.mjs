@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { stripInheritedObjectStorage } from './dev-local/object-storage-env.mjs'
-import { assertDevLocal } from './dev-local/guard.mjs'
+import { devLocalDatabaseEnv } from './dev-local/guard.mjs'
 import { startLocalCron } from './dev-local/cron.mjs'
 import { localSecretsKey } from './dev-local/secrets-key.mjs'
 import { startLocalSetup } from './dev-local/setup.mjs'
@@ -19,7 +19,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 if (process.env.MIKKA_DEV_SKIP_ENV_FILES !== '1') {
   for (const file of ['.env.development.local', '.env.local']) if (existsSync(join(root, file))) process.loadEnvFile(join(root, file))
 }
-assertDevLocal(process.env)
+const databaseEnv = devLocalDatabaseEnv(process.env)
 
 const port = Number(process.env.MIKKA_DEV_PORT ?? 3000)
 const server = `http://localhost:${port}/mikka`
@@ -31,7 +31,11 @@ const daemonUser = process.getuid?.() === 0 ? process.env.MIKKA_DEV_DAEMON_USER 
 const children = []
 const closers = []
 // Keep local API/fixture traffic on loopback, preserving inherited exclusions.
-const childEnv = { ...stripInheritedObjectStorage(process.env), MIKKA_DEV_SKIP_ENV_FILES: '1', NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
+const childEnv = {
+  ...stripInheritedObjectStorage(process.env), ...databaseEnv,
+  MIKKA_DEV_SKIP_ENV_FILES: '1', NODE_USE_ENV_PROXY: '1',
+  NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(','),
+}
 const log = message => console.log(`dev:local ${message}`)
 let stopping = false
 const stop = (exitCode = 0) => {
@@ -122,7 +126,7 @@ mkdirSync(dirname(gitConfig), { recursive: true })
 writeFileSync(gitConfig, `[url "${pathToFileURL(scenario.barePath).href}"]\n\tinsteadOf = ${REPOSITORY}\n[protocol "file"]\n\tallow = always\n`)
 chmodSync(gitConfig, 0o644) // readable by MIKKA_DEV_DAEMON_USER whatever the umask
 const tsx = join(root, 'packages/daemon/node_modules/.bin/tsx')
-// Installed after assertDevLocal, outside all agent-writable run/worktree paths.
+// Installed outside all agent-writable run/worktree paths.
 // The fixed shim only serves this disposable repository on the loopback fake.
 const fixtureBin = join(root, '.cache/dev-local/bin')
 mkdirSync(fixtureBin, { recursive: true, mode: 0o755 })
