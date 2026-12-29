@@ -46,8 +46,8 @@ Hono 根据静态优先的匹配规则延迟载入原 handler，保留参数、�
 
 - `@/lib/server-runtime/server`：Request/Response、带 basePath 的 URL、Cookie、redirect 与 `after`。
 - `@/lib/server-runtime/headers`：当前请求的只读 headers 与可提交 Cookie journal。
-- `@/lib/server-runtime/navigation`：redirect、permanentRedirect、notFound。
-- `@/lib/intl/i18n-server` 与 `@/lib/server-runtime/localized-navigation`：原中英文消息、请求 locale 和翻译接口。服务端**不要** import `@/i18n/navigation`——那是客户端实现（React hooks 与 `window` 路由），且它的 `getPathname` 在根路径上会保留尾斜杠，触发一次多余的 308。
+- `@/lib/intl/i18n-server` 提供中英文消息、请求 locale 和翻译接口。
+- `@/lib/server-runtime/localized-navigation` 的 `getPathname` 移除路径开头的旧语言前缀（`/en` 或 `/zh-CN`），保留查询参数和片段。
 - React `cache`：当前请求内的 memo；其他 React 导出继续使用真实 React。
 
 [`compat-aliases.mjs`](../../apps/api/compat-aliases.mjs) 因此只剩 `server-only`、`mikka-real-react`、`react` 和 `@` 四个键，[`build-contract.mjs`](../../apps/api/build-contract.mjs) 会拒绝任何残留的框架别名。Next.js 不是依赖；`scripts/next-free.test.mjs` 守住这条线。新增服务端能力时直接扩这些模块，不要重新引入框架 specifier。

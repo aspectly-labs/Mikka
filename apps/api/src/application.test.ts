@@ -11,6 +11,7 @@ import { routes } from '../generated/routes'
 import { beginRequestTrace } from '../runtime/request-trace'
 import { createApiHandler } from './application'
 import { createRequestScope, currentRequestScope, requestCache, runRequestScope } from './context'
+import { BASE_PATH } from '@/lib/base-path'
 import { cookies, headers } from '@/lib/server-runtime/headers'
 // oxlint-disable-next-line no-restricted-imports -- this spec exercises the request lifetime itself
 import { after, RouteRequest, RouteResponse, RouteURL } from '@/lib/server-runtime/server'
@@ -104,6 +105,41 @@ test('exact routes, decoded parameters, HEAD and OPTIONS preserve method contrac
   assert.equal((await app.fetch(request('items/x/nested'))).status, 404)
   assert.equal((await app.fetch(request('items/%E0%A4%A'))).status, 400)
   assert.equal(writes, 0)
+})
+
+test('workspace bookmarks redirect valid slugs and return a private 404 for reserved paths', async () => {
+  const app = createApiHandler(routes)
+  for (const method of ['GET', 'HEAD']) {
+    const redirect = await app.fetch(new Request('https://example.test/mikka/w/acme', { method }))
+    assert.equal(redirect.status, 308)
+    assert.equal(redirect.headers.get('location'), `https://example.test${BASE_PATH}/acme`)
+    assert.equal(await redirect.text(), '')
+    const missing = await app.fetch(new Request('https://example.test/mikka/w/api', { method, headers: { 'x-mikka-locale': 'en' } }))
+    assert.equal(missing.status, 404)
+    assert.equal(missing.headers.has('location'), false)
+    assert.equal(await missing.text(), method === 'HEAD' ? '' : 'Workspace not found or you do not have access.')
+    for (const response of [redirect, missing]) {
+      assert.equal(response.headers.get('cache-control'), 'private, no-store')
+      assert.equal(response.headers.has('set-cookie'), false)
+    }
+  }
+})
+
+test('unexpected handler errors produce a safe 500 and retain the original trace cause', async t => {
+  const error = new Error('private-handler-detail')
+  const log = t.mock.method(console, 'error', () => {})
+  const finished = Promise.withResolvers<{ status: number; cause: unknown }>()
+  const app = createApiHandler([fixture('one', { GET: () => { throw error } })], () => ({
+    run: work => work(), finish: (status, cause) => finished.resolve({ status, cause }),
+  }))
+  const response = await app.fetch(request())
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { error: 'Request failed' })
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['api_route_failed', { name: 'Error', route: '/api/one' }]])
+  const { status, cause } = await finished.promise
+  assert.equal(status, 500)
+  assert.equal(cause, error)
 })
 
 test('preview sign-in routes are absent while test environment attestation remains registered', async () => {
