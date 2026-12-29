@@ -31,7 +31,7 @@ test('the list routes read with a fixed number of queries, whatever the number o
   const { loadWorkspaceContext } = await import('../lib/workspace-access')
   const { listBotsForWorkspace } = await import('../app/actions/bots')
   const { pollIssues } = await import('../app/actions/issues')
-  const { getModelOrder } = await import('../app/actions/model-order')
+  const { changeModelOrder, getModelOrder } = await import('../app/actions/model-order')
   const profilesRoute = await import('../app/api/factory/agent-profiles/route')
   const tasksRoute = await import('../app/api/factory/tasks/route')
   const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
@@ -106,6 +106,27 @@ test('the list routes read with a fixed number of queries, whatever the number o
     if (fourProfiles.queries > 28) t.diagnostic(JSON.stringify({ read: 'agent-profiles', queryShapes: fourProfiles.queryShapes }))
     assert.ok(fourProfiles.queries <= 28, `agent-profiles: ${fourProfiles.queries} queries`)
 
+    const saveRouting = async (enabled: boolean) => {
+      const { value, queryShapes, queries } = await counted(() => as(() => changeModelOrder({ kind: 'autoRouting', enabled }, workspaceId)))
+      assert.ok(!value.error)
+      assert.equal(value.autoModelRouting, enabled)
+      const commit = queryShapes.findLastIndex(({ command }) => command === 'COMMIT')
+      assert.ok(commit >= 0)
+      // Count the scoped key list separately from the credential status join.
+      const keyReads = queryShapes.slice(commit + 1).filter(({ command, tables }) =>
+        command === 'SELECT' && tables.length === 1 && tables[0] === 'model_api_keys')
+      t.diagnostic(JSON.stringify({ read: 'model-order-save', queries, keyReads: keyReads.length }))
+      assert.equal(keyReads.length, 1, 'candidates and credential count share one key list after commit')
+      return value
+    }
+    const withKey = await saveRouting(false)
+    assert.equal(withKey.credentials, 3)
+    assert.ok(withKey.candidates.some(({ source }) => source.kind === 'api_key'))
+    await pool.query('delete from model_api_keys where "ownerId"=$1', [owner])
+    const withoutKey = await saveRouting(true)
+    assert.equal(withoutKey.credentials, 2)
+    assert.ok(!withoutKey.candidates.some(({ source }) => source.kind === 'api_key'))
+
     // Factory tasks of one task across three bots and the unscoped chat, each from its own chat's message.
     const issue = tasks[0]
     const listed: string[] = []
@@ -160,6 +181,7 @@ test('the list routes read with a fixed number of queries, whatever the number o
     }))
   } finally {
     if (prior === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = prior
+    await pool.query('delete from model_order_settings where "ownerId"=$1', [owner])
     for (const statement of [
       'delete from factory_attempts where "taskId" in (select id from factory_tasks where "userId"=$1)', 'delete from factory_events where "taskId" in (select id from factory_tasks where "userId"=$1)',
       'delete from factory_tasks where "userId"=$1', 'delete from factory_agent_profile_versions where "ownerId"=$1', 'delete from factory_agent_profiles where "ownerId"=$1',
