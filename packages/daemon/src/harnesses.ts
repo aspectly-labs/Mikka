@@ -110,10 +110,10 @@ export class HarnessInventory {
     sweepModelProbeHomes(this.options.dataDir)
     const { hosted, computerBroker, toolApproval } = this.host
     if (!hosted) {
+      const docker = !this.options.harnesses && !this.options.harnessBinaries && !daemonTestMode(process.env) && await dockerAvailable()
       const installs = managedHarnessReport(this.host.store)
-      const checkDocker = !this.options.harnesses && !this.options.harnessBinaries && !daemonTestMode(process.env)
       const injected = this.options.harnesses?.map(info => this.seed(info))
-      await this.scanLocal(installs, checkDocker, injected)
+      await this.scanLocal(installs, docker, injected)
       return
     }
     this.facts = hosted.harnesses.filter(harness => this.host.adapters.has(harness)).map(harness => ({
@@ -147,11 +147,11 @@ export class HarnessInventory {
     return detected.filter(info => this.host.adapters.has(info.harness))
   }
 
-  private async scanLocal(installs: Installs, checkDocker = true, injected?: HarnessFacts[]) {
+  private async scanLocal(installs: Installs, startupDocker?: boolean, injected?: HarnessFacts[]) {
     this.installs = this.options.harnesses ? undefined : installs
     this.nextScan = Date.now() + HARNESS_RESCAN_MS
     const [docker, facts] = await Promise.all([
-      checkDocker && dockerAvailable(),
+      startupDocker ?? dockerAvailable(),
       Promise.all(this.localOffers(installs, injected).map(info => this.localFacts(info))),
     ])
     // A download may finish while a scheduled scan is still checking Docker.

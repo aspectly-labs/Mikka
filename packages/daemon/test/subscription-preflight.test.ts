@@ -233,6 +233,25 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     return device
   }
 
+  it("startup reports a missing Codex companion removed while checking Docker", async () => {
+    vi.stubEnv("MIKKA_TEST_MODE", "0")
+    const store = { root: tempDir() }
+    const binary = installFake(store, "codex", fakeCli("codex"))
+    const { started, release } = holdNextDockerCheck()
+    const startup = localInventory(store, false)
+    try {
+      await waitFor(() => existsSync(started))
+      rmSync(join(dirname(binary), "codex-code-mode-host"))
+    } finally {
+      writeFileSync(release, "")
+    }
+    const device = await startup
+    const codex = device.harnesses.find(info => info.harness === "codex")!
+    expect(device.runner?.harnesses.find(info => info.harness === "codex")?.state).toBe("not_installed")
+    expect(codex.subscriptionBroker).toBeUndefined()
+    expect(codex.subscriptionPreflight).toBe("cli_missing")
+  })
+
   it("redetect rechecks a removal during Docker detection with model probing disabled", async () => {
     const store = { root: tempDir() }, codex = fakeCli("codex")
     const binary = installFake(store, "codex", codex)
