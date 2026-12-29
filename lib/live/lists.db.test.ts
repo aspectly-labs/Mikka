@@ -487,28 +487,35 @@ test('real PG: lists retain their reader scope and publish only the originating 
     })
 
     const homeKeys = ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list']
+    const deletionDeliveries = async (write: () => Promise<unknown>) => {
+      const reads = { capture: 0, audience: 0, homes: 0, locks: 0 }
+      const { value: lists } = await measured(() => deliveries(write), statement => {
+        if (!/\bmikka_workspaces\b/i.test(statement)) return
+        const live = currentRoute() === 'after:live-notify'
+        if (/\bm\."userId"\s+AS\s+"ownerId"/i.test(statement) && /\bJOIN\s+"?mikka_workspace_members\b/i.test(statement)) {
+          reads[live ? 'audience' : 'capture']++
+        } else if (live && /\bfor\s+share\b/i.test(statement)) reads.locks++
+        else if (live && /\bpersonal\b/.test(statement)) reads.homes++
+      })
+      return { lists, reads }
+    }
+
     await t.test('deleting a workspace refreshes only the current homes of formerly active members', async t => {
       const { deleteWorkspaceData } = await import('../workspace-admin/general')
       const removed = await seedWorkspace(database, 'owner', [
         { userId: 'owner', role: 'admin' }, { userId: 'inactive', role: 'member' },
         { userId: 'no-home', role: 'member' }, { userId: 'foreign', role: 'member', status: 'suspended' },
       ])
-      const reads = { audience: 0, homes: 0, locks: 0 }
-      const { value } = await measured(() => deliveries(async () => {
+      const { lists, reads } = await deletionDeliveries(async () => {
         const result = await deleteWorkspaceData('owner', removed.id, removed.name)
         assert.equal(result.deleted.members, 4, 'the removal count includes suspended memberships')
         // Home eligibility can change between the workspace commit and delivery.
         await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1`, [inactiveHome])
         t.after(async () => { await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1`, [inactiveHome]) })
-      }), statement => {
-        if (currentRoute() !== 'after:live-notify' || !/\bmikka_workspaces\b/.test(statement)) return
-        if (/\bfor share\b/i.test(statement)) reads.locks++
-        else if (/\bpersonal\b/.test(statement)) reads.homes++
-        else reads.audience++
       })
-      assert.deepEqual(value, [['inactive', inactiveHome, ...homeKeys], ['owner', home, ...homeKeys]])
-      assert.deepEqual(reads, { audience: 1, homes: 1, locks: 2 },
-        'the independent APP commit still checks its audience, then only the two homes need authorization')
+      assert.deepEqual(lists, [['inactive', inactiveHome, ...homeKeys], ['owner', home, ...homeKeys]])
+      assert.deepEqual(reads, { capture: 0, audience: 1, homes: 1, locks: 2 },
+        'deletion reuses the removed members, the APP commit checks its audience and only the two homes need authorization')
       assert.equal((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=$1`, [removed.id])).rowCount, 0)
     })
 
@@ -520,12 +527,13 @@ test('real PG: lists retain their reader scope and publish only the originating 
       const shared = await seedWorkspace(database, 'owner', [{ userId: 'owner', role: 'admin' }, { userId: departing, role: 'member' }])
       const survivor = { ownerId: 'owner', workspaceId: shared.id }
       channels.set(`/v1/live/${liveChannelId(survivor)}/push`, survivor)
-      const lists = await deliveries(() => workspaceDb.transaction(async tx => {
+      const { lists, reads } = await deletionDeliveries(() => workspaceDb.transaction(async tx => {
         const plan = await planWorkspaces(tx, departing)
         assert.ok(!('soleAdminOf' in plan))
         await deleteWorkspaceData(tx, departing, '0'.repeat(64), plan)
       }))
       assert.deepEqual(lists, [['owner', shared.id, 'workspace_settings', 'issue_list', 'bot_list', 'group_list'], ['owner', home, ...homeKeys]].sort())
+      assert.equal(reads.audience, 1, 'only the surviving shared workspace needs a current audience after commit')
       assert.deepEqual((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=ANY($1::uuid[])`, [[solo, shared.id]])).rows,
         [{ id: shared.id }])
     })
