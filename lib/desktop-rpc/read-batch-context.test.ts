@@ -50,9 +50,9 @@ test('different Live kinds share one revision query before either consumer reads
 test('owner observations are separate for parallel batches, owners and database authorities', async () => {
   let queries = 0
   const peer = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  const database = { query: async (_sql: string, values: string[]) => {
+  const database = { query: async (_sql: string, [[ownerId]]: string[][]) => {
     queries++; await Promise.resolve()
-    return { rows: [{ ownerId: values[0], workspaceId: values[0] === owner ? workspace : peer }] }
+    return { rows: [{ ownerId, workspaceId: ownerId === owner ? workspace : peer }] }
   } } as unknown as Parameters<typeof ownerLiveScope>[0]
   const read = () => withReadBatchContext(() => Promise.all([
     ownerLiveReadScope(database, owner), ownerLiveReadScope(database, owner), ownerLiveReadScope(database, peer),
@@ -203,7 +203,7 @@ test('a selected team key stays late and total requested and returned keys stay 
 
 test('owner homes and database authorities do not borrow another planned observation', async () => {
   const peer = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  const homes = { query: async (_sql: string, values: string[]) => ({ rows: [{ ownerId: values[0], workspaceId: values[0] === owner ? workspace : peer }] }) } as unknown as Parameters<typeof ownerLiveScope>[0]
+  const homes = { query: async (_sql: string, [[ownerId]]: string[][]) => ({ rows: [{ ownerId, workspaceId: ownerId === owner ? workspace : peer }] }) } as unknown as Parameters<typeof ownerLiveScope>[0]
   const counts = [0, 0]
   const database = (index: number) => ({ query: async (_sql: string, values: string[][]) => {
     counts[index]++
