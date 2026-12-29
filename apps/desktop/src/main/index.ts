@@ -770,9 +770,9 @@ async function start(): Promise<void> {
   appSettings.apply()
   runActivity = watchLocalRunActivity(active => appSettings?.setActive(active))
   if (app.isPackaged && FLAVOR !== 'dev') {
-    // This app may just have updated: the daemon on this computer updates too, when idle (daemon-update.ts).
+    // Refresh activity even if the local daemon is absent or too old to accept the update request.
     void updateLocalDaemon(FLAVOR, { connect: connectForUpdate({ name: 'mikka-desktop', version: APP_VERSION }) })
-      .then(() => runActivity?.refresh())
+      .then(runActivity.refresh, runActivity.refresh)
     setTimeout(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_DELAY_MS)
     setInterval(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_INTERVAL_MS)
   }
