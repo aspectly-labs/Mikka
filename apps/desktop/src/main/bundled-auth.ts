@@ -180,7 +180,7 @@ export class BundledAuth {
 
   /** Main-only primitive; a stored account chooses authentication, never an IPC token.
    * Its token goes only to its own server; without an account, to the sign-in target. */
-  private async fetchAs(path: string, init: RequestInit, account: StoredSession | null): Promise<Response> {
+  private async fetchAs(path: string, init: RequestInit, account: StoredSession | null, bootstrap = false): Promise<Response> {
     const pathname = path.split('?', 1)[0]!
     // oxlint-disable-next-line no-control-regex -- URL construction strips TAB/CR/LF, so `.\n.` would become `..`.
     if (!path.startsWith('/api/') || path.includes('\\') || path.includes('#') || /[\x00-\x20\x7f]/.test(path) || /%(?:2f|5c|2e|25)/i.test(pathname) || pathname.split('/').some(part => part === '.' || part === '..')) throw new Error('Invalid backend path')
@@ -202,12 +202,11 @@ export class BundledAuth {
     if (token) headers.set('authorization', `Bearer ${token}`)
     if (account?.sessionCache) headers.set(SESSION_CACHE_HEADER, account.sessionCache)
     if (account?.workspace && !path.startsWith('/api/auth/')) headers.set('cookie', `mikka-workspace=${account.workspace}`)
-    const startupBootstrap = account !== null && path === '/api/desktop/rpc' && rpcEnvelope(init.body)?.action === 'desktop.bootstrap'
-    if (startupBootstrap) markStartup('main.bootstrap.network.start')
+    if (bootstrap) markStartup('main.bootstrap.network.start')
     const response = await this.options.fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'error', cache: 'no-store' })
-    if (startupBootstrap) markStartup('main.bootstrap.headers')
+    if (bootstrap) markStartup('main.bootstrap.headers')
     if (account) await this.rememberCache(account, response.status === 401 ? '' : responseSessionCache(response.headers))
-    if (startupBootstrap) markStartup('main.bootstrap.cache.end')
+    if (bootstrap) markStartup('main.bootstrap.cache.end')
     // Only main says a 401 left the session intact; a server cannot.
     return response.headers.has(DESKTOP_SESSION_ACTIVE_HEADER) ? withSessionActive(response, false) : response
   }
@@ -245,8 +244,9 @@ export class BundledAuth {
     const switchInput = rpc?.action === 'workspace.switchWorkspace' && rpc.args.length === 1 && rpc.args[0] && typeof rpc.args[0] === 'object' ? rpc.args[0] as { accountId?: unknown } : null
     if (authenticated && typeof switchInput?.accountId === 'string' && switchInput.accountId !== this.current?.identity.user.id) return this.switchAccount(path, init, switchInput.accountId, rpc?.version ?? 1)
     const token = authenticated ? this.current?.token : null
+    const bootstrap = !!token && rpc?.action === 'desktop.bootstrap'
     const scope = authenticated ? this.scope() : null
-    let response = await this.fetchAs(path, init, authenticated ? this.current : null)
+    let response = await this.fetchAs(path, init, authenticated ? this.current : null, bootstrap)
     // A stale owner's failure must never sign out the newly selected account.
     // Successful stale data is rejected by the same boundary, including 401s.
     if (token && (token !== this.current?.token || scope !== this.scope())) return Response.json({ version: rpc?.version ?? 1, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
@@ -276,7 +276,7 @@ export class BundledAuth {
       } else if (this.current?.token === token) {
         if ((!init.method || init.method === 'GET' || init.method === 'HEAD') && !init.signal?.aborted) {
           // A read can safely be asked once more; a write's 401 goes back to its caller.
-          const retried = await this.fetchAs(path, init, this.current)
+          const retried = await this.fetchAs(path, init, this.current, bootstrap)
           if (token === this.current?.token && scope === this.scope()) response = retried
         }
         // Confirmed, the session holds, so this 401 refused the operation, not
@@ -307,7 +307,7 @@ export class BundledAuth {
       }
     }
     if (response.ok && token && this.current?.token === token && path.split('?')[0] === '/api/workspace/switcher') response = await this.withSavedAccounts(response, init)
-    if (response.ok && token && this.current?.token === token && rpc?.action === 'desktop.bootstrap') {
+    if (response.ok && bootstrap && this.current?.token === token) {
       const profileScope = this.scope()
       const body = await response.clone().json().catch(() => null) as { version?: unknown; ok?: unknown; result?: unknown } | null
       if (token !== this.current?.token || profileScope !== this.scope()) return Response.json({ version: rpc.version, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
@@ -321,7 +321,7 @@ export class BundledAuth {
       }
       if (token !== this.current?.token || profileScope !== this.scope()) return Response.json({ version: rpc.version, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
     }
-    if (token && rpc?.action === 'desktop.bootstrap') markStartup('main.bootstrap.response.end')
+    if (bootstrap) markStartup('main.bootstrap.response.end')
     return response
   }
 
