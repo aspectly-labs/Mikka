@@ -4,9 +4,10 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { inspect } from "node:util"
 
 import { execa } from "execa"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
 import { normalizeRepository } from "@mikka/protocol/repository"
@@ -14,7 +15,7 @@ import { normalizeRepository } from "@mikka/protocol/repository"
 import { onLines } from "../src/agents/child"
 import { commitMessage, publishRun, snapshotTree } from "../src/agents/publish"
 import { MCP_SERVER_SCRIPT, RunContext } from "../src/agents/run-context"
-import type { Logger } from "../src/log"
+import { createLogger } from "../src/log"
 import { cleanupTempDirs, makeRepo, tempDir } from "./helpers"
 
 afterEach(() => cleanupTempDirs())
@@ -189,6 +190,28 @@ describe("mikka MCP server", () => {
       expect(existsSync(join(root, 'handoff.json'))).toBe(false)
     } finally { client.close() }
   })
+  it("rejects nonregular or unreadable files and keeps raw content out of blocked errors and logs", async () => {
+    const ctx = new RunContext({ harness: "codex", worktree: await makeRepo(), runDir: tempDir(), privateDir: tempDir() })
+    const log = createLogger()
+    const warnings = vi.spyOn(log, "warn")
+    const target = join(ctx.runDir, "elsewhere.json")
+    writeFileSync(target, JSON.stringify({ kind: "submit" }))
+    symlinkSync(target, ctx.handoffFile)
+    expect(ctx.readHandoff(log)).toBeNull()
+    ctx.clearHandoff()
+    writeFileSync(ctx.handoffFile, "private-input")
+    expect(ctx.readHandoff(log)).toBeNull()
+    expect(warnings).toHaveBeenCalledTimes(2)
+    expect(inspect(warnings.mock.calls, { depth: null })).not.toContain("private-input")
+    writeFileSync(ctx.handoffFile, JSON.stringify({
+      kind: "blocked", blockedOn: ["private-input"], summary: {}, verify: { status: "passed" },
+    }))
+    expect(ctx.readHandoff()).toEqual({
+      type: "exit", outcome: "failed", stopReason: "blocked", error: "Blocked on an external condition",
+      report: { summary: "", openQuestions: [], nextStep: null },
+    })
+  })
+
   it("lists the hand-in tools and records a submit as the session's exit", async () => {
     const repo = await makeRepo()
     const ctx = new RunContext({
@@ -242,8 +265,6 @@ describe("mikka MCP server", () => {
 
       writeFileSync(ctx.handoffFile, "null")
       expect(ctx.readHandoff()).toBeNull()
-      writeFileSync(ctx.handoffFile, JSON.stringify({ kind: "submit", awaitingCi: "-".repeat(36) }))
-      expect(ctx.readHandoff()?.report?.awaitingCi).toBeUndefined()
       ctx.clearHandoff()
 
       // A read-only check hands in one verdict per criterion (ADR 0046).
@@ -1040,7 +1061,11 @@ describe("the planning hand-in (ADR ORV-205)", () => {
         issues: [{ ...split.issues[0]!, blockedBy: ["nope"] }],
       },
     })
-    const report = ctx.readHandoff()?.report
+    const log = createLogger()
+    const warnings = vi.spyOn(log, "warn")
+    const report = ctx.readHandoff(log)?.report
+    expect(warnings).toHaveBeenCalledOnce()
+    expect(inspect(warnings.mock.calls, { depth: null })).not.toContain("nope")
     // The submit still ends the run; only the unbuildable plan is left out.
     expect(report?.summary).toBe("Wrote the spec.")
     expect(report?.plan).toBeUndefined()

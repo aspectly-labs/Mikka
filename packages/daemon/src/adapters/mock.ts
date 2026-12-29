@@ -36,7 +36,6 @@ import { classifyWrite } from "../permissions"
 import type {
   AgentAdapter,
   AgentEvent,
-  AgentReport,
   AgentSession,
   ExitEvent,
   SessionOptions,
@@ -55,7 +54,7 @@ interface FixtureLine {
   chunk?: RunChunk
   write?: { path: string; content: string }
   exec?: { toolCallId: string; command: string }
-  submit?: AgentReport
+  submit?: unknown
   hang?: boolean
   exit?: Omit<ExitEvent, "type">
 }
