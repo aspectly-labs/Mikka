@@ -86,7 +86,6 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
     assert.equal(selected.length, paths.size, 'the test loads the real generated route modules')
     application = createApiHandler(selected, undefined, createWebTransport({
       authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-      scope: (_identity, work) => work(),
     }))
     async function login(label: string): Promise<Session> {
       const userId = `web-workspace-${label}-${randomUUID()}`, email = `${userId}@example.invalid`, password = randomBytes(32).toString('base64url')
