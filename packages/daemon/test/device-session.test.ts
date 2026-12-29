@@ -57,7 +57,8 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   Reflect.set(daemon, 'supervisor', supervisor)
   Reflect.set(daemon, 'outbox', { pending: () => 0, flushAll: async () => {}, close: async () => {} })
   Reflect.set(daemon, 'worktrees', { diskUsage: async () => 0, cachedDiskUsage: () => 0 })
-  Reflect.set(daemon, 'runnerReport', async () => undefined)
+  const inventory = { harnesses: [] as protocol.HarnessInfo[], refresh: () => undefined }
+  Reflect.set(daemon, 'inventory', inventory)
   Reflect.set(daemon, 'saveDevice', function (this: Daemon, patch: object) { Reflect.set(this, 'device', { ...Reflect.get(this, 'device'), ...patch }) })
   Reflect.set(daemon, 'pruneWorktrees', async () => {})
   Reflect.set(daemon, 'swept', true)
@@ -71,7 +72,7 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   daemons.push(daemon)
   const start = () => Reflect.get(daemon, 'startSession').call(daemon)
   const named = (name: string) => calls.filter(call => call.name === name)
-  return { daemon, calls, named, supervisor, start, link }
+  return { daemon, calls, named, supervisor, start, link, inventory }
 }
 
 beforeEach(() => {
@@ -207,7 +208,7 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
 })
 
 it('only work triggers a new read, and reports go out on open and on changes', async () => {
-  const { start, daemon, named } = sessionDaemon()
+  const { start, inventory, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   last().emit('message', { data: 'pong' })
@@ -217,7 +218,7 @@ it('only work triggers a new read, and reports go out on open and on changes', a
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
   expect(named('report').length).toBe(1)
-  Reflect.set(daemon, 'harnesses', [{ harness: 'codex', installed: true, version: '1.0.0' }])
+  inventory.harnesses = [{ harness: 'codex', installed: true, version: '1.0.0' }]
   last().emit('message', { data: 'work' })
   await vi.advanceTimersByTimeAsync(0)
   expect(named('report').length).toBe(2)

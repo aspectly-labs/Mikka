@@ -1,15 +1,16 @@
+import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { CodedError } from "@mikka/protocol/coded-error"
 import { buildChildEnv } from "../src/env"
+import * as installer from "../src/harness-install"
 import { HARNESS_PINS, harnessBinaryPath, platformKey, type HarnessStore, type ManagedHarness } from "../src/harness-install"
 import { createLogger } from "../src/log"
 import { Daemon } from "../src/main"
-import * as modelProbe from "../src/model-probe"
 import { MemoryServer } from "./memory-server"
 import { preflightLocalSubscription } from "../src/subscription-preflight"
-import { cleanupTempDirs, tempDir } from "./helpers"
+import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
 const daemons: Daemon[] = []
 afterEach(async () => {
@@ -132,7 +133,7 @@ describe("subscription startup preflight", () => {
 
 describe("daemon subscription capability", () => {
   async function daemonFor(binary: string) {
-    const link = new MemoryServer().link()
+    const server = new MemoryServer(), link = server.link()
     const context = vi.fn(async () => { throw new Error("preflight must not acquire a subscription context") })
     const approval = vi.fn(async () => { throw new Error("preflight must not start a run") })
     link.nativeContext = context
@@ -142,7 +143,17 @@ describe("daemon subscription capability", () => {
       harnessBinaries: { codex: binary }, modelProbe: false, log: createLogger({ level: "silent" }) })
     daemons.push(daemon)
     await daemon.start()
-    return { daemon, context, approval }
+    const redetect = async () => {
+      const id = randomUUID()
+      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async (_, __, options) => {
+        options?.onUpdates?.({ deviceCommands: [{ id, kind: "redetect" }] })
+        return []
+      })
+      await daemon.syncWithServer()
+      const receipt = server.reports.find(report => report.completedDeviceCommands?.includes(id))
+      expect(receipt?.harnesses).toEqual(daemon.status().harnesses)
+    }
+    return { daemon, context, approval, redetect }
   }
 
   it("startup removes an unchecked broker claim when the CLI is missing", async () => {
@@ -154,8 +165,7 @@ describe("daemon subscription capability", () => {
   })
 
   it("redetect withdraws a formerly healthy broker and clears the failure after recovery", async () => {
-    const cli = fakeCli("codex"), { daemon, context, approval } = await daemonFor(cli.binary)
-    const redetect = () => Reflect.get(daemon, "redetectHarnesses").call(daemon) as Promise<void>
+    const cli = fakeCli("codex"), { daemon, context, approval, redetect } = await daemonFor(cli.binary)
     const codex = () => daemon.status().harnesses.find(info => info.harness === "codex")!
     expect(codex()).toMatchObject({ subscriptionBroker: true, version: HARNESS_PINS.harnesses.codex.version })
     expect(codex().subscriptionPreflight).toBeUndefined()
@@ -173,29 +183,32 @@ describe("daemon subscription capability", () => {
   })
 
   it("a completed background install rechecks the broker without waiting for anything else", async () => {
-    const link = new MemoryServer().link()
+    const server = new MemoryServer(), link = server.link()
     link.nativeContext = vi.fn(async () => { throw new Error("no subscription login in preflight") })
     link.prepareRunToolApproval = vi.fn(async () => { throw new Error("no run in preflight") })
+    const cli = { codex: fakeCli("codex"), claude_code: fakeCli("claude_code") }
+    let release!: () => void
+    const download = new Promise<void>(resolve => { release = resolve })
+    vi.spyOn(installer, "ensureHarness").mockImplementation(async (store, harness) => {
+      await download
+      return installFake(store, harness, cli[harness])
+    })
     const daemon = new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
-      modelProbe: false, log: createLogger({ level: "silent" }) })
+      modelProbe: true, log: createLogger({ level: "silent" }) })
     daemons.push(daemon)
     await daemon.start()
-    for (const harness of ["codex", "claude_code"] as const) {
-      expect(daemon.status().harnesses.find(info => info.harness === harness)?.subscriptionPreflight).toBe("cli_missing")
-    }
-    const store = Reflect.get(daemon, "harnessStore").call(daemon) as HarnessStore
-    const codex = fakeCli("codex"), claude = fakeCli("claude_code")
-    installFake(store, "codex", codex)
-    installFake(store, "claude_code", claude)
-    const probe = vi.spyOn(modelProbe, "probeHarnessModels").mockResolvedValue({ models: ["fixture-model"] })
-    await Reflect.get(daemon, "probeModels").call(daemon)
-    expect(probe).toHaveBeenCalledTimes(2)
+    const initial = await waitFor(() => server.reports[0])
+    expect(initial.harnesses?.filter(info => info.subscriptionPreflight === "cli_missing")).toHaveLength(2)
+    // These version-only CLIs return no models. Installation still changes readiness.
+    release()
+    const ready = await waitFor(() => server.reports.find(report => report.harnesses?.filter(info => info.subscriptionBroker).length === 2))
+    expect(ready.harnesses).toEqual(daemon.status().harnesses)
     for (const harness of ["codex", "claude_code"] as const) {
       const report = daemon.status().harnesses.find(info => info.harness === harness)
       expect(report?.subscriptionBroker).toBe(true)
       expect(report?.subscriptionPreflight).toBeUndefined()
+      expect(cli[harness].calls().map(call => call.args)).toEqual([expect.any(Array), ["--version"]])
     }
-    expect([...codex.calls(), ...claude.calls()].map(call => call.args)).toEqual([["--version"], ["--version"]])
     expect(link.nativeContext).not.toHaveBeenCalled()
     expect(link.prepareRunToolApproval).not.toHaveBeenCalled()
   })
