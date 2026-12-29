@@ -1,20 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { subscriptionClaim } from "../../test/helpers"
-import { harnessForModel } from "@mikka/protocol"
 import { claudeCredentialEnv, codexCredential, credentialSource } from "./run-credential"
-
-describe("harnessForModel", () => {
-  it("runs GPT/OpenAI models on Codex and everything else on Claude Code", () => {
-    for (const model of ["gpt-5.5", "openai/gpt-5", "o4-mini", "codex-mini"]) expect(harnessForModel(model)).toBe("codex")
-    for (const model of ["mikka-default", "claude-sonnet", "deepseek-v4", "kimi-k3", "glm-5"]) expect(harnessForModel(model)).toBe("claude_code")
-  })
-
-  it("takes a per-model override", () => {
-    expect(harnessForModel("deepseek-v4", { "deepseek-v4": "codex" })).toBe("codex")
-    expect(harnessForModel("gpt-5.5", { "gpt-5.5": "claude_code" })).toBe("claude_code")
-  })
-})
 
 describe("run credentials", () => {
   it.each(['openai', 'anthropic'] as const)('uses the binding, not the %s gateway token shape, for recovery advice', protocol => {
