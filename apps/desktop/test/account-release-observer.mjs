@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { fingerprintOwnedRows } from '../../../scripts/test-accounts/pool.mjs'
+import { retainedAuditFingerprints } from '../../../scripts/test-accounts/retained-resource-audit.mjs'
 
 const TABLES = new Set(['user', 'account', 'user_onboarding', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_workspace_invitations', 'mikka_teams', 'mikka_team_members', 'mikka_team_issues', 'bots', 'issues', 'issue_versions', 'agents', 'agent_runs', 'run_chunks', 'run_messages', 'coordinator_bots', 'coordinator_sessions', 'coordinator_messages', 'conversations', 'conversation_members', 'conversation_messages', 'conversation_reads', 'issue_documents', 'workspace_audit_events', 'workspace_audit_outbox', 'devices', 'device_tokens', 'device_enrollments', 'artifacts', 'artifact_versions', 'artifact_shares', 'attention_settings', 'user_time_zones', 'briefings', 'coordinator_events'])
 const FIELDS = new Set(['id', 'userId', 'ownerId', 'workspaceId', 'botId', 'agentId', 'conversationId', 'issueId', 'name', 'email', 'emailVerified', 'image', 'password', 'createdAt', 'updatedAt', 'lastReadAt', 'lastSeenAt', 'readAt', 'read_at', 'status', 'state', 'value', 'settings', 'preferences', 'data', 'cursor', 'unreadCount', 'expiresAt'])
@@ -9,11 +11,9 @@ const invariant = condition => { if (!condition) throw new Error('ACCOUNT_DIAGNO
 /** Hashes and raw field values stay in this observer's private memory.
  * Output is a closed vocabulary plus row/field counts, never identifiers. */
 function summarizeOwned(owned) {
-  const fingerprint = createHash('sha256')
   const tables = new Map()
   for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b))) {
     invariant(Array.isArray(rows) && rows.length <= 10000)
-    fingerprint.update(JSON.stringify([table, rows.map(row => row.text)]))
     const fields = new Map()
     const keys = new Set(rows.flatMap(row => Object.keys(row.value)))
     for (const key of keys) {
@@ -23,7 +23,7 @@ function summarizeOwned(owned) {
     }
     tables.set(table, { count: rows.length, hash: hash(rows.map(row => row.text)), fields })
   }
-  return { fingerprint: fingerprint.digest('hex'), tables }
+  return tables
 }
 
 async function capture(scope, lease, terminal) {
@@ -35,8 +35,10 @@ async function capture(scope, lease, terminal) {
     for (const role of ['owner', 'peer']) {
       const account = accounts.find(row => row.role === role)
       invariant(account && account.user_id === scope[role]?.userId && /^[a-f0-9]{64}$/.test(account.baseline ?? ''))
-      const snapshot = summarizeOwned(await scope.pool.ownedRows(client, account.user_id))
-      result[role] = { ...snapshot, sealedMatches: snapshot.fingerprint === account.baseline }
+      const owned = await scope.pool.ownedRows(client, account.user_id)
+      const receipts = await retainedAuditFingerprints(client, account.user_id)
+      // Include all raw changes in diagnostics, even rows the pool exempts from its baseline.
+      result[role] = { tables: summarizeOwned(owned), sealedMatches: fingerprintOwnedRows(owned, receipts) === account.baseline }
     }
     const pair = (await client.query('SELECT blocked_reason FROM mikka_test_accounts.pairs WHERE id=$1 AND environment_id=$2', [lease.pairId, lease.environmentId])).rows
     invariant(pair.length === 1)
