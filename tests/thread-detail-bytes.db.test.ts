@@ -343,6 +343,25 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(usage.promptUsed, 5)
       assert.equal(usage.segments.find(segment => segment.key === 'rules')?.tokens, 4)
     })
+    await t.test('the signed-in Thread reader retains a deleted Task receipt but grants no merge', async () => {
+      const { listThreadPulls, setThreadPullMergeWhenReady } = await import('../app/actions/agents')
+      const head = 'a'.repeat(40), url = 'https://github.com/fixture/custody/pull/17'
+      await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+        VALUES ($1,$2,$3,'https://github.com/fixture/custody.git','github.com/fixture/custody','published',$4)`,
+      [run, owner, issue, JSON.stringify({ url, state: 'open', headSha: head })])
+      const [before] = (await as(() => listThreadPulls(null, threadId)))!
+      assert.equal(before?.headSha, head)
+      await pool.query('DELETE FROM issues WHERE id=$1', [issue])
+      const [after] = (await as(() => listThreadPulls(null, threadId)))!
+      assert.deepEqual(after, { ...before, url, headSha: null, autoMerge: false, mergeIntentState: null })
+      const { seedWorkspace } = await import('./support/workspace-admin-db')
+      const wrongTenant = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+      await assert.rejects(withActivitySession(owner, () => listThreadPulls(null, threadId), wrongTenant.id),
+        { code: 'runNotFound' })
+      assert.deepEqual(await as(() => setThreadPullMergeWhenReady(null, threadId, {
+        repo: 'fixture/custody', number: 17, headSha: head, enabled: true,
+      })), { state: null, outcome: null })
+    })
     t.diagnostic(JSON.stringify({ promptChars: prompt.length, reportJsonBytes: JSON.stringify(report).length, firstReadJsonBytes: first.bytes, laterReadJsonBytes: later.bytes }))
   } finally {
     await pool.query('delete from run_chunks where "runId"=$1', [run])
