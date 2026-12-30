@@ -40,25 +40,33 @@ async function placeRepository(client, workspaceId, key, bot, actor) {
   return { id, created: true }
 }
 
-export async function backfillBotEnvironments(application, workspace, { batch = 200 } = {}) {
+// Pass heldBotIds to the Thread backfill so these bindings can retry after cancellation.
+export async function backfillBotEnvironments(application, workspace, { batch = 200, heldBotIds = new Set() } = {}) {
   const { rows: [ready] } = await application.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='bots' AND column_name='environmentId') AS ready`)
   if (!ready.ready) return { bound: 0, created: 0, skipped: 0 }
   let after = '00000000-0000-0000-0000-000000000000', bound = 0, created = 0, skipped = 0
   for (;;) {
-    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
+    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository,
+      EXISTS (SELECT 1 FROM account_deletion_guards WHERE "subjectId"=bots."ownerId") AS frozen
+      FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
     if (!rows.length) break
     after = rows.at(-1).id
     for (const bot of rows) {
       const key = legacyRepositoryKey(bot.repository)
       if (bot.repository != null && !key) { skipped++; continue }
+      if (bot.frozen) { heldBotIds.add(bot.id); skipped++; continue }
       const client = await workspace.connect()
       let placed
       try {
         await client.query('BEGIN')
-        const { rows: [exists] } = await client.query('SELECT 1 FROM mikka_workspaces WHERE id=$1', [bot.workspaceId])
+        // planWorkspaceMemberships locks this row FOR UPDATE before installing a guard.
+        // Check the guard in a fresh statement after any wait for that transaction.
+        const { rows: [exists] } = await client.query('SELECT 1 FROM mikka_workspaces WHERE id=$1 FOR SHARE', [bot.workspaceId])
         if (!exists) { await client.query('ROLLBACK'); skipped++; continue }
         // saveEnvironment's lock order: team relations shared, then this workspace's resources.
-        await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))`)
+        const { rows: [writable] } = await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))
+          WHERE NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards WHERE "workspaceId"=$1)`, [bot.workspaceId])
+        if (!writable) { await client.query('ROLLBACK'); heldBotIds.add(bot.id); skipped++; continue }
         await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('project-resources:'||$1,0))`, [bot.workspaceId])
         placed = await placeRepository(client, bot.workspaceId, key, bot, MIGRATION_ACTOR)
         await client.query('COMMIT')
@@ -67,8 +75,15 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
         throw new Error('bot environment backfill failed', { cause: error })
       } finally { client.release() }
       // A second deploy, or a person who picked an Environment meanwhile, wins.
-      const { rowCount } = await application.query(`UPDATE bots SET "environmentId"=$1 WHERE id=$2 AND "environmentId" IS NULL`, [placed.id, bot.id])
+      const { rowCount } = await application.query(`UPDATE bots SET "environmentId"=$1 WHERE id=$2 AND "environmentId" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM account_deletion_guards WHERE "subjectId"=bots."ownerId")`, [placed.id, bot.id])
       if (rowCount) bound++
+      else {
+        // Only a new owner guard can leave the Bot present and still unbound.
+        // Cancellation may already have removed that guard by the time we look.
+        const pending = await application.query('SELECT 1 FROM bots WHERE id=$1 AND "environmentId" IS NULL', [bot.id])
+        if (pending.rowCount) { heldBotIds.add(bot.id); skipped++ }
+      }
       if (placed.created) created++
     }
   }
