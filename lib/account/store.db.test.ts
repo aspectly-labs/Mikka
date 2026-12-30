@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import type { PoolClient } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { measured } from '../../tests/helpers/read-metrics'
 
@@ -433,7 +434,10 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
   })
 })
 
-dbTest('a workspace-sized pass runs each delete in order and releases savepoints in groups', async t => {
+async function withRollback(
+  t: TestContext,
+  run: (client: Pick<PoolClient, 'query'>, deletion: typeof import('./delete')) => Promise<void>,
+) {
   const { createRequestDatabaseScope, pool, deletion } = await load()
   const scope = createRequestDatabaseScope(databaseUrl!)
   t.after(() => scope.close())
@@ -441,79 +445,72 @@ dbTest('a workspace-sized pass runs each delete in order and releases savepoints
     const client = await pool.connect()
     try {
       await client.query('begin')
-      await client.query('create temp table fx_target (id int primary key)')
-      await client.query('insert into fx_target select generate_series(1, 130)')
-      // A statement trigger also fires for the final zero-row delete. Sequence gaps expose replays after rollback.
-      await client.query('create temp table fx_log (step serial, id int)')
-      await client.query(`create function pg_temp.log_delete() returns trigger language plpgsql as $$
+      await run(client, deletion)
+    } finally {
+      try { await client.query('rollback') } finally { client.release() }
+    }
+  })
+}
+
+dbTest('a workspace-sized pass runs each delete in order and releases savepoints in groups', t =>
+  withRollback(t, async (client, deletion) => {
+    await client.query('create temp table fx_target (id int primary key)')
+    await client.query('insert into fx_target select generate_series(1, 130)')
+    // A statement trigger also fires for the final zero-row delete. Sequence gaps expose replays after rollback.
+    await client.query('create temp table fx_log (step serial, id int)')
+    await client.query(`create function pg_temp.log_delete() returns trigger language plpgsql as $$
         begin insert into fx_log(id) values ((select id from deleted)); return null; end $$`)
-      await client.query(`create trigger log_delete after delete on fx_target
+    await client.query(`create trigger log_delete after delete on fx_target
         referencing old table as deleted for each statement execute function pg_temp.log_delete()`)
-      const remove = (id: number | string) => ({ table: 'fx_target', text: 'delete from fx_target where id = $1', values: [id] })
-      const statements = Array.from({ length: 131 }, (_, i) => remove(i + 1))
-      assert.equal((await measured(() => deletion.runToFixpoint(client, []))).statements, 0)
-      await client.query('savepoint before_deletes')
-      let savepoints = 0, releases = 0
-      const pass = await measured(() => deletion.runToFixpoint(client, statements), sql => {
-        if (/^savepoint /i.test(sql)) savepoints++
-        if (/^release /i.test(sql)) releases++
-      })
-      assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
-        statements.map((_, i) => ({ step: i + 1, id: i < 130 ? i + 1 : null })))
-      assert.equal(savepoints, 131)
-      assert.equal(releases, 5)
-      assert.equal(pass.statements, 267)
+    const remove = (id: number | string) => ({ table: 'fx_target', text: 'delete from fx_target where id = $1', values: [id] })
+    const statements = Array.from({ length: 131 }, (_, i) => remove(i + 1))
+    assert.equal((await measured(() => deletion.runToFixpoint(client, []))).statements, 0)
+    await client.query('savepoint before_deletes')
+    let savepoints = 0, releases = 0
+    const pass = await measured(() => deletion.runToFixpoint(client, statements), sql => {
+      if (/^savepoint /i.test(sql)) savepoints++
+      if (/^release /i.test(sql)) releases++
+    })
+    assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
+      statements.map((_, i) => ({ step: i + 1, id: i < 130 ? i + 1 : null })))
+    assert.equal(savepoints, 131)
+    assert.equal(releases, 5)
+    assert.equal(pass.statements, 267)
 
-      await client.query('rollback to savepoint before_deletes')
-      assert.equal((await client.query('select id from fx_target')).rowCount, 130)
-      await assert.rejects(deletion.runToFixpoint(client, [remove(1), remove('invalid'), remove(2)]), { code: '22P02' })
-      assert.deepEqual((await client.query('select step, id from fx_log')).rows, [{ step: 132, id: 1 }])
+    await client.query('rollback to savepoint before_deletes')
+    assert.equal((await client.query('select id from fx_target')).rowCount, 130)
+    await assert.rejects(deletion.runToFixpoint(client, [remove(1), remove('invalid'), remove(2)]), { code: '22P02' })
+    assert.deepEqual((await client.query('select step, id from fx_log')).rows, [{ step: 132, id: 1 }])
 
-      // Only the blocked delete retries. Rolling back and replaying the prefix would leave a sequence gap.
-      await client.query('create temp table fx_ref (target int references fx_target(id))')
-      await client.query('insert into fx_ref values (3)')
-      await deletion.runToFixpoint(client, [
-        remove(2), remove(3), { table: 'fx_ref', text: 'delete from fx_ref where target = $1', values: [3] },
-      ])
-      assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
-        [{ step: 132, id: 1 }, { step: 133, id: 2 }, { step: 134, id: 3 }])
-    } finally {
-      await client.query('rollback')
-      client.release()
-    }
-  })
-})
+    // Only the blocked delete retries. Rolling back and replaying the prefix would leave a sequence gap.
+    await client.query('create temp table fx_ref (target int references fx_target(id))')
+    await client.query('insert into fx_ref values (3)')
+    await deletion.runToFixpoint(client, [
+      remove(2), remove(3), { table: 'fx_ref', text: 'delete from fx_ref where target = $1', values: [3] },
+    ])
+    assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
+      [{ step: 132, id: 1 }, { step: 133, id: 2 }, { step: 134, id: 3 }])
+  }))
 
-dbTest('the deletes reach a fixpoint whatever order foreign keys need, and stop on a reference they cannot clear', async t => {
-  const { createRequestDatabaseScope, pool, deletion } = await load()
-  const scope = createRequestDatabaseScope(databaseUrl!)
-  t.after(() => scope.close())
-  await scope.run(async () => {
-    const client = await pool.connect()
-    try {
-      await client.query('begin')
-      await client.query('create temp table fx_parent (id int primary key, owner text)')
-      await client.query('create temp table fx_child (id int primary key, parent int references fx_parent(id), owner text)')
-      await client.query('create temp table fx_stranger (id int primary key, parent int references fx_parent(id))')
-      await client.query(`insert into fx_parent select id, 'me' from generate_series(1, 32) id`)
-      await client.query(`insert into fx_child select id, id, owner from fx_parent`)
-      const statements = [
-        ...Array.from({ length: 32 }, (_, i) => ({ table: 'fx_parent', text: 'delete from fx_parent where id = $1 and owner = $2', values: [i + 1, 'me'] })),
-        { table: 'fx_child', text: 'delete from fx_child where owner = $1', values: ['me'] },
-      ]
-      // The entire first group is blocked until the next group clears its children.
-      await deletion.runToFixpoint(client, statements)
-      assert.equal((await client.query('select 1 from fx_parent')).rowCount, 0)
+dbTest('the deletes reach a fixpoint whatever order foreign keys need, and stop on a reference they cannot clear', t =>
+  withRollback(t, async (client, deletion) => {
+    await client.query('create temp table fx_parent (id int primary key, owner text)')
+    await client.query('create temp table fx_child (id int primary key, parent int references fx_parent(id), owner text)')
+    await client.query('create temp table fx_stranger (id int primary key, parent int references fx_parent(id))')
+    await client.query(`insert into fx_parent select id, 'me' from generate_series(1, 32) id`)
+    await client.query(`insert into fx_child select id, id, owner from fx_parent`)
+    const statements = [
+      ...Array.from({ length: 32 }, (_, i) => ({ table: 'fx_parent', text: 'delete from fx_parent where id = $1 and owner = $2', values: [i + 1, 'me'] })),
+      { table: 'fx_child', text: 'delete from fx_child where owner = $1', values: ['me'] },
+    ]
+    // The entire first group is blocked until the next group clears its children.
+    await deletion.runToFixpoint(client, statements)
+    assert.equal((await client.query('select 1 from fx_parent')).rowCount, 0)
 
-      await client.query(`insert into fx_parent values (3, 'me')`)
-      await client.query('insert into fx_stranger values (1, 3)')
-      await assert.rejects(deletion.runToFixpoint(client, statements), /blocked by references into: fx_parent/)
-    } finally {
-      await client.query('rollback')
-      client.release()
-    }
-  })
-})
+    await client.query(`insert into fx_parent values (3, 'me')`)
+    await client.query('insert into fx_stranger values (1, 3)')
+    await assert.rejects(deletion.runToFixpoint(client, statements), /blocked by references into: fx_parent/)
+  }))
 
 dbTest('account deletion freezes ungrouped Shared and unresolved tasks after membership removal without deleting contributed history', async t => {
   const { createRequestDatabaseScope, pool, deletion } = await load()
