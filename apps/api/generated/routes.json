@@ -227,7 +227,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "75bec027cb0b37af4a7c0f716f4835637c531d8f42d986b5a767b2f087f25bef"
+      "sourceHash": "c8c60d9a39912fbb48706d8784c28e3ac851b53508120a5607dec5c3164ac950"
     },
     {
       "path": "/mikka/api/bots/[botId]/app-tools",
@@ -1169,19 +1169,9 @@
       "template": "/api/factory/tasks",
       "source": "app/api/factory/tasks/route.ts",
       "methods": [
-        "GET",
-        "POST"
+        "GET"
       ],
-      "sourceHash": "f5f3f8c836c6e70b973b719b01687a162f6e7943c452d2e5011e8987743e632e"
-    },
-    {
-      "path": "/mikka/api/factory/tasks/route",
-      "template": "/api/factory/tasks/route",
-      "source": "app/api/factory/tasks/route/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "03ac69c366f6b2fd5244db195cae1e70dba941c315cfff098113b85adfe37a41"
+      "sourceHash": "0280d362e150e2fe7fd79e8b2719871d5d680cd4e00004ca1b8101890f1a72e3"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]",
@@ -1210,7 +1200,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "24717cd1128a3f1e1ce97b4431b1881109a940f2384d75f952e921e4a72325de"
+      "sourceHash": "60e1fba391c7451290ca76bf21060f8d382b44dfb8fd4d11c557d170e9dbc5fd"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]/evidence/[captureId]",
@@ -3946,7 +3936,7 @@
         "POST"
       ],
       "maxDuration": 30,
-      "sourceHash": "0686f6d960cb341f4a6ebf6036fa8bab1a6dcd714b1f5be605a21bb6ba9b09c1"
+      "sourceHash": "acdfac3c28aaa3aad406ffe8a6387a2f9d3b5d9ea0ed56fc4a605ba953ff7ec4"
     },
     {
       "path": "/mikka/v1/runs/[runId]/complete",

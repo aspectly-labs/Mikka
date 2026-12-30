@@ -897,7 +897,13 @@ export function createFactoryStore(
     async route(userId: string, input: unknown, existing?: PoolClient) {
       const parsed = routeSchema.safeParse(input);
       if (!parsed.success) fail("factoryInvalid");
-      const route = parsed.data;
+      // Bot intake writes the same human text to the task, first attempt and replay receipt.
+      const route = {
+        ...parsed.data,
+        rationale: maskFactoryNote(parsed.data.rationale),
+        missingInformation: parsed.data.missingInformation.map(text => maskFactoryNote(text)),
+        missingPermissions: parsed.data.missingPermissions.map(text => maskFactoryNote(text)),
+      };
       return transaction(async (tx) => {
         // Owner/issue lock serializes competing routes before a task row exists.
         await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [

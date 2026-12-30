@@ -1,16 +1,13 @@
 import { factoryWorkspaceReader } from '@/lib/factory/workspace-reader';
 import { taskReaderScope } from '@/lib/task-workspace';
-import { factoryHumanMembershipResponse, factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
+import { factoryHumanMembershipResponse } from '@/lib/factory/workspace-http';
 import { RouteResponse } from "@/lib/server-runtime/server";
 import { z } from "zod";
 import { issueForUser } from "@/lib/issue-access";
 import { singleFlight } from "@/lib/single-flight";
 import { type ApiSession } from "@/lib/api-auth";
-import { handleFactoryList, handleFactoryPost } from "@/lib/factory/http";
+import { handleFactoryList } from "@/lib/factory/http";
 import { factoryHumanStore } from "@/lib/factory/server";
-import { FactoryError } from "@/lib/factory/contract";
-import { withFactoryTransaction } from "@/lib/factory/transaction";
-import { pool } from "@/lib/db";
 import { defineRoute } from '@/lib/primitives/define-route'
 
 /** GET /api/factory/tasks?issueId=...: session-owned task discovery, no writes. */
@@ -42,25 +39,4 @@ export const GET = defineRoute(
     workspace: 'none',
   },
   ({ request, session }) => unguardedGET(request, session),
-)
-
-export const POST = defineRoute(
-  {
-    route: '/api/factory/tasks',
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-    onOriginFailure: () => RouteResponse.json({ error: 'originRejected' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } }),
-  },
-  ({ request, session }) => factoryHumanWorkspaceResponse(session.user, () =>
-    handleFactoryPost(request, session.user.id, {
-      async dispatch(userId, input) {
-        const { factoryLifecycleEnabled, factoryRuntimeForBot } = await import("@/lib/factory/runtime");
-        if (!factoryLifecycleEnabled()) throw new FactoryError("factoryLifecycleUnavailable");
-        // Only resolve the authorized Bot here. Dispatch locks the task and checks the binding itself.
-        const { botId } = await withFactoryTransaction(pool, tx =>
-          factoryHumanStore.readTask(tx, userId, input.binding.taskId));
-        return factoryRuntimeForBot(botId).dispatch(userId, input);
-      },
-    })),
 )

@@ -4428,9 +4428,9 @@
   "lib/factory/http.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
-    "test": "lib/factory/dispatch-http.test.ts",
-    "suite": "test:factory-routing"
+    "behavior": "List visible Factory tasks and restrict task controls to signed-in same-origin requests.",
+    "test": "lib/factory/http-list.test.ts",
+    "suite": "test:factory"
   },
   "lib/coding-workspace/git/service.ts": {
     "mode": "built-in",

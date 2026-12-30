@@ -51,6 +51,15 @@ const controlRequest = {
   body: { binding: { taskId: issueId, revision: 13 }, eventId: "00000000-0000-4000-8000-000000000001", action: "retry", reason: "private Owner reason" },
 };
 
+test("task controls require a signed-in same-origin request and never accept dispatch input", async () => {
+  const store = { apply: assert.fail } as unknown as FactoryStore;
+  assert.equal((await handleFactory(store, { ...controlRequest, userId: null })).status, 401);
+  for (const origin of [null, "https://other.example"]) {
+    assert.deepEqual(await handleFactory(store, { ...controlRequest, origin }), { status: 403, body: { error: "originRejected" } });
+  }
+  assert.equal((await handleFactory(store, { ...controlRequest, body: { ...controlRequest.body, action: "dispatch" } })).status, 422);
+});
+
 test("controlled retry refusal preserves its safe cause in server logs without exposing request text", async t => {
   const lines: string[] = [];
   t.mock.method(console, "warn", (line: string) => { lines.push(line); });
