@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import pg from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
@@ -11,45 +12,34 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
 if (required && !enabled) throw new Error('Read single-flight DB test requires a loopback *_e2e database')
 
-let payloadQueries = 0
-type ListRowsBarrier = { armed: boolean; reached: () => void; gate: Promise<void> }
+type ListRowsBarrier = { payloads: number; reached(): void; gate: Promise<void>; linked(): void }
 let listRowsBarrier: ListRowsBarrier | undefined
-let queryCompletionCheckpoint: (() => void) | undefined
-function checkpointAfterQuery() {
-  const checkpoint = queryCompletionCheckpoint
-  // After the last manifest query, continuation microtasks can reach
-  // singleFlight before this checkpoint, without a timer loop.
-  if (checkpoint) setImmediate(() => { if (queryCompletionCheckpoint === checkpoint) checkpoint() })
-}
 const query = pg.Client.prototype.query
 // Pool instrumentation binds this wrapper when a client connects. Arm its
 // state later; replacing the prototype after fixture setup misses those clients.
 pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+  const barrier = listRowsBarrier
+  if (!barrier) return Reflect.apply(query, this, args)
   const argument = args[0]
   const sql = typeof argument === 'string' ? argument : argument && typeof argument === 'object' && 'text' in argument ? String(argument.text) : ''
   // Only the payload projects permissions for the changed IDs. Keep the
   // manifest, version and authorization reads free to complete.
   const payload = sql.includes('as "canSteer"') && sql.includes('where ("issues"."id" in (')
-  if (payload) payloadQueries++
-  const barrier = payload && listRowsBarrier?.armed ? listRowsBarrier : undefined
-  if (barrier) barrier.armed = false
-  const callback = args.at(-1)
-  if (typeof callback === 'function' && (barrier || queryCompletionCheckpoint)) {
-    return Reflect.apply(query, this, [...args.slice(0, -1), (error: unknown, result: unknown) => {
-      const complete = () => {
-        const value: unknown = callback(error, result)
-        checkpointAfterQuery()
-        return value
-      }
-      if (error || !barrier) return complete()
-      barrier.reached()
-      void barrier.gate.then(complete)
-    }])
+  if (payload) barrier.payloads++
+  const hold = payload && barrier.payloads === 1
+  const links = barrier.payloads > 0 && sql.includes('with ordinality as requested(id, position)') && sql.includes('order by requested.position')
+  if (!hold && !links) return Reflect.apply(query, this, args)
+  const afterQuery = async () => {
+    if (links) return barrier.linked()
+    barrier.reached()
+    await barrier.gate
   }
-  const result: unknown = Reflect.apply(query, this, args)
-  const pending = barrier ? Promise.resolve(result).then(async value => { barrier.reached(); await barrier.gate; return value }) : result
-  return queryCompletionCheckpoint && pending instanceof Promise
-    ? pending.then(value => { checkpointAfterQuery(); return value }) : pending
+  const callback = args.at(-1)
+  if (typeof callback === 'function') return Reflect.apply(query, this, [...args.slice(0, -1), (error: unknown, result: unknown) => {
+    if (error) return callback(error, result)
+    void afterQuery().then(() => callback(error, result))
+  }])
+  return Promise.resolve(Reflect.apply(query, this, args)).then(async result => { await afterQuery(); return result })
 } as typeof pg.Client.prototype.query
 
 async function fixture(prefix: string) {
@@ -73,12 +63,16 @@ async function fixture(prefix: string) {
  * the first single-flight is pending. The manifest/version reads stay live. */
 function holdNextListRows() {
   assert.equal(listRowsBarrier, undefined, 'only one payload barrier may be active')
-  let reached!: () => void, release!: () => void
-  const atRows = new Promise<void>(resolve => { reached = resolve })
-  const gate = new Promise<void>(resolve => { release = resolve })
-  const barrier = { armed: true, reached, gate }
+  const rows = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>(), links = Promise.withResolvers<void>()
+  const barrier = {
+    payloads: 0,
+    atRows: rows.promise, reached: rows.resolve,
+    followerLinks: links.promise, linked: links.resolve,
+    gate: gate.promise, release: gate.resolve,
+    restore: () => { gate.resolve(); listRowsBarrier = undefined },
+  }
   listRowsBarrier = barrier
-  return { atRows, release, restore: () => { release(); if (listRowsBarrier === barrier) listRowsBarrier = undefined } }
+  return barrier
 }
 
 function timely<T>(promise: Promise<T>) {
@@ -89,29 +83,24 @@ function timely<T>(promise: Promise<T>) {
 test('overlapping reads with identical authorization and proofs join exactly one list payload query', { skip: !enabled, timeout: 180_000 }, async () => {
   const { actAs } = await import('../lib/acting-user')
   const { pollIssues } = await import('../app/actions/issues')
-  const { singleFlightJoined } = await import('../lib/single-flight')
   const { owner, personal } = await fixture('single-flight-identical')
   const read = () => withActivitySession(owner, () => actAs(owner, () => pollIssues()), personal)
-  const beforePayloads = payloadQueries, beforeJoined = singleFlightJoined()
   const barrier = holdNextListRows(), leader = read()
   let follower: ReturnType<typeof read> | undefined
   try {
     await timely(barrier.atRows)
-    const joined = new Promise<void>(resolve => {
-      queryCompletionCheckpoint = () => { if (singleFlightJoined() > beforeJoined) resolve() }
-    })
     follower = read()
-    await timely(joined)
-    queryCompletionCheckpoint = undefined
-    assert.equal(singleFlightJoined() - beforeJoined, 1)
-    assert.equal(payloadQueries - beforePayloads, 1, 'the follower has not issued another payload SELECT')
+    // The ordered team links are the follower's last read before singleFlight.
+    // Let the query continuation run before checking for a second payload.
+    await timely(barrier.followerLinks)
+    await setImmediate()
+    assert.equal(barrier.payloads, 1, 'the follower has not issued another payload SELECT')
     barrier.release()
     const [first, second] = await timely(Promise.all([leader, follower]))
     assert.equal(first.items?.length, 20)
-    assert.deepEqual(second, first)
-    assert.equal(payloadQueries - beforePayloads, 1)
+    assert.equal(second, first)
+    assert.equal(barrier.payloads, 1)
   } finally {
-    queryCompletionCheckpoint = undefined
     barrier.restore()
     await Promise.allSettled([leader, ...(follower ? [follower] : [])])
   }
