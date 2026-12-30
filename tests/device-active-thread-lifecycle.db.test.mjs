@@ -159,8 +159,11 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     assert.equal((await owner.request(retiredActiveThreads)).status,404)
     assert.equal((await peer.request(retiredActiveThreads)).status,404)
     t.diagnostic('Paired daemon online. Owner and peer have separate leased password sessions.')
-    const {taskId} = await rpc('issues.createTaskOnly',[{version:1,intent:'create_only',requestId:randomUUID(),
-      workspaceId:owner.workspace,title:'Paired device Task',content:{type:'doc',content:[]},status:'todo',priority:'normal'}])
+    const {issue} = await rpc('issues.saveIssue',[{workspaceId:owner.workspace,
+      title:'Paired device Task',content:{type:'doc',content:[]},status:'todo',priority:'normal'}])
+    assert.equal(issue.workspaceId,owner.workspace)
+    assert.equal(issue.userId,owner.id)
+    const taskId = issue.id
     const {rows:[agent]} = await pool.query('select id from agents where "userId"=$1 and "deviceId"=$2 and harness=\'codex\'',[owner.id,deviceId])
     const {ensureDeviceRepository} = await import('../lib/device-repositories.ts')
     const repo = await ensureDeviceRepository(owner.id,deviceId,remote)

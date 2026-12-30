@@ -210,6 +210,22 @@ test('browser workspace settings saves forward valid patches and reject invalid 
   assert.deepEqual(calls, [[valid, owner]])
 })
 
+test('tracker writes accept plain records and revisioned edits and reject execution options', () => {
+  const schema = desktopActionSchemas['issues.saveIssue']
+  const record = { title: 'Release notes', content: { type: 'doc' }, priority: 'low', status: 'todo' }
+  const edit = { ...record, id: owner, revision: 3, stateId: peer }
+  for (const value of [record, edit]) {
+    assert.deepEqual(schema.parse([value]), [value])
+    for (const extra of [{ assignee: { kind: 'bot', id: peer } }, { delegate: { kind: 'bot', id: peer } },
+      { taskCommand: {} }, { taskDestination: { kind: 'cloud' } }, { intent: 'create_and_dispatch' }]) {
+      assert.equal(schema.safeParse([{ ...value, ...extra }]).success, false)
+    }
+  }
+  for (const extra of [{ id: owner }, { revision: 1 }, { stateId: peer }, { id: owner, revision: 0 }]) {
+    assert.equal(schema.safeParse([{ ...record, ...extra }]).success, false)
+  }
+})
+
 test('Board status moves accept an optional checked block change across the shared RPC boundary', () => {
   const schema = desktopActionSchemas['issues.moveIssue']
   const move = { id: owner, revision: 3, status: 'doing' }
@@ -251,6 +267,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'bots.transferBot', 'bots.saveBotInstructions',
     'collaboration.exchangeDocument', 'task-comments.getTaskCommentState',
     'task-comments.editTaskComment', 'task-comments.deleteTaskComment', 'task-comments.setTaskCommentReaction',
+    'issues.createTaskOnly', 'issues.getDispatchedTaskReceipt', 'issue-metadata.getNewTaskOptions', 'issues.createIssueForTeam',
     'agents.pollTaskDetail', 'issues.setIssueScope', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))

@@ -25,7 +25,7 @@ export const taskSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reminder'), text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ kind: z.literal('issue_snapshot'), issueId: z.uuid() }).strict(),
   z.object({ kind: z.literal('agent_read'), prompt: z.string().trim().min(1).max(8000), allowedActions: z.array(z.enum(READ_ACTIONS)).min(1).max(READ_ACTIONS.length) }).strict(),
-  // 交给 a Bot (null: the Coordinator) the request, as 新建任务's 创建并派发 does, as the schedule's creator.
+  // The host submits the request as the schedule's creator to a Bot (null for the Coordinator).
   z.object({
     kind: z.literal('dispatch_task'), botId: z.uuid().nullable(), prompt: z.string().trim().min(1).max(8000),
     title: taskTitleInputSchema.optional(), destination: taskDestinationSchema.optional(), profileId: agentProfileReferenceSchema.optional(),

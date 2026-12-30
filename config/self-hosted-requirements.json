@@ -115,8 +115,8 @@
   "app/actions/issues.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Workspace task commands authorize the current actor and use PostgreSQL to create a task once or recover its dispatch receipt.",
-    "test": "tests/task-create-only.db.test.ts",
+    "behavior": "The authenticated tracker stores unassigned records without starting work and accepts edits with the current revision.",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
   "app/actions/project-resources.ts": {
@@ -777,7 +777,7 @@
       "MIKKA_DATABASE_URL"
     ],
     "behavior": "Persist idempotent task creation receipts in PostgreSQL so a retry recovers the original task.",
-    "test": "tests/task-create-only.db.test.ts",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
   "drizzle/20261112030506_drive_blob_workspace_admission.sql": {
@@ -2407,36 +2407,29 @@
   "lib/task-create-command.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Validate create-only and dispatch requests with the current workspace, task scope and request ID.",
-    "test": "tests/task-create-only.db.test.ts",
+    "behavior": "Validate host-owned automation dispatch commands and stored task execution settings.",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
-  "lib/task-create-form.ts": {
+  "lib/task-draft.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Build a backlog draft from the submitted text and task status without a hosted service.",
-    "test": "lib/task-create-form.test.ts",
+    "behavior": "Build a task document from an automation description or a Bot brief without a hosted service.",
+    "test": "lib/task-draft.test.ts",
     "suite": "test:lib-units"
-  },
-  "lib/task-create-only.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "An authorized create-only request persists a task once in PostgreSQL without starting a run or calling a model.",
-    "test": "tests/task-create-only.db.test.ts",
-    "suite": "test:coordinator-issue-create-db"
   },
   "lib/task-create-scope.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Creation authorizes the selected team or project UUID and preserves that scope on retry.",
-    "test": "tests/task-create-only.db.test.ts",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
   "lib/task-creation-receipt.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "PostgreSQL records the task returned for an idempotent create request and returns its original identity on retry.",
-    "test": "tests/task-create-only.db.test.ts",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
   "lib/task-discussion.ts": {
@@ -2452,13 +2445,6 @@
     "behavior": "An independent PostgreSQL pool takes a transaction-scoped advisory lock for each task, leaving application connections available for admission.",
     "test": "tests/thread-dispatch-concurrency.db.test.ts",
     "suite": "test:bot-threads-db"
-  },
-  "lib/task-dispatch-receipt.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "An authorized caller can recover its accepted dispatch receipt with the original task and destination.",
-    "test": "tests/task-create-only.db.test.ts",
-    "suite": "test:coordinator-issue-create-db"
   },
   "lib/task-dispatches.ts": {
     "mode": "built-in",
@@ -3377,8 +3363,8 @@
   "app/actions/issue-metadata.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Task property reads and writes use PostgreSQL; the new-task options read lists active workspace members and visible labels, and assigning a Bot records its wake in the same transaction.",
-    "test": "tests/task-create-only.db.test.ts",
+    "behavior": "Task property reads require task access. Assignment to a Bot records its wake in the same transaction.",
+    "test": "tests/task-intake.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
   "lib/coordinator-events.ts": {
@@ -3387,13 +3373,6 @@
     "behavior": "Coordinator event inputs, including task assignment wakes, are pure values stored in the installation's own PostgreSQL.",
     "test": "lib/coordinator-events.test.ts",
     "suite": "test:coordinator-events"
-  },
-  "lib/task-create-properties.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Create-only task properties (assignee, due date, labels, access) are applied in the create transaction in the installation's own PostgreSQL.",
-    "test": "tests/task-create-only.db.test.ts",
-    "suite": "test:coordinator-issue-create-db"
   },
   "lib/model-gateway/litellm-client.ts": {
     "mode": "operator-configured",

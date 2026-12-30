@@ -6,7 +6,6 @@ import type { Session } from 'eve/sessions'
 import { eveEventAuth, assertEveScope, type EveScope } from './scope'
 import { withQuote, QUOTE_TEXT_MAX } from '../artifacts/quote'
 import { withBrowserNotes, NOTE_MAX, NOTES_MAX } from '../browser/note'
-import { isDeepStrictEqual } from 'node:util'
 import { dispatchTaskIntent } from '../task-create-command'
 import { taskDestinationSchema } from '../task-destination'
 import { storedRunSettings } from '../task-run-settings'
@@ -24,7 +23,7 @@ import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMen
 const quote = z.object({ artifactId: z.uuid(), version: z.number().int().positive(), kind: z.enum(['text', 'element']), text: z.string().min(1).max(QUOTE_TEXT_MAX), label: z.string().max(200).optional(), selector: z.string().max(1000).optional() })
 const notes = z.array(z.object({ n: z.number().int().positive(), kind: z.enum(['element', 'region']), url: z.url({ protocol: /^https?$/ }).max(2000), label: z.string().min(1).max(200), note: z.string().min(1).max(NOTE_MAX), selector: z.string().max(1000).optional(), rect: z.object({ x: z.number(), y: z.number(), width: z.number().nonnegative(), height: z.number().nonnegative(), viewportWidth: z.number().nonnegative(), viewportHeight: z.number().nonnegative() }).optional() })).max(NOTES_MAX)
 export const eveProductContext = z.object({
-  taskCommand: dispatchTaskIntent.optional(), confirmTaskAccess: z.boolean().optional(), quote: quote.nullish(), notes: notes.nullish(), taskDestination: taskDestinationSchema.optional(),
+  quote: quote.nullish(), notes: notes.nullish(), taskDestination: taskDestinationSchema.optional(),
   profileId: agentProfileReferenceSchema.optional(), taskTitle: taskTitleInputSchema.optional(),
   expectedOwnerId: z.string().min(1).max(256).optional(), expectedWorkspaceId: z.uuid().transform(value => value.toLowerCase()).optional(), retryOf: z.number().int().positive().optional(), botId: z.uuid().nullish(),
   retryLatest: z.literal(true).optional(), mentions: structuredMentionsSchema.optional(),
@@ -61,7 +60,7 @@ async function resolveHumanSessionId(request: Request, ownerId: string) {
 }
 
 async function buildSubmissionContext(
-  scope: EveScope, inputText: string, text: string, product: ProductContext, createdTaskId: string | undefined, isRetry: boolean,
+  scope: EveScope, inputText: string, text: string, product: ProductContext, isRetry: boolean,
 ) {
   const contextual = text === inputText ? [] : [withQuote(withBrowserNotes('', product.notes) ?? '', product.quote)]
   if (product.mentions?.length) {
@@ -82,7 +81,6 @@ async function buildSubmissionContext(
       contextual.push(`The person explicitly invoked skill(s) ${allSkills.map(s => `"${s}"`).join(', ')}. Load and apply each requested skill via read_personal_skill or load_skill before answering.`)
     }
   }
-  if (createdTaskId) contextual.push(`The person selected Create and dispatch. The host has created Task ${createdTaskId} for this request. Dispatch that Task with the existing Machine, Profile, approval and resource checks. Reuse any execution receipt for this request.`)
   if (isRetry) contextual.push('The person explicitly retried this failed request. Continue from the conversation and its completed tool receipts. Do not repeat actions that already succeeded. Keep the original task identity and selected destination, profile and title.')
   return contextual
 }
@@ -103,7 +101,9 @@ async function validateTaskSubmissionTargets(scope: EveScope, product: ProductCo
 
 export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
   sessionId?: string, isGoalSession?: () => Promise<boolean>) {
-  const product = eveProductContext.parse(context ?? {})
+  const parsed = eveProductContext.safeParse(context ?? {})
+  if (!parsed.success) throw new ActionFailureError('validationGeneric')
+  const product = parsed.data
   const retry = product.retryOf ? await (await import('./retry-source')).loadEveRetrySource(scope, product.retryOf) : null
   if ((product.expectedOwnerId && product.expectedOwnerId !== scope.ownerId) ||
     (product.expectedWorkspaceId && product.expectedWorkspaceId !== scope.workspaceId) ||
@@ -115,7 +115,10 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const plan = command?.name.toLowerCase() === 'plan' ? command : null
   const goal = command?.name.toLowerCase() === 'goal' ? command : null
   const planMode = plan !== null || retry?.payload.planMode === true
-  const isTask = isTaskSubmission(product)
+  // Only the failed event in this Bot and workspace can supply an automation
+  // command. Never round-trip it through the client's retry context.
+  const taskCommand = dispatchTaskIntent.optional().parse(retry?.payload.taskCommand)
+  const isTask = Boolean(taskCommand) || isTaskSubmission(product)
   // A plan requires a fresh, read-only turn. Steering could append it to a
   // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
@@ -138,15 +141,14 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     (await (await import('../message-references')).unavailableReferences({ userId: scope.ownerId, workspaceId: scope.workspaceId }, input.text)).length) {
     throw new ActionFailureError('referenceBroken')
   }
-  if (product.taskCommand && (!input.submissionId || (!product.expectedWorkspaceId && !retry) || !input.text.includes(product.taskCommand.description))) throw new Error('validationGeneric')
-  if (product.taskCommand && retry && !isDeepStrictEqual(retry.payload.taskCommand, product.taskCommand)) throw new SubmissionConflictError()
+  if (taskCommand && (!input.submissionId || retry?.payload.text !== text)) throw new SubmissionConflictError()
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
-  if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
+  if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
   const retryModel = retry && storedRunSettings(retry.payload.threadRunSettings, retry.id).model
   const options = {
     turnPolicy, botId: scope.botId, submissionId: input.submissionId, images: input.images,
-    taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand: product.taskCommand,
+    taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand,
     ...(planMode ? { planMode: true as const, planSessionId: sessionId } : {}),
     ...(product.mentions?.length ? { mentions: product.mentions } : {}),
     ...(product.retryOf ? { retryOf: product.retryOf } : {}),
@@ -179,27 +181,23 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     if (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) throw new SubmissionConflictError()
     return record(db)
   }
-  const { eventId, createdTaskId, goalStart, planReceipt } = await db.transaction(async tx => {
+  const { eventId, goalStart, planReceipt } = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     return withDatabaseTransaction(tx, async () => {
       const { eventId, duplicate } = await recordMessage()
       if (planMode && sessionId && scope.surface === 'web') {
         const receipt = duplicate ? await readPlanReceipt(tx, scope, eventId, sessionId) : null
-        if (receipt) return { eventId, planReceipt: receipt, goalStart: null, createdTaskId: undefined }
+        if (receipt) return { eventId, planReceipt: receipt, goalStart: null }
         if (await eveGoalBlocksPlan(tx, scope, sessionId)) throw new ActionFailureError('threadDeliveryUnavailable')
       }
       const goalStart = objective?.success && sessionId && input.submissionId
         ? await recordEveGoalStart(tx, scope, { sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data }) : null
-      if (!product.taskCommand) return { eventId, createdTaskId: undefined, goalStart }
-      const { createIssueFromRequest } = await import('../coordinator/issue-create')
-      const title = product.taskTitle ?? product.taskCommand.description.split(/\r?\n/, 1)[0]!.slice(0, 200)
-      const created = await createIssueFromRequest(scope.ownerId, { sourceEventId: retry?.taskRequestSourceEventId ?? eventId, title, confirmAccess: product.confirmTaskAccess })
-      return { eventId, createdTaskId: created.issueId, goalStart }
+      return { eventId, goalStart }
     })
   })
   if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
   ingress.set(request, { scope, eventId, goalStart, planMode })
-  const contextual = await buildSubmissionContext(scope, input.text, text, product, createdTaskId, Boolean(retry))
+  const contextual = await buildSubmissionContext(scope, input.text, text, product, Boolean(retry))
   return { eventId, context: contextual, planMode, ...(goalStart ? { goalStart } : {}) }
 }
 

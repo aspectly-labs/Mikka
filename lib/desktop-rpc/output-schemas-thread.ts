@@ -6,44 +6,6 @@ import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry } from '@/lib/cloud
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { count, isoDateTime, machineSize, object, uuid } from './output-schemas-primitives'
 
-export const dispatchedTaskReceipt = object({
-  version: z.literal(1),
-  taskId: uuid,
-  identifier: z.string().min(1).max(100),
-  dispatch: object({ sourceEventId: uuid, botId: uuid }),
-})
-
-const createTaskOnlyError = z.enum([
-  'accessChangeConfirmationRequired',
-  'agentNotFound',
-  'issueCreateFailed',
-  'issueMetadataInvalid',
-  'issueNotFound',
-  'issueOutdated',
-  'memberNotFound',
-  'memberNotJoined',
-  'projectMoveFailed',
-  'submissionConflict',
-  'teamIssueAccessDenied',
-  'teamIssueChanged',
-  'teamIssueInvalid',
-  'teamIssueOutcomeUnknown',
-  'teamIssueRequestConflict',
-  'teamIssueRetry',
-  'validationGeneric',
-  'workspaceAccessDenied',
-])
-const actionFailureOutput = object({
-  error: createTaskOnlyError,
-  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
-  requestId: uuid.optional(),
-  confirmable: z.literal(true).optional(),
-})
-export const createTaskOnlyOutput = z.union([
-  object({ version: z.literal(1), taskId: uuid, identifier: z.string().min(1).max(100), dispatch: z.null() }),
-  actionFailureOutput,
-])
-
 const sendIssueThreadReplyError = z.enum([
   'agentHarnessMissing',
   'agentNoDevice',

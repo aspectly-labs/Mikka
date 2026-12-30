@@ -22,9 +22,6 @@ import { readListPositions, type ListPosition } from '@/lib/list-poll'
 import { accessibleProjects, projectViewsForTasks } from '@/lib/project-access'
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import type { BlockFlag } from '@/lib/task-blocked'
-import type { CreateOnlyCommand, DispatchReceiptInput } from '@/lib/task-create-command'
-import { createUnstartedTask } from '@/lib/task-create-only'
-import { readTaskDispatchReceipt } from '@/lib/task-dispatch-receipt'
 import { nextTaskListCursor, taskListPageInput, type TaskListPageInput } from '@/lib/task-list-page'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { createTeamIssueForUser } from '@/lib/team-issue-create'
@@ -134,14 +131,6 @@ export async function createIssueForTeam(input: { requestId: string; teamId: str
     const userId = await getUserId()
     return createTeamIssueForUser(userId, input)
   })
-}
-
-export async function createTaskOnly(input: CreateOnlyCommand) {
-  return runAction(() => createUnstartedTask(input))
-}
-
-export async function getDispatchedTaskReceipt(input: DispatchReceiptInput) {
-  return readTaskDispatchReceipt(input)
 }
 
 /** Attach an existing task to a team in the task's immutable workspace. */

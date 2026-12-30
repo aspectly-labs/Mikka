@@ -233,7 +233,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   // membership lease. Plan without holding that lease or writing a binding,
   // then acquire current authority again for the short admission transaction.
   if (request.defaultOnly && profileId) throw new AgentProfileError('agentProfilePinConflict')
-  // A Profile is used only when someone names it: a person in the task form,
+  // A Profile is used only when someone names it: the request owner,
   // or the Coordinator by id. Nothing chooses one automatically.
   if (profileId && !row) throw new AgentProfileError('agentProfileNotFound', 404)
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')

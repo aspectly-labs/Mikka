@@ -510,7 +510,8 @@ test('host settlement receipts preserve product publication across native RPC re
       const sessionId=await nativeSession(),text='Original task\n\nQuoted text and browser notes'
       const images=[{dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='}]
       const threadRunSettings={model:{id:'fixture-model',effort:'high' as const}}
-      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),images,threadRunSettings,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
+      const taskCommand={version:1 as const,intent:'create_and_dispatch' as const,description:text,agent:'codex' as const}
+      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),taskCommand,images,threadRunSettings,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
       await markEventAccepted(scope,first.eventId)
       await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id)VALUES($1,$2,$3)',[sessionId,'turn_retry',first.eventId])
       const events=[
@@ -543,10 +544,14 @@ test('host settlement receipts preserve product publication across native RPC re
       }}),{queued:true})
       assert.deepEqual(sent[2],sent[0],'a replaced native session reuses the original identity')
       const request=new Request('https://app.test/eve/v1/session/'+sessionId,{method:'POST',headers:sent[0].options.headers})
+      assert.equal(Object.hasOwn(sent[0].options.clientContext,'taskCommand'),false)
+      await assert.rejects(acceptEveMessage(scope,text,{...sent[0].options.clientContext,taskCommand},request),/validationGeneric/)
+      await assert.rejects(acceptEveMessage(scope,text+' changed',sent[0].options.clientContext,request),/submissionConflict/)
       const accepted=await acceptEveMessage(scope,sent[0].message,sent[0].options.clientContext,request)
       await commitEveIngress(request)
       assert.ok(accepted.context.some(text=>text.includes('completed tool receipts')))
       const payload=(await pool.query('SELECT payload FROM coordinator_events WHERE id=$1',[accepted.eventId])).rows[0].payload
+      assert.deepEqual(payload.taskCommand,taskCommand,'retry restores the command from the scoped event')
       assert.equal(payload.text,text);assert.equal(payload.profileId,'default');assert.equal(payload.taskTitle,'Original task title')
       assert.deepEqual(payload.taskDestination,{kind:'cloud'});assert.equal(payload.images[0].dataUrl,images[0].dataUrl)
       assert.deepEqual(payload.threadRunSettings,threadRunSettings)

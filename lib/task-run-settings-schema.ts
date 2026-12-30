@@ -3,8 +3,6 @@ import { MODEL_ROUTING_EFFORTS } from './model-routing'
 import { MACHINE_SIZES, type MachineSize } from './cloud-computer/machine-pricing'
 import { workVisibilitySchema } from '@mikka/protocol/work-visibility'
 
-// Kept free of server imports: the task commands that carry it (lib/task-create-command.ts) are shared with the
-// mobile and web clients. The server reads it back through lib/task-run-settings.ts.
 /**
  * How a dispatched task's new thread is set up, beyond the request itself: chosen by an automation (or another host
  * command) and stored on the request event's `taskCommand.run`. The run-creation paths read it from that authenticated

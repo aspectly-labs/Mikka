@@ -85,7 +85,6 @@ test('initial frozen output fixtures pass their producer schemas', () => {
   assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' } }).success, true)
   assert.equal(schema('desktop.session').safeParse(null).success, true)
   assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github' }]).success, true)
-  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot } }).success, true)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run] }).success, true)
   assert.equal(schema('artifacts.getArtifactText').safeParse('# Report').success, true)
   assert.equal(schema('artifacts.getArtifactText').safeParse(null).success, true)
@@ -95,25 +94,8 @@ test('initial frozen output schemas reject additive and malformed fields before 
   const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
   assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' }, extra: true }).success, false)
   assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github', extra: true }]).success, false)
-  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot }, extra: true }).success, false)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run], extra: true }).success, false)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: ['not-a-uuid'] }).success, false)
-})
-
-test('create task output fixtures pass frozen success and typed refusal schemas', () => {
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', params: { requestId: run } }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'issueMetadataInvalid' }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: run }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'accessChangeConfirmationRequired', confirmable: true }).success, true)
-})
-
-test('create task output schemas reject additive fields and unknown error taxonomy', () => {
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null, extra: true }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: 'not-a-uuid', identifier: 'MIK-1', dispatch: null }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'unknownFailure' }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', extra: true }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: 'not-a-uuid' }).success, false)
 })
 
 test('thread reply output fixtures pass frozen success and typed refusal schemas', () => {

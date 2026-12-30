@@ -151,7 +151,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     return { scope, actor, ownerId, workspaceId, botId, issueId, sourceEventId, deviceId, repoId, agents, connections, implement, review, store, task: routed.task }
   }
   const { requestedTaskSelection } = await import('./profile-request')
-  await t.test('one authenticated task-form read supplies placement and overrides the offered Profile', async t => {
+  await t.test('one authenticated request read supplies placement and overrides the offered Profile', async t => {
     const f = await fixture(), scope = { ...f.scope, issueId: f.issueId }
     const { sourceEventId, deviceId } = f, profileId = f.implement!.id, offered = f.review!.id
     const setPayload = (payload: object) => pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [sourceEventId, payload])
@@ -205,19 +205,23 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.deepEqual(await select(), {})
   })
   await t.test('task models stay on their issue and explicit dispatch requires a delivered creation receipt in this workspace', async () => {
-    const { acceptEveMessage, commitEveIngress } = await import('../eve/submission')
-    const f = await fixture(false), model = { id: 'future', effort: 'high' }
+    const { recordPersonalSubmission } = await import('../coordinator-submission')
+    const { createIssueFromRequest } = await import('../coordinator/issue-create')
+    const { markEventAccepted } = await import('../eve/submission')
+    const f = await fixture(false), model = { id: 'future', effort: 'high' } as const
     await pool.query(`UPDATE bots SET "defaultAgent"='claude_code' WHERE id=$1`, [f.botId])
-    for (const agent of ['codex', undefined]) {
+    for (const agent of ['codex', undefined] as const) {
       const requestId = randomUUID(), description = 'Check the release notes'
-      const request = new Request('http://localhost/agent', { headers: { 'x-mikka-submission-id': requestId } })
-      const taskCommand = { version: 1, intent: 'create_and_dispatch', description, agent, run: { model } }
-      const { eventId } = await acceptEveMessage({ ...f.scope, surface: 'web' }, description, { expectedWorkspaceId: f.workspaceId, taskCommand }, request)
+      const { eventId } = await recordPersonalSubmission(modules[0].db, f.ownerId, description, {
+        botId: f.botId, submissionId: requestId, schedule: { scheduleId: randomUUID(), occurrenceId: requestId },
+        taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent, run: { model } },
+      })
+      await createIssueFromRequest(f.ownerId, { sourceEventId: eventId, title: description })
       const { rows: [receipt] } = await pool.query<{ taskId: string }>('SELECT "taskId" FROM task_creation_receipts WHERE "userId"=$1 AND "requestId"=$2', [f.ownerId, requestId])
       const scope = { ...f.scope, issueId: receipt.taskId }
       const read = (target = scope) => requestedTaskSelection(pool, target, eventId, undefined, {})
       await assert.rejects(read(), { code: 'factorySourceMismatch' })
-      await commitEveIngress(request)
+      await markEventAccepted({ ...f.scope, surface: 'web' }, eventId)
       const dispatch = { workspaceId: f.workspaceId, botId: f.botId, eventId, key: `task-command:${eventId}`, creation: true }
       assert.deepEqual(await read(), { dispatch, agent: agent ?? 'claude_code', model })
       await assert.rejects(read({ ...scope, issueId: f.issueId }), { code: 'issueNotFound' })
@@ -1467,7 +1471,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     })
     assert.equal(f.queued.length, 1)
   })
-  await t.test('task-form Default reaches real queue and claim, then the owner answer resumes the same frozen native Profile', async () => {
+  await t.test('request Default reaches real queue and claim, then the owner answer resumes the same frozen native Profile', async () => {
     const [{ createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
       import('./questions/store'), import('./questions/queue-continuation'), import('./claim'), import('./event-id'),
     ])
@@ -1478,7 +1482,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const originalEvent = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1', [f.sourceEventId])).rows[0]
     assert.equal(originalEvent.kind, 'user_message'); assert.equal(originalEvent.payload.profileId, 'default')
     const profileId = (await requestedTaskSelection(pool, { ...f.scope, issueId: f.issueId }, f.sourceEventId, f.review!.id, {})).profileId
-    assert.equal(profileId, 'default', 'the model cannot replace the actual task-form choice with the eligible review role')
+    assert.equal(profileId, 'default', 'the model cannot replace the stored choice with the eligible review role')
     const selected = await profiles.resolveAgentProfileDispatch(pool, f.scope, {
       issueId: f.issueId, stage: 'execute', profileId, location: 'cloud', cloudPurpose: 'desktop',
       asked: { harness: 'codex', model: model.codex },

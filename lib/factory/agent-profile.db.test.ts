@@ -363,8 +363,8 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     for (const choice of [
       { name: 'new default', profileId: undefined, defaultOnly: false },
       { name: 'default-only', profileId: undefined, defaultOnly: true },
-      { name: 'task-form Default', profileId: 'default', defaultOnly: false },
-      { name: 'task-form Default continuation', profileId: 'default', defaultOnly: true },
+      { name: 'request Default', profileId: 'default', defaultOnly: false },
+      { name: 'request Default continuation', profileId: 'default', defaultOnly: true },
     ]) await t.test(`${choice.name} dispatch keeps the same harness and skips its failed first preference`, async () => {
       const selected = await profiles.resolveAgentProfileDispatch(pool, who, { ...request, profileId: choice.profileId, defaultOnly: choice.defaultOnly })
       if (selected.target.kind !== 'device') assert.fail(`Expected the healthy preferred source, got ${JSON.stringify(selected.target)}`)
@@ -388,7 +388,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
 
     await t.test('Default management keeps stale allowance checking while real dispatch refreshes without losing provider-failure memory', async () => {
       // A pure preview must not refresh credentials or pretend a stale quota is
-      // available. The task form may submit that unresolved Default intent;
+      // available. A stored request may carry that unresolved Default intent;
       // only the actual dispatcher can check it and admit a source.
       await order.changeOrder(pool, who, { kind: 'preferred', harness: 'claude_code' })
       const stale = () => ({ ...quota('claude'), observedAt: new Date(Date.now() - 60_001).toISOString() })
@@ -494,7 +494,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
   const backend = await store.create(scope, content('Backend'))
   const review = await store.create(scope, { ...content('Review'), skills: ['independent-review'] })
 
-  await t.test('a persisted task-form Default choice uses preferred models with custom roles present and retains its continuation pin', async () => {
+  await t.test('a persisted request Default choice uses preferred models with custom roles present and retains its continuation pin', async () => {
     const [{ db }, { recordPersonalSubmission }, { requestedTaskSelection }] = await Promise.all([
       import('../db'), import('../coordinator-submission'), import('./profile-request'),
     ])

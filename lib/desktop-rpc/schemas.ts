@@ -19,6 +19,14 @@ const threadTitleInput = s.object({
 })
 export type ThreadTitleInput = z.output<typeof threadTitleInput>
 
+// Tracker submissions can record an unassigned task. Editing requires the
+// exact record and revision. Neither input carries execution options.
+const taskRecord = s.object({
+  workspaceId: s.workspace, title: s.text(200).trim().min(1), content: s.document,
+  status: z.enum(s.ISSUE_STATUS_CODES), priority: z.enum(s.ISSUE_PRIORITY_CODES),
+})
+const taskEdit = taskRecord.extend({ id: s.uuid, revision: s.positive, stateId: s.uuid.nullable().optional() })
+
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
@@ -191,7 +199,6 @@ export const desktopActionSchemas = {
   'execution-settings.setChatModelOptions': s.tuple(s.bot, s.chatModelOptionsSchema),
   'execution-settings.getUsageLimits': s.tuple(s.workspace),
   'issue-metadata.getIssuePropertyOptions': s.oneId,
-  'issue-metadata.getNewTaskOptions': s.oneId,
   'issue-metadata.updateIssueMetadata': s.tuple(s.object({ id: s.uuid, revision: s.positive, patch: s.metadata, inviteEmail: z.email().max(254).optional() })),
   'issue-operations.listIssueConnections': s.oneId,
   'issue-operations.updateIssueRelation': s.tuple(s.object({ id: s.uuid, revision: s.positive, targetId: s.uuid.nullable(), kind: z.enum(['parent', 'child', 'related', 'blockedBy', 'blocks', 'duplicate']), remove: s.bool.optional() })),
@@ -224,9 +231,7 @@ export const desktopActionSchemas = {
   'issues.listWorkspaceTaskPage': s.tuple(s.taskListPageInput),
   'issues.getIssue': s.oneId,
   'issues.pollIssue': s.tuple(s.uuid, s.version.optional()),
-  'issues.createTaskOnly': s.tuple(s.createOnlyCommand),
-  'issues.getDispatchedTaskReceipt': s.tuple(s.dispatchReceiptInput),
-  'issues.saveIssue': s.tuple(s.object({ id: s.uuid.optional(), revision: s.positive.optional(), workspaceId: s.uuid.optional(), title: s.text(200).trim().min(1), content: s.document, status: z.enum(s.ISSUE_STATUS_CODES), stateId: s.uuid.nullable().optional(), priority: z.enum(s.ISSUE_PRIORITY_CODES) })),
+  'issues.saveIssue': s.tuple(z.union([taskRecord, taskEdit])),
   'issues.promoteIssueToTeam': s.tuple(s.object({ requestId: s.uuid, issueId: s.uuid, revision: s.positive, teamId: s.uuid, expectedTeamId: s.uuid.nullable() })),
   'issues.moveIssue': s.tuple(s.object({ id: s.uuid, status: z.enum(s.ISSUE_STATUS_CODES), stateId: s.uuid.optional(), revision: s.positive, block: s.blockFlagSchema.strict().optional() })),
   'issues.changeIssuePriority': s.tuple(s.object({ id: s.uuid, priority: z.enum(s.ISSUE_PRIORITY_CODES), revision: s.positive })),

@@ -8,7 +8,6 @@ import {
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput, saveEnvironmentInstructionsInput,
   listDependencyRepositoriesInput, replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput,
 } from '@/lib/project-resources/contracts'
-import { createOnlyCommand, dispatchReceiptInput } from '@/lib/task-create-command'
 import { taskListPageInput } from '@/lib/task-list-page'
 import { taskPresentationsInput } from '@/lib/task-presentation-input'
 import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
@@ -171,7 +170,7 @@ export const rpcSchemaHelpers = {
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput,
   saveEnvironmentInstructionsInput, listDependencyRepositoriesInput,
   replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput,
-  createOnlyCommand, dispatchReceiptInput, taskListPageInput, taskPresentationsInput,
+  taskListPageInput, taskPresentationsInput,
   MAX_TURN_REFS, MAX_TURN_REF_LENGTH, structuredMentionsSchema, codexGoalRequestSchema,
   THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,

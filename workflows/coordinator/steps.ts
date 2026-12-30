@@ -268,8 +268,8 @@ export async function createIssue(userId: string, input: CreateIssueInput, toolC
       WHERE e.id=$1 AND e."userId"=$2 AND e."botId"=$3 AND e."deliveredAt" IS NOT NULL
       AND e.payload#>>'{taskCommand,intent}'='create_and_dispatch'`, [taskEventId, userId, botId])
     if (explicit.rowCount) {
-      // This is the Task the person created in the form. A model's team guess
-      // cannot promote it. Its original relationship survives repeated tool calls.
+      // The host already bound this Task to the automation. A model's team
+      // guess cannot promote it, even on a repeated tool call.
       return (await import('@/lib/mcp/actions')).createIssue(userId, input, systemActor(botId), toolCallId, { eventId: taskEventId, botId })
     }
   }

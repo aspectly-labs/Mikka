@@ -42,7 +42,7 @@ test('the automation event limit applies across GitHub, Linear and Slack togethe
   assert.deepEqual(overLimit.error.issues.map(({ code, path }) => ({ code, path })), [{ code: 'too_big', path: ['events'] }])
 })
 
-test('dispatch_task names a Bot or the Coordinator and keeps the task form’s own limits', () => {
+test('dispatch_task names a Bot or the Coordinator and enforces the task title and prompt limits', () => {
   const task = { kind: 'dispatch_task', botId: null, prompt: 'Check the open PRs and fix failing CI' } as const
   assert.equal(definitionSchema.parse({ ...base, task }).task.kind, 'dispatch_task')
   const full = { ...task, botId: '12340000-0000-4000-8000-000000000001', title: 'Nightly CI', destination: { kind: 'cloud' }, profileId: 'default' }

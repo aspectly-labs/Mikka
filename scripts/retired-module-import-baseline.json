@@ -98,7 +98,7 @@
     "tests/run-provider-fallback-cloud.db.test.ts": 1,
     "tests/run-provider-fallback.db.test.ts": 1,
     "tests/support/coding-workspace-http-daemon.ts": 1,
-    "tests/task-create-only.db.test.ts": 1,
+    "tests/task-intake.db.test.ts": 1,
     "tests/task-secret-access.db.test.ts": 1,
     "tests/thread-continue.db.test.ts": 1,
     "tests/thread-lifecycle-owner.db.test.ts": 1,

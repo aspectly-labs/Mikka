@@ -22,7 +22,7 @@ type Proposal = {
 
 type TaskSelection = { dispatch?: TaskDispatchCommand; profileId?: string; taskDestination?: TaskDestination; agent?: TaskAgent; model?: TaskRunSettings['model'] }
 
-/** A selection from the owner's task form is authoritative. Otherwise the
+/** A selection on the owner's authenticated request is authoritative. Otherwise the
  * Coordinator may choose one of the owner's Agent 配置 itself (decision
  * 2026-11-15-1630): a Profile is content only and grants no permission. */
 export async function requestedTaskSelection(pool: Pick<Pool, 'query'>, scope: { ownerId: string; workspaceId: string; botId: string; issueId: string },
@@ -30,7 +30,7 @@ export async function requestedTaskSelection(pool: Pick<Pool, 'query'>, scope: {
   const source = eventId ? await readBotTaskRequest(pool, scope, eventId) : undefined
   const event = source?.system || source?.activeBot === false ? undefined : source
   // Reuse the authenticated source read. Placement must not depend on the
-  // model repeating the person's task-form choice in its tool arguments.
+  // model repeating the person's choice in its tool arguments.
   const pin = taskDestinationSchema.safeParse(event?.payload?.taskDestination).data
   const selection: TaskSelection = pin ? { taskDestination: pin } : {}
   const command = source?.payload.taskCommand

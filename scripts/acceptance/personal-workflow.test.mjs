@@ -209,10 +209,10 @@ test('personal cases select the own subscription menu for each fixed harness bef
 test('personal Files issue creation uses the ordinary personal task action and never asks for a Team', async () => {
   const calls = [], scope = { ownerId, workspaceId: workspace, workspaceKind: 'personal', botId: id(30) }
   const probe = createWorkspaceProbe({ sourceCommit: build, workerSha: build, workerSourceCommit: build }, {
-    client: { rpc: async (action, args) => { calls.push({ action, args }); return { issue: { id: id(31) } } } },
+    client: { rpc: async (action, args) => { calls.push({ action, args }); return { issue: { id: id(31), userId: ownerId, workspaceId: workspace, title: args[0].title, revision: 1 } } } },
     record: { sampleId: 'personal_files', harness: 'codex' }, scope,
   })
-  await probe.createIssue({ title: '测试 personal', status: 'todo' })
+  await probe.createIssue({ title: '测试 personal', status: 'todo', priority: 'low' })
   assert.deepEqual(calls.map(call => call.action), ['issues.saveIssue'])
 })
 

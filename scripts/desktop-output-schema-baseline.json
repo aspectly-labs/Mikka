@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 276,
+  "unfrozenCount": 275,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -38,8 +38,6 @@
     "environments.listTaskEnvironments",
     "issue-prefix.getIssuePrefixState",
     "issues.countAssignedWorkspaceTasks",
-    "issues.createTaskOnly",
-    "issues.getDispatchedTaskReceipt",
     "list-views.listPullPins",
     "passkeys.listPasskeys",
     "personal-policy.getCreditShare",
@@ -197,7 +195,6 @@
     "execution-settings.setChatModelOptions",
     "execution-settings.setPreferredModelRoute",
     "issue-metadata.getIssuePropertyOptions",
-    "issue-metadata.getNewTaskOptions",
     "issue-metadata.updateIssueMetadata",
     "issue-operations.createLinkedIssue",
     "issue-operations.getDeletedIssue",

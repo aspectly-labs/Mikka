@@ -183,23 +183,23 @@ test('real image content and authenticated machine destination survive the same 
   assert.deepEqual(retainedUserSource, { id: 'human-3', sentAt: event.createdAt, taskDestination: { kind: 'cloud' }, profileId: 'a1284000-0000-4000-8000-000000000005', taskTitle: '修复回跳前缀', taskAgent: 'codex' })
 })
 
-test('a task title typed in the task form reaches the model only from a stored user event', () => {
+test('an explicit task title reaches the model only from a stored user event', () => {
   const title = '修复回跳前缀'
   const typed = sourcedEventMessage({ ...event, kind: 'user_message', payload: { text: 'Build it', taskTitle: title } }, 'Build it')
   assert.equal(typed.mikkaUserEvent?.taskTitle, title)
-  assert.match(String(modelMessage(typed).content), /The person typed this task title in the task form: "修复回跳前缀"\. Create the task with exactly this title/)
+  assert.match(String(modelMessage(typed).content), /The request specifies this task title: "修复回跳前缀"\. Use this exact title if the task needs to be created/)
   const notified = sourcedEventMessage({ ...event, kind: 'run_finished', payload: { text: 'Build it', taskTitle: title } }, 'Build it')
   assert.equal(notified.mikkaUserEvent, undefined)
   const words = sourcedEventMessage({ ...event, kind: 'user_message', payload: { text: `The title is ${title}` } }, `The title is ${title}`)
   assert.equal(words.mikkaUserEvent?.taskTitle, undefined)
-  assert.doesNotMatch(String(modelMessage(words).content), /typed this task title/)
+  assert.doesNotMatch(String(modelMessage(words).content), /specifies this task title/)
   for (const invalid of ['', '   ', 'x'.repeat(61), 'two\nlines', 42]) {
     const message = sourcedEventMessage({ ...event, kind: 'user_message', payload: { text: 'Build it', taskTitle: invalid } }, 'Build it')
     assert.equal(message.mikkaUserEvent?.taskTitle, undefined, `rejects ${JSON.stringify(invalid)}`)
   }
 })
 
-for (const profileId of ['default', 'a1284000-0000-4000-8000-000000000005']) test(`task-form Profile ${profileId} provenance reaches the model only from a stored user event`, () => {
+for (const profileId of ['default', 'a1284000-0000-4000-8000-000000000005']) test(`request Profile ${profileId} provenance reaches the model only from a stored user event`, () => {
   const selected = sourcedEventMessage({ ...event, kind: 'user_message', payload: { text: 'Build it', profileId } }, 'Build it')
   assert.equal(selected.mikkaUserEvent?.profileId, profileId)
   assert.match(String(modelMessage(selected).content), /explicitly selected Factory Agent Profile/)
