@@ -153,6 +153,7 @@ test('an explicit Team backlog task checks the exact selected tenant and reconci
       title: 'A team backlog item', content: { type: 'doc' }, priority: 'normal' as const, status: 'todo' as const }
     const send = (command: typeof input) => withActivitySession(user, () => createTaskOnly(command), workspace.id)
     assert.equal((await send({ ...input, teamId: foreignTeam })).error, 'teamIssueAccessDenied')
+    assert.equal((await send({ ...input, content: { type: 'paragraph' } })).error, 'teamIssueInvalid')
     assert.equal((await pool.query('select 1 from issues where "userId"=$1', [user])).rowCount, 0)
     const results = await Promise.all([send(input), send(input)])
     assert.ok('taskId' in results[0], JSON.stringify(results))

@@ -204,7 +204,8 @@ test('Team lifecycle preserves canonical workspace objects and their history', {
     await assert.rejects(pool.query('insert into mikka_team_members ("teamId","userId") values ($1,$2)', [team.id, member]), /teamArchived/)
     const requestId = randomUUID(), title = `archived-${requestId}`
     const { createTeamIssueForUser } = await import('../lib/team-issue-create')
-    const created = await createTeamIssueForUser(admin, { requestId, teamId: team.id, title, content: { type: 'doc', content: [] }, status: 'todo', priority: 'normal' })
+    const { userActor } = await import('../lib/activity-actor')
+    const created = await createTeamIssueForUser(admin, { requestId, teamId: team.id, title, content: { type: 'doc', content: [] }, status: 'todo', priority: 'normal' }, userActor(admin), workspace.id)
     assert.equal('error' in created && created.error, 'teamIssueAccessDenied')
     assert.equal(await count(pool, 'issues where title=$1', [title]), 0)
     assert.equal(await count(pool, 'team_issue_create_requests where "requestId"=$1', [requestId]), 0)
