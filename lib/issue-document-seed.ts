@@ -2,7 +2,7 @@ import type { Schema } from '@tiptap/pm/model'
 import type { JSONContent } from '@tiptap/core'
 
 const EMPTY_DOCUMENT: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] }
-export const WARNED_ISSUE_LIMIT = 200
+const WARNED_ISSUE_LIMIT = 200
 const warned = new Set<string>()
 
 function warnOnce(issueId: string) {
@@ -12,7 +12,6 @@ function warnOnce(issueId: string) {
   warned.add(issueId)
   console.warn(`Issue ${issueId} has invalid content; opened read-only`)
 }
-export function warnedIssueCount() { return warned.size }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
