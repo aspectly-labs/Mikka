@@ -37,6 +37,14 @@ test('versioned cloud tool keeps host owner, native scope and parent execution',
  assert.equal(args[0],owner);assert.deepEqual(args[1],{issueId,harness:'codex',botId});assert.equal(args[2],context.toolCallId);assert.deepEqual(args[3],scope);assert.equal(args[4],run)
  assert.equal(beforeCall.mock.callCount(),1);assert.equal(afterCall.mock.callCount(),1)
 })
+test('a failed finish audit rejects the tool call without repeating the dispatch',async()=>{
+ const run=execution()
+ const tools=registry.coordinatorTools(owner,botId,undefined,{execution:run,computerEnabled:true})
+ afterCall.mock.mockImplementationOnce(async()=>{throw new Error('audit unavailable')})
+ await assert.rejects(async()=>tools.dispatch_bot_computer.execute!({issueId,harness:'codex'},{...context,context:{}}),/audit unavailable/)
+ assert.equal(dispatched.mock.callCount(),1)
+ assert.deepEqual(afterCall.mock.calls.map(call=>call.arguments),[[owner,botId,run.id,context.toolCallId,'dispatch_bot_computer','ok',undefined]])
+})
 test('a named Bot cannot redirect its cloud tool to another Bot',async()=>{
  const tools=registry.coordinatorTools(owner,botId,undefined,{execution:execution(),computerEnabled:true})
  const execute=tools.dispatch_bot_computer.execute as unknown as (input:unknown,options:typeof context)=>Promise<unknown>
