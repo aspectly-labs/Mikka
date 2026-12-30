@@ -464,7 +464,7 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   assert.equal(second.runsLinked, 0)
 })
 
-test('APP/WS backfill preserves historical Bot chains through account deletion holds and cancellation', { skip: !dbUrl }, async t => {
+test('APP/WS backfill preserves historical Bot chains across late writes and account deletion holds', { skip: !dbUrl }, async t => {
   const fixture = await createBillingDualDatabase()
   const app = new Pool({ connectionString: fixture.appDatabaseUrl })
   const workspace = new Pool({ connectionString: fixture.workspaceDatabaseUrl })
@@ -475,12 +475,25 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
   const userId = await seedUser(app, 'first-bot-backfill')
   const { id: workspaceId } = await seedWorkspace(workspace, userId, [])
   const agentId = await seedAgent(app, userId)
-  const botId = await seedCoordinator(app, workspaceId, userId, null)
-  const runId = await seedRun(app, { userId, agentId, workspaceId, botId })
-  // The preceding migration skips Bots whose workspace is no longer present.
+  const assertUnlinked = async (runs: string[]) => {
+    assert.equal((await app.query('SELECT 1 FROM agent_runs WHERE id=ANY($1) AND thread_id IS NULL', [runs])).rowCount, runs.length)
+    assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [runs])).rowCount, 0)
+  }
+
+  // Only the missing workspace is known to require a standalone Thread at the end of the scan.
   const removed = randomUUID()
   const unbound = await seedCoordinator(app, removed, userId, null)
   const historical = await seedRun(app, { userId, agentId, workspaceId: removed, botId: unbound })
+  const firstStandalone = new Set<string>()
+  assert.deepEqual(await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBotIds: firstStandalone }),
+    { bound: 0, created: 0, skipped: 1 })
+  // An older service writes an unbound Bot and its chain between the two backfills.
+  const botId = await seedCoordinator(app, workspaceId, userId, null)
+  const runId = await seedRun(app, { userId, agentId, workspaceId, botId })
+  const lateChild = await seedRun(app, { userId, agentId, workspaceId, continuesRunId: runId })
+  const firstThreads = await backfillRunThreads(app, { standaloneBotIds: firstStandalone })
+  await assertUnlinked([runId, lateChild])
+  assert.deepEqual(firstThreads, { threadsCreated: 1, runsLinked: 1 })
 
   const frozen = await seedUser(app, 'deletion-pending')
   const solo = await seedWorkspace(workspace, frozen, [{ userId: frozen, role: 'admin' }])
@@ -491,15 +504,23 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
   const retry = await seedRun(app, { userId, agentId, workspaceId, retryOf: ownerRoot })
   const workspaceRoot = await seedRun(app, { userId, agentId, workspaceId: solo.id, botId: workspaceBot })
   const continuation = await seedRun(app, { userId, agentId, workspaceId: solo.id, continuesRunId: workspaceRoot })
-  const heldRuns = [ownerRoot, retry, workspaceRoot, continuation]
+  // A malformed repository permits standalone fallback only after the guard is lifted.
+  const invalidRepositoryRun = async (workspaceId: string, ownerId: string) => {
+    const botId = await seedBot(app, workspaceId, ownerId)
+    await app.query('UPDATE bots SET repository=$2 WHERE id=$1', [botId, 'not a repository'])
+    return seedRun(app, { userId, agentId, workspaceId, botId })
+  }
+  const invalidOwnerRun = await invalidRepositoryRun(workspaceId, frozen)
+  const invalidWorkspaceRun = await invalidRepositoryRun(solo.id, userId)
+  const heldRuns = [ownerRoot, retry, workspaceRoot, continuation, invalidOwnerRun, invalidWorkspaceRun]
   const job = randomUUID()
   await app.query('INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)', [frozen, job])
   await workspace.query('INSERT INTO account_deletion_workspace_guards ("workspaceId","jobId") VALUES ($1,$2)', [solo.id, job])
 
   const migrate = async () => {
-    const heldBotIds = new Set<string>()
-    const environments = await backfillBotEnvironments(app, workspace, { batch: 1, heldBotIds })
-    const threads = await backfillRunThreads(app, { heldBotIds })
+    const standaloneBotIds = new Set<string>()
+    const environments = await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBotIds })
+    const threads = await backfillRunThreads(app, { standaloneBotIds })
     return { ...environments, ...threads }
   }
   const assertHeld = async () => {
@@ -507,8 +528,7 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
     await assert.rejects(workspace.query('UPDATE mikka_workspace_members SET name=\'blocked\' WHERE "workspaceId"=$1 AND "userId"=$2', [solo.id, frozen]), { code: '55000' })
     assert.equal((await app.query('SELECT 1 FROM bots WHERE id=ANY($1) AND "environmentId" IS NULL', [[ownerBot, workspaceBot]])).rowCount, 2)
     assert.equal((await workspace.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1', [solo.id])).rowCount, 0)
-    assert.equal((await app.query('SELECT 1 FROM agent_runs WHERE id=ANY($1) AND thread_id IS NULL', [heldRuns])).rowCount, heldRuns.length)
-    assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [heldRuns])).rowCount, 0)
+    await assertUnlinked(heldRuns)
   }
   const defaultEnvironment = async (id: string) => {
     const { rows } = await workspace.query('SELECT id, name FROM workspace_environments WHERE "workspaceId"=$1', [id])
@@ -526,18 +546,20 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
   }
 
   await assertHeld()
-  assert.deepEqual(await migrate(), { bound: 1, created: 1, skipped: 3, threadsCreated: 2, runsLinked: 2 })
+  assert.deepEqual(await migrate(), { bound: 1, created: 1, skipped: 5, threadsCreated: 1, runsLinked: 2 })
   await assertHeld()
   const sharedEnv = await defaultEnvironment(workspaceId)
-  await assertChain([runId], workspaceId, botId, sharedEnv)
+  await assertChain([runId, lateChild], workspaceId, botId, sharedEnv)
   await assertChain([historical], removed, null, null)
-  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 3, threadsCreated: 0, runsLinked: 0 })
+  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 5, threadsCreated: 0, runsLinked: 0 })
   await assertHeld()
 
   await app.query('DELETE FROM account_deletion_guards WHERE "subjectId"=$1 AND "jobId"=$2', [frozen, job])
   await workspace.query('DELETE FROM account_deletion_workspace_guards WHERE "workspaceId"=$1 AND "jobId"=$2', [solo.id, job])
-  assert.deepEqual(await migrate(), { bound: 2, created: 1, skipped: 1, threadsCreated: 2, runsLinked: 4 })
+  assert.deepEqual(await migrate(), { bound: 2, created: 1, skipped: 3, threadsCreated: 4, runsLinked: 6 })
   await assertChain([ownerRoot, retry], workspaceId, ownerBot, sharedEnv)
   await assertChain([workspaceRoot, continuation], solo.id, workspaceBot, await defaultEnvironment(solo.id))
-  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 1, threadsCreated: 0, runsLinked: 0 })
+  await assertChain([invalidOwnerRun], workspaceId, null, null)
+  await assertChain([invalidWorkspaceRun], solo.id, null, null)
+  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 3, threadsCreated: 0, runsLinked: 0 })
 })

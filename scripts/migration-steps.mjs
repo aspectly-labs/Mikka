@@ -168,9 +168,9 @@ const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
  * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
- * @param {{ workspaceId?: string | null, heldBotIds?: Set<string> }} [options]
+ * @param {{ workspaceId?: string | null, standaloneBotIds?: Set<string> }} [options]
  */
-export async function backfillRunThreads(application, { workspaceId = null, heldBotIds = new Set() } = {}) {
+export async function backfillRunThreads(application, { workspaceId = null, standaloneBotIds = new Set() } = {}) {
   const { rows: [ready] } = await application.query(`
     SELECT
       EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'threads')
@@ -187,7 +187,7 @@ export async function backfillRunThreads(application, { workspaceId = null, held
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
   const scopeClause = workspaceId ? `r."workspaceId" = $2::uuid` : `r."workspaceId" IS NOT NULL`
-  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), [...heldBotIds]]
+  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), [...standaloneBotIds]]
 
   const chainCte = `
     WITH RECURSIVE up AS (
@@ -236,15 +236,16 @@ export async function backfillRunThreads(application, { workspaceId = null, held
       FROM up u
       ORDER BY u.start_id, u.depth DESC, u."createdAt" ASC, u.node_id ASC
     ),
-    -- Thread Environments are immutable. Defer the entire chain, even continuations
-    -- without a Bot, unless a concurrent writer already bound the root or its Bot.
+    -- A Bot can be guarded or inserted behind the preceding scan's cursor.
+    -- Thread Environments are immutable, so defer the whole unbound chain
+    -- unless that scan confirmed a standalone fallback.
     resolved AS (
       SELECT run_id, root_id FROM roots
       WHERE NOT EXISTS (
         SELECT 1 FROM agent_runs root
         JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
         WHERE root.id = roots.root_id AND root.thread_id IS NULL
-          AND b."environmentId" IS NULL AND b.id = ANY($${params.length}::uuid[])
+          AND b."environmentId" IS NULL AND b.id <> ALL($${params.length}::uuid[])
       )
     )`
 
