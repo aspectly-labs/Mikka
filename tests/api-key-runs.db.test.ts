@@ -1012,6 +1012,15 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(cloud.opening, input.message)
     assert.equal(machines.publications, 2)
 
+    const localClaim = await claim(p.deviceId, run.id, p.token)
+    assert.equal(localClaim.status, 200)
+    const assignment = runAssignmentSchema.parse(await localClaim.json())
+    assert.equal(assignment.pushBranch, run.worker.repositoryAdmission.targetBranch)
+    assert.equal(await recorded(run.id), key.id)
+    const localPlan = await submit({ model: undefined, delivery: 'plan', requestId: randomUUID() })
+    const specification = (await rows()).find(row => row.thread_id === localPlan.threadId)
+    assert.deepEqual([specification.kind, specification.worker.readOnly, specification.remoteKey], ['plan', true, null])
+
     // Merely selecting a repository never authorizes a publication.
     const requestId = randomUUID()
     const direct = await submit({ delivery: undefined, requestId })
