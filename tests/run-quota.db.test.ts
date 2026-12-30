@@ -397,6 +397,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const primary = await running(p, 'claude_code', undefined, issueId)
     const { runId } = await queueRun(p.id, {
       issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'subscription-model', fork: { parentRunId: primary },
+      requestKey: `fork:${primary}:${randomUUID()}`,
     }, p.botId)
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [runId, `session-${runId}`])
     await quotaEnd(p, runId, null)
@@ -783,14 +784,14 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
 
   const pausedCloud = async (p: Person, fork = false) => {
     const { connection } = await subscribe(p)
-    const { queueCloudRun } = await import('../lib/computer/queue-run')
+    const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
     const actor = { userId: p.id, workspaceId: p.workspaceId }
     const input = {
       botId: p.botId, issueId: await task(p.id, p.workspaceId), ...await cloudPlacement(p, connection),
       title: 'Quota tenant continuation', body: 'Synthetic metadata-only continuation.', model: 'subscription-model', readOnly: true, withoutBot: true,
     }
-    const forkParentRunId = fork ? (await queueCloudRun(pool, actor, input)).runId : undefined
-    const { runId } = await queueCloudRun(pool, actor, { ...input, forkParentRunId })
+    const forkParentRunId = fork ? (await queueFactoryCloudRun(pool, actor, input)).runId : undefined
+    const { runId } = await queueFactoryCloudRun(pool, actor, { ...input, forkParentRunId })
     await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"stopReason"='quota_exhausted',
       "sessionId"=$2,"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`,[runId,`quota-cloud-${runId}`])
     const paused = await row(runId)

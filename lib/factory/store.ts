@@ -9,6 +9,7 @@ import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
 import type { JSONContent } from "@tiptap/core";
 import { factoryTransition, factoryReviewPerformed, factoryRepairTransition, requiresSpecApproval } from './flow'
+import { completedPath, resumeWorker } from './blueprint-authority'
 import { blueprintStart, resolveBlueprintIntake } from './blueprint-engine'
 import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
@@ -239,7 +240,15 @@ async function freshAttempt(
   transitionIds: readonly string[] = [],
 ) {
   const id = randomUUID();
-  const output = { requestEpoch: task.sourceEventId, ...(transitionIds.length ? { blueprint: blueprintReceipt(transitionIds) } : {}) };
+  let blueprint = transitionIds.length ? blueprintReceipt(transitionIds) : undefined
+  if (!blueprint && ['execute','review','spec'].includes(stage)) {
+    if (stage!==task.stage) throw new FactoryError('factoryTransition')
+    const { rows: [prior] } = await tx.query(`SELECT output->'blueprint' AS path FROM factory_attempts
+      WHERE id=$1 AND "taskId"=$2 AND stage=$3 AND output->>'requestEpoch'=$4`, [task.attemptId,task.id,stage,task.sourceEventId])
+    blueprint = resumeWorker(stage,prior?.path)
+  }
+  if (stage==='publish') blueprint = blueprintReceipt([])
+  const output = { requestEpoch: task.sourceEventId, ...(blueprint ? { blueprint } : {}) };
   await tx.query(
     `INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
     SELECT $1,$2,$3,coalesce(max(ordinal) FILTER (WHERE stage=$3),0)+1,coalesce(max(position),0)+1,'pending',$4,$5,$6 FROM factory_attempts WHERE "taskId"=$2`,
@@ -556,6 +565,24 @@ async function verifyPassedFinish(
   return { runId: run.id, sessionId: run.sessionId, answer, requiresVisualEvidence: task.stage === "execute" && !answer };
 }
 
+/** A lost execution with a missing binding cannot authorize recovery.
+ * It may only be marked blocked from its own, already failed run. No
+ * request epoch is manufactured and a replacement attempt is untouched. */
+async function requireCurrentRequest(tx:PoolClient, task:FactoryTask, attempt:FactoryAttempt, change:FactoryChange) {
+  if (change.action==='cancel' || change.action==='revoke' || attempt.output.requestEpoch===task.sourceEventId) return
+  if (change.action==='finish' && change.status==='blocked' && task.status==='running' && attempt.status==='running' &&
+      attempt.stage===task.stage && attempt.runId && attempt.runId===change.output.runId &&
+      !attempt.output.requestEpoch && change.output.reasonCode==='device_recovery_unavailable') {
+    const {rowCount}=await tx.query(`SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2
+      AND r."workspaceId"=$3 AND r."issueId"=$4 AND r."finishedAt" IS NOT NULL
+      AND r.status='failed' AND r."stopReason"='device_lost'
+      AND NOT EXISTS(SELECT 1 FROM agent_runs child WHERE child."retryOf"=r.id)
+      FOR UPDATE OF r`, [attempt.runId,task.userId,task.workspaceId,task.issueId])
+    if (rowCount===1) return
+  }
+  fail('factoryStale')
+}
+
 async function applyFinishChange(
   tx: PoolClient,
   task: FactoryTask,
@@ -585,6 +612,9 @@ async function applyFinishChange(
   const producer = change.status === "passed" ? await verifyPassedFinish(tx, task, attempt, change, lifecycle, run) : undefined;
   task.status = change.status;
   task.reason = change.reason;
+  for (const key of ['blueprint','requestEpoch','delegation','foremanEventId','botDelegation','executionRoute','handoff','workerRoute']) {
+    if (Object.hasOwn(change.output, key)) fail('factoryInvalid');
+  }
   const finishedOutput = { ...attempt.output, ...change.output };
   // Even a successful test report cannot substitute for the current
   // implementation's actual screenshot or recording.
@@ -599,6 +629,13 @@ async function applyFinishChange(
       [attempt.id, JSON.stringify(finishedOutput.evidenceGate)]);
   }
   if (task.status === 'passed' && !change.evidence.length) fail('factoryEvidenceRequired');
+  const accepted = task.stage === 'approval' && typeof change.output.deliverableAcceptanceId === 'string';
+  if (task.status === 'passed' && (producer?.answer || accepted || task.stage === 'publish')) {
+    const blueprint = completedPath(attempt.output.blueprint,task.stage,factoryOutcome(task),accepted);
+    finishedOutput.blueprint = blueprint;
+    if (completion) await tx.query(`UPDATE factory_attempts SET output=output || jsonb_build_object('blueprint',$2::jsonb)
+      WHERE id=$1 AND "taskId"=$3`, [attempt.id,JSON.stringify(blueprint),task.id]);
+  }
   if (!completion) await tx.query(
     `UPDATE factory_attempts SET status=$2,reason=$3,"sessionId"=$4,output=$5,evidence=$6,
        "finishedAt"=CASE WHEN $2<>'waiting' THEN clock_timestamp() END WHERE id=$1`,
@@ -1110,8 +1147,7 @@ export function createFactoryStore(
       check.sourceEventId !== task.sourceEventId || check.run.id !== attempt.runId ||
       task.stage !== 'review' || task.status !== 'blocked' || attempt.status !== 'blocked' || change.action !== 'retry'))
       fail('factoryCheckBindingMismatch');
-    if (!["cancel", "revoke"].includes(change.action) && attempt.output.requestEpoch !== task.sourceEventId)
-      fail("factoryStale");
+    await requireCurrentRequest(tx,task,attempt,change)
     if (!["resolve", "cancel", "revoke"].includes(change.action) && !lifecycle)
       fail("factoryTransitionUnavailable");
     switch (change.action) {

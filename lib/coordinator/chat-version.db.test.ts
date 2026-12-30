@@ -422,7 +422,11 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
 
   await scope.run(async () => {
     await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, 'Factory flow fixture', ${`${owner}@example.invalid`}, false, now(), now())`)
-    await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Factory flow bot' })
+    const workspaceId = await seedFixtureWorkspace(pool, owner)
+    const { seedBoundBot } = await import('../../tests/support/workspace-admin-db')
+    const { ensureBotHomeThread } = await import('../threads/store')
+    const { admitForemanTurn, settleForemanTurn } = await import('../factory/foreman')
+    await seedBoundBot(pool, workspaceId, owner, { id: botId, name: 'Factory flow bot' })
 
     // 1. Empty chat omits factoryFlow.
     await assertAllAgree(undefined, 'empty chat')
@@ -493,9 +497,18 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
         message: { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c-1', toolName: 'read_file', output: { type: 'text', value: 'ok' } }] },
       },
     ])
+    await assertAllAgree(undefined, 'an unlinked assistant reply is not a Factory answer')
+    const admitted = await db.transaction(async tx => {
+      const home = await ensureBotHomeThread(tx, { ownerId: owner, workspaceId, botId })
+      assert.ok(home)
+      const target = { ownerId: owner, workspaceId, botId, threadId: home.id }
+      const receipt = await admitForemanTurn(tx, target, eventId)
+      await settleForemanTurn(tx, target, eventId, 'answer')
+      return { ...receipt, target }
+    })
     const answered = await assertAllAgree({
       stage: 'completed',
-      stages: ['triage', 'completed'],
+      stages: ['triage', 'handoff', 'completed'],
       completion: 'answered',
       workStatus: 'done',
     }, 'answered reply with trailing tool row')
@@ -506,14 +519,14 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
     await db.insert(schema.coordinatorMessages).values(eventRow(4))
     const withTrailingEvent = await assertAllAgree({
       stage: 'completed',
-      stages: ['triage', 'completed'],
+      stages: ['triage', 'handoff', 'completed'],
       completion: 'answered',
       workStatus: 'done',
     }, 'answered reply followed by event row', { continuation: answered.continuation })
     // Even a tail read whose continuation starts at the event row (excluding pos 2 assistant) still preserves answered!
     await assertAllAgree({
       stage: 'completed',
-      stages: ['triage', 'completed'],
+      stages: ['triage', 'handoff', 'completed'],
       completion: 'answered',
       workStatus: 'done',
     }, 'tail read containing only trailing event row', { continuation: withTrailingEvent.continuation })
@@ -531,8 +544,15 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       id: randomUUID(), userId: owner, botId, position: 5, createdAt: eventRowAt,
       message: { role: 'user', content: 'Unanswered follow-up' },
     })
+    await assertAllAgree(answered.factoryFlow, 'out-of-window transcript changes do not override an admitted answer')
+    const followUp = randomUUID()
+    await db.transaction(async tx => {
+      await admitForemanTurn(tx, admitted.target, followUp)
+      await settleForemanTurn(tx, admitted.target, followUp, 'failed')
+    })
+    const [terminal] = await db.select().from(schema.factoryAttempts).where(eq(schema.factoryAttempts.id, followUp))
     const failed = await assertAllAgree({
-      stage: 'triage', stages: ['triage'], needsYou: { kind: 'failed', since: eventRowAt.toISOString() }, workStatus: 'blocked',
+      stage: 'triage', stages: ['triage'], needsYou: { kind: 'failed', since: terminal.finishedAt!.toISOString() }, workStatus: 'blocked',
     }, 'unanswered follow-up before 201 events', { continuation: eventsOnly.continuation })
     assert.notEqual(failed.version, eventsOnly.version, 'a changed turn outside the window still rotates the version')
     await db.delete(schema.coordinatorMessages).where(and(mine, sql`${schema.coordinatorMessages.position} > 4`))
@@ -548,6 +568,11 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
       { id: randomUUID(), userId: owner, botId, position: 6, createdAt: stoppedAt, message: { role: 'assistant', mikkaStopped: true, mikkaStreamId: 'eve:s1:t2', content: [{ type: 'text', text: 'Partial' }, { type: 'tool-call', toolCallId: 'c-2', toolName: 'read_file', input: {} }] } },
       { id: randomUUID(), userId: owner, botId, position: 7, createdAt: new Date('2026-12-28T11:04:01.000Z'), message: { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c-2', toolName: 'read_file', output: { type: 'json', value: { error: 'cancelled' } } }] } },
     ])
+    await db.transaction(async tx => {
+      const stop = randomUUID()
+      await admitForemanTurn(tx, admitted.target, stop)
+      await settleForemanTurn(tx, admitted.target, stop, 'cancelled')
+    })
     const cancelled = await assertAllAgree({
       stage: 'cancelled',
       stages: ['triage', 'cancelled'],
@@ -556,6 +581,8 @@ dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow acr
 
     // 8. Blocked failure via hosted refusal (with lastFailure = null rotating version!) and via structured quota failureDetails.
     const cancelledVersion = (await store.chatVersion(owner, 200, botId)).version
+    // Pre-admission wake failures have no personal turn receipt.
+    await db.delete(schema.factoryTasks).where(eq(schema.factoryTasks.id, admitted.taskId))
     const errAt = new Date('2026-12-28T11:05:00.000Z')
     const quotaFailure = captureRunFailure({ statusCode: 429, error: { code: 'insufficient_quota', message: 'Quota used.' } }, { runId: 'wrun_quota' })
     await db.update(schema.coordinatorSessions).set({ lastError: 'points_exhausted', lastErrorAt: errAt, lastFailure: null }).where(mySession)

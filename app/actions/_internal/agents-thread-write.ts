@@ -149,6 +149,7 @@ export async function executeSendIssueThreadMessage(
   await deps.refuseUnavailableReferences(user.id, row.id, textData)
   return sendThreadMessage(user.id, row.id, body, {
     source: 'human', sessionId: session.session.id, expectedLatestRunId: input.expectedLatestRunId,
+    ...(input.retryOriginalSession && !row.issueId ? { retryRunId: row.id } : {}),
   }, input.requestId, input.delivery, input.modelChoice, prepared.control, input.expectedCodexPlan)
 }
 

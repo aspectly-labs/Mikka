@@ -22,12 +22,13 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
     note: input.note, key: input.idempotencyKey, previousRunId: input.threadRunId, sourceEventId: input.sourceEventId, needsSpec: input.needsSpec,
     replacement: input.replacement && { ...input.replacement, cloudWorkspaceId: actor.workspaceId },
     ...(input.forkParentRunId ? { fork: { workspaceId: actor.workspaceId, parentRunId: input.forkParentRunId } } : {}),
-    selection: [input.model, input.apiKeyId, input.subscriptionBindingId, null /* reserved fingerprint slot */, Boolean(input.readOnly), input.execution?.id, ...(input.allowLocalRecovery === true ? [{ allowLocalRecovery: true }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])],
+    selection: [input.model, input.apiKeyId, input.subscriptionBindingId, null /* reserved fingerprint slot */, Boolean(input.readOnly), input.execution?.id, ...(input.allowLocalRecovery === true ? [{ allowLocalRecovery: true }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : []),
+      ...(input.allowGitHubWrite === false ? [{ allowGitHubWrite: false }] : [])],
     queue: (tx, _owner, _request, _bot, context) => queueCloudRun(pool, actor, { ...input,
       // The Factory's own cloud queue is the entry when the caller named none.
       ...resolveRunOrigin({ explicit: input.origin ? { origin: input.origin, originRef: input.originRef } : null, defaultOrigin: 'factory' }),
       readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly),
-      allowGitHubWrite: context.allowGitHubWrite,
+      allowGitHubWrite: input.allowGitHubWrite === false ? false : context.allowGitHubWrite,
       factoryExecution: context.factoryExecution,
       sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx, context),
   }, existing)

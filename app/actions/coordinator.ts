@@ -43,7 +43,7 @@ async function getUserId(): Promise<string> {
 }
 
 /** `botId` is the chat's bot row, the Coordinator's included. */
-export type CoordinatorChat = ChatView & { botId: string; enabled: boolean; version?: string; after?: number; baseCursor?: number; metadataRefresh?: boolean; live?: ListLiveRead }
+export type CoordinatorChat = ChatView & { deviceTurn?: {threadId:string;attemptId:string}; botId: string; enabled: boolean; version?: string; after?: number; baseCursor?: number; metadataRefresh?: boolean; live?: ListLiveRead }
 
 const botIdSchema = z.uuid().nullable()
 
@@ -130,7 +130,14 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     const current = await ownBot(user, bot.id)
     if (current.workspaceId !== bot.workspaceId) throw new ActionFailureError('botNotFound')
   }
-  return refreshed
+  if (!refreshed.working) return refreshed
+  const { pool } = await import('@/lib/db')
+  const {rows:[deviceTurn]}=await pool.query<{threadId:string;attemptId:string}>(`SELECT f.thread_id AS "threadId", f.attempt_id AS "attemptId"
+    FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.kind='bot_home' AND t.archived_at IS NULL
+      AND t.bot_id=f.bot_id AND t.workspace_id=f.workspace_id AND t.owner_id=f.owner_id
+    WHERE f.owner_id=$1 AND f.bot_id=$2 AND f.workspace_id=$3 AND f.home_event_id=f.attempt_id
+      AND f.execution_device_id IS NOT NULL AND f.outcome IS NULL`,[user.id,bot.id,bot.workspaceId])
+  return deviceTurn ? { ...refreshed, deviceTurn } : refreshed
 }
 
 /** A bounded older page overlaps the first rendered item, preserving multi-step reply grouping. The app's pages are

@@ -141,7 +141,8 @@ export function publicFactoryState(
   evidence: FlowStateEvidence = {},
 ): Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'> {
   const outcome = evidence.outcome ?? factoryOutcome(task);
-  const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' && task.stage === 'execute'));
+  const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' &&
+    (task.stage === 'execute' || (task.issueId === null && task.stage === 'approval'))));
   const threadDeliverable =
     task.stage === 'execute' && task.status === 'passed' &&
     outcome === 'deliverable' &&
@@ -157,7 +158,8 @@ export function publicFactoryState(
   const active = turnKind === 'queued' || turnKind === 'running';
   let needsYou: FactoryNeedsYou | undefined;
   if (stage !== 'cancelled' && stage !== 'completed') {
-    const kind = evidence.mergeIssue ? 'blocked' : evidence.questionSince ? 'question' : factoryAttentionKind(task.stage, task.status);
+    const workerQuestion = task.stage === 'execute' && task.status === 'waiting' && task.issueId === null && isThreadEntrypoint(task.route);
+    const kind = evidence.mergeIssue ? 'blocked' : evidence.questionSince || workerQuestion ? 'question' : factoryAttentionKind(task.stage, task.status);
     const since = kind === 'pr_review' ? evidence.createdAt : evidence.mergeObservedAt ?? evidence.questionSince ?? evidence.finishedAt ?? evidence.createdAt;
     if (kind) needsYou = { kind, since: iso(since ?? new Date()) };
     else if (turnKind && !active && evidence.turnSince) {
@@ -215,8 +217,9 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   if (outcome === 'answer' || direct) {
     const [state] = (await readFactoryFlowStates(tx, [task])).values();
     const stages: FactoryPublicStage[] = ['triage'];
-    // An issue answered by a dispatched worker did enter implementation. A direct reply did not.
-    if (task.stage === 'execute' && (!direct || outcome === 'deliverable')) stages.push('implement');
+    // A dispatched worker visited implementation even when its result is text.
+    if (task.stage === 'execute' && (!direct || outcome === 'deliverable' || task.route.eventId)) stages.push('implement');
+    if (task.stage === 'approval' && state.completion === 'answered') stages.push('handoff');
     if (!stages.includes(state.stage)) stages.push(state.stage);
     return { ...identity, ...state, stages,
       review: null, acceptance: null, pullRequest: null };

@@ -1870,6 +1870,13 @@
     "behavior": "The Cloudflare sandbox adapter requires an injected workspace binding and a scoped grant. Ordinary Compose installations do not supply the private binding.",
     "test": "cloudflare/api/ingress/process-socket.test.mjs"
   },
+  "lib/eve/foreman.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Match each Bot turn to its owned Eve source and check dispatch receipts against the local execution ledger.",
+    "test": "tests/foreman.db.test.ts",
+    "suite": "test:coordinator-issue-create-db"
+  },
   "lib/eve/host-authorization.mjs": {
     "mode": "built-in",
     "environment": [],
@@ -1937,6 +1944,13 @@
     "behavior": "Validate Factory visual evidence against the handoff requirements.",
     "test": "scripts/acceptance/factory-visual-evidence.test.mjs",
     "suite": "test:factory-check-recovery"
+  },
+  "lib/factory/foreman.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Record scoped Bot and work thread triage, questions, answers and worker handoffs in the installation PostgreSQL database.",
+    "test": "tests/foreman.db.test.ts",
+    "suite": "test:coordinator-issue-create-db"
   },
   "lib/factory/instructions.ts": {
     "mode": "built-in",

@@ -30,7 +30,7 @@ import {
 
 export type { ThreadMessageControl }
 
-type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }> & { expectedLatestRunId?: string }
+type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }> & { expectedLatestRunId?: string; retryRunId?: string }
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
 const isOwnerSource = (source: Source) => source === 'user' || (typeof source === 'object' && source.source === 'human')
 
@@ -41,13 +41,10 @@ function assertPlanSelection(selection: PlanSelection | undefined) {
 }
 
 /**
- * What someone types in an open thread (R-10, R-81). A thread that is working
- * gets it as a message, as before. One that has ended (done, failed, stopped,
- * cancelled) runs again in the same thread: its task's next run goes on from
- * the thread's last one (lib/thread-dispatch.ts), on the same machine and
- * repository, with the words as its note, and through the same admission as
- * any dispatch (the device or cloud computer, the credential and its quota).
- * Only the thread's owner may send, as for a working thread.
+ * An owner can steer an active worker in place (R-10, R-81). Issue-backed
+ * workers and historical native threads can continue on the same machine.
+ * After an Eve handoff, an idle worker needs a new Foreman turn unless it
+ * asked a question or the owner explicitly retries its failed run.
  */
 export async function sendThreadMessage(
   userId: string,
@@ -78,6 +75,9 @@ export async function sendThreadMessage(
   const effectiveDelivery = normalizeThreadDelivery(delivery, control)
   if (systemEvent && (effectiveDelivery !== 'afterRun' || source === 'user' || !requestId)) throw new ActionFailureError('threadDeliveryUnavailable')
   const active = UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)
+  if (typeof source === 'object' && source.source === 'human' && source.retryRunId &&
+    (source.retryRunId !== parsed.data.runId || source.retryRunId !== chain.latestRunId || chain.attempts.at(-1)?.status !== 'failed'))
+    throw new ActionFailureError('threadCannotContinue')
   const claudeGoal = isClaudeGoalControl('claude_code', control)
   if (!claudeGoal && effectiveDelivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
@@ -120,7 +120,7 @@ export async function sendThreadMessage(
       ? (sourceEventId, previousRunId, receiptOnly) => recoverThreadQuestionAnswer(userId, previousRunId, parsed.data.text, source.sessionId, sourceEventId, scope, receiptOnly)
       : undefined)
   }
-  if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
+  if (parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
   return continueThread(userId, parsed.data.text, source, chain, undefined, effectiveDelivery, parsed.data.modelChoice, control, undefined, planSelection)
 }
 
@@ -231,7 +231,6 @@ async function sendActiveThreadMessage(
   automatic: boolean,
   sourceEventId?: string,
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version',
-  modelChoice?: ThreadModelChoice,
   control?: ThreadMessageControl,
   peerAdmission?: AccountPeerMessageAdmission,
   planSelection?: PlanSelection,
@@ -244,7 +243,6 @@ async function sendActiveThreadMessage(
     if (run?.definition?.codexGoal) throw new ActionFailureError('threadDeliveryUnavailable')
   }
   const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
-  if (modelChoice) throw new ActionFailureError('threadCannotContinue')
   if (delivery === 'steer') {
     if (control?.kind === 'compact') throw new ActionFailureError('threadDeliveryUnavailable')
     // Cursor queues during a prompt; Claude SDK may defer or fold an input. Only Codex exposes a native active-turn steer receipt.
@@ -280,10 +278,13 @@ async function continueThread(
 ): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
+  if (modelChoice && (!isOwnerSource(source) || delivery || systemEvent || latest.nativeGoal || chain.codexPlanEnabled ||
+    (latest.stage && latest.stage !== 'execute') || (control && control.kind !== 'client_composed')))
+    throw new ActionFailureError('threadCannotContinue')
   const automatic = Boolean(systemEvent) || (typeof source === 'object' && source.source === 'orchestrator')
   if (automatic && chain.codexPlanEnabled) throw new ActionFailureError('threadPlanChanged')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
-    return sendActiveThreadMessage(userId, latest.runId, text, source, automatic, sourceEventId, delivery, modelChoice, control, peerAdmission, planSelection)
+    return sendActiveThreadMessage(userId, latest.runId, text, source, automatic, sourceEventId, delivery, control, peerAdmission, planSelection)
   }
   if (peerAdmission) throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
@@ -311,7 +312,8 @@ async function continueThread(
       throw new ActionFailureError('threadCannotContinue')
     const { continueStandaloneThread } = await import('@/lib/threads/standalone')
     const message = await withReferenceNote(userId, run.workspaceId, text, text, isOwnerSource(source))
-    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun')
+    const retryRunId = typeof source === 'object' && source.source === 'human' ? source.retryRunId : undefined
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun', retryRunId)
   }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')

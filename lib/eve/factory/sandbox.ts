@@ -24,7 +24,7 @@ export function createEveFactorySandboxProvider() {
       const scope = scopeFromAuth(auth), factory = eveFactorySessionAuth(auth)
       if (!factory) throw new Error('eveFactorySessionUnavailable')
       const [{ pool }, { openEveFactoryMachine }] = await Promise.all([import('../../db'), import('./machine')])
-      const opened = await openEveFactoryMachine(pool, { userId: scope.ownerId, workspaceId: scope.workspaceId }, factory.runId)
+      const opened = await openEveFactoryMachine(pool, { userId: scope.ownerId, workspaceId: scope.workspaceId }, factory)
       if (factory.role === 'implementer') {
         // Host-side credential delivery: the machine's own .git-credentials,
         // never an agent-visible env or tool input. The file is excluded from
@@ -54,7 +54,7 @@ export function createEveFactorySandboxProvider() {
         throw new Error('workspaceAccessDenied')
       }
       const [{ pool }, { openEveFactoryMachine }] = await Promise.all([import('../../db'), import('./machine')])
-      const opened = await openEveFactoryMachine(pool, { userId: scope.ownerId, workspaceId: scope.workspaceId }, factory.runId)
+      const opened = await openEveFactoryMachine(pool, { userId: scope.ownerId, workspaceId: scope.workspaceId }, factory)
       live.set(ctx.session.id, { connection: opened.connection as never, state: { ...state, operationId: opened.operationId } })
       return opened.connection
     },

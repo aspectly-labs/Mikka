@@ -46,7 +46,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       flavor: __MIKKA_FLAVOR__,
       runtime: 'electron',
       // The current account's server (#1557), read once: switching servers reloads the page.
-      serverUrl: bundled ? String(ipcRenderer.sendSync(BUNDLED_IPC.serverUrl) || __MIKKA_APP_URL__) : __MIKKA_APP_URL__,
+      serverUrl: bundled ? String(ipcRenderer.sendSync(BUNDLED_IPC.serverUrl) ?? '') : __MIKKA_APP_URL__,
       zeroUrl: '',
       openExternal: (url: unknown) => ipcRenderer.invoke(IPC.appOpenExternal, url),
       prepareAuth: (state: unknown) => ipcRenderer.invoke(IPC.appPrepareAuth, state),

@@ -22,7 +22,7 @@ export function parseApiKeyOption(id: string): { keyId: string; model: string } 
 }
 
 /** The menu's groups, in the order they appear. `hosted` is Mikka 额度: the catalogue's models. */
-type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
+type BotModelGroupKind = 'device' | 'hosted' | 'subscription' | 'apiKey' | 'shared'
 
 export interface BotModelMenuOption {
   modelKey?: string
@@ -56,7 +56,7 @@ export interface BotModelMenuOption {
  */
 interface BotModelRoute {
   kind?: 'credits' | 'plan' | 'key'
-  source: 'credits' | 'subscription' | 'byok'
+  source: 'device' | 'credits' | 'subscription' | 'byok'
   connectionId: string | null
   label: string
   /** The subscription's service (`claude` | `codex`), whose own mark stands for the route. */

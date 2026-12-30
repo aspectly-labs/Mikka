@@ -48,6 +48,7 @@ import { skillAssignments } from '@/lib/self-improvement/server'
 import { ImprovementError } from '@/lib/self-improvement/contract'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import { blockQuestionRetry } from '@/lib/factory/questions/retry'
+import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { subscriptionRuntime } from '@/lib/subscription-runtime'
 import { PublicationError } from '@/lib/run-publication-result'
@@ -332,6 +333,10 @@ async function admitProjectRun(ctx: QueuedClaim) {
     await completeRejectedClaim(ctx, 'blocked', recoveryError)
     return conflict(recoveryError, 'checkpointRecoveryUnavailable')
   }
+  // Reject unassigned work before minting model credentials or reading task
+  // secrets. The lease and the response each recheck this exact assignment.
+  const blueprint = await authorizeBlueprintWorker(pool, { userId: caller.userId, workspaceId: taskWorkspaceId, runId, deviceId })
+  if (!blueprint) return conflict('Run has no current Blueprint assignment.', 'runInvalid')
   const policy = await resolveSubscriptionAndPolicy(ctx)
   if (policy instanceof Response) return policy
   if (projectEnvironment && definition?.projectExecution?.workspaceId !== taskWorkspaceId)
@@ -379,7 +384,7 @@ async function admitProjectRun(ctx: QueuedClaim) {
   }
   const key = await openRunModelCredential(ctx, policy.gateway)
   if (key instanceof Response) return key
-  return { ...ctx, taskRepository, taskInjection, servers, mcpAuthority, startup, earlier, resumeSessionId, freshEnvironmentCheckout,
+  return { ...ctx, blueprint, taskRepository, taskInjection, servers, mcpAuthority, startup, earlier, resumeSessionId, freshEnvironmentCheckout,
     leaseExpiresAt, portableTask, canCapturePortableTask, publication, initialModelCredential: key.modelCredential, creditsTokenHash: key.creditsTokenHash,
     recovery, requireWorktreeContinuation, threadScopeRunId, policy, cloudDesktop }
 }

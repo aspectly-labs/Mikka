@@ -8,7 +8,7 @@ import { seedCoordinator } from './support/coordinator-bot'
 const enabled = disposableDatabase()
 if (process.env.REQUIRE_DB === '1' && !enabled) throw new Error('Task intake requires a disposable loopback database')
 
-test('Bot chat rejects form commands before writing and accepts a natural request without staging a task', { skip: !enabled }, async () => {
+test('Bot chat rejects form commands before writing and accepts a natural request as runless Factory triage', { skip: !enabled }, async () => {
   const { pool } = await import('../lib/db')
   const { seedUser } = await import('./support/workspace-admin-db')
   const { acceptEveMessage, commitEveIngress } = await import('../lib/eve/submission')
@@ -35,7 +35,12 @@ test('Bot chat rejects form commands before writing and accepts a natural reques
     const events = await pool.query('SELECT "issueId",payload FROM coordinator_events WHERE "userId"=$1', [user])
     assert.deepEqual(events.rows, [{ issueId: null, payload: { text, source: 'person', submissionId: requestId } }])
     assert.equal((await pool.query('SELECT 1 FROM coordinator_messages WHERE "userId"=$1', [user])).rowCount, 1)
-    for (const table of ['issues', 'task_creation_receipts', 'factory_tasks', 'agent_runs']) {
+    assert.deepEqual((await pool.query(`SELECT th.kind,t."issueId",t.stage,t.status,a."runId",a.id
+      FROM factory_tasks t JOIN threads th ON th.id=t."threadId" JOIN factory_attempts a ON a."taskId"=t.id
+      WHERE t."userId"=$1`, [user])).rows, [
+      { kind: 'bot_home', issueId: null, stage: 'clarify', status: 'running', runId: null, id: accepted.eventId },
+    ])
+    for (const table of ['issues', 'task_creation_receipts', 'agent_runs']) {
       assert.equal((await pool.query(`SELECT 1 FROM ${table} WHERE "userId"=$1`, [user])).rowCount, 0, table)
     }
   } finally {
@@ -79,7 +84,24 @@ test('a host automation binds one task and reuses its delivered execution receip
     assert.equal('id' in regenerated && regenerated.id, receipt.taskId)
     const route = { sourceEventId: eventId, title: 'Another generated title', body: 'Generated details', rationale: 'Scheduled check', needsSpec: false,
       missingInformation: [], missingPermissions: [] }
-    const factory = await Promise.all([1, 2].map(() => asOwner(() => tools.intakeFactoryRequest(user, route, undefined, botId))))
+    const { registerSession } = await import('../lib/eve/scope')
+    const { withAuthorizedBotTool } = await import('../lib/eve/authorize-delegation')
+    const sessionId = 'wrun_' + randomUUID(), turnId = randomUUID()
+    await registerSession(scope, sessionId)
+    await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) VALUES($1,$2,$3)', [sessionId, turnId, eventId])
+    const call = { sessionId, turnId, sourceEventId: eventId, name: 'intake_factory_request', input: route }
+    const authorize = () => withAuthorizedBotTool(scope, call, () => asOwner(() => tools.intakeFactoryRequest(user, route, undefined, botId)))
+    // An event field alone cannot substitute for the scheduler's own receipt.
+    await assert.rejects(authorize(), { code: 'factorySourceMismatch' })
+    const definition = { task: { kind: 'dispatch_task', prompt: description } }
+    await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status)
+      VALUES($1,$2,$3,$4,$5,($1::uuid)::text,$6,$6,'active')`, [schedule.scheduleId, user, workspaceId, botId, eventId, definition])
+    await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,execution_decision,operation_id,attempts,
+      next_retry_at,finished_at,result) VALUES($1,$2,1,now(),$3,'succeeded','execute',$4,1,now(),now(),$5)`,
+    [requestId, schedule.scheduleId, definition, randomUUID(), { eventId, id: receipt.taskId, requestedBy: user }])
+    await assert.rejects(withAuthorizedBotTool(scope, { ...call, name: 'dispatch_run', input: { issueId: randomUUID() } },
+      async () => assert.fail('an automation cannot dispatch another issue')), { code: 'factorySourceMismatch' })
+    const factory = await Promise.all([authorize(), authorize()])
     for (const result of factory) assert.ok(result !== null && typeof result === 'object' && !('error' in result), JSON.stringify(result))
     assert.equal((await pool.query('select count(*)::int n from issues where "userId"=$1', [user])).rows[0].n, 1)
     assert.deepEqual((await pool.query('select "issueId" from factory_tasks where "userId"=$1', [user])).rows, [{ issueId: receipt.taskId }])

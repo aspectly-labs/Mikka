@@ -184,7 +184,7 @@ type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
  * with the exact persisted successor before moving custody. A quota fallback
  * may change its model credential, never its placement or harness. */
 export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string,
-  request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }) {
+  request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }, foremanAttemptId?: string) {
   const { LEASED_RUN_STATUSES } = await import('../run-retry')
   // After admission the successor owns the current attempt, while the
   // predecessor still owns the machine until this transfer commits.
@@ -254,7 +254,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
     JOIN ${bots} c ON c.id=b."botId" AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."archivedAt" IS NULL
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
-      AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, currentId)})
+      AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, currentId, false, request === 'followup' ? foremanAttemptId : undefined)})
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
       AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id=c.id AND t.archived_at IS NULL
       AND r."issueId" IS NULL AND r."botId"=t.bot_id AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
@@ -281,8 +281,8 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   return threadMachineTemplateKind(previous) === kind ? previous : null
 }
 
-export async function canReuseStandaloneMachine(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string, mode: StandaloneReuse) {
-  return Boolean(await standaloneMachineSource(client, actor, sourceId, mode))
+export async function canReuseStandaloneMachine(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string, mode: StandaloneReuse, foremanAttemptId?: string) {
+  return Boolean(await standaloneMachineSource(client, actor, sourceId, mode, foremanAttemptId))
 }
 
 export async function adoptStandaloneMachine(client: PoolClient, actor: Actor, runId: string, botId: string, sourceId: string) {

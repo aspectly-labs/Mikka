@@ -44,7 +44,9 @@ export class CloudClientStore {
     const { rows: [row] } = await database.query<RegistrationRow>('SELECT server_id,origin,base_path,service_url,secret FROM cloud_service_registration WHERE id=true')
     if (!row) return null
     const expected = selfHostedAddress(this.env)
-    if (row.service_url !== cloudServiceUrl(this.env) || row.origin !== expected.origin || row.base_path !== expected.basePath) throw new CloudServiceError('cloud_invalid_request', 'configuration')
+    // Ignore retired remote registrations before decrypting or using a grant.
+    if (row.service_url !== cloudServiceUrl(this.env)) return null
+    if (row.origin !== expected.origin || row.base_path !== expected.basePath) throw new CloudServiceError('cloud_invalid_request', 'configuration')
     return { serverId: row.server_id, origin: row.origin, basePath: row.base_path, serviceUrl: row.service_url,
       serverSecret: this.open<{ serverSecret: string }>(row.secret, 'registration', row.server_id).serverSecret }
   }
@@ -205,7 +207,7 @@ export class CloudClientStore {
   async view(userId: string, administrator: boolean) {
     const registration = await this.registration()
     const { rows } = await this.pool.query<BindingRow>('SELECT owner,scopes,revoked FROM cloud_service_bindings WHERE owner=ANY($1::text[])', [[`user:${userId}`, 'server']])
-    const personal = rows.find(row => row.owner === `user:${userId}`), team = rows.find(row => row.owner === 'server')
+    const personal = registration && rows.find(row => row.owner === `user:${userId}`), team = registration && rows.find(row => row.owner === 'server')
     return { registered: Boolean(registration), serverId: administrator ? registration?.serverId ?? null : null, serviceUrl: cloudServiceUrl(this.env), administrator,
       team: { connected: Boolean(team && !team.revoked), scopes: team?.scopes ?? [] },
       personal: { connected: Boolean(personal && !personal.revoked), revoked: Boolean(personal?.revoked), scopes: personal?.scopes ?? [] } }
@@ -220,11 +222,17 @@ export class CloudClientStore {
         SELECT server_id,revoked,scopes FROM cloud_service_bindings WHERE owner=ANY($1::text[])
         ORDER BY CASE WHEN owner='server' THEN 1 ELSE 0 END LIMIT 1
       ) b WHERE r.id=true`, [[`user:${userId}`, 'server'], scope])
-    return row?.enabled === true ? { serviceUrl: row.service_url } : null
+    return row?.enabled === true && row.service_url === cloudServiceUrl(this.env) ? { serviceUrl: row.service_url } : null
   }
 
   async connected(): Promise<boolean> {
-    const { rows: [row] } = await this.pool.query<{ connected: boolean }>(`SELECT EXISTS (SELECT 1 FROM cloud_service_bindings b JOIN cloud_service_registration r ON r.server_id=b.server_id WHERE b.revoked=false) AS connected`)
-    return row?.connected === true
+    const { rows: [row] } = await this.pool.query<{ service_url: string }>(`SELECT r.service_url FROM cloud_service_registration r
+      WHERE EXISTS (SELECT 1 FROM cloud_service_bindings b WHERE b.server_id=r.server_id AND NOT b.revoked) LIMIT 1`)
+    if (!row) return false
+    try { return row.service_url === cloudServiceUrl(this.env) }
+    catch (error) {
+      if (error instanceof CloudServiceError && error.detail === 'configuration') return false
+      throw error
+    }
   }
 }

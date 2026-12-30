@@ -17,11 +17,11 @@ import {
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
+import { foremanFlowSubquery } from './foreman'
 import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
 import { activeFactoryQuestion, FACTORY_MERGE_ISSUES, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed, factoryStagesSql, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
-import { evaluateBlueprintNextStage } from './blueprint-engine'
 
 type BlueprintQuery = Pick<Pool, 'query'>
 type CoreBlueprintStageId = Exclude<FactoryPublicStage, 'completed' | 'cancelled'>
@@ -52,7 +52,7 @@ type BlueprintScope = z.infer<typeof scopeSchema>
 const timestamp = z.union([z.string(), z.date()])
 const flowFacts = z.object({
   stage: z.enum(FACTORY_STAGES), status: z.enum(FACTORY_STATUSES), outcome: z.string().nullable(),
-  threadOnly: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
+  threadOnly: z.boolean(), delegated: z.boolean(), entrypoint: z.string().nullable(), questionSince: timestamp.nullable(),
   merged: z.boolean(), mergeIssue: z.enum(FACTORY_MERGE_ISSUES).nullable(), accepted: z.boolean(),
   turnKind: z.enum(ISSUE_TURN_STATES).nullable(), turnSince: timestamp.nullable(),
 })
@@ -74,7 +74,7 @@ function blueprintQuery({ ownerId, workspaceId, botId }: BlueprintScope) {
 WITH latest_tasks AS (
   SELECT DISTINCT ON ("issueId", CASE WHEN "issueId" IS NULL THEN "threadId" END)
     id, "userId", "workspaceId", "botId", "issueId", "threadId", "sourceEventId", "attemptId", "candidateId",
-    stage, status, reason, "updatedAt", ${jsonbText(sql`route`, 'outcome')} AS outcome,
+    stage, status, reason, reason='direct_turn' AND route ? 'eventId' AS delegated, "updatedAt", ${jsonbText(sql`route`, 'outcome')} AS outcome,
     ${jsonbText(jsonbPath(sql`route`, 'factoryExecution'), 'entrypoint')} AS entrypoint
   FROM ${factoryTasks}
   WHERE "userId" = ${ownerId} AND "workspaceId" = ${workspaceId}
@@ -84,7 +84,7 @@ authorized AS (
   SELECT t.id, t."userId", t."workspaceId", t."botId", t."issueId", t."threadId", t."attemptId",
     t."sourceEventId", i.status AS "issueStatus",
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
-    t.outcome, t.entrypoint, t."issueId" IS NULL AS "threadOnly",
+    t.outcome, t.entrypoint, t.delegated, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
     ${sql.raw(issueTurnState)} AS "turnKind", turn."updatedAt" AS "turnSince",
     (SELECT min(q."updatedAt") FROM factory_questions q
@@ -97,7 +97,7 @@ authorized AS (
   LEFT JOIN ${issues} i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   LEFT JOIN ${threads} th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
     AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
-    AND th.kind='work' AND th.archived_at IS NULL
+    AND (th.kind='work' OR (th.kind='bot_home' AND t.reason='foreman')) AND th.archived_at IS NULL
   ${sql.raw(factoryCandidateEvidence)}
   WHERE t.status NOT IN ('cancelled', 'revoked')
     ${botId ? sql`AND t."botId"=${botId}` : sql``}
@@ -111,7 +111,10 @@ authorized AS (
       AND mikka_resource_acl_allowed('account',t."userId",i."workspaceId",'task',i.id,'canReadContent')
       AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=t."botId" AND b."archivedAt" IS NULL))
     ))
-    AND ${sql.raw(factorySourceAllowed)}
+    AND CASE WHEN t.reason='foreman' THEN
+      NOT (t.stage='clarify' AND t.status='passed')
+      AND ${foremanFlowSubquery(ownerId, sql`t."threadId"`)} IS NOT NULL
+      ELSE ${sql.raw(factorySourceAllowed)} END
 ),
 scoped_tasks AS (
   SELECT * FROM authorized
@@ -119,14 +122,14 @@ scoped_tasks AS (
     OR (stage='execute' AND outcome='answer' AND status='passed')
 ),
 stage_agg AS (
-  SELECT stage, status, outcome, "threadOnly", entrypoint, merged, "mergeIssue", accepted,
+  SELECT stage, status, outcome, "threadOnly", entrypoint, delegated, merged, "mergeIssue", accepted,
     min("questionSince") AS "questionSince", "turnKind", min("turnSince") AS "turnSince", count(*)::integer AS cnt
-  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, merged, "mergeIssue", accepted, ("questionSince" IS NULL), "turnKind"
+  FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, delegated, merged, "mergeIssue", accepted, ("questionSince" IS NULL), "turnKind"
 ),
 recent AS (
   SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
     left(coalesce(nullif(t."threadTitle",''), work.title, t."issueTitle", ''), 200) AS title,
-    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.merged, t."mergeIssue", t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
+    t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.delegated, t.merged, t."mergeIssue", t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
     ARRAY(
       SELECT edge.id FROM ${factoryAttempts} visit
       CROSS JOIN LATERAL jsonb_array_elements_text(${jsonbPath(sql`visit.output`, 'blueprint', 'transitionIds')}) WITH ORDINALITY AS edge(id, position)
@@ -175,22 +178,8 @@ function projectStage(row: z.infer<typeof flowFacts>) {
   const outcome = factoryOutcome(task)
   const { workStatus } = publicFactoryState(task, { ...row, outcome })
   // Completed work stays on its last visited node. Terminal states aren't diagram nodes.
-  const stage = publicFactoryStage(row.stage, 'pending', false, row.threadOnly && outcome === 'answer') as CoreBlueprintStageId
+  const stage = publicFactoryStage(row.stage, 'pending', false, row.threadOnly && !row.delegated && outcome === 'answer') as CoreBlueprintStageId
   return { stage, workStatus }
-}
-
-/** Once a result is committed we can include the final edge. Never infer it
- * from a completed run, a missing pull request, or a different request. */
-function recordedTransitions(row: z.infer<typeof recentRunRowSchema>, workStatus: UserWorkStatus) {
-  const ids = row.transitionIds
-  if (!ids.length || row.threadOnly || workStatus !== 'done') return ids
-  const outcome = factoryOutcome({ route: { outcome: row.outcome } })
-  const closed = row.accepted || row.merged
-  if (!closed && (outcome !== 'answer' || row.stage !== 'execute' || row.status !== 'passed')) return ids
-  const exit = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
-    currentInternalStage: closed ? 'publish' : 'execute', outcome,
-  })
-  return [...ids, ...exit.transitionIds]
 }
 
 function emptyStageCounts(): Record<CoreBlueprintStageId, StageCountBucket> {
@@ -229,7 +218,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
     return {
       id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
-      transitionIds: recordedTransitions(row, workStatus),
+      transitionIds: row.transitionIds,
       workerId: row.workerId ?? (!row.threadOnly && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
       updatedAt: new Date(row.updatedAt).toISOString(),
     }

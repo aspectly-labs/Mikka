@@ -49,9 +49,10 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
   } })
   let externalRequests = 0
   t.mock.method(globalThis, 'fetch', async () => { externalRequests++; throw new Error('This fixture permits no external request') })
-  const [{ pool: app }, { workspacePool: workspace }, profiles, { bindAgentToConnection }, { queueCloudRun }, claims, { rebindExecutionDevice }, { authorizedClaimResponse }] = await Promise.all([
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
+  const [{ pool: app }, { workspacePool: workspace }, profiles, { bindAgentToConnection }, { queueFactoryCloudRun }, claims, { rebindExecutionDevice }, { authorizedClaimResponse }] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'), import('../lib/factory/agent-profile'),
-    import('../lib/model-dispatch'), import('../lib/computer/queue-run'), import('../lib/computer/claim'),
+    import('../lib/model-dispatch'), import('../lib/factory/queue-cloud'), import('../lib/computer/claim'),
     import('../lib/execution-identity'), import('../lib/run-claim-response'),
   ])
   appPool = app; workspacePool = workspace
@@ -139,7 +140,7 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
       assert.equal(selection.target.kind, 'cloud')
       const bindingId = await bindAgentToConnection(pool, scope, agentId, harness, connection, model)
       phase('queue')
-      const { runId } = await queueCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, readOnly: true })
+      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, readOnly: true })
       phase('handoff')
       const threadDevice = randomUUID()
       await pool.query('INSERT INTO devices (id,"ownerId",name,kind,enabled) VALUES ($1,$2,\'Fixture thread\',\'cloud\',true)', [threadDevice, ownerId])

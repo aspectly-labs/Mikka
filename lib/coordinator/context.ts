@@ -289,7 +289,9 @@ function appendAssistantMessageItem(
   // The stream that first showed this reply: its first text, tool or thinking.
   const stream = (message as { mikkaStreamId?: unknown }).mikkaStreamId
   const streamId = typeof stream === 'string' ? stream : undefined
-  const shows = Boolean(cited.text || steps.length || thought || stopped)
+  const handoff = (message as { mikkaFactoryRunId?: unknown }).mikkaFactoryRunId
+  const runs = typeof handoff === 'string' && /^[0-9a-f-]{36}$/i.test(handoff) ? [handoff] : []
+  const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
   // Native Eve stream IDs identify whole turns. Legacy streams can span several rounds of one reply.
   const nextEveTurn = streamId?.startsWith('eve:') && last?.streamId?.startsWith('eve:') && last.streamId !== streamId
   // A stopped-only round must keep its own identity and position, even after an older reply.
@@ -304,10 +306,11 @@ function appendAssistantMessageItem(
       ...(last.activity?.reasoningAt || readable ? { reasoningAt: [...last.activity?.reasoningAt ?? [], ...(readable ? [row.position] : [])] } : {}) }
     last.text = [last.text, cited.text].filter(Boolean).join('\n\n')
     last.tools.push(...tools)
+    for (const id of runs) if (!last.threads.includes(id)) last.threads.push(id)
     last.artifacts = [...new Set([...last.artifacts, ...cited.ids])]
     if (stopped) last.stopped = true
-  } else if (cited.text || tools.length || shown.length || stopped || thought) {
-    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text, tools, threads: [], createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)], ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}), ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
+  } else if (shows || shown.length) {
+    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text, tools, threads: runs, createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)], ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}), ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
     state.waiting.ids = []
     // Only a reply that shows ends the boundary; hidden tool-only steps do not.
     state.briefingBoundary = false

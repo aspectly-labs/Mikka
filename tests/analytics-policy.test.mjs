@@ -13,7 +13,7 @@ import { needsOfficialUi, officialRendererFiles } from '../scripts/official-ui-t
 import { analyticsPath, redactReplayRequest, sanitizeAnalyticsEvent } from '../lib/analytics-policy.ts'
 import { safeLanding } from '../lib/first-touch.ts'
 import { computerAcceptancePreview, computerProductionEnabled, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
-import { analyticsEnvironment, analyticsKey, analyticsPaths, inspectAnalyticsBuild, localAnalyticsRequest, requiredRuntimeResources, syntheticPostHogRequest, verifyRuntimeResources } from '../scripts/check-analytics-ssr.mjs'
+import { analyticsEnvironment, analyticsFixtureUrl, analyticsKey, analyticsPaths, inspectAnalyticsBuild, localAnalyticsRequest, requiredRuntimeResources, syntheticPostHogRequest, verifyRuntimeResources } from '../scripts/check-analytics-ssr.mjs'
 import { analyticsBrowserProfile } from '../scripts/analytics-browser-sandbox.mjs'
 import { POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST, POSTER_LICENSE_FILES, POSTER_RUNTIME_DIRECTORY } from '../lib/captures/poster-binary.mjs'
 
@@ -342,6 +342,9 @@ test('analytics acceptance preserves the three real anonymous routes and isolate
 
 test('all non-local browser HTTP and WebSocket requests are blocked before sending analytics', () => {
   const origin = 'http://localhost:3186'
+  assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com/mikka?test=1', origin), origin + '/mikka?test=1')
+  assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com//other.test', origin), origin + '//other.test')
+  assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com.other.test/', origin), null)
   for (const value of ['/mikka', 'http://localhost:3186/mikka', 'ws://localhost:3186/live']) {
     assert.equal(localAnalyticsRequest(value.startsWith('/') ? origin + value : value, origin), true)
   }
@@ -382,7 +385,10 @@ test('analytics build proof checks actual packaged bytes, public Vite entry and 
   const result = await inspectAnalyticsBuild(root)
   assert.equal(result.assets.size, 1)
   assert.deepEqual([...result.configuredAssets], ['/mikka/assets/index-real.js'])
-  assert.equal(result.resources.count, 3)
+  assert.deepEqual(result.resources, { count: 2, required: [
+    'packages/daemon/scripts/official-e2b-instance-bootstrap.sh',
+    'packages/daemon/scripts/refresh-cloud-worker.py',
+  ] })
   await write('.output/public/mikka/assets/index-real.js', 'wrong asset')
   await assert.rejects(inspectAnalyticsBuild(root), /served asset/)
   await assert.rejects(verifyRuntimeResources(root, { ...built, resources: built.resources.slice(1) }), /Required runtime/)

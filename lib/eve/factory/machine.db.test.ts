@@ -135,6 +135,8 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
 
   const { db, pool } = await import('@/lib/db')
   const { admitWorkThread } = await import('../../threads/store')
+  const { factoryRuntimeForBot } = await import('../../factory/runtime')
+  const { factoryBinding } = await import('../../factory/dispatch')
   const { workspacePool } = await import('@/lib/workspace-db')
   t.after(() => Promise.allSettled([pool.end(), workspacePool.end()]))
 
@@ -151,6 +153,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
   const repoKey = 'v2/github.com/example/eve-factory-billing'
   const remoteUrl = 'https://github.com/example/eve-factory-billing.git'
   const botId = await seedBoundBot(fixture, workspaceId, ownerId, { name: 'Factory Bot' })
+  const { store } = factoryRuntimeForBot(botId)
   const agentId = await seedAgent(fixture, ownerId)
   await fixture.query(
     `INSERT INTO devices (id,"ownerId",name,kind,enabled,harnesses)
@@ -175,7 +178,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
     )
     await fixture.query(
       `INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
-       VALUES ($1,$2,$3,$4,'user_message',$5,'{"taskDestination":{"kind":"cloud","provider":"cloudflare"}}',now())`,
+       VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Fix issue","taskDestination":{"kind":"cloud","provider":"cloudflare"}}',now())`,
       [eventId, ownerId, botId, issueId, `eve-factory-test:${eventId}`],
     )
     const taskMachine = {
@@ -212,7 +215,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
     const threadId = await admitWorkThread(db, { workspaceId, ownerId, issueId, botId, environmentId: null })
     await fixture.query(
       `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","workspaceId",thread_id)
-       VALUES ($1,$2,$3,$4,$5,$6,'queued','execute','main','Fix issue',$7,$8,$9,$10)`,
+       VALUES ($1,$2,$3,$4,$5,$6,'queued','implement','main','Fix issue',$7,$8,$9,$10)`,
       [runId, ownerId, issueId, agentId, deviceId, repoId, botId, JSON.stringify(definition), workspaceId, threadId],
     )
     await fixture.query(
@@ -224,7 +227,14 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
        VALUES ($1,$2,$3,$4,$5,$6,'starting',$7,$8,$9)`,
       [runId, workspaceId, ownerId, botId, hostedSnapshot, initialOpId, issueId, deviceId, repoId],
     )
-    return { runId, issueId }
+    const { task } = await store.route(ownerId, { issueId, eventId: randomUUID(), sourceEventId: eventId, rationale: 'Fix issue' })
+    const session = { runId, issueId, taskId: task.id, attemptId: task.attemptId, workerId: 'implementer', role: 'implementer' as const }
+    const count = openedGrants.length
+    await assert.rejects(openEveFactoryMachine(pool, actor, session), { code: 'eveFactoryRouteMismatch' })
+    const bound = await store.apply(ownerId, factoryBinding(task), randomUUID(), { action: 'bind_run', runId })
+    await assert.rejects(openEveFactoryMachine(pool, actor, { ...session, attemptId: randomUUID() }), { code: 'eveFactoryRouteMismatch' })
+    assert.equal(openedGrants.length, count)
+    return { ...session, binding: factoryBinding(bound.task) }
   }
 
   const { openEveFactoryMachine, releaseEveFactoryMachine } = await import('./machine')
@@ -240,7 +250,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
 
   // 1) Metered Cloudflare run: open holds cgroup list max, release settles exact measured usage.
   const meteredRun = await seedFactoryRun({ metered: true })
-  const turn1 = await openEveFactoryMachine(pool, actor, meteredRun.runId)
+  const turn1 = await openEveFactoryMachine(pool, actor, meteredRun)
   assert.equal(openedGrants.at(-1)?.operationId, turn1.operationId)
   assert.equal(openedGrants.at(-1)?.metered, true)
   assert.equal(openedGrants.at(-1)?.size, 'standard-3')
@@ -289,7 +299,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
 
   // 2) Second role turn on the same run allocates a new operationId starting at meter index 0.
   nextMeterSample = { provisionedMs: 60_000, activeVcpuMs: 10_000 }
-  const turn2 = await openEveFactoryMachine(pool, actor, meteredRun.runId)
+  const turn2 = await openEveFactoryMachine(pool, actor, meteredRun)
   assert.notEqual(turn2.operationId, turn1.operationId)
   await releaseEveFactoryMachine(pool, actor, meteredRun.runId, turn2.operationId)
   assert.deepEqual(meterRequests.at(-1), { operationId: turn2.operationId, index: 0, rollover: false })
@@ -300,11 +310,14 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
     [turn2UsageId],
   )
   assert.deepEqual(settledTurn2, { state: 'settled', cost: expectedTurn2Cost })
+  await store.apply(ownerId, meteredRun.binding, randomUUID(), { action: 'revoke', reason: 'End this test assignment.' })
+  await assert.rejects(openEveFactoryMachine(pool, actor, meteredRun), { code: 'eveFactoryRouteMismatch' })
+  assert.equal(openedGrants.length, 2)
 
   // 3) Metered open failure fences DO via /v1/park and settles hold immediately to $0 (not_started).
   failOpen = true
   const failedRun = await seedFactoryRun({ metered: true })
-  await assert.rejects(() => openEveFactoryMachine(pool, actor, failedRun.runId))
+  await assert.rejects(() => openEveFactoryMachine(pool, actor, failedRun))
   failOpen = false
   const failedOpId = openedGrants.at(-1)!.operationId
   assert.ok(parkedOperations.includes(failedOpId), 'open failure must park/fence abandoned DO operation')
@@ -321,7 +334,7 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
   failCleanup = true
   const outageRun = await seedFactoryRun({ metered: true })
   await assert.rejects(
-    () => openEveFactoryMachine(pool, actor, outageRun.runId),
+    () => openEveFactoryMachine(pool, actor, outageRun),
     (error: unknown) => !(error instanceof AggregateError) && error instanceof CloudflareTaskProviderError && error.status === 503,
   )
   failOpen = false
@@ -329,6 +342,6 @@ test('Eve Factory Cloudflare machines require measured compute and deliver actua
 
   const before = openedGrants.length
   const legacy = await seedFactoryRun({ metered: false })
-  await assert.rejects(openEveFactoryMachine(pool, actor, legacy.runId), { code: 'eveFactoryComputeUnavailable' })
+  await assert.rejects(openEveFactoryMachine(pool, actor, legacy), { code: 'eveFactoryComputeUnavailable' })
   assert.equal(openedGrants.length, before)
 })

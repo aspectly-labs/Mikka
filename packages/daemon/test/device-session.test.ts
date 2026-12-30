@@ -110,7 +110,7 @@ it('sends the session header on every request, including the ones the daemon sen
     seen.push({ path: url.pathname + url.search, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
     const body = url.pathname.endsWith('/register') ? { deviceId: 'device-1', workspaceId: '10000000-0000-4000-8000-000000000002' }
       : url.pathname.endsWith('/report') ? {}
-      : url.pathname.endsWith('/gateway') ? { url: 'wss://gateway.example.test/device', protocol: `mikka-ticket-1-${'a'.repeat(64)}` }
+      : url.pathname.endsWith('/gateway') ? { url: 'wss://mikka.example.test/device', protocol: `mikka-ticket-1-${'a'.repeat(64)}` }
       : url.pathname.endsWith('/commands') ? { commands: [] }
       : url.pathname.endsWith('/repos') ? { repos: [] }
       : url.pathname.endsWith('/runs') ? { runIds: [] } : null

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   daemonUpdateFailureSchema,
   devicePaths,
+  deviceClaimSchema,
   deviceReportResultSchema,
   deviceReportSchema,
   deviceSessionReportSchema,
@@ -20,6 +21,22 @@ import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-m
 import { scrubMcpCheckTools } from './mcp-check'
 import { runSummarySchema } from './daemon'
 import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
+
+it.each(['codex', 'claude_code'])('only admits %s for a matching Blueprint worker attempt', harness => {
+  const run = { runId: crypto.randomUUID(), issueId: crypto.randomUUID(), deviceId: crypto.randomUUID(),
+    repoId: crypto.randomUUID(), prompt: 'Implement a change', harness, kind: 'implement' }
+  const blueprint = { taskId: crypto.randomUUID(), attemptId: crypto.randomUUID(), stage: 'execute',
+    workerId: 'implementer', digest: 'a'.repeat(64) }
+  expect(deviceClaimSchema.safeParse(run).success).toBe(false)
+  for (const invalid of [
+    { stage: 'clarify' }, { stage: 'approval' }, { stage: 'execute', workerId: '' }, { stage: 'review' },
+    { taskId: 'invalid' }, { attemptId: undefined }, { workerId: 'a'.repeat(65) }, { digest: 'a'.repeat(63) },
+  ]) expect(deviceClaimSchema.safeParse({ ...run, blueprint: { ...blueprint, ...invalid } }).success).toBe(false)
+  for (const [kind, stage, workerId] of [['plan', 'spec', 'planner'], ['implement', 'execute', 'implementer'], ['acceptance', 'review', 'reviewer']]) {
+    const assignment = { ...run, kind, blueprint: { ...blueprint, stage, workerId } }
+    expect(deviceClaimSchema.parse(assignment)).toEqual(assignment)
+  }
+})
 
 it('keeps the standalone turn diff on checkpoint uploads only', () => {
   const patch = 'H4sIAAAAAAAAAwMAAAAAAAAAAAA='

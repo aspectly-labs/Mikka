@@ -285,7 +285,13 @@ export async function readThreadTitles(threadIds: string[]) {
     import('@/lib/conversation-directory'), import('@/lib/db'),
   ])
   const titles = await directoryThreadReferences(pool, reader, workspaceId, [...new Set(ids.data)])
-  return Array.from(titles, ([threadId, { title }]) => ({ threadId, title }))
+  const labels = Array.from(titles, ([threadId, { title }]) => ({ threadId, title }))
+  const rest = ids.data.filter(id => !titles.has(id))
+  if (rest.length) {
+    const { readForemanTitles } = await import('@/lib/threads/foreman-directory')
+    labels.push(...await readForemanTitles(pool, reader, workspaceId, rest))
+  }
+  return labels
 }
 
 export async function listConversations(input: DirectoryInput) {

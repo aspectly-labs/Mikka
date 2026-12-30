@@ -30,7 +30,7 @@ import {
   getUserId, getWorkspaceReader, linkedThread, requireThreadHumanSession, issueThreadAccess, readAgents, readDevices,
   readableThread, requireThreadMembers, threadColumns, threadIdentityColumns, threadListColumns,
   threadReviewActor, withOwnWorkspaceRun,
-  type AgentView, type DeviceView, type IssueThreadDetail,
+  type AgentView, type DeviceView,
   type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
 } from './_internal/agents-auth'
 import {
@@ -154,8 +154,14 @@ export async function getIssueThreadContext(issueId: string | null, runId: strin
   })
 }
 export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before, requireRunChain)) }
-export async function getIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null): Promise<IssueThreadDetail> {
-  return withDatabaseOperation('/actions/threads/detail', () => readIssueThreadImpl(requireRunChain, issueId, runId, after))
+export async function getIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null) {
+  return withDatabaseOperation('/actions/threads/detail', async () => {
+    const native = () => readIssueThreadImpl(requireRunChain, issueId, runId, after)
+    if (issueId !== null || !after || !('kind' in after) || after.kind !== 'history') return native()
+    const reader = await getWorkspaceReader()
+    const { readFactoryHistory } = await import('./_internal/agents-foreman-history')
+    return readFactoryHistory(reader.id, reader[tokenWorkspace], runId, native)
+  })
 }
 export async function getThreadInstructions(issueId: string | null, runId: string): Promise<string> {
   return withDatabaseOperation('/actions/threads/instructions', async () => {
@@ -309,18 +315,42 @@ export async function getThreadGitStatus(issueId: string | null, runId: string) 
   })
 }
 
-export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
+export async function getThreadModelMenu({ threadId, expectedLatestRunId }: { threadId: string; expectedLatestRunId: string }) {
+  const reader = await getWorkspaceReader()
+  const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+  if (!chain || chain.latestRunId !== expectedLatestRunId.toLowerCase() || chain.codexPlanEnabled || chain.attempts.at(-1)?.nativeGoal) return null
+  const { row, issue } = await readableThread(null, chain.latestRunId, threadIdentityColumns)
+  if (!issue || row.userId !== reader.id || row.workspaceId !== reader[tokenWorkspace]) return null
+  const target = await readHumanControlTarget(db, reader.id, row.id, chain.rootRunId, issue.id)
+  if (!target || isReadOnlyForHuman(target)) return null
+  const { threadModelMenu } = await import('@/lib/thread-model-menu')
+  return threadModelMenu(reader, reader[tokenWorkspace], issue.id, row.id)
+}
+
+export async function startThread(input: import('@/lib/threads/foreman-input').FactoryThreadStart) {
   const reader = await getWorkspaceReader()
   await requireThreadHumanSession(reader.id)
-  const { startStandaloneThread } = await import('@/lib/threads/standalone')
-  return actAs(reader, () => startStandaloneThread(reader, reader[tokenWorkspace], input))
+  const { startFactoryThread } = await import('@/lib/threads/foreman-intake')
+  return actAs(reader, () => startFactoryThread({ ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, input))
 }
 
 type ThreadReplyInput = Omit<SendIssueThreadMessageInput, 'issueId' | 'runId'> & { threadId: string }
 
-export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
+export async function replyToThread({ threadId, ...reply }: ThreadReplyInput | import('@/lib/threads/foreman-input').ForemanReply) {
   return runAction(async () => {
     const reader = await getWorkspaceReader()
+    if ('expectedTurnId' in reply) {
+      await requireThreadHumanSession(reader.id)
+      const { replyFactoryThread } = await import('@/lib/threads/foreman-intake')
+      const receipt = await actAs(reader, () => replyFactoryThread(
+        { ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, { threadId, ...reply },
+      ))
+      const accepted: { sent: true; threadId: string; duplicate: boolean; continued?: never; runId?: never } =
+        { sent: true, threadId: receipt.threadId, duplicate: receipt.duplicate }
+      return accepted
+    }
+    if (reply.modelChoice && (!reply.expectedLatestRunId || !reply.expectedOwnerId || !reply.expectedWorkspaceId))
+      throw new ActionFailureError('validationGeneric')
     const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
     if (!chain) throw new ActionFailureError('runNotFound')
     const { threadReplyTarget } = await import('@/lib/thread-submission')
@@ -334,8 +364,14 @@ export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
   })
 }
 
-export async function stopThread({ threadId, expectedLatestRunId }: { threadId: string; expectedLatestRunId: string }) {
+export async function stopThread(input: { threadId: string; expectedLatestRunId: string } | { threadId: string; expectedTurnId: string }) {
   const reader = await getWorkspaceReader()
+  if ('expectedTurnId' in input) {
+    await requireThreadHumanSession(reader.id)
+    const { stopForemanTurn } = await import('@/lib/threads/foreman-runtime')
+    return actAs(reader, () => stopForemanTurn(reader.id, reader[tokenWorkspace], input.threadId, input.expectedTurnId))
+  }
+  const { threadId, expectedLatestRunId } = input
   const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
   if (!chain) throw new ActionFailureError('runNotFound')
   if (chain.latestRunId !== expectedLatestRunId.toLowerCase()) throw new ActionFailureError('threadReplaced')

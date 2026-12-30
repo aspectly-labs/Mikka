@@ -2,6 +2,7 @@ import 'server-only'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
+import { authorizeBlueprintWorker } from '../factory/blueprint-authority'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
@@ -80,6 +81,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
     ])
   ).rows[0]
   if (!parent?.issueId) throw unavailable()
+  if (!await authorizeBlueprintWorker(tx, { ...actor, runId })) throw unavailable()
   // The established answer/recovery receipt locks the Factory task before the
   // Run or machine. A Run's claimed native session ID alone cannot authorize a wake.
   const wakingQuestion = Boolean(parent.questionContinuation?.requireSessionResume && parent.status === 'queued' && !parent.startedAt)
@@ -90,7 +92,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     'thread-task-machine:' + actor.userId + ':' + actor.workspaceId + ':' + parent.issueId,
   ])
-  if (pending) await lockPendingTaskStartup(tx, actor, runId, pending)
+  if (pending) await lockPendingTaskStartup(tx, actor, runId)
   const run = (
     await tx.query(
       `SELECT r.*,repo."repoPath",repo."remoteUrl",repo."verifyCommand" FROM agent_runs r

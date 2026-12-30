@@ -37,7 +37,7 @@ test('Open Factory Spec v0.2.0 core blueprint validates, digests deterministical
   assert.ok(
     flattened
       .find(entry => entry.stage.id === 'triage')
-      ?.stage.to.some(t => t.to === 'completed' && t.rule?.outcomeIn?.includes('answer') && t.rule?.directAnswer === true),
+      ?.stage.to.some(t => t.to === 'handoff' && t.rule?.outcomeIn?.includes('answer') && t.rule?.directAnswer === true),
   )
   assert.ok(
     flattened
@@ -45,7 +45,7 @@ test('Open Factory Spec v0.2.0 core blueprint validates, digests deterministical
       ?.stage.to.some(t => t.to === 'implement' && t.rule?.repair === true),
   )
   const [answer, direct] = CORE_FACTORY_BLUEPRINT.scopes[0].to
-  assert.deepEqual(answer.rule, { outcomeIn: ['answer'] })
+  assert.deepEqual(answer.rule, { outcomeIn: ['answer'], directAnswer: false })
   assert.deepEqual(direct.rule, { outcomeIn: ['deliverable'], directDelivery: true })
   assert.deepEqual(
     CORE_FACTORY_BLUEPRINT.scopes[0]?.to.map(t => t.to),

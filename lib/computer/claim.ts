@@ -1,5 +1,6 @@
 import { connectForCommitEffects } from '../db/commit-effects'
 import { syncDirectTurn } from '../factory/direct-turn-store'
+import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import 'server-only'
 import { withRunWorkspace } from '@/lib/run-completion'
 import { assertLockedRunProfileClaim, refreshCloudRunProfileClaim } from '@/lib/factory/profile-admission'
@@ -53,7 +54,7 @@ export async function requeueLocalClaim(pool: Pool, claim: { runId: string; user
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
-type BeforeClaim = (tx: PoolClient) => Promise<boolean | void>
+type BeforeClaim = (tx: PoolClient, blueprint: BlueprintGrant) => Promise<boolean | void>
 type AfterClaim = (tx: PoolClient) => Promise<void>
 type Actor = { userId: string; workspaceId: string }
 type Computer = { botId: string; ownerId: string; display: string; policyVersion: number; permission: ComputerPermission }
@@ -105,8 +106,12 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       // The device's saved concurrency limit is enforced here, where the claim commits.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('device-capacity:' || $1::uuid::text,0))", [deviceId])
       if (!cloud) await client.query('SELECT id FROM devices WHERE id=$1 FOR SHARE', [deviceId])
+      // Mandatory for both local and cloud leases, even for internal callers
+      // without a beforeClaim hook. Lock the Factory pair before the run.
+      const blueprint = await authorizeBlueprintWorker(client, { ...actor, runId, deviceId })
+      if (!blueprint) { await client.query('ROLLBACK'); return null }
       await executionIdentityForRun(client, runId)
-      if (beforeClaim && (await beforeClaim(client)) === false) { await client.query('ROLLBACK'); return null }
+      if (beforeClaim && (await beforeClaim(client, blueprint)) === false) { await client.query('ROLLBACK'); return null }
       const run = (await client.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', actor.workspaceId])).rows[0]
       if (!run || await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return null }
       await assertLockedRunProfileClaim(client, run)

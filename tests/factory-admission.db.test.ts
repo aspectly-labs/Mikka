@@ -47,18 +47,13 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { lockCliAgentPolicy } = await import('../lib/agent-tool-approval/policy-store')
   const { factoryStore, dispatchFactoryRun, factoryQuestions } = await import('../lib/factory/server')
   const { factoryBinding } = await import('../lib/factory/dispatch')
-  const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../lib/factory/transaction')
+  const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, withFactoryTransaction } = await import('../lib/factory/transaction')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const fixtures: Fixture[] = []
 
   async function transaction<T>(f: Fixture, work: (tx: PoolClient) => Promise<T>) {
-    return withProjectResourceLease(f.userId, f.workspaceId, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error }
-    finally { tx.release() }
-    })
+    return withProjectResourceLease(f.userId, f.workspaceId, () => withFactoryTransaction(pool, work))
   }
   // The workspace is the only policy source (per-Bot and per-worker layers are
   // retired), so the fixture writes the workspace row directly.
@@ -580,6 +575,10 @@ test('real Factory admission preserves host scope, policy and transaction owners
       const origin = await dispatch(f)
       await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now(),"sessionId"=\'synthetic-completed-source\' WHERE id=$1', [origin.runId])
       const next = await transaction(f, tx => queueFactoryRun(tx, f.userId, internalInput(f, `skill:${randomUUID()}`), null, undefined, origin.runId))
+      const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
+      const worker = await authorizeBlueprintWorker(pool, { userId: f.userId, workspaceId: f.workspaceId, runId: next.runId })
+      assert.equal(worker?.stage, 'execute')
+      assert.notEqual(worker?.taskId, f.task.id)
       const child = (await pool.query('SELECT "botId","agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])).rows[0]
       assert.equal(child.botId, null)
       assert.equal(child.agentDefinition.repositoryAdmission.requestEventId, f.eventId)

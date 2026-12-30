@@ -25,7 +25,9 @@ export const standaloneReceipt = `root."dispatchKey" LIKE 'standalone:%' AND roo
 export function directEvidenceSql(receipt: typeof standaloneReceipt | 'work.standalone' = standaloneReceipt) {
   return dialect.sqlToQuery(sql`CASE WHEN ${agentRuns.issueId} IS NULL AND ${sql.raw(receipt)}
       AND ${jsonbText(jsonbPath(agentRuns.agentDefinition, 'factoryExecution'), 'entrypoint')}='thread'
-    THEN jsonb_build_object('outcome', ${jsonbText(agentRuns.report, 'factoryOutcome')}, 'stopReason', ${agentRuns.stopReason},
+    THEN jsonb_build_object('delegated', EXISTS (
+      SELECT 1 FROM ${factoryAttempts} admitted WHERE admitted."runId"=${agentRuns.id} AND admitted.output ? 'foremanEventId'
+    ), 'outcome', ${jsonbText(agentRuns.report, 'factoryOutcome')}, 'stopReason', ${agentRuns.stopReason},
       'finished',${agentRuns.finishedAt} IS NOT NULL, 'stopRequested',${agentRuns.stopRequestedAt} IS NOT NULL,
       'question', ${agentRuns.report} ? 'question' OR ${jsonbPath(agentRuns.report, 'openQuestions')} <> '[]'::jsonb) END`).sql
 }

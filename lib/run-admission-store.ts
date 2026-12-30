@@ -83,6 +83,7 @@ export async function acceptLocalRun(input: {
   pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
   retryAttempt?: number
+  replayRunId?: string
   factoryContext?: import('./factory/dispatch').FactoryQueueContext
 }, existing?: PoolClient, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string; status?: typeof agentRuns.$inferSelect.status; replayed?: boolean }> {
   const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
@@ -224,17 +225,18 @@ export async function acceptLocalRun(input: {
     if (input.dispatch?.requestKey) {
       const [prior] = await tx.select(admissionColumns).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.dispatchKey, input.dispatch.requestKey))).limit(1)
       if (prior) {
-        if (prior.dispatchFingerprint !== dispatchHash || !await replayMatches(prior)) throw new ActionFailureError('runDispatchKeyConflict')
+        if ((input.replayRunId && input.replayRunId !== prior.id) || prior.dispatchFingerprint !== dispatchHash || !await replayMatches(prior)) throw new ActionFailureError('runDispatchKeyConflict')
         return { runId: prior.id, status: prior.status, replayed: true }
       }
     }
     if (input.requestEventId && !input.continuation) {
       const [prior] = await tx.select(admissionColumns).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), isNull(agentRuns.deletedAt), sql`${agentRuns.agentDefinition}->'repositoryAdmission'->>'requestEventId' = ${input.requestEventId}`)).limit(1)
       if (prior) {
-        if (!await replayMatches(prior)) throw invalid('sourceRunMismatch')
+        if ((input.replayRunId && input.replayRunId !== prior.id) || !await replayMatches(prior)) throw invalid('sourceRunMismatch')
         return { runId: prior.id }
       }
     }
+    if (input.replayRunId) throw new ActionFailureError('runDispatchKeyConflict')
     const { retry, siblingRelation, activeScope } = siblingAdmissionScope(input, source)
     const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), activeScope))
     // Delegation admits only while the declared parent is this task's one live
@@ -267,6 +269,7 @@ export async function acceptLocalRun(input: {
     const threadId = await admitWorkThread(tx, {
       ownerId: input.userId, workspaceId: task.workspaceId, issueId: task.id, botId: input.botId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
+      threadIntake: !input.delegation && !input.fork && input.factoryContext?.factoryExecution?.entrypoint === 'thread',
     })
     const traceContext = captureTraceContext({ runId: input.id, threadId, taskId: task.id, posthogDistinctId: input.userId })
     if (traceContext) definition.traceContext = traceContext

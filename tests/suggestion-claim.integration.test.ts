@@ -15,6 +15,7 @@ const fixtureSchema = `suggestion_artifact_${randomUUID().replaceAll('-', '')}`
 let scope: ReturnType<typeof import('../lib/db/request-scope').createRequestDatabaseScope>
 const check = (name: string, run: () => Promise<void>) => test(name, () => scope.run(run))
 let owner = 'owner'
+const botId = randomUUID()
 const jobs: string[] = []
 const wakes = () => jobs.filter(label => label === 'after:coordinator-wake').length
 let action: typeof import('../app/actions/coordinator').sendSuggestion
@@ -52,13 +53,21 @@ before(async () => {
   await scope.run(() => pool.query(`CREATE TABLE suggestions (id uuid primary key,"botId" uuid, "userId" text not null, source text not null, "externalId" text not null, action text not null, title text not null, url text, actor text, shown boolean not null, "decidedBy" text not null, probability real, level text, "matterKey" text, "actionTitle" text, required boolean not null default false, "occurredAt" timestamptz not null, "dismissedAt" timestamptz, "createdAt" timestamptz not null default now()); CREATE TABLE coordinator_events (id uuid primary key, "userId" text not null, "botId" uuid, kind text not null, "dedupeKey" text not null unique, "issueId" uuid, "runId" uuid, payload jsonb not null CHECK (position('fail-fixture' in payload::text) = 0), tier text, "lastTriageAttemptAt" timestamptz, "triageDecision" jsonb, "deliveredAt" timestamptz, "createdAt" timestamptz not null default now())`))
   await scope.run(async () => pool.query(await readFile(new URL('../drizzle/20261031002604_coordinator_wake_recovery.sql', import.meta.url), 'utf8')))
   // The artifact list credits a run's versions to its Agent (R-78), so it reads the run tables too.
-  await scope.run(() => pool.query(`CREATE TABLE agents (id uuid primary key, "userId" text not null, harness text not null, name text not null); CREATE TABLE agent_runs (id uuid primary key, "userId" text not null, "agentId" uuid not null, "botId" uuid, "agentDefinition" jsonb); CREATE TABLE bots (id uuid primary key, "ownerId" text not null, name text not null); CREATE TABLE computer_run_bindings ("runId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE bot_cloud_runtimes ("agentId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE coordinator_bots ("ownerId" text, "workspaceId" uuid, "botId" uuid)`))
+  await scope.run(() => pool.query(`CREATE TABLE agents (id uuid primary key, "userId" text not null, harness text not null, name text not null); CREATE TABLE agent_runs (LIKE public.agent_runs INCLUDING ALL); CREATE TABLE bots (id uuid primary key, "ownerId" text not null, name text not null, "workspaceId" uuid, "environmentId" uuid, "archivedAt" timestamptz); CREATE TABLE computer_run_bindings ("runId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE bot_cloud_runtimes ("agentId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE coordinator_bots ("ownerId" text, "workspaceId" uuid, "botId" uuid)`))
+  await scope.run(async () => {
+    await pool.query(`CREATE TABLE device_foremen (LIKE public.device_foremen INCLUDING ALL);
+      CREATE TABLE threads (LIKE public.threads INCLUDING ALL);
+      CREATE TABLE factory_tasks (LIKE public.factory_tasks INCLUDING ALL);
+      CREATE TABLE factory_attempts (LIKE public.factory_attempts INCLUDING ALL)`)
+    await pool.query(`INSERT INTO bots (id,"ownerId",name,"workspaceId","environmentId")
+      VALUES ($1,'owner','Suggestion Bot',$2,$3)`, [botId, workspaces.get('owner'), randomUUID()])
+  })
   // A Factory acceptance report is an Artifact with this index row (listArtifacts reads its task).
   await scope.run(() => pool.query(`CREATE TABLE factory_acceptance_artifacts ("taskId" uuid primary key, "artifactId" uuid not null unique)`))
   await scope.run(() => pool.query(`CREATE TABLE artifacts (id uuid primary key, "userId" text not null, kind text not null, engine text not null default 'native', "externalId" text, "artifactType" text, title varchar(200) not null, "runId" uuid, "issueId" uuid, "latestVersion" int not null default 1, "createdAt" timestamptz not null default now(), "updatedAt" timestamptz not null default now()); CREATE TABLE artifact_versions (id uuid primary key, "artifactId" uuid not null, version int not null, "storageKey" text not null, "inlineContent" text, sha256 text not null, size int not null, "authorName" text not null, "createdAt" timestamptz not null default now(), unique("artifactId",version))`))
 })
 afterTests(async () => { await scope?.close(); await pool?.end(); await (await import('../lib/workspace-db')).workspacePool.end() })
-async function seed(key: string, title = 'synthetic') { await db.insert(suggestions).values({ id: key, userId: 'owner', source: 'gmail', externalId: key, action: 'reply', title, shown: true, decidedBy: 'rule', occurredAt: new Date() }) }
+async function seed(key: string, title = 'synthetic') { await db.insert(suggestions).values({ id: key, botId, userId: 'owner', source: 'gmail', externalId: key, action: 'reply', title, shown: true, decidedBy: 'rule', occurredAt: new Date() }) }
 function gate() { const ready = new Promise<void>(r => { signal = r }); const proceed = new Promise<void>(r => { release = r }); return { ready, proceed } }
 
 check('a concurrent dismiss wins before send: no event or wake', async () => {
@@ -99,6 +108,9 @@ check('failed insert rolls claim back; a successful send has an idempotent recei
   await db.update(suggestions).set({ actionTitle: 'Changed after claim' }).where(eq(suggestions.id, retry))
   assert.deepEqual(await action(retry), { error: 'submissionConflict', params: undefined })
   assert.equal((await db.select().from(coordinatorEvents)).length, 1)
+  const admitted = await pool.query(`SELECT t.stage,t.status FROM factory_tasks t JOIN coordinator_events e
+    ON e.id=t."attemptId" AND e."botId"=t."botId" AND e."userId"=t."userId" WHERE t."botId"=$1`, [botId])
+  assert.deepEqual(admitted.rows, [{ stage: 'clarify', status: 'running' }])
   assert.equal(wakes(), 3)
 })
 

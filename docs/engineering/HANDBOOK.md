@@ -104,6 +104,10 @@ Build inside Mikka's Pit-of-Success primitives so recurring security, SQL, proto
 | `aspectly-labs/Mikka-frontend` (public) | Shared Web and Electron UI, client, design and interaction tests | Paid UI source, copied assets, production credentials | `Mikka-frontend/scripts/policy.mjs`, `Mikka-frontend/scripts/budget.mjs` |
 | `aspectly-labs/mikka-cloud` (private) | Deployment policy, secret delivery (Infisical OIDC), staging/production promotion, rollback, runtime monitors, ops scheduler | Product application source | `scripts/ci/private-runner-placement.mjs` |
 
+### Sign-in before product use
+
+Every person must sign in before they can enter a workspace, configure a harness, choose a model, or start or operate a Factory turn. This applies equally to the web app, desktop, CLI and execution on a personal device. The service enforces identity and workspace permissions for each operation. Neither a loopback address nor an installed or paired device grants human access. Reuse only a validated session. Sign-out and session expiry close access until the person signs in again. Both Mikka Cloud and a user-operated Mikka server can authenticate the account. Scope settings, keys and connections to the selected server and account. Start with empty defaults on switch, then load that account's configuration. A self-hosted client must relay only through its own server, including when offline or retrying. Device execution runs on the paired computer. See the [sign-in decision](../design/decisions/2026-12-30-0158-sign-in-before-work.md).
+
 ### Seven-layer backend and cross-repo primitive architecture
 
 Every recurring defect class maps to one executable primitive layer (full path map in [`docs/architecture/primitives.md`](../architecture/primitives.md)):

@@ -40,9 +40,9 @@ const workerRoutingSchema = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['provider'], message: 'Native CLI harnesses cannot combine with an eve_factory provider' })
   }
 })
-type WorkerRouting = z.infer<typeof workerRoutingSchema>
+export type WorkerRouting = z.infer<typeof workerRoutingSchema>
 
-const DEFAULT_WORKER_ROUTING: WorkerRouting = { harness: 'inherit', place: 'inherit', provider: null, model: null, effort: null }
+export const DEFAULT_WORKER_ROUTING: WorkerRouting = { harness: 'inherit', place: 'inherit', provider: null, model: null, effort: null }
 
 function validateWorkerInvariants(
   worker: { capabilityRole: WorkerCapabilityRole; conversationMode: WorkerConversationMode; stageIds: readonly string[]; skills: readonly string[] },
@@ -59,10 +59,15 @@ function validateWorkerInvariants(
   }
 }
 
-/**
- * Custom workers persist content-only via `AgentProfileStore` (`contentOnlyAgentProfile`);
- * reject non-default routing/mode/role/stage overrides fail-closed instead of silently discarding them.
- */
+/** A Worker selects a model within the task's execution boundary. The machine,
+ * owner, repository and credentials stay with the authorized request. */
+export function validWorkerRouting(routing: WorkerRouting): boolean {
+  if (routing.place !== 'inherit' || routing.provider !== null) return false
+  if (routing.harness === 'inherit') return routing.model === null && routing.effort === null
+  return (routing.harness === 'codex' || routing.harness === 'claude_code') && routing.model !== null
+}
+export const savedWorkerRouting = workerRoutingSchema.refine(validWorkerRouting)
+
 function validateCustomWorkerMutation(
   input: {
     capabilityRole: WorkerCapabilityRole
@@ -75,8 +80,8 @@ function validateCustomWorkerMutation(
 ): void {
   validateWorkerInvariants(input, ctx)
   const { routing } = input
-  if (routing.harness !== 'inherit' || routing.place !== 'inherit' || routing.provider !== null || routing.model !== null || routing.effort !== null) {
-    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Custom workers inherit task routing and cannot persist routing overrides' })
+  if (!validWorkerRouting(routing)) {
+    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Choose an available harness and model or inherit the task model' })
   }
   if (input.conversationMode !== 'isolated') {
     ctx.addIssue({ code: 'custom', path: ['conversationMode'], message: 'Custom workers use isolated conversation mode' })
@@ -128,14 +133,18 @@ export const workerCreateInputSchema = z.strictObject({ ...workerMutationFields,
 export type WorkerCreateInput = z.infer<typeof workerCreateInputSchema>
 
 // PATCH must preserve omission through both the route and service validation.
-export const workerUpdateInputSchema = z.strictObject({
+const customWorkerUpdate = z.strictObject({
   ...workerMutationFields,
   version: z.number().int().positive().optional(),
+  routing: workerRoutingSchema.optional(),
   description: workerMutationFields.description.removeDefault().optional(),
   instructions: workerMutationFields.instructions.removeDefault().optional(),
   enabled: workerMutationFields.enabled.removeDefault().optional(),
   skills: workerMutationFields.skills.removeDefault().optional(),
-}).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, skills: input.skills ?? [] }, ctx))
+}).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, routing: input.routing ?? DEFAULT_WORKER_ROUTING, skills: input.skills ?? [] }, ctx))
+
+const stageWorkerUpdate = z.strictObject({version:z.number().int().positive(), routing:savedWorkerRouting})
+export const workerUpdateInputSchema = z.union([customWorkerUpdate,stageWorkerUpdate])
 export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
 export const workerArchiveInputSchema = z.strictObject({ version: z.number().int().positive().optional() })

@@ -1,4 +1,5 @@
 "use server";
+import { deviceModelMenu } from "@/lib/threads/device-models";
 import { headers } from "@/lib/server-runtime/headers";
 import { auth } from "@/lib/auth";
 import { ActionFailureError, runAction } from "@/lib/action-error";
@@ -33,6 +34,8 @@ async function chatScope(chatBot: string | null, workspaceId?: string) {
 /** The composer's model menu for a bot, or the Coordinator (`null`). */
 export async function getBotModelMenu(chatBot: string | null, workspaceId?: string) {
   const { botId, scope } = await chatScope(chatBot, workspaceId);
+  const local = await deviceModelMenu(scope, botId);
+  if (local) return local;
   const settings = new ExecutionSettings(pool);
   // A valid catalogue is immediately usable; optional Fast metadata refreshes in the owned after queue.
   await settings.ensureCatalogues(scope, undefined, undefined, { codexPriority: true, deferOptional: true });
@@ -41,7 +44,7 @@ export async function getBotModelMenu(chatBot: string | null, workspaceId?: stri
 /** 刷新模型列表: re-reads what this person can use here, after asking each subscription for its models. */
 export async function refreshBotModelMenuAction(chatBot: string | null) {
   const { botId, scope } = await chatScope(chatBot);
-  return refreshBotModelMenu(pool, new ExecutionSettings(pool), scope, botId);
+  return (await deviceModelMenu(scope,botId)) ?? refreshBotModelMenu(pool, new ExecutionSettings(pool), scope, botId);
 }
 /**
  * Saves the composer's pick for the bot's next runs; a run already going keeps its model.
@@ -52,7 +55,7 @@ export async function refreshBotModelMenuAction(chatBot: string | null) {
 export async function chooseBotModel(chatBot: string | null, id: string): Promise<ActionResult<BotModelMenu>> {
   return runAction(async () => {
     const { botId, scope } = await chatScope(chatBot);
-    return chooseBotModelFor(pool, new ExecutionSettings(pool), scope, botId, id);
+    return (await deviceModelMenu(scope,botId,id)) ?? chooseBotModelFor(pool, new ExecutionSettings(pool), scope, botId, id);
   });
 }
 
@@ -67,6 +70,7 @@ export async function setChatModelOptions(chatBot: string | null, change: { effo
     if (!parsed.success) throw new ActionFailureError("validationGeneric");
     const { botId, scope } = await chatScope(chatBot);
     const settings = new ExecutionSettings(pool);
+    if (await deviceModelMenu(scope,botId)) throw new ActionFailureError("threadModelUnavailable");
     const menu = await botModelMenu(pool, settings, scope, botId);
     await setChatModelSettings(pool, scope, botId, parsed.data, menu.current.capabilities);
     return botModelMenu(pool, settings, scope, botId);

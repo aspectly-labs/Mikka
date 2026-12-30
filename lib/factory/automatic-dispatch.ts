@@ -130,15 +130,18 @@ export function automaticFactoryDispatch(pool: Pool) {
          WHERE c.id=$1 AND c."taskId"=$2`, [task.candidateId, task.id, task.userId, task.issueId])
       if (!candidate) throw new FactoryError('factoryCheckBindingMismatch')
     }
-    // A stage's role is never chosen automatically (decision 2026-11-15-1630):
-    // the check and a first implementation run without a custom Agent 配置.
+    // Planning never lends its identity to the implementer. A newly
+    // approved stage uses the assigned Worker's current execution settings.
+    const implementer=firstImplementation && task.botId
+      ? await (await import('../bot-settings-store')).readOwnedBotSettings(tx,{ownerId:task.userId,workspaceId},task.botId) : null
     const reviewConfig = check && !checkStart ? await withDatabaseClient(tx, () => codeReviewConfiguration(workspaceId)) : null
     const profileChoice = selectStageProfile && !checkStart ? await (await import('./agent-profile')).resolveAgentProfileDispatch(pool, {
       ownerId: task.userId, workspaceId, botId: task.botId,
     }, { issueId: task.issueId, stage: task.stage, location: source.deviceKind === 'cloud' ? 'cloud' : 'local',
-      defaultHarness: harness, cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
+      profileId:implementer?.defaultProfileId??undefined,
+      defaultHarness:implementer?.defaultAgent??harness, withoutCloud:source.deviceKind!=='cloud', cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
       ...(reviewConfig?.model ? { asked: { harness, model: reviewConfig.model } } : {}),
-      ...(source.agentDefinition?.pinnedDeviceId ? { deviceId: source.agentDefinition.pinnedDeviceId } : {}),
+      ...(source.deviceKind!=='cloud' ? {deviceId:source.agentDefinition?.pinnedDeviceId??source.deviceId} : {}),
     }, { transaction: tx }) : undefined
     if (profileChoice?.target.kind === 'none') throw new FactoryError('factoryCheckHarnessUnavailable')
     const { rows: [pending] } = await tx.query('SELECT output,position FROM factory_attempts WHERE id=$1 AND "taskId"=$2', [task.attemptId, task.id])

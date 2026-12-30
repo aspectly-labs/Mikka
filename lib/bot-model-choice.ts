@@ -2,6 +2,7 @@ import { modesFromTier } from './model-capabilities'
 import { apiKeyCapabilities, creditsCapabilities } from './model-capabilities-server'
 import type { botModelChoices } from './db/schema'
 import 'server-only'
+import { z } from 'zod'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { ActionFailureError } from './action-error'
 import { hostedModelEnabled } from './enabled-models'
@@ -9,7 +10,7 @@ import type { CatalogModel } from './model-catalog'
 import type { Pool } from 'pg'
 import type { ExecutionSettings, ExecutionSettingsScope } from './execution-settings'
 import type { ModelCandidateSnapshot } from './model-order'
-import { creditsOptionId, parseCreditsOption, type BotModelQuota } from './bot-model-menu-view'
+import { parseApiKeyOption, creditsOptionId, parseCreditsOption, type BotModelQuota } from './bot-model-menu-view'
 import { apiKeyChatBaseUrl } from './model-api-key-providers'
 import { usableApiKeys, type UsableApiKey } from './model-api-keys'
 import { subscriptionAvailability } from './subscription-quota'
@@ -57,7 +58,6 @@ function preferenceFrom(row?: PreferenceRow & { bindingOwned?: boolean }) {
   if (row?.bindingOwned === false) return { chat, unavailable: true }
   if (row?.apiKeyId != null && row.apiKeyModel != null) return { chat, key: { keyId: row.apiKeyId, model: row.apiKeyModel } }
   if (row?.creditsModel) return { chat, selected: creditsOptionId(row.creditsModel) }
-  // A row with none of the three was 「Mikka 默认」, now gone: it reads as no choice.
   return { chat, selected: row?.bindingId ?? undefined }
 }
 
@@ -73,6 +73,26 @@ export async function botModelPreference(pool: Pick<Pool, 'query'>, scope: Execu
 }
 
 const firstSubscription = (rows: BotSubscriptionChoice[]) => rows.find(row => row.provider === 'claude') ?? rows[0]
+
+export type TurnModelPreference = { id: string; effort?: import('./model-routing').ModelRoutingEffort }
+
+/** Resolve a single turn against the owner's actual catalogue. A work thread
+ * cannot mutate the Bot's preferences or silently spend on a fallback route. */
+export async function reserveTurnModelChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope & { botId: string }, pick: TurnModelPreference) {
+  if (!await settings.botActive(scope, scope.botId)) throw new ActionFailureError('botNotFound')
+  const key = parseApiKeyOption(pick.id)
+  if (!key && !parseCreditsOption(pick.id) && !z.uuid().safeParse(pick.id).success)
+    throw new ActionFailureError('threadModelUnavailable')
+  const preference = preferenceFrom()
+  const chat = { ...preference.chat, effort: pick.effort ?? null }
+  const choice = await resolveBotModelChoice(settings.pool, settings, scope, scope.botId,
+    key ? { chat, key } : { chat, selected: pick.id })
+  if (choice.kind === 'none' || choice.fallback || !choice.chosen ||
+      (choice.kind === 'subscription' && choice.binding.bindingId !== pick.id)) {
+    throw new ActionFailureError('threadModelUnavailable')
+  }
+  return { choice, chat }
+}
 
 /** Only reservation persists the original subscription, before any turn-specific quota fallback. */
 export async function reserveBotModelChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope & { botId: string }) {

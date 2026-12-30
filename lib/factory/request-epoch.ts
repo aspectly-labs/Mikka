@@ -74,16 +74,22 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   if (requiresSpecApproval(task)) throw new FactoryError('factoryTransition')
   const { rows: [used] } = await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId])
   if (used) throw new FactoryError('factoryStale')
-  const { rows: [source] } = await tx.query(`SELECT e.payload FROM coordinator_events e
+  const { rows: [source] } = await tx.query(`SELECT e.payload,
+      a.id=$7 AND a.stage='execute' AND r."finishedAt" IS NOT NULL AS "canSelectModel"
+    FROM coordinator_events e
     JOIN coordinator_events previous ON previous.id=$5
+    JOIN factory_attempts a ON a."taskId"=$6
+    JOIN agent_runs r ON r.id=a."runId" AND r.id::text=e.payload->>'previousRunId' AND r."userId"=$2 AND r."issueId"=$3
     WHERE e.id=$1 AND e."userId"=$2 AND e."issueId"=$3 AND e."botId" IS NOT DISTINCT FROM $4::uuid
       AND e.kind='user_message' AND e.payload->>'source'='thread_continuation'
-      AND e."createdAt">=previous."createdAt"
-      AND EXISTS (SELECT 1 FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId"
-        WHERE a."taskId"=$6 AND r.id::text=e.payload->>'previousRunId' AND r."userId"=$2 AND r."issueId"=$3)`,
-  [sourceEventId, task.userId, task.issueId, task.botId, task.sourceEventId, task.id])
+      AND e."createdAt">=previous."createdAt"`,
+  [sourceEventId, task.userId, task.issueId, task.botId, task.sourceEventId, task.id, task.attemptId])
   if (typeof source?.payload?.text !== 'string' || !source.payload.text.trim() || source.payload.text.length > 10000)
     throw new FactoryError('factorySourceMismatch')
+  // The task is locked. A stale model selection cannot supersede an approval
+  // or a later attempt even when the displayed thread has not changed.
+  if (source.payload.threadSubmission?.modelKey && (task.stage !== 'execute' || !source.canSelectModel))
+    throw new ActionFailureError('threadCannotContinue')
   const previousEpoch = task.sourceEventId
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.

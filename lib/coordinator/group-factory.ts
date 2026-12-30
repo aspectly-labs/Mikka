@@ -20,7 +20,6 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '@/lib/db/schema'
 import { groupCopy, readGroupLocale, type GroupLocale } from './group-copy'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
-import type { RunModel } from '@/lib/computer/run-model'
 import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 
 const dialect = new PgDialect()
@@ -249,7 +248,9 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
       const previous=await latestTaskRun(pool,userId,input.issueId)
       const {agent,...request}=input
       if (input.repo || previous?.remoteUrl) return (await import('@/workflows/coordinator/steps')).dispatchRun(userId,{...request,repo:input.repo ?? previous!.remoteUrl!,...(agent && !previous?{model:{harness:agent}}:{})},undefined,botId)
-      return dispatchStandaloneTask(userId,input,botId)
+      return (await import('@/workflows/coordinator/steps')).dispatchComputerThread(userId,
+        {botId,issueId:input.issueId,note:input.note,sourceEventId:input.sourceEventId,...(agent&&!previous?{harness:agent}:{})},
+        `group:${input.sourceEventId}`)
     },
     async latest(userId,issueId) { return (await import('@/lib/thread-dispatch')).latestTaskRun(pool,userId,issueId) },
     async continuation(userId,runId,text,eventId) { return (await import('@/lib/factory/request-epoch')).continueActiveFactoryRequest(pool,userId,runId,text,eventId) },
@@ -267,39 +268,7 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
   }
 }
 
-/** A standalone report/file still follows Factory, but does not invent a Git
- * repository. Reuse the existing Bot computer and Task thread admission. */
-async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactoryAdapters['dispatch']>[1],botId:string) {
-  const {pool}=await import('@/lib/db')
-  const {dispatchToTask}=await import('@/lib/thread-dispatch')
-  return dispatchToTask(userId,input.issueId,{note:input.note,sourceEventId:input.sourceEventId,start:async(previous,note)=>{
-    const {executionWorkspace}=await import('@/lib/execution-settings')
-    const workspaceId=await executionWorkspace(userId,botId)
-    const {bindAgentToConnection}=await import('@/lib/model-dispatch')
-    const {resolveAgentProfileDispatch}=await import('@/lib/factory/agent-profile')
-    const {ensureBotCloudRuntime}=await import('@/lib/computer/auto-runtime')
-    const kept=previous?.runModel
-    if (previous && !kept) return {error:'threadModelUnavailable' as const}
-    // A new thread runs on the Agent the message names; nothing picks one (decision 2026-11-17-1800).
-    if (!previous && !input.agent) return {error:'agentRequired' as const}
-    const choice=previous ? null : await resolveAgentProfileDispatch(pool,{ownerId:userId,workspaceId,botId},{issueId:input.issueId,stage:'execute',note,location:'cloud',cloudPurpose:'desktop',asked:{harness:input.agent!}})
-    const target=choice?.target
-    if (target && target.kind!=='cloud') return {error:'machineUnavailable' as const}
-    const harness=previous?.harness ?? (target?.kind==='cloud' ? target.harness : null)
-    if (harness!=='codex' && harness!=='claude_code') return {error:'machineUnavailable' as const}
-    const runtime=await ensureBotCloudRuntime(pool,{userId,workspaceId},botId,{harness})
-    if (!runtime) return {error:'cloudComputerUnavailable' as const}
-    const source=target?.kind==='cloud' ? target.entry.source : null
-    const subscriptionBindingId=source?.kind==='subscription' && target?.kind==='cloud' ? await bindAgentToConnection(pool,{ownerId:userId,workspaceId},runtime.agentId,harness,source.connectionId,target.model) : undefined
-    const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud'}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
-    if (!selection) return {error:'threadModelUnavailable' as const}
-    const {dispatchComputerTask}=await import('@/workflows/coordinator/steps')
-    return dispatchComputerTask(userId,{botId,issueId:input.issueId,harness,note,...selection,sourceEventId:input.sourceEventId,factoryBotId:botId,...(previous?{threadRunId:previous.id}:{}),...(previous?.readOnly?{readOnly:true}:{})},`group:${input.sourceEventId}`)
-  }})
-}
-
-/** The Agent a group message names: exactly one of Claude Code and Codex, else none (the dispatch asks for one). */
+/** The Agent a group message names: exactly one of Claude Code and Codex, else let the stage Worker supply it. */
 export function groupMessageAgent(text:string):'claude_code'|'codex'|undefined {
   const claude=/claude/i.test(text), codex=/codex/i.test(text)
   return claude===codex ? undefined : claude ? 'claude_code' : 'codex'

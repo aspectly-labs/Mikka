@@ -96,7 +96,7 @@ mock.module(new URL('../../workflows/coordinator/tools.ts', import.meta.url).hre
     assert.equal(ownerId, scope.ownerId); assert.equal(botId, scope.botId)
     const inputSchema = z.object({ id: z.string() })
     return { list_issues: { description: 'Read an issue', inputSchema },
-      load_skill: { inputSchema }, call_personal_mcp_tool: { inputSchema },
+      load_skill: { inputSchema }, call_personal_mcp_tool: { inputSchema }, start_web_subagent: { inputSchema },
       ...(options.computerEnabled ? { inspect_computer: { inputSchema } } : {}) }
   },
 } })

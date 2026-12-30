@@ -22,6 +22,7 @@ import { factoryEventId } from './factory/event-id'
 import { afterRunEnded, lockFactoryCompletionTasks, reconcileFactoryAfterCompletion } from './run-completion-effects'
 import { wakeCoordinatorAfterCommit } from './coordinator/wake-after-commit'
 import type { PendingTaskStartup } from './computer/queued-thread-placeholder'
+import { authorizeBlueprintWorker } from './factory/blueprint-authority'
 import type { RunApiKey } from './run-credential-source'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
@@ -121,6 +122,7 @@ async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
 
 /** Read in the completion transaction: the setting, then the key the run would go on with. */
 export async function planQuotaExhausted(query: Query, run: Run): Promise<QuotaPlan | null> {
+  if (!run.workspaceId || !await authorizeBlueprintWorker(query, { runId: run.id, userId: run.userId, workspaceId: run.workspaceId })) return null
   const scope = await quotaScope(query, run)
   if (!scope) return null
   const { apiKeyAfterQuota } = await import('@/lib/model-api-keys')
@@ -261,6 +263,7 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
   const [run] = await tx.select().from(agentRuns).where(owner).for('update')
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   const attempt = factory ? await quotaAttempt(client, run) : undefined
+  if (run.issueId && !attempt) throw new ActionFailureError('runNotActive')
   const [prior] = await tx.select().from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
     run.issueId ? eq(agentRuns.issueId, run.issueId) : isNull(agentRuns.issueId),
     or(eq(agentRuns.retryOf, runId), attempt?.adoptedId ? and(isNull(agentRuns.retryOf), eq(agentRuns.id, attempt.adoptedId)) : undefined),
@@ -270,15 +273,22 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
   const paused = run.status === 'paused' && run.pauseReason === 'quota_exhausted'
   const replay = !paused && prior && run.stopReason === 'quota_exhausted' ? { runId: prior.id } : null
   if (!paused && !replay) throw new ActionFailureError('runNotActive')
+  // The independent check may already own the grant when recovery repairs
+  // the prior run's interrupted terminal write.
+  const assignedRunId = prior && attempt?.adoptedId === prior.id ? prior.id : runId
+  if (paused && !await authorizeBlueprintWorker(client, { runId: assignedRunId, userId, workspaceId })) throw new ActionFailureError('runNotActive')
   if (replay && (!queued || stopped || run.status !== 'failed' || !quotaContinuationMatches(run, prior))) return replay
   if (stopped || (!prior && attempt && !attempt.current)) throw new ActionFailureError('runNotActive')
   const scope = await quotaScope(client, run)
-  if (!scope || automatic && (automatic.cloud.workspaceId !== workspaceId || automatic.cloud.botId !== scope.cloud?.botId)) {
+  const changedMachine = prior && scope?.cloud && !(await client.query(
+    'SELECT 1 FROM computer_run_bindings WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "runId"=$3 AND "botId"=$4 FOR SHARE',
+    [userId, workspaceId, prior.id, scope.cloud.botId])).rowCount
+  if (!scope || changedMachine || automatic && (automatic.cloud.workspaceId !== workspaceId || automatic.cloud.botId !== scope.cloud?.botId)) {
     if (replay) return replay
     throw new ActionFailureError(scope ? 'executionAccountUnavailable' : 'runInvalid')
   }
   const startup: Receipt['startup'] = !queued || !scope.cloud ? undefined
-    : !run.issueId ? 'standalonePending' : attempt ? 'factoryPending' : 'quotaPending'
+    : !run.issueId ? 'standalonePending' : 'factoryPending'
   // A crash after COMMIT may have left the child unadopted or unreserved.
   // Standalone machines already have a dedicated lifecycle recovery owner.
   if (replay) return { ...replay, action: attempt?.current ? 'adopt' : undefined, startup: run.issueId ? startup : undefined }

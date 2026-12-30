@@ -16,7 +16,7 @@ const exposedHeaders = [
 ]
 const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']
 const publicPaths = new Set([
-  '/api/desktop/discovery', '/api/server', '/api/version', '/api/web/begin', '/api/web/exchange',
+  '/api/desktop/discovery', '/api/desktop/config', '/api/server', '/api/version', '/api/web/begin', '/api/web/exchange',
   '/api/invitations/[token]', '/api/organization-invitations/[token]',
 ])
 const blockedPaths = /^\/api\/(?:auth(?:\/|$)|rpc$|cron(?:\/|$)|webhooks(?:\/|$)|desktop\/(?:begin|return|exchange|finish)(?:\/|$)|web\/(?:return|complete)(?:\/|$))/

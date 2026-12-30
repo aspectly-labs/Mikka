@@ -20,6 +20,11 @@ type Scope = EveScope
 type ExecutionBinding = { sessionId: string; turnId: string; executionId?: string | null }
 type TurnRequest = { sourceEventId?: string; scheduledRead: ScheduledRead | null; planMode?: boolean }
 
+// Eve owns native discovery and skills. The browser subagent starts a
+// workflow outside Factory, so a Bot cannot advertise or call it.
+const hidden = new Set(['load_skill', 'read_personal_skill', 'list_personal_mcp_tools', 'call_personal_mcp_tool', 'start_web_subagent'])
+const hostedTools = (tools: ToolSet) => Object.fromEntries(Object.entries(tools).filter(([name]) => !hidden.has(name)))
+
 const describeProductTools = (tools: ToolSet): Promise<ProductCatalogueEntry[]> => Promise.all(
   Object.entries(tools).map(async ([name, definition]) => ({
     name, description: typeof definition.description === 'string' ? definition.description : name, inputSchema: await asSchema(definition.inputSchema).jsonSchema,
@@ -58,8 +63,7 @@ async function describeNativeCatalogue(scope: Scope, binding: Pick<ExecutionBind
         })).output },
         ...(readOnly ? { readOnly: true, readToolIds: scheduledRead?.allowedActions } : {}),
       })
-    return describeProductTools(Object.fromEntries(Object.entries(tools).filter(([name]) =>
-      !['load_skill', 'read_personal_skill', 'list_personal_mcp_tools', 'call_personal_mcp_tool'].includes(name))))
+    return describeProductTools(hostedTools(tools))
   })
 }
 
@@ -112,6 +116,5 @@ export async function productTools(scope: Scope, { execution, sourceEventId, sch
     mailboxEnabled, mailboxTools: mailboxEnabled ? await steps.mailboxCatalogue(scope.ownerId, scope.botId, execution?.id) : [],
     ...(readOnly ? { readOnly: true, readToolIds: scheduledRead?.allowedActions } : {}),
   })
-  // Discovery, skills and generic MCP execution belong to eve's native capabilities.
-  return Object.fromEntries(Object.entries(tools).filter(([name]) => !['load_skill', 'read_personal_skill', 'list_personal_mcp_tools', 'call_personal_mcp_tool'].includes(name)))
+  return hostedTools(tools)
 }

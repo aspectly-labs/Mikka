@@ -43,6 +43,7 @@ export function assertThreadSubmissionEligibility(args: {
   latestStatus: string | undefined
 }): void {
   if (args.active && args.hasModelChoice) throw new ActionFailureError('threadCannotContinue')
+  if (args.hasModelChoice && args.latestRunId !== args.requestedRunId) throw new ActionFailureError('threadReplaced')
   if ((args.codexGoal || args.claudeGoal) && (args.active || args.latestRunId !== args.requestedRunId)) throw new ActionFailureError('threadCannotContinue')
   if ((args.effectiveDelivery === 'afterRun' || args.effectiveDelivery === 'version') && (args.active || args.latestRunId !== args.requestedRunId)) throw new ActionFailureError('threadReplaced')
   if (args.effectiveDelivery === 'queue' && (args.latestRunId !== args.requestedRunId || args.latestStatus !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
@@ -112,10 +113,10 @@ export async function resolveContinuationRunModel(
       profileFixedModel(profile) !== undefined ||
       run.questionContinuation?.requireSessionResume) throw new ActionFailureError('threadCannotContinue')
     const scope = { ownerId: userId, workspaceId: run.workspaceId, botId: run.botId }
-    const entry: OrderEntry = { ...modelChoice, harness, id: threadModelKey(modelChoice) }
+    const entry: OrderEntry = { model: modelChoice.model, source: modelChoice.source, harness, id: threadModelKey(modelChoice) }
     const selected = previous.cloud
-      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, entry.model, 'task', entry, profile?.effort)
-      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, entry.model, entry, profile?.effort) : null
+      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, entry.model, 'task', entry, profile?.effort, modelChoice.effort)
+      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, entry.model, entry, profile?.effort, modelChoice.effort) : null
     if (!selected || 'error' in selected || selected.model !== modelChoice.model) throw new ActionFailureError('threadModelUnavailable')
     runModel = {
       ...selected,
@@ -362,8 +363,7 @@ export async function queueNextRun(
     }, fork ? `fork:${run.id}:${fork.requestId}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
-  // Non-destructive local Fork (#4073): admit directly via queueRun with fork metadata
-  // so any live primary run or Factory task on the same issueId is never cancelled or blocked.
+  // A local Fork carries its parent as context into a separate Factory task.
   if (fork) {
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, {

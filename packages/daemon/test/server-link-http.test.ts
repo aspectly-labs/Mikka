@@ -24,7 +24,7 @@ import { readJson, writeJsonAtomic } from "../src/fs-util"
 import { createLogger } from "../src/log"
 import { Outbox } from "../src/outbox"
 import { DAEMON_VERSION } from "../src/paths"
-import { cleanupTempDirs, tempDir } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, tempDir } from "./helpers"
 
 afterEach(cleanupTempDirs)
 
@@ -101,7 +101,7 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get('x-mikka-standalone-thread')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-standalone-prelaunch')).toBe('1')
       return json({ ...assignment('run-1'), issueId: null, threadId, baseBranch: undefined,
-        harness: 'codex', model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
+        harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
     }) as typeof fetch)
     await expect(link.claimRun('dev-1', 'run-1')).resolves.toMatchObject({ issueId: null, threadId, model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
     await expect(link.claimRun('dev-2', 'run-1')).rejects.toThrow(/standalone thread/)
@@ -197,7 +197,7 @@ describe("HttpServerLink", () => {
     const key = 'mkg_' + 'a'.repeat(43)
     for (const origin of ['http://127.0.0.1:3000', 'http://127.0.0.1:3001', 'http://localhost:3000']) {
       const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: origin + '/mikka/api/model-gateway/openai/v1', key }
-      const { fetch } = scripted(() => json({ ...assignment('run-1'), harness: 'codex', modelCredential }))
+      const { fetch } = scripted(() => json({ ...assignment('run-1'), harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), modelCredential }))
       const claimed = new HttpServerLink('http://127.0.0.1:3000/mikka', fetch).claimRun('dev-1', 'run-1')
       if (origin === 'http://127.0.0.1:3000') expect((await claimed).modelCredential).toEqual(modelCredential)
       else await expect(claimed).rejects.toThrow('Loopback model gateway unavailable')
@@ -222,7 +222,7 @@ describe("HttpServerLink", () => {
     const { fetch, calls } = scripted(call => {
       if (call.path.endsWith('/register')) return json({ deviceId: 'dev-1', workspaceId: crypto.randomUUID() }, 201)
       expect(call.auth).toBe('Bearer fixture-task-device-session')
-      if (call.path.endsWith('/claim')) return json({ ...assignment('run-1'), harness: 'codex', taskSecrets: access, github, modelCredential })
+      if (call.path.endsWith('/claim')) return json({ ...assignment('run-1'), harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), taskSecrets: access, github, modelCredential })
       expect(call.path).toBe('/v1/devices/dev-1/report')
       expect(call.body).toEqual({ harnesses: [], worktreeDiskBytes: 0 })
       return json({})

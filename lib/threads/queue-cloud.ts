@@ -52,16 +52,16 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId }
   const model = input.model?.id
   const asked = model ? { harness: await preferredThreadHarness(client, scope, model), model } : null
-  const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
+  const target = input.selection?.target ?? await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', requestedModel: input.model, skipCatalogueRefresh: true, probeQuota: false,
   })
   if (target.kind !== 'cloud' || (model && (target.matchedCatalogId ?? target.model) !== model)) throw new ActionFailureError('threadModelUnavailable')
-  const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
+  const dispatch = workerModelDispatchFromTarget(target, { mode: input.selection?.selectionMode ?? (asked ? 'picked' : 'preference'), location: 'cloud' })
   return {
     harness: target.harness,
     async select(agentId: string): Promise<RunModel> {
       const source = target.entry.source
-      const selection: RunModel = { model: target.model, modelDispatch: dispatch }
+      const selection: RunModel = { model: target.model, modelDispatch: dispatch, agentProfile:input.selection?.agentProfile }
       if (source.kind === 'api_key') selection.apiKeyId = source.keyId
       if (source.kind === 'subscription') selection.subscriptionBindingId = await bindAgentToConnection(
         client, scope, agentId, target.harness, source.connectionId, target.model)
@@ -88,7 +88,7 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
       : snapshot.repositoryKey !== null || repo.localPath !== null || repo.repoPath !== `thread:${input.threadId}`))
     throw new ActionFailureError('threadCannotContinue')
   const { canReuseStandaloneMachine } = await import('@/lib/cloud-computer/thread-machines')
-  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup') ||
+  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup', input.foremanAttemptId) ||
     (await revalidateExecutionIdentity(client, run))?.workspaceId !== input.workspaceId) throw new ActionFailureError('threadCannotContinue')
   return { run, repo, definition, snapshot }
 }
@@ -122,15 +122,15 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       previous ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined)).limit(1)
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
     const repositoryKey = previous ? previous.snapshot.repositoryKey : await initialRepository(input)
-    const initial = previous ? null : await initialModel(client, input, repositoryKey)
-    const harness = previous?.definition.harness ?? initial?.harness
+    const initial = previous && !input.selection ? null : await initialModel(client, input, repositoryKey)
+    const harness = initial?.harness ?? previous?.definition.harness
     if ((harness !== 'codex' && harness !== 'claude_code') || !await cloudReady(client, { ownerId: userId, workspaceId, botId, harness })) throw unavailable()
 
     if (!previous) await ensureBotTaskRuntime(pool, input, botId, client)
     const runtime = await ensureRecordedBotHarnessRuntime(client, input, botId, harness, { freshTask: true })
-    if (!runtime || (previous && previous.run.agentId !== runtime.agentId)) throw unavailable()
+    if (!runtime || (previous && !initial && previous.run.agentId !== runtime.agentId)) throw unavailable()
     const repo = previous?.repo ?? await firstCheckout(client, input, runtime.deviceId, repositoryKey)
-    const target = previous && repositoryKey ? previous.definition
+    const target = previous && repositoryKey && !initial ? previous.definition
       : await cloudTaskTarget(client, input, { botId, agentId: runtime.agentId, deviceRepoId: repositoryKey ? repo.id : runtime.repoId })
     if (!target || target.harness !== harness) throw unavailable()
 
@@ -146,12 +146,13 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
         throw error
       })
     if ((selection.subscriptionBindingId && credentials.subscription?.id !== selection.subscriptionBindingId) ||
-      (previous && (credentials.subscription?.id !== previous.definition.subscription?.bindingId ||
+      (previous && !initial && (credentials.subscription?.id !== previous.definition.subscription?.bindingId ||
         credentials.apiKey?.keyId !== previous.definition.apiKey?.keyId || credentials.credits?.model !== previous.definition.credits?.model)))
       throw new ActionFailureError('executionAccountUnavailable')
-    const frozen = previous ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
+    const frozen = previous && !initial ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
       harness, instructions: target.instructions, prompt: message, parent: null, executionId: null, ...credentials,
-      model: selection.model, modelDispatch: selection.modelDispatch,
+      model: selection.model, modelDispatch: selection.modelDispatch, agentProfile:selection.agentProfile,
+      policyCeiling:previous?.definition.policyCeiling,readOnly:previous?.definition.readOnly,
       mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId, workspaceId },
     })
     if (frozen.model !== selection.model) throw new ActionFailureError('threadModelUnavailable')

@@ -6,10 +6,11 @@ import { agentRuns, devices, issues } from '@/lib/db/schema'
 import { McpValidationError } from '@/lib/plugins/contracts'
 import { mayCompleteIssue, withRunWorkspace } from '@/lib/run-completion'
 import { standaloneRunBound } from '@/lib/tenant-data/thread-bindings'
+import { authorizeBlueprintWorker, type BlueprintGrant } from '@/lib/factory/blueprint-authority'
 
 type Run = typeof agentRuns.$inferSelect
 type ClaimTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-type ResourceFence = (run: Run, tx: ClaimTransaction) => Promise<boolean>
+type ResourceFence = (run: Run, tx: ClaimTransaction, blueprint: BlueprintGrant) => Promise<boolean>
 /** Why the response was refused while the run was still this claim's: 'revoked' when access itself
  * changed, 'requeue' when the same run can go ahead on a fresh claim. Not called when the run is no
  * longer this claim's (stopped, retried, another lease), which the caller must not touch. */
@@ -43,6 +44,8 @@ async function claimResponseTransaction(userId: string, hint: Pick<Run, 'id' | '
   const client = await pool.connect()
   try {
     return await withDatabaseClient(client, () => db.transaction(async tx => {
+      if (!hint.deviceId) return null
+      const blueprint = await authorizeBlueprintWorker(client, { userId, workspaceId, runId: hint.id, deviceId: hint.deviceId })
       const threadId = hint.issueId ? undefined : await standaloneRunBound(client, userId, workspaceId, hint.id, true)
       if (hint.issueId) {
         const [issue] = await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update')
@@ -55,6 +58,8 @@ async function claimResponseTransaction(userId: string, hint: Pick<Run, 'id' | '
       if (!row) return null
       const run = row.run
       if (run.workspaceId !== workspaceId || run.issueId !== hint.issueId || run.deviceId !== hint.deviceId || run.agentId !== hint.agentId || run.deviceRepoId !== hint.deviceRepoId || run.status !== 'preparing' || run.stopRequestedAt || !run.leaseExpiresAt || run.leaseExpiresAt.toISOString() !== leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return null
+      // Only the same still-preparing lease can be settled as revoked.
+      if (!blueprint) { refused?.('revoked'); return null }
       if (threadId && (run.threadId !== threadId || run.deletedAt ||
         await standaloneRunBound(client, userId, workspaceId, run.id) !== threadId)) { refused?.('revoked'); return null }
       // Scheduling was turned off on the device: the run waits, queued, until it is on again.
@@ -67,7 +72,7 @@ async function claimResponseTransaction(userId: string, hint: Pick<Run, 'id' | '
         if (error instanceof ExecutionIdentityError && !(error instanceof ExecutionMcpAuthorityError)) { refused?.('revoked'); return null }
         throw error
       }
-      if (authorizeResources && !await authorizeResources(run, tx)) return null
+      if (authorizeResources && !await authorizeResources(run, tx, blueprint)) return null
       return respond(run)
     }))
   } finally { client.release() }

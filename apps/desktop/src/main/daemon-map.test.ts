@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import type { DaemonStatus } from '@mikka/protocol/daemon'
 
-import { OFFLINE_DEVICE, offlineLocalDevice, toLocalDevice } from './daemon-map'
+import { OFFLINE_DEVICE, daemonBelongsTo, toLocalDevice } from './daemon-map'
 import { deviceEnrollment, localSetupController } from './local-setup'
 import { LocalInstaller } from './ssh-install'
 
@@ -55,20 +55,18 @@ test('the offline device carries no identity at all', () => {
   })
 })
 
-test('an offline device keeps its persisted identity without exposing the credential', () => {
-  const local = offlineLocalDevice({ deviceId: 'device-1', workspaceId: 'workspace-1', signedIn: true, credential: 'secret' })
-  assert.deepEqual(local, {
-    status: 'offline',
-    deviceId: 'device-1',
-    workspaceId: 'workspace-1',
-    signedIn: true,
-    server: null,
-  })
-  assert.equal('credential' in local, false)
-})
-
-test('an offline device drops malformed status fields', () => {
-  assert.deepEqual(offlineLocalDevice({ deviceId: 42, workspaceId: null, signedIn: 'yes' }), OFFLINE_DEVICE)
+test('device and quota require the live daemon owner and exact selected server', () => {
+  const scope = { ownerId: 'alice', serverUrl: 'https://server.test/mikka' }
+  const bound = { ...status(), ...scope }
+  assert.equal(daemonBelongsTo(bound, scope), true)
+  assert.equal(daemonBelongsTo(status(), scope), false)
+  assert.equal(daemonBelongsTo({ ...bound, ownerId: 'bob' }, scope), false)
+  assert.equal(daemonBelongsTo({ ...bound, serverUrl: 'https://server.test/other' }, scope), false)
+  assert.equal(daemonBelongsTo({ ...bound, serverUrl: 'https://cloud.test/mikka' }, scope), false)
+  assert.equal(daemonBelongsTo({ ...bound, signedIn: false }, scope), false)
+  assert.equal(daemonBelongsTo({ ...bound, deviceId: null }, scope), false)
+  assert.equal('ownerId' in toLocalDevice(bound), false)
+  assert.equal('serverUrl' in toLocalDevice(bound), false)
 })
 
 test('main reads the current authenticated device account without caching or following a redirect', async () => {
@@ -115,7 +113,7 @@ test('the bridge setup follows A→B→A in one process, preserves a workspace s
   const account = async () => ({ ownerId: owner, deviceIds: devices.get(owner)! })
   let offline = true
   const localDevice = async () => offline ? OFFLINE_DEVICE : toLocalDevice(status({ deviceId: daemonDevice }))
-  const installer = new LocalInstaller('https://example.com/mikka', async () => { minted++; return `private-${owner}` }, async (id, expectedOwner) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => { minted++; return `private-${owner}` }, async (id, expectedOwner) => {
     const current = await account()
     return current.ownerId === expectedOwner && current.deviceIds.includes(id)
   }, 'prod', async (_command, args) => {
@@ -172,7 +170,7 @@ test('switching to the daemon owner aborts a pending enrollment before login', a
     })
   }, 'https://example.com')
   const commands: string[] = []
-  const installer = new LocalInstaller('https://example.com', enrollment.mintEnrollment, async () => true, 'prod', async (_command, args) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com', dataDir: '/tmp/test-profile' }), enrollment.mintEnrollment, async () => true, 'prod', async (_command, args) => {
     commands.push(args[1])
     return ''
   })

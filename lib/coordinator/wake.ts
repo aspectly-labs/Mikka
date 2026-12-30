@@ -21,6 +21,7 @@ import { decisionFailureScope, recordDecisionFailure, type DecisionFailureReason
  * credential. Elsewhere, events still collect in the inbox and wait.
  */
 export async function coordinatorEnabled(ownerId?: string, botId: string | null = null): Promise<boolean> {
+  if (ownerId && botId && await (await import('../threads/device-models')).hasDeviceForeman(ownerId)) return true
   if (runTestFixture('mock') !== undefined || await defaultModelAvailable(ownerId)) return true
   return ownerId ? (await import('./model-ready')).botModelReady(ownerId, botId) : false
 }

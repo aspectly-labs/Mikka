@@ -3,7 +3,8 @@ import { and, asc, desc, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { db } from '@/lib/db'
-import { coordinatorEvents, coordinatorMessages, coordinatorSessions } from '@/lib/db/schema'
+import { coordinatorEvents, coordinatorMessages, coordinatorSessions, threads } from '@/lib/db/schema'
+import { foremanFlowSubquery, publicForemanFlow, type ForemanSnapshot } from '@/lib/factory/foreman'
 import { publicBotChatTurn, type BotChatLatestTurn, type ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import { jsonbFlagIsNotTrue, jsonbFlagIsTrue, jsonbUnsetOrFalse } from '@/lib/primitives/jsonb-predicates'
 import { chatProjectionHash } from './chat-projection-version'
@@ -78,7 +79,11 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
 // Keep it in the same statement as the transcript or compact digest.
 export function latestBotTurnSubquery(userId: string, botId: string) {
   const message = coordinatorMessages.message
-  return sql<BotChatLatestTurn | null>`(select jsonb_strip_nulls(jsonb_build_object(
+  const home = sql`(SELECT id FROM ${threads} WHERE owner_id=${userId} AND bot_id=${botId}
+    AND kind='bot_home' AND archived_at IS NULL)`
+  // A Foreman receipt is authoritative. PostgreSQL short-circuits the
+  // operational failure/lease lookup for every admitted turn.
+  return sql<ForemanSnapshot | BotChatLatestTurn | null>`coalesce(${foremanFlowSubquery(userId, home)}, (select jsonb_strip_nulls(jsonb_build_object(
     'kind', latest_turn.kind,
     'createdAt', latest_turn.created_at,
     'stopped', case when latest_turn.stopped then true end,
@@ -95,7 +100,7 @@ export function latestBotTurnSubquery(userId: string, botId: string) {
       ${coordinatorMessages.position} as position
     from ${coordinatorMessages}
     where ${messagesOf(userId, botId)}
-  ) latest_turn where latest_turn.kind is not null order by latest_turn.position desc limit 1)`
+  ) latest_turn where latest_turn.kind is not null order by latest_turn.position desc limit 1))`
 }
 
 type BotChatFlowSnapshot = {
@@ -105,12 +110,16 @@ type BotChatFlowSnapshot = {
   waiting: readonly { kind: string; tier: string | null; wakeAttempts: number; wakeLeaseUntil: Date | null; wakeLastError: string | null; createdAt: Date }[]
   now: Date
   lastMessage?: LastMessage
-  latestTurn: BotChatLatestTurn | null
+  latestTurn: ForemanSnapshot | BotChatLatestTurn | null
   pendingAt?: Date
 }
 
 /** Shared Warp Factory projection across chatVersionState, chatView, and chatUpdate tails. */
 export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlow | undefined {
+  if (input.latestTurn && 'stage' in input.latestTurn) {
+    if (input.latestTurn.status === 'running' && !input.enabled) return
+    return publicForemanFlow(input.latestTurn)
+  }
   const latestTurn: BotChatLatestTurn | null = input.pendingAt
     ? { kind: 'person', createdAt: input.pendingAt, pending: true }
     : input.latestTurn

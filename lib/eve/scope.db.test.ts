@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
@@ -18,7 +19,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Eve owner fixture',$2,true,now(),now())`,[owner,owner+'@example.invalid'])
     await pool.query(`INSERT INTO mikka_workspaces(id,"userId",name)VALUES($1,$2,'Eve fixture')`,[workspaceId,ownerId])
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)VALUES($1,$2,'Owner',$3,'admin')`,[workspaceId,owner,owner+'@example.invalid'])
-    for(const [id,owner]of [[botId,ownerId],[otherBot,other]])await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,\'Eve bot fixture\')',[id,owner,workspaceId])
+    for (const [id, owner] of [[botId,ownerId],[otherBot,other]]) await seedBoundBot(pool, workspaceId, owner, { id, name: 'Eve bot fixture' })
     await registerSession(scope,sessionId)
     await t.test('concurrent registrations agree on one session owner', async () => {
       const fresh = 'wrun_concurrent_' + randomUUID()
@@ -163,7 +164,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       const firstSession = 'wrun_' + randomUUID()
       const peerSession = 'wrun_' + randomUUID()
       try {
-        await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,'Planning peer')`, [peerBot, other, personal.workspaceId])
+        await seedBoundBot(pool, personal.workspaceId, other, { id: peerBot, name: 'Planning peer' })
         await Promise.all([registerSession(first, firstSession), registerSession(peer, peerSession)])
         const { acceptEveMessage } = await import('./submission')
         const { readEveTurnSource } = await import('./turn-source')

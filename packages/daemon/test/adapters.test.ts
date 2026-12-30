@@ -13,7 +13,7 @@ import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
 import { MemoryServer } from "./memory-server"
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 import { resolveAgentSettings, type RunPolicy } from "@mikka/protocol/agent-policy"
 
 /** A policy as a server sends it: the daemon's own push is the host's flag. */
@@ -85,7 +85,7 @@ function queue(
   verifyCommand = "test -f NOTES.md",
 ) {
   return server.queueRun(DEVICE, {
-    issueId: `issue-${harness}`,
+    issueId: `issue-${harness}`, blueprint: blueprintGrant(),
     repoId: "repo",
     baseBranch: "main",
     harness,
@@ -200,7 +200,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
     it("starts the CLI with the model the assignment named, and with none when it named none", async () => {
       const { server, daemon } = await setup()
       const asked = server.queueRun(DEVICE, {
-        issueId: `issue-model-${harness}`,
+        issueId: `issue-model-${harness}`, blueprint: blueprintGrant(),
         repoId: "repo",
         baseBranch: "main",
         harness,
@@ -250,7 +250,7 @@ describe("the issue branch", () => {
   it("hands in unverified changes for a draft PR without inventing a verify pass", async () => {
     const { origin, server, daemon } = await setup(false)
     const runId = server.queueRun(DEVICE, {
-      issueId: "issue-unverified", repoId: "repo", baseBranch: "main",
+      issueId: "issue-unverified", blueprint: blueprintGrant(), repoId: "repo", baseBranch: "main",
       harness: "claude_code", prompt: "Please SUBMIT", pushBranch: "mikka/orv-4",
       policy: sentPolicy("allow"),
     })
@@ -262,7 +262,7 @@ describe("the issue branch", () => {
 
   function queueOnIssue(server: MemoryServer, pushBranch: string, claimApproved = true) {
     return server.queueRun(DEVICE, {
-      issueId: "issue-orv-1",
+      issueId: "issue-orv-1", blueprint: blueprintGrant(),
       repoId: "repo",
       baseBranch: "main",
       harness: "claude_code",
@@ -361,7 +361,7 @@ describe("workspace agent policy (ADR 0028)", () => {
   it("keeps a verified run local when the workspace turned pushes off", async () => {
     const { origin, server, daemon } = await setup()
     const runId = server.queueRun(DEVICE, {
-      issueId: "issue-policy",
+      issueId: "issue-policy", blueprint: blueprintGrant(),
       repoId: "repo",
       baseBranch: "main",
       harness: "claude_code",
@@ -387,7 +387,7 @@ describe("workspace agent policy (ADR 0028)", () => {
   it("commits and pushes nothing for a read-only check (ADR 0046)", async () => {
     const { origin, server, daemon } = await setup()
     const runId = server.queueRun(DEVICE, {
-      issueId: "issue-check",
+      issueId: "issue-check", blueprint: blueprintGrant("review"),
       repoId: "repo",
       baseBranch: "main",
       harness: "claude_code",
@@ -498,7 +498,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       resumeSessionId: string,
     ) {
       return server.queueRun(DEVICE, {
-        issueId: `issue-${harness}`,
+        issueId: `issue-${harness}`, blueprint: blueprintGrant(),
         repoId: "repo",
         baseBranch: "main",
         harness,

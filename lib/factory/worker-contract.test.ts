@@ -80,7 +80,9 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
     assert.equal(createRes.error.issues[0]?.path.join('.'), expectedPath)
     const updateRes = workerUpdateInputSchema.safeParse({ version: 1, name: 'Custom', ...payload })
     assert.equal(updateRes.success, false)
-    assert.equal(updateRes.error.issues[0]?.path.join('.'), expectedPath)
+    const issue = updateRes.error.issues[0]
+    const field = issue?.code === 'invalid_union' ? issue.errors[0]?.[0] : issue
+    assert.equal(field?.path.join('.'),expectedPath)
   }
   checkCustomRejection({ routing: { harness: 'codex', place: 'cloud' } }, 'routing')
   checkCustomRejection({ conversationMode: 'persistent' }, 'conversationMode')

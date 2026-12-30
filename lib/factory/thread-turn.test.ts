@@ -26,7 +26,7 @@ test('publicBotChatTurn shows working triage during active turns and never claim
   )
 })
 
-test('publicBotChatTurn projects clean answered replies and stopped/cancelled replies identically to publicThreadTurn', () => {
+test('unbound Bot replies never prove completion, and explicit cancellation remains visible', () => {
   const botAnswered = publicBotChatTurn({
     state: { working: false, error: null },
     latestTurn: { kind: 'reply', createdAt: t1 },
@@ -35,13 +35,13 @@ test('publicBotChatTurn projects clean answered replies and stopped/cancelled re
     { status: 'succeeded', stopRequestedAt: null, createdAt: t0, finishedAt: t1 },
     { outcome: 'answer', stopReason: null, question: false },
   )
-  assert.deepEqual(botAnswered, {
+  assert.equal(botAnswered, undefined)
+  assert.deepEqual(threadAnswered, {
     stage: 'completed',
     stages: ['triage', 'completed'],
     completion: 'answered',
     workStatus: 'done',
   })
-  assert.deepEqual(botAnswered, threadAnswered)
 
   const botCancelled = publicBotChatTurn({
     state: { working: false, error: null },
@@ -57,6 +57,19 @@ test('publicBotChatTurn projects clean answered replies and stopped/cancelled re
     workStatus: 'done',
   })
   assert.deepEqual(botCancelled, threadCancelled)
+})
+
+test('a delegated worker can wait for input and deliver a researched answer from implementation', () => {
+  const run = { status: 'waiting_input', stopRequestedAt: null, createdAt: t0, finishedAt: null }
+  const signals = { delegated: true, outcome: null, stopReason: 'asked_human', question: true }
+  assert.deepEqual(publicThreadTurn(run, signals), {
+    stage: 'implement', stages: ['triage', 'implement'], workStatus: 'needs_you',
+    needsYou: { kind: 'question', since: t0.toISOString() },
+  })
+  assert.deepEqual(publicThreadTurn({ ...run, status: 'succeeded', finishedAt: t1 },
+    { delegated: true, outcome: 'answer', stopReason: null, question: false }), {
+    stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done', completion: 'answered',
+  })
 })
 
 test('publicBotChatTurn classifies turn and wake errors as failed with deterministic persisted since', () => {

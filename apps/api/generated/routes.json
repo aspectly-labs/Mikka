@@ -3716,7 +3716,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "5e69c6ddaf827345f3b7b4176c14a4eb10be78e3ae81f8e4533a57385d2a9950"
+      "sourceHash": "b12cf529ddb1a0c9f4edbf7b8ac1a17a846b695a92c33b8cef0d7df9df4bda19"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands",
@@ -3744,6 +3744,15 @@
         "POST"
       ],
       "sourceHash": "44827cf9fb808f9594ed6e7053917d64547befffd19437452b18f472b002710e"
+    },
+    {
+      "path": "/mikka/v1/devices/[deviceId]/foreman",
+      "template": "/v1/devices/[deviceId]/foreman",
+      "source": "app/v1/devices/[deviceId]/foreman/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "8318c1a014673f4132dc6f93dee3eeaa6148f6610dd87e2a393d2f8eb06767c8"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/fs/requests",

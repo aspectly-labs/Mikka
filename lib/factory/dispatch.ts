@@ -1,5 +1,6 @@
 import { factoryRunBotMatches } from './run-scope'
 import type { Pool, PoolClient } from 'pg';
+import { requirePendingBlueprintWorker } from './blueprint-authority'
 import { freezeWorkerDefinition, retryWorkerDefinition } from '../agent-kit/worker';
 import { configureFactoryCheck, factoryRepairBrief } from './checks';
 import { factoryHandoffPrompt, persistFactoryHandoff } from './handoff';
@@ -115,7 +116,10 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       }
       if (task.revision !== binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
       if (task.status !== 'pending' || !['spec','execute','review'].includes(task.stage)) fail('factoryTransition');
-      const configure = adapters.configure[task.stage];
+      const authorized = await requirePendingBlueprintWorker(tx,task);
+      const { assertBotWorkerDelegation, bindBotWorkerDelegation } = await import('../eve/authorize-delegation');
+      await assertBotWorkerDelegation(tx, userId, task.botId, task.issueId, authorized.stage);
+      const configure = adapters.configure[authorized.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);
       const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(adapters.previousRunId ? {previousRunId:adapters.previousRunId} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
@@ -157,6 +161,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       await recordExecutionRoute(tx, { taskId: task.id, attemptId: task.attemptId },
         executionRouteForRun({ deviceKind: routeDevice?.kind ?? null, harness: eveProvider ? null : (typeof run.agentDefinition?.harness === 'string' ? run.agentDefinition.harness : null), provider: eveProvider }))
       const state = await store.apply(userId,binding,binding.attemptId,{action:'bind_run',runId:run.id},tx);
+      await bindBotWorkerDelegation(tx, task.id, task.attemptId, queued.runId);
       const result = {...state,runId:run.id as string,replayed:false,binding:factoryBinding(state.task)};
       await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[task.id,eventId,JSON.stringify(input),JSON.stringify(result)]);
       if (!existing) {

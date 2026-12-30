@@ -218,6 +218,26 @@ test(
         } as RequestInit)
         assert.equal(result.status, 200)
       }
+      await t.test('a self-hosted device receives checked bytes from the API even with a private bucket', async () => {
+        const { GET } = await import('@/app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route')
+        const target = { kind: 'thread', id: run } as const
+        const grant = await uploadOperations.beginChatFile(owner, target, { name: 'relay.txt', mediaType: 'text/plain', size: data.length })
+        await uploadDirect(grant, data)
+        const file = await uploadOperations.completeChatFile(owner, grant.id)
+        const prompt = withChatFiles('read', [file])
+        await store.validateChatFiles(owner, target, prompt)
+        await database.query('UPDATE agent_runs SET "deviceId"=$2,"deviceTokenId"=$3,prompt=$4 WHERE id=$1', [run, device, tokenId, prompt])
+        const get = (mode: string) => GET(
+          new Request(`http://localhost/mikka/v1/devices/${device}/runs/${run}/attachments/${file.id}?transfer=${mode}`, {
+            headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}` },
+          }),
+          { params: Promise.resolve({ deviceId: device, runId: run, id: file.id }) })
+        assert.ok((await (await get('stream')).json()).downloadUrl)
+        const buffered = await (await get('buffered')).json()
+        assert.equal(buffered.downloadUrl, undefined)
+        assert.deepEqual(Buffer.from(buffered.data, 'base64'), data)
+        assert.equal(buffered.sha256, createHash('sha256').update(data).digest('hex'))
+      })
       await t.test('100 MiB uses one browser PUT and one conditional CopyObject with no original read or inline bytes', async () => {
         await assert.rejects(uploadOperations.beginChatFile(owner, scope, {
           name: 'limit.png', mediaType: 'image/png', size: CHAT_IMAGE_MAX_BYTES + 1024 * 1024,

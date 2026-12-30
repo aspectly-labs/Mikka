@@ -6,6 +6,9 @@ export interface DeviceFile {
   completedDeviceCommands?: string[]
   failedDeviceCommands?: { id: string; error: string }[]
   credential?: string
+  /** The issuer and account bound to this installation's private state. */
+  serverUrl?: string
+  ownerId?: string
   /**
    * This machine's one device id, the same in every workspace it joins
    * (ADR ORV-284). Kept across sign-outs and workspace switches.

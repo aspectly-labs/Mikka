@@ -18,7 +18,7 @@ export * from './agent-profile-definition'
 export { AgentProfileStore } from './agent-profile-store'
 export type { PublicAgentProfile } from './agent-profile-decision'
 export interface AgentProfileDispatchRequest {
-  issueId: string
+  issueId: string | null
   stage?: string
   note?: string
   profileId?: string
@@ -238,12 +238,21 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   if (profileId && !row) throw new AgentProfileError('agentProfileNotFound', 404)
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
-  // The model and machine come from the task, never from the Profile.
+  // Worker settings apply only at a fresh Blueprint stage. An exact retry
+  // remains bound to the original agent, credential, and reasoning options.
+  const worker = !request.defaultOnly && request.stage
+    ? await (await import('./worker-route')).workerChoice(deps.transaction??pool,scope,request.stage,profileId) : undefined
+  if (worker) request={...request,asked:{harness:worker.harness,model:worker.model.id},
+    requestedModel:worker.model,defaultHarness:worker.harness,agentId:undefined}
   const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
   const selectionMode = asked ? 'picked' as const : 'preference' as const
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
   let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, { requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness, agentId: request.agentId, bindSubscription: false })
+  if (worker && (target.kind==='none' || target.entry.harness!==worker.harness ||
+      (target.matchedCatalogId??target.model)!==worker.model.id ||
+      (worker.model.effort && worker.model.effort!==target.effort)))
+    throw new AgentProfileError('agentProfileModelUnavailable')
   let agentProfile: AgentProfileSelection | undefined
   if (row) {
     if (target.kind === 'none') throw new AgentProfileError('agentProfileModelUnavailable')

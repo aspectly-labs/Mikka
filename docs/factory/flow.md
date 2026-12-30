@@ -2,6 +2,18 @@
 
 A person asks for work in a conversation. The Coordinator and the Agent can ask a question, deliver the answer or files in that conversation, or request a decision on a proposed change. One [Blueprint](../../lib/factory/blueprint-spec.ts) defines the ordered exit conditions. The [engine](../../lib/factory/blueprint-engine.ts) applies them and records the definition digest and transition IDs. A graph describes possible paths. A task history includes only the steps the task actually visited.
 
+## Conversation intake
+
+Bot Chat keeps the Bot's shared conversation. New chat starts an isolated work thread under that Bot with the first message. Both use [Eve triage](../../lib/factory/foreman.ts) and preserve the Bot's Environment. Each accepted message starts a new attempt on the thread's Factory task. The attempt records its source ID and Blueprint path. The conversation owns the message text.
+
+| Eve's decision | What happens next |
+| --- | --- |
+| Answer | The reply goes from triage through handoff to completion. This path needs no execution, candidate, approval or publication. |
+| Ask a question | Triage waits for the person. An open Eve interaction can resume its own turn. |
+| Delegate work | Bot Chat links the worker's thread. An isolated chat keeps work in its own thread. The execution owns progress after handoff. |
+
+A follow-up can resume the latest finished worker only when the current Foreman handoff authorizes execution in that thread. A late result cannot change a newer attempt. The [database tests](../../tests/foreman.db.test.ts) cover replay, isolation, stale outcomes and repeated worker admission.
+
 ## Results
 
 The [public flow](../../lib/factory/public-flow.ts) supplies the same completion facts to task detail, thread activity, lists and Inbox. The public stages are `triage`, `spec`, `implement`, `review`, `handoff`, `completed` and `cancelled`. A task may skip stages. Consumers should show the reason for a wait or transition and link to the question, thread, candidate or review that explains it.

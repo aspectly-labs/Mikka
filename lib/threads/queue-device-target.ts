@@ -38,7 +38,7 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
     eq(agentRuns.threadId, threadId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.kind, 'implement'),
     isNull(agentRuns.issueId), eq(agentRuns.botId, botId),
     isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
-    sql`EXISTS (${standaloneRunBinding(userId, workspaceId, sourceRun.id)})`,
+    sql`EXISTS (${standaloneRunBinding(userId, workspaceId, sourceRun.id, false, input.foremanAttemptId)})`,
   )).for('share')
   const definition = source?.agentDefinition
   if (!source?.deviceRepoId || definition?.projectExecution?.workspaceId !== workspaceId || definition.pinnedDeviceId !== deviceId ||

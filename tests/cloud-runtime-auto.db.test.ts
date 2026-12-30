@@ -279,6 +279,50 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1',[a.id]),0);
   });
 
+  await t.test('the public computer API and Bot computer tool honor a saved Worker without a caller-supplied Agent', async () => {
+    const { id, connection, workspaceId, issueId, botId } = await person('worker-computer')
+    const { POST } = await import('../app/api/bots/[botId]/computer/runs/route')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { saveWorkerRoute } = await import('../lib/factory/worker-route')
+    const efforts = (levels: string[]) => pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||$2::jsonb WHERE id=$1`,
+      [connection, { effortSupport: { 'gpt-5': levels } }])
+    await efforts(['high'])
+    await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: id, workspaceId }, 'implementer',
+      { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null }))
+    const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${botId}/computer/runs`, {
+      method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
+    }), { params: Promise.resolve({ botId }) })
+    httpOwner = id
+    try {
+      for (const choice of [{ harness: 'claude_code' }, { provider: 'openrouter', model: 'other' }]) {
+        const refused = await post(choice)
+        assert.equal(refused.status, 409)
+        assert.deepEqual(await refused.json(), { error: 'agentProfilePinConflict' })
+      }
+      assert.equal((await post({ deviceId: randomUUID() })).status, 400)
+      await efforts(['low'])
+      const unavailable = await post({})
+      assert.equal(unavailable.status, 409)
+      assert.deepEqual(await unavailable.json(), { error: 'agentProfileModelUnavailable' })
+      assert.equal(await desktops(botId), 0)
+      await efforts(['high'])
+      const response = await post({})
+      const result = await response.json()
+      assert.equal(response.status, 202, JSON.stringify(result))
+      const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 43) }, randomUUID())
+      assert.ok('runId' in tool, JSON.stringify(tool))
+      const { rows } = await pool.query(`SELECT a.stage,r."agentDefinition" AS definition FROM agent_runs r
+        JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=ANY($1::uuid[])`, [[result.runId, tool.runId]])
+      assert.equal(rows.length, 2)
+      for (const row of rows) assert.partialDeepStrictEqual(row,
+        { stage: 'execute', definition: { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' } } })
+      const switched = await post({ provider: 'openrouter', model: 'other', note: 'Change the active provider' })
+      assert.equal(switched.status, 409)
+      assert.deepEqual(await switched.json(), { error: 'threadProfileMismatch' })
+      assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [id]), 2)
+    } finally { httpOwner = null }
+  })
+
   const profiles = new AgentProfileStore(pool)
   const role = { name: 'Editor', description: 'Edit reports', instructions: 'Private editing instructions', skills: [] }
   const toolCall = () => ({ toolCallId: randomUUID(), messages: [], context: {} })

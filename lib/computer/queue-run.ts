@@ -278,6 +278,7 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     const threadId = await admitWorkThread(tx, {
       workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior,
+      threadIntake: !input.spawnThread && factoryContext?.factoryExecution?.entrypoint === 'thread',
     })
     const traceContext = captureTraceContext({ runId, threadId, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
     if (traceContext) agentDefinition.traceContext = traceContext

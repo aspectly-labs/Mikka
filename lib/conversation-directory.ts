@@ -11,6 +11,7 @@ import { runFailureBrief } from './run-failure-projection'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
 import { latestThreadRunsSql } from './threads/history-sql'
+import { foremanDirectorySql, unassignedForemanRoots } from './threads/foreman-directory'
 import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
@@ -85,7 +86,7 @@ const directoryWorkMetaSql = `jsonb_build_object(
           'hasAnsweredQuestion',factory."hasAnsweredQuestion",
           'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
         ) ELSE NULL END
-      ) AS "workMeta"`
+      )`
 
 /** `groups`: the thread directory also lists the group chats the person is a member of (owner 2026-11-25: group chats
  * are threads with more members, resolved-pages.md); organization reads keep named chats only. */
@@ -105,18 +106,20 @@ function conversationQuery(groups = false, references?: string) {
     SELECT link.id FROM assigned a
     CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
+  ), foreman AS (
+    ${foremanDirectorySql(owner, workspace)}
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
-      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",
+      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title,t.title) AS title, agents.name AS "agentName",
       root."issueId",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",agent_runs.status AS "runStatus",
       agent_runs."deviceId" AS "currentDeviceId", root."threadReplacedBy" IS NOT NULL AS replaced,
       root."conversationPinnedAt" IS NOT NULL AS pinned,root."conversationArchivedAt" AS manual,
-      root."conversationRestoredAt" AS restored,latest.touched,root.folder,root.tags,
+      root."conversationRestoredAt" AS restored,greatest(latest.touched,fm.touched) AS touched,root.folder,root.tags,
       CASE WHEN root."promptTaskStart">=0 AND root."promptTaskLength" BETWEEN 0 AND length(root.prompt)-root."promptTaskStart"::bigint
         THEN left(substr(root.prompt,root."promptTaskStart"+1,root."promptTaskLength"),400) ELSE '' END AS asked,
-      t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins", ${directoryWorkMetaSql},
-      CASE WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
+      t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins", coalesce(fm.meta, ${directoryWorkMetaSql}) AS "workMeta",
+      CASE WHEN fm.state IS NOT NULL THEN fm.state WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
         WHEN f.offline OR agent_runs."stopReason" IN ('device_lost','quota_exhausted') OR agent_runs.status IN ('waiting_input','paused')
           OR agent_runs."failureDetails"->>'category' IN ('quota','subscription','api_key','access_denied')
           OR agent_runs."failureDetails"->>'code'='run_quota_exceeded' OR agent_runs.outcome='blocked' OR f.approval THEN 'waiting'
@@ -127,6 +130,7 @@ function conversationQuery(groups = false, references?: string) {
         ELSE 'idle' END AS state
     FROM latest JOIN agent_runs root ON root.id=latest.root JOIN agent_runs ON agent_runs.id=latest.id
     JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
+    LEFT JOIN foreman fm ON fm.id=t.id
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
     LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
@@ -152,6 +156,7 @@ function conversationQuery(groups = false, references?: string) {
       ) delivered
     WHERE root."deletedAt" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'subagent') AND (root."issueId" IS NULL OR i.id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=t.id)
+    UNION ALL ${unassignedForemanRoots}
   ), visible AS (
     SELECT *,to_char(touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
       (manual IS NOT NULL OR (days>0 AND NOT (pinned AND "keepPins") AND state='idle'

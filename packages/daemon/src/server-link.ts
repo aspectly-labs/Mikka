@@ -24,6 +24,8 @@ import {
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type DeviceRegistered,
+  type DeviceForemanRequest,
+  type DeviceForemanResponse,
 } from "@mikka/protocol"
 
 import type { CaptureUploadRequest, CaptureUploadResponse, CaptureView, ScreenCaptureRequest, ScreenCaptureResponse } from "@mikka/protocol/capture"
@@ -59,6 +61,9 @@ export interface ChunkBatch {
  * the daemon keeps running and retries (offline tolerance, R13).
  */
 export interface ServerLink {
+  readonly serverUrl?: string
+  clearCredential?(): void
+  foreman?<A extends DeviceForemanRequest['action']>(deviceId: string, request: DeviceForemanRequest & { action: A }, signal: AbortSignal): Promise<DeviceForemanResponse<A>>
   downloadChatFile?(assignment: RunAssignment, id: string, signal: AbortSignal): Promise<DownloadedChatFile>
   /** Authenticated policy validation before repository/setup effects, including resume. */
   verifyRunPolicy?(assignment: RunAssignment, signal: AbortSignal): Promise<unknown>
@@ -83,7 +88,7 @@ export interface ServerLink {
     credential: string,
     info: DeviceInfo,
     knownDeviceId?: string
-  ): Promise<{ deviceId: string; tracing?: DeviceRegistered["tracing"] }>
+  ): Promise<Omit<DeviceRegistered, 'workspaceId'>>
   /**
    * What changed on the device, sent once when it changes and once after each
    * socket open (decision 2026-11-17-2215). It renews nothing.

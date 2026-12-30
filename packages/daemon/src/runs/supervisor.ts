@@ -58,6 +58,7 @@ import { join, resolve } from "node:path"
 import { withRunGitCredentials } from '../agents/github-runtime'
 
 import {
+  hasBlueprintWorker,
   isTerminalRunState,
   runCheckpointReceiptFor,
   type HandoffReport,
@@ -1234,6 +1235,7 @@ export class RunSupervisor {
     } })
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
+    if (!hasBlueprintWorker(assignment)) throw new Error('Native worker requires a matching Blueprint execution grant')
     if (assignment.continuesRunId) {
       const source = this.deps.journal.get(assignment.continuesRunId)
       if (source || !assignment.resumeFrom) checkThreadSource(assignment, source)

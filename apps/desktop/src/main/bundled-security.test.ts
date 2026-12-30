@@ -5,11 +5,11 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext } from './bundled-policy'
+import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext, sameUrlPath } from './bundled-policy'
 import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
-import { BundledAuth, sameUrlPath } from './bundled-auth'
+import { BundledAuth } from './bundled-auth'
 import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-kind'
 import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
@@ -564,7 +564,7 @@ test('saved-account switching uses that account bearer, safely projects choices 
 })
 
 test('live hands renderer only owner-bound handles and refuses cross-window use or arbitrary messages', async () => {
-  const live = new BundledLive({ session: () => identity, request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
+  const live = new BundledLive({ account: () => ({ serverUrl: 'https://app.aspectlylabs.com/mikka', ownerId: identity.user.id }), request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
   const prepared = await live.prepare(1, identity.user.id)
   assert.ok(prepared && 'id' in prepared)
   assert.deepEqual(Object.keys(prepared).sort(), ['expiresAt', 'id'])

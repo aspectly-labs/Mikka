@@ -11,7 +11,7 @@ import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { Daemon } from "../src/main"
 import { MemoryServer } from "./memory-server"
 import { HttpServerLink } from "../src/server-link-http"
-import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
 
 const CLAUDE = join(resolve(import.meta.dirname, "fakes"), "fake-claude.mjs")
 chmodSync(CLAUDE, 0o755)
@@ -49,7 +49,7 @@ async function boot(answer: (body: { policyRevision: string }) => Response | Pro
   }).start()
   daemons.push(daemon)
   await daemon.syncWithServer()
-  const runId = server.queueRun(DEVICE, { issueId: "issue-1", repoId: "repo", baseBranch: "main", harness: "claude_code", prompt, policy: resolveAgentSettings({}).policy })
+  const runId = server.queueRun(DEVICE, { issueId: "issue-1", blueprint: blueprintGrant(), repoId: "repo", baseBranch: "main", harness: "claude_code", prompt, policy: resolveAgentSettings({}).policy })
   await daemon.syncWithServer()
   await waitFor(() => daemon.supervisor.get(runId).state === "running")
   return { daemon, runId, checks, server, link, gate: gate! }

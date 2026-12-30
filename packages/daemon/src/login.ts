@@ -74,6 +74,7 @@ async function post(
   try {
     response = await fetchImpl(serverUrl(options.serverUrl, path), {
       method: "POST",
+      redirect: 'error',
       headers: {
         "content-type": "application/json",
         [CLIENT_VERSION_HEADER]: DAEMON_VERSION,

@@ -39,7 +39,9 @@ import { nativeBrokerContextSchema, nativeLeaseSchema } from './subscription'
 import { mailboxCatalogueSchema } from './mailbox'
 import { taskSecretAccessSchema } from './task-secrets'
 import { taskBranchSchema } from './orchestrator'
+import { deviceForemanModel, deviceForemanOwner } from './device-foreman'
 
+export * from './device-foreman'
 export * from "./run-checkpoint"
 
 const id = z.string().min(1).max(64)
@@ -138,6 +140,7 @@ export const devicePaths = {
   commandsAck: (deviceId: string) =>
     `/v1/devices/${seg(deviceId)}/commands/ack`,
   gateway: (deviceId: string) => `/v1/devices/${seg(deviceId)}/gateway`,
+  foreman: (deviceId: string) => `/v1/devices/${seg(deviceId)}/foreman`,
   runEvents: (runId: string) => `/v1/runs/${seg(runId)}/events`,
   runPatch: (runId: string) => `/v1/runs/${seg(runId)}`,
   runCheckpoint: (runId: string) => `/v1/runs/${seg(runId)}/checkpoint`,
@@ -190,6 +193,9 @@ export type DeviceRegistration = z.infer<typeof deviceRegistration>
 export const deviceRegistered = z.object({
   deviceId: id,
   workspaceId: z.uuid(),
+  /** Absent on older servers, which cannot admit device-local Eve work. */
+  ownerId: deviceForemanOwner.optional(),
+  foremanModel: deviceForemanModel.nullable().optional(),
   /** Where the daemon sends traces of its own operations (docs/operations/tracing.md, "Daemon"). Only a public project token. */
   tracing: z.object({
     endpoint: z.url().max(512),
@@ -461,8 +467,18 @@ export const deviceReposResponse = z.object({
 /** `GET /v1/devices/:deviceId/runs?state=queued` */
 export const pendingRunsResponse = z.object({ runIds: z.array(id) })
 
+/** Only the authenticated claim supplies this reference to the server's
+ * locked Blueprint attempt. A prompt or a run kind cannot supply one. */
+export const blueprintWorkerGrantSchema = z.strictObject({
+  taskId: z.uuid(), attemptId: z.uuid(),
+  stage: z.enum(['spec', 'execute', 'review']),
+  workerId: z.union([z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/), z.uuid()]),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+})
+
 /** `POST /v1/devices/:deviceId/runs/:runId/claim`: what the daemon gets. */
 export const runAssignmentSchema = z.object({
+  blueprint: blueprintWorkerGrantSchema.optional(),
   portableTaskWorkspace: portableTaskWorkspaceReceiptSchema.optional(),
   /** The server handles native model observations without transitioning run state. */
   acceptsModelObservations: z.literal(true).optional(),
@@ -715,6 +731,26 @@ export const runAssignmentSchema = z.object({
     value.subscriptionContext.modelId === value.model),
   { message: 'A standalone subscription requires a bound model', path: ['subscriptionContext'] })
 export type RunAssignment = z.infer<typeof runAssignmentSchema>
+
+/** The supervisor also checks restored assignments, which do not go through
+ * the wire decoder and omit their original credentials. */
+export function hasBlueprintWorker(assignment: Pick<RunAssignment, 'harness' | 'kind' | 'blueprint'>) {
+  if (assignment.harness !== 'codex' && assignment.harness !== 'claude_code') return true
+  const grant = blueprintWorkerGrantSchema.safeParse(assignment.blueprint)
+  if (!grant.success) return false
+  switch (assignment.kind) {
+    case 'plan': return grant.data.stage === 'spec'
+    case 'acceptance': return grant.data.stage === 'review'
+    case 'implement':
+    case 'fix':
+    case undefined: return grant.data.stage === 'execute'
+    default: return false
+  }
+}
+
+export const deviceClaimSchema = runAssignmentSchema.refine(hasBlueprintWorker, {
+  path: ['blueprint'], message: 'A native worker requires a matching Blueprint execution grant',
+})
 
 /**
  * Daemon-local run states (`RUN_STATES` in ./daemon) as sent in a patch.

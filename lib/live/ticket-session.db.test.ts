@@ -16,7 +16,7 @@ if (url) {
   if (process.env.ORVILO_DATABASE_URL) assert.equal(process.env.ORVILO_DATABASE_URL, url)
 }
 
-test('real tickets authorize only active workspaces and recheck a revoked Better Auth session', { skip: !url, timeout: 120_000 }, async () => {
+test('real tickets authorize only active workspaces and recheck a revoked Better Auth session', { skip: !url, timeout: 120_000 }, async workerTest => {
   const database = new Pool({ connectionString: url, max: 4 })
   let handle!: (request: Request) => Promise<Response>
   const server = createServer(async (request, response) => {
@@ -47,6 +47,7 @@ test('real tickets authorize only active workspaces and recheck a revoked Better
     mocks.push(mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: auth.api.getSession } }))
     const { GET } = await import('../../app/api/live/ticket/route')
     handle = request => new URL(request.url).pathname.includes('/api/auth/') ? auth.handler(request) : GET(request)
+    workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
     process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
     process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-real-session-ticket-secret'
     const email = `live-ticket-${randomUUID()}@example.invalid`, password = `fixture-${randomBytes(24).toString('hex')}`

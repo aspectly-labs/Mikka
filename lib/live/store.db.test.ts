@@ -24,6 +24,7 @@ test('the real Factory store schedules one invalidation only after its outer tra
     sendLiveInvalidations: async (scope: LiveScope, events: LiveInvalidation[]) => { sent.push({ scope, events }) },
   } })
   const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-live-test-secret'
   const admin = new Pool({ connectionString: url, max: 1 })

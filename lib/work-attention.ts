@@ -1,6 +1,7 @@
 import type { FactoryStage, FactoryStatus } from './factory/contract'
 import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage, type FlowStateEvidence } from './factory/public-flow'
 import { turnStatus, type ThreadTurnEvidence } from './factory/thread-turn'
+import { publicForemanFlow, type ForemanSnapshot } from './factory/foreman'
 import type { CompactRunFailure } from './run-failure-view'
 import { attemptBlockReason, type TaskStateRun } from './task-state'
 import type { UserWorkStatus } from './user-work-status'
@@ -30,6 +31,7 @@ export interface WorkFactoryEvidence extends Pick<FlowStateEvidence, 'merged' | 
 }
 
 export interface DirectoryWorkStatusMeta {
+  foreman?: ForemanSnapshot
   turnStatus?: string | null
   issueStatus?: string | null
   runStatus?: string | null
@@ -125,6 +127,10 @@ function projectRunWorkStatus(
 /** Project a conversation directory row into canonical 6-state UserWorkStatus and attentionKind. */
 export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkStatusProjection {
   if (row.archived) return { workStatus: 'archived', attentionKind: null, factoryStage: null }
+  const foreman = publicForemanFlow(row.foreman)
+  if (foreman) return {
+    workStatus: foreman.workStatus, attentionKind: foreman.needsYou?.kind ?? null, factoryStage: foreman.stage,
+  }
   if (row.kind === 'chat') {
     if (row.turnStatus === 'queued') return { workStatus: 'waiting', attentionKind: null, factoryStage: null }
     if (row.state === 'working') return { workStatus: 'working', attentionKind: null, factoryStage: null }

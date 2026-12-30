@@ -13,7 +13,7 @@ import { RunJournal } from '../src/runs/journal'
 import { MemoryServer } from './memory-server'
 import { Daemon } from '../src/main'
 import { runPaths } from '../src/agents/run-context'
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(() => { vi.unstubAllEnvs(); cleanupTempDirs() })
 const gatewayCredential = (harness: 'codex' | 'claude_code') => ({
@@ -155,7 +155,7 @@ for (const harness of ['codex', 'claude_code'] as const) {
     const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
     const daemon = await new Daemon({ dataDir, flavor: 'dev', link, credential: 'synthetic', hostedSubscriptions: true,
       harnessBinaries: { [harness]: binary }, quotaSource: null, log: createLogger({ level: 'silent' }) }).start()
-    const input = { issueId: randomUUID(), repoId, baseBranch: 'main', harness, prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', effort: 'high' as const,
+    const input = { issueId: randomUUID(), blueprint: blueprintGrant(), repoId, baseBranch: 'main', harness, prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', effort: 'high' as const,
       modelCredential: gatewayCredential(harness), subscriptionContext: subscriptionContext(harness),
       preserveQuestionWorktree: true, subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(),
         consumerId: randomUUID(), route: harness === 'codex' ? 'codex_cli' as const : 'claude_code_cli' as const } }
@@ -168,7 +168,7 @@ for (const harness of ['codex', 'claude_code'] as const) {
     try {
       const first = server.queueRun(deviceId, input), original = await finish(first)
       expect(original.sessionId).toBeTruthy()
-      const next = server.queueRun(deviceId, { ...input, prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'OWNER_ANSWER',
+      const next = server.queueRun(deviceId, { ...input, blueprint: { ...input.blueprint, attemptId: randomUUID() }, prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'OWNER_ANSWER',
         continuesRunId: first, resumeSessionId: original.sessionId!, requireSessionResume: true })
       const resumed = await finish(next)
       expect(resumed).toMatchObject({ sessionId: original.sessionId, worktree: original.worktree })

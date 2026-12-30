@@ -10,18 +10,14 @@ import { captureRunFailure } from "@mikka/protocol/run-failure"
 //      messages and stops to the runs' sessions, ADR 0018), sends a report if
 //      something changed, runs device commands, reads repositories, flushes
 //      the outbox, claims queued runs and prunes worktrees. A dropped socket
-//      is redialed with backoff; nothing polls the server.
-//   -> local timer: lease deadline + watchdog, harness rescan, model probe,
+//      is redialed with backoff.
+//   -> an explicitly enabled local Eve session checks the same registered
+//      server for work, only while that device's gateway is connected.
+//   -> local timer: lease deadline + watchdog, installed harness rescan,
 //      held device commands and changed checkpoints. It sends nothing unless
 //      something changed and the session is open.
 import { randomBytes } from "node:crypto"
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-} from "node:fs"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import { arch, hostname, platform } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -35,7 +31,6 @@ import {
   type DeviceManagementCommand,
   type DeviceReport,
   type DeviceReportResult,
-  type Flavor,
   type Harness,
   unknownQuotaReport,
   type RunCommand,
@@ -59,21 +54,21 @@ import {
   RunNotFoundError,
   ServerUnreachableError,
 } from "./errors"
-import { readJson, writeFileAtomic, writeJsonAtomic } from "./fs-util"
-import { newerStableVersion, recordUpdateFailure, reportedUpdateFailure, updateAllowed, type AutoUpdateRuntime } from "./auto-update"
+import { writeFileAtomic, writeJsonAtomic } from "./fs-util"
+import { newerStableVersion, recordUpdateFailure, reportedUpdateFailure, updateAllowed } from "./auto-update"
 import { restartService, uninstallService } from "./service"
 import { detectDeviceType } from "./device-type"
-import { HarnessInventory, type HarnessOptions } from "./harnesses"
+import { HarnessInventory } from "./harnesses"
 import { writeCloudRegistration } from "./cloud-registration"
 import { sweepRunCredentials } from "./agents/harness-home"
 import { createLocalAdapters } from "./local-adapters"
 import { isSafeId } from "./ids"
 import { acquireCloudWorkspaceControl } from './runs/workspace-control'
-import { acquireLock } from "./lock"
+import { lockDaemonProfile, readDaemonProfile, type DaemonOptions, type DaemonSessionState } from "./daemon-startup"
 import { closeLogger, createLogger, type Logger } from "./log"
 import { Outbox } from "./outbox"
 import type { RunTraceContext } from '@mikka/protocol/trace-context'
-import { QuotaPoller, type QuotaSource } from "./quota/poller"
+import { QuotaPoller } from "./quota/poller"
 import { DAEMON_VERSION, daemonPaths, type DaemonPaths } from "./paths"
 import { daemonTracer, runIdHash } from "./tracing"
 import { decide, pushDecision, runPolicy } from "./permissions"
@@ -82,9 +77,11 @@ import { RunJournal } from "./runs/journal"
 import { baseReport } from "./runs/publication"
 import { RunSupervisor } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
-import type { DeviceRepo, ServerLink } from "./server-link"
-import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
+import type { DeviceRepo, RunAssignment } from "./server-link"
+import { writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
+import { CLOUD_SERVER } from './device-server'
+import { DeviceForeman } from './local-service'
 import { WorktreeManager } from "./worktrees"
 import { readWorkspaceReceipt } from './coding-workspace/files'
 import { readWorkspaceDiffReceipt } from './coding-workspace/diff'
@@ -93,65 +90,15 @@ import type { WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { RepositoryCache } from "./repositories"
 import { prepareRunRepository } from './run-repository'
 import { daemonTestMode, normalizeRepository } from "@mikka/protocol/repository"
-import type { RunAssignment } from "./server-link"
 import { createHostedBotRunner } from "./subscription-hosted-runner"
 import { ComputerBroker } from "./computer/broker.mjs"
 import { detectComputerDriver, executeDriver, type ComputerDriver } from "./computer/driver.mjs"
-import { createHostedComputerExecutor, type CredentialExecutorAuthority } from "./computer/credential-executor"
+import { createHostedComputerExecutor } from "./computer/credential-executor"
 import { localComputerMcp } from "./computer/local-grant.mjs"
 
+export type { DaemonOptions, DaemonSessionState } from "./daemon-startup"
 export * from "./server-link"
 export { DAEMON_VERSION, daemonPaths, defaultDataDir } from "./paths"
-
-export interface DaemonOptions extends HarnessOptions {
-  /** Supplied only by the managed public npm CLI. */
-  autoUpdate?: AutoUpdateRuntime
-  flavor: Flavor
-  link: ServerLink
-  /** Device credential; otherwise read from `device.json`. */
-  credential?: string
-  mockSpeed?: number
-  fixturesDir?: string
-  log?: Logger
-  /** Jitter for the session's redial backoff (tests). */
-  random?: () => number
-  /** Watchdog limit without progress (default 10 minutes). */
-  stallMs?: number
-  /** Finished worktrees older than this are removed. */
-  retentionMs?: number
-  /** Keep acceptance worktrees, refs and failed clones for later inspection. */
-  retainResources?: boolean
-  /**
-   * Subscription-quota reader. Omitted or `null`: no polling.
-   */
-  quotaSource?: QuotaSource | null
-  /** `null` disables local harnesses and computer detection for mock runs. */
-  agentSandbox?: null
-  /** One-use control-plane locator; the existing registered claim still authorizes it. */
-  initialRunId?: string
-  /** Linux-only operator mode; no native/local credential source is opened. */
-  hostedSubscriptions?: boolean
-  /** Private task-image entry only. Registration has completed on the server. */
-  taskRegistered?: () => void
-  /** Trusted acceptance launcher only; opt in to persisted run/CLI diagnostics. */
-  collectCliTiming?: boolean
-  /** Only the trusted E2B runner is allowed to select its isolated socket. */
-  e2bContainerRuntime?: boolean
-  /** Trusted infrastructure supplies its already-listening review broker. */
-  computerBroker?: ComputerBroker
-  /** Trusted E2B mode: create a guarded broker tied to the run journal. */
-  cloudComputer?: boolean
-  /** Trusted infrastructure only. Omit until the persistent action authority,
-   * live target fence, and credential service are installed together. */
-  credentialExecutorAuthority?: CredentialExecutorAuthority
-  /** Called once the daemon stopped after `daemon.drain`. */
-  onDrained?: () => void
-  /**
-   * Called once the daemon stopped because another process took its data
-   * dir lock; the process should exit (the CLI exits 1).
-   */
-  onLockLost?: (error: Error) => void
-}
 
 /** The local timer: lease deadline and watchdog, rescans, held device commands. No request. */
 const LOCAL_CHECK_MS = 5_000
@@ -161,9 +108,6 @@ const CHECKPOINT_SCAN_MS = 15_000
 const CLOUD_CREDENTIAL_ROTATE_BEFORE_MS = 60 * 60_000
 /** setTimeout's ceiling; a later deadline re-arms when it fires. */
 const MAX_TIMER_MS = 2 ** 31 - 1
-
-/** What `daemon status` says about the device session (decision 2026-11-17-2215). */
-export type DaemonSessionState = "signed_out" | "connecting" | "open" | "update_required" | "gateway_required"
 
 /**
  * A subscription must belong to the desktop owner even on older claims without
@@ -207,6 +151,9 @@ export class Daemon {
   private readonly localAgents: boolean
   /** Registered (or re-registered) with the server since this start. */
   private registered = false
+  private registration?: { ownerId: string; foremanModel?: string | null }
+  private foreman?: DeviceForeman
+  private closingForeman: Promise<void> = Promise.resolve()
   /** Run ids the server sent that were refused as unsafe (reported once). */
   private refusedRuns = new Set<string>()
   /** Runs a commands read reported queued: being claimed, or failed until the next pass retries them. */
@@ -266,6 +213,11 @@ export class Daemon {
     this.initialRunHint = options.initialRunId
     // Hosted subscriptions start their CLIs through the hosted runner.
     this.localAgents = !options.hostedSubscriptions && options.agentSandbox !== null
+    if (this.ownServer) this.options = { ...options, autoUpdate: undefined, modelProbe: false, quotaSource: null }
+  }
+
+  private get ownServer() {
+    return !this.options.hostedSubscriptions && !!this.options.link.serverUrl && this.options.link.serverUrl !== CLOUD_SERVER
   }
 
   async start() {
@@ -282,22 +234,12 @@ export class Daemon {
 
   private async startInternal() {
     const { paths } = this
-    mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 })
-    // `mode` only applies on creation; tighten a dir that already existed.
-    if (process.platform !== "win32") chmodSync(paths.dataDir, 0o700)
-    this.releaseLock = await acquireLock(
-      paths.dataDir,
-      paths.lock,
-      (error) => this.onLockCompromised(error),
-      { socketPath: paths.socket }
-    )
+    this.releaseLock = await lockDaemonProfile(paths, (error) => this.onLockCompromised(error))
     if (this.stopped) throw new Error("daemon stopped during startup")
     const secret = this.ensureSecret()
-    this.device = loadDeviceFile(readJson(paths.device))
-    const startupSnapshotError = writeDeviceStatusSnapshot(paths.deviceStatus, this.device)
-    if (startupSnapshotError) this.log.warn({ err: startupSnapshotError }, "device status snapshot write failed")
+    this.device = readDaemonProfile(paths, this.options, this.log)
     if (this.options.credential)
-      this.saveDevice({ credential: this.options.credential })
+      this.saveDevice({ credential: this.options.credential, serverUrl: this.options.link.serverUrl })
 
     this.journal = new RunJournal(paths.journal)
     this.captureUploader = new CaptureUploader((runId) => join(runPaths(paths.adapterState, runId).runDir, CAPTURES_DIR), this.options.link, this.log, join(paths.dataDir, "capture-pending"))
@@ -395,9 +337,10 @@ export class Daemon {
     await this.cloudComputerBroker?.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
     const store = { root: paths.harness }
+    const allowInstall = this.options.link.serverUrl === CLOUD_SERVER
     const local = this.localAgents ? createLocalAdapters({
       stateDir: paths.adapterState,
-      store,
+      store, allowInstall,
       binaries: this.options.harnessBinaries,
       journal: this.journal,
       computerProvider: runId => this.localComputerFor(runId),
@@ -424,7 +367,7 @@ export class Daemon {
       }
     }
     this.inventory = new HarnessInventory(this.options, {
-      store, adapters, hosted, log: this.log,
+      store, adapters, hosted, allowInstall, log: this.log,
       computerBroker: Boolean(this.cloudComputerBroker),
       toolApproval: typeof this.options.link.prepareRunToolApproval === "function",
       nativeContext: Boolean(this.options.link.nativeContext),
@@ -596,7 +539,7 @@ export class Daemon {
     return this
   }
 
-  /** The local timer and the device session; nothing else talks to the server unasked. */
+  /** The local timer and the registered device session. */
   private startSession() {
     // Local only: the lease deadline, the watchdog, rescans and held commands.
     this.localTimer = setInterval(() => this.localTick(), LOCAL_CHECK_MS)
@@ -651,12 +594,25 @@ export class Daemon {
       this.log.info("the server has a device gateway again")
     }
     this.supervisor.sessionOpened()
+    const { deviceId, credential } = this.device
+    const { link, localResources } = this.options
+    const registration = this.registration
+    if (this.localAgents && this.registered && !this.stopped && deviceId && credential && registration &&
+      registration.foremanModel !== undefined && localResources && link.serverUrl && link.foreman) {
+      this.foreman = new DeviceForeman({
+        binding: { deviceId, ownerId: registration.ownerId, serverUrl: link.serverUrl },
+        model: registration.foremanModel, dataDir: this.paths.dataDir, resources: localResources, link,
+        rejected: () => { this.rejectDeviceSession(credential); this.session?.redial() },
+      })
+    }
     this.log.info({ device_id: this.device.deviceId }, "device session open")
   }
 
   private onSessionClose(error: unknown, opened: boolean) {
     const wasOpen = this.sessionOpen
     this.sessionOpen = false
+    // Refresh model authority on reconnect. A closed session cannot consume work.
+    if (this.foreman) this.clearRegistration(false)
     this.supervisor.sessionClosed()
     if (this.server === "online") this.server = "offline"
     if (this.stopped || this.blocked === "update_required") return
@@ -711,6 +667,7 @@ export class Daemon {
     this.blocked = "update_required"
     this.server = "offline"
     this.sessionOpen = false
+    if (this.foreman) this.clearRegistration()
     this.supervisor?.sessionClosed()
     this.log.error({ version: DAEMON_VERSION, latest: latest ?? null },
       "this daemon is too old for the server and stopped connecting; update it (npm install -g @aspectlylabs/mikka@latest, or update Mikka Desktop)")
@@ -883,6 +840,7 @@ export class Daemon {
         this.saveDevice({ completedDeviceCommands: [command.id], failedDeviceCommands: [] })
         await this.sendReport(deviceId, credential)
       } else {
+        if (command.kind === 'update' && this.ownServer) throw new Error('Automatic updates unavailable')
         this.startMaintenance(async () => {
           await restartService(command.kind === 'update', () => {
             if (this.stopped) throw new Error('Daemon stopped during update')
@@ -1157,6 +1115,7 @@ export class Daemon {
   }
 
   private refreshHarnesses() {
+    if (this.options.link.serverUrl && !this.device.credential) return
     void this.inventory.refresh("scheduled")?.then(changed => {
       if (changed) return this.reportNow()
     }).catch((err: unknown) => { this.log.warn({ err }, "harness refresh failed") })
@@ -1201,9 +1160,11 @@ export class Daemon {
   }
 
   private async register(credential: string) {
+    await this.closingForeman
     const { workspaceId, deviceId: knownDeviceId } = this.device
     this.deviceType ??= process.env.MIKKA_DEVICE_TYPE === "server" ? "server" : process.env.MIKKA_DEVICE_TYPE === "laptop" ? "laptop" : await detectDeviceType()
-    const { deviceId, tracing } = await daemonTracer.span("daemon.registration", {}, async () => this.options.link.registerDevice(
+    if (this.stopped || this.device.credential !== credential) throw new Error('Device session changed before registration')
+    const { deviceId, tracing, ownerId, foremanModel } = await daemonTracer.span("daemon.registration", {}, async () => this.options.link.registerDevice(
       credential,
       {
         name: hostname(),
@@ -1223,13 +1184,17 @@ export class Daemon {
       knownDeviceId
     ), { traceContext: this.registrationTraceContext })
     // A late registration must not restore the session replaced over RPC.
-    if (this.device.credential !== credential || this.device.workspaceId !== workspaceId) throw new Error('Device session changed during registration')
-    if (deviceId !== this.device.deviceId) {
-      this.saveDevice({ deviceId })
+    if (this.stopped || this.device.credential !== credential || this.device.workspaceId !== workspaceId) throw new Error('Device session changed during registration')
+    const serverUrl = this.options.link.serverUrl
+    const expected = this.options.expectedOwnerId ?? this.device.ownerId
+    if (serverUrl && !this.options.hostedSubscriptions && expected && ownerId !== expected) throw new SessionRejectedError()
+    this.registration = ownerId ? { ownerId, foremanModel } : undefined
+    if (deviceId !== this.device.deviceId || (ownerId && this.device.ownerId !== ownerId)) {
+      this.saveDevice({ deviceId, ownerId, serverUrl })
       this.log.info({ device_id: deviceId }, "device registered")
     }
     // Only Mikka's own daemon operations; the server sends the settings (docs/operations/tracing.md, "Daemon").
-    if (!this.stopped) daemonTracer.configure(tracing, { version: DAEMON_VERSION })
+    if (!this.stopped) daemonTracer.configure(this.ownServer ? undefined : tracing, { version: DAEMON_VERSION })
     this.registered = true
     if (this.options.hostedSubscriptions && !this.stopped) this.options.taskRegistered?.()
     if (this.options.hostedSubscriptions && this.options.e2bContainerRuntime && workspaceId && !this.stopped) {
@@ -1372,6 +1337,16 @@ export class Daemon {
     return true
   }
 
+  private clearRegistration(forgetCredential = true) {
+    this.registered = false
+    this.registration = undefined
+    if (forgetCredential) this.options.link.clearCredential?.()
+    if (this.foreman) {
+      this.closingForeman = this.foreman.close()
+      this.foreman = undefined
+    }
+  }
+
   /** A refused credential stops its local work as well as the session until
    * someone signs in again. The supervisor cancels immediately and applies
    * its bounded CLI kill grace. */
@@ -1380,7 +1355,7 @@ export class Daemon {
     if (!credential || this.device.credential !== credential) return
     this.server = "unregistered"
     this.revokeLocalComputerGrants()
-    this.registered = false
+    this.clearRegistration()
     this.saveDevice({ credential: undefined })
     for (const runId of this.supervisor?.activeRunIds() ?? []) {
       void this.supervisor.cancel(runId).catch(() => this.log.warn({ run_id: runId }, 'could not stop revoked session'))
@@ -1605,6 +1580,8 @@ export class Daemon {
       protocolVersion: DAEMON_PROTOCOL_VERSION,
       pid: process.pid,
       dataDir: this.paths.dataDir,
+      serverUrl: this.options.link.serverUrl,
+      ownerId: this.registration?.ownerId,
       deviceId: this.device.deviceId ?? null,
       workspaceId: this.device.workspaceId ?? null,
       signedIn: Boolean(this.device.credential),
@@ -1638,30 +1615,47 @@ export class Daemon {
         return { ok: true as const }
       },
       "daemon.update": async () => ({ state: await this.requestUpdate() }),
-      "device.setCredential": ({ credential, workspaceId, traceContext }) => {
+      "device.foreman": params => {
+        if (!this.foreman || !this.sessionOpen || !this.registered || this.blocked || this.draining || this.stopped || this.updating)
+          throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localSignInRequired')
+        return this.foreman.control(params)
+      },
+      "device.setCredential": ({ credential, workspaceId, traceContext, serverUrl, ownerId }) => {
+        const expected = this.options.expectedOwnerId ?? this.device.ownerId
+        if (!this.options.hostedSubscriptions && this.options.link.serverUrl &&
+          (serverUrl !== this.options.link.serverUrl || (ownerId && expected && ownerId !== expected)))
+          throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
         // The device id is kept, in every workspace (ADR ORV-284):
         // registering with it in another workspace joins this same device
         // there. A session of someone else gets a new device from the server.
         this.saveDevice({
           credential,
+          serverUrl: this.options.link.serverUrl ?? serverUrl, ownerId: ownerId ?? expected,
           workspaceId: workspaceId ?? this.device.workspaceId,
         })
         this.revokeLocalComputerGrants()
-        this.registered = false
+        this.clearRegistration()
         this.registrationTraceContext = traceContext
         // A new session for the new credential, now: it registers, then opens its socket.
         for (const arrived of [...this.credentialArrived]) arrived()
         this.session?.redial(true)
         return { ok: true as const }
       },
-      "device.clearCredential": () => {
+      "device.clearCredential": async params => {
+        const expected = params?.expected
+        if (expected && (expected.serverUrl !== this.options.link.serverUrl ||
+          expected.ownerId !== (this.registration?.ownerId ?? this.options.expectedOwnerId ?? this.device.ownerId)))
+          throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
         // Signed out in the app: stop talking to the server as that person.
         // The device id stays, so signing in again keeps the device.
         this.saveDevice({ credential: undefined })
         this.revokeLocalComputerGrants()
-        this.registered = false
+        this.clearRegistration()
+        this.registrationTraceContext = undefined
+        this.updateVersion = undefined
         this.server = "unregistered"
         this.session?.redial(true)
+        await Promise.all([this.closingForeman, ...this.supervisor.activeRunIds().map(id => this.supervisor.cancel(id))])
         return { ok: true as const }
       },
       "runs.start": ({ runId }) => this.claimAndStart(runId),
@@ -1752,6 +1746,8 @@ export class Daemon {
 
   private async stopInternal() {
     this.stopped = true
+    if (this.foreman) this.clearRegistration(false)
+    await this.closingForeman
     this.localComputerBroker?.suspend()
     await this.starting?.catch(() => undefined)
     await this.maintenance
@@ -1775,6 +1771,7 @@ export class Daemon {
       await this.cloudComputerBroker?.close()
     }
     await this.outbox?.close()
+    this.options.link.clearCredential?.()
     await daemonTracer.shutdown()
     const release = this.releaseLock
     this.releaseLock = null

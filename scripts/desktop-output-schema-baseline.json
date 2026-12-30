@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 275,
+  "unfrozenCount": 274,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -11,6 +11,7 @@
     "agents.getThreadInstructions",
     "agents.getThreadMachine",
     "agents.getThreadMachineOptions",
+    "agents.getThreadModelMenu",
     "agents.getThreadName",
     "agents.getThreadSummary",
     "agents.getThreadTurnChanges",
@@ -90,7 +91,6 @@
     "agents.getIssueThread",
     "agents.getOlderIssueThread",
     "agents.getReferencePreview",
-    "agents.getThreadContinuationModels",
     "agents.getThreadGitStatus",
     "agents.getThreadMachineDetail",
     "agents.getThreadReplyVersions",

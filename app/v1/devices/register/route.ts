@@ -4,6 +4,7 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { eq, sql } from 'drizzle-orm'
 import { deviceRegistration } from '@mikka/protocol/device'
 import { db, pool } from '@/lib/db'
+import { registeredForemanModel } from '@/lib/threads/device-models'
 import { ensureDeviceAgents } from '@/lib/device-agents'
 import { devices } from '@/lib/db/schema'
 import { authenticateDevice, linkDeviceToken, WORKSPACE_ID } from '@/lib/device-link'
@@ -43,7 +44,8 @@ async function handlePOST(request: Request) {
     await db.update(devices).set({ ...fields, name: sql`CASE WHEN ${devices.nameLocked} THEN ${devices.name} ELSE ${info.name} END` }).where(eq(devices.id, info.deviceId))
     await ensureDeviceAgents(pool, caller.userId, info.deviceId, info.harnesses)
     await ownerListChanged(db, caller.userId, ['device_list'])
-    return RouteResponse.json({ deviceId: info.deviceId, workspaceId: caller.scopeWorkspaceId ?? WORKSPACE_ID, ...(tracing ? { tracing } : {}) })
+    return RouteResponse.json({ deviceId: info.deviceId, ownerId: caller.userId,
+      foremanModel: await registeredForemanModel(pool,caller.userId,info.deviceId), workspaceId: caller.scopeWorkspaceId ?? WORKSPACE_ID, ...(tracing ? { tracing } : {}) })
   }
   if (caller.scopeDeviceId) return RouteResponse.json({ error: 'Cloud device is unavailable.' }, { status: 403 })
   const deviceId = crypto.randomUUID()
@@ -51,7 +53,7 @@ async function handlePOST(request: Request) {
   await linkDeviceToken(caller, deviceId)
   await ensureDeviceAgents(pool, caller.userId, deviceId, info.harnesses)
   await ownerListChanged(db, caller.userId, ['device_list'])
-  return RouteResponse.json({ deviceId, workspaceId: caller.scopeWorkspaceId ?? WORKSPACE_ID, ...(tracing ? { tracing } : {}) })
+  return RouteResponse.json({ deviceId, ownerId: caller.userId, foremanModel: null, workspaceId: caller.scopeWorkspaceId ?? WORKSPACE_ID, ...(tracing ? { tracing } : {}) })
 }
 
 export const POST = withDeviceRoute(handlePOST)

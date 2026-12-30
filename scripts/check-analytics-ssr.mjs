@@ -17,6 +17,15 @@ import { publicEnv } from '../lib/public-env.mjs'
 
 export const analyticsKey = 'phc_synthetic_ssr_regression'
 export const analyticsPaths = ['/mikka', '/mikka/sign-in', '/mikka/en/sign-in']
+const rendererOrigin = 'https://app.aspectlylabs.com'
+
+// Present the production renderer origin to the document without allowing a
+// real network connection to it. Never follow a redirect outside interception.
+export function analyticsFixtureUrl(value, origin) {
+  const url = new URL(value)
+  if (url.username || url.password || url.origin !== rendererOrigin) return null
+  return origin + url.pathname + url.search
+}
 export const requiredRuntimeResources = [
   'packages/daemon/scripts/official-e2b-instance-bootstrap.sh',
   'packages/daemon/scripts/refresh-cloud-worker.py',
@@ -243,6 +252,12 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
       try {
         await context.route('**/*', async route => {
           const request = route.request()
+          const fixture = analyticsFixtureUrl(request.url(), origin)
+          if (fixture) {
+            const response = await route.fetch({ url: fixture, maxRedirects: 0 })
+            await route.fulfill({ response })
+            return
+          }
           if (localAnalyticsRequest(request.url(), origin)) { await route.continue(); return }
           blocked++
           if (syntheticPostHogRequest(request)) analytics.resolve()
@@ -256,7 +271,7 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
         page.on('pageerror', () => { pageErrors++ })
         page.on('response', response => {
           const url = new URL(response.url())
-          if (url.origin !== origin || !build.assets.has(url.pathname)) return
+          if (url.origin !== rendererOrigin || !build.assets.has(url.pathname)) return
           const verified = (async () => {
             assert.equal(response.status(), 200)
             const bytes = await response.body()
@@ -266,7 +281,7 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
           verified.catch(() => {})
           pending.push(verified)
         })
-        const response = await page.goto(origin + path, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        const response = await page.goto(rendererOrigin + path, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         assert.equal(response?.status(), 200, 'The actual anonymous page must load')
         const app = page.locator('#root')
         await expect(page.locator('html')).toHaveAttribute('lang', locale)

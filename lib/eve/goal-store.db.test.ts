@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -30,7 +31,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)
       VALUES($1,$2,'Goal fixture',$3,'admin')`, [workspaceId, ownerId, ownerId + '@example.invalid'])
     for (const botId of [scope.botId, secondScope.botId]) {
-      await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,$4)`, [botId, ownerId, workspaceId, 'Goal fixture ' + botId])
+      await seedBoundBot(pool, workspaceId, ownerId, { id: botId, name: 'Goal fixture ' + botId })
     }
     await Promise.all([registerSession(scope, sessionId), registerSession(secondScope, secondSessionId)])
     const firstOperation = randomUUID()

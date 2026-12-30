@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from 'node:util'
 import { eveEventSubscriptionsEnabled } from '@/lib/eve/subscription-release'
 import { withFactoryQuestionDeliveryContext } from '@/lib/factory/questions/continuation-delivery-context'
 import { deploymentSwitch } from '@/lib/deployment-switches'
+import { isDeepStrictEqual } from 'node:util'
 import { CodedError, causeFields, logCodedError } from '@mikka/protocol/coded-error'
 import { withDeviceRoute } from '@/lib/device-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
@@ -66,10 +66,12 @@ async function acquireRunLease(ctx: AdmittedClaim) {
     cloudDesktop, leaseExpiresAt, portableTask, canCapturePortableTask, creditsTokenHash } = ctx
   let factoryClaim: Record<string, unknown> = {}, factoryToken: Awaited<ReturnType<typeof issueRunToken>> | undefined
   let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined, fromEnvironmentSnapshot = false
-  const beforeClaim = async (tx: import('pg').PoolClient) => {
+  const beforeClaim = async (tx: import('pg').PoolClient, blueprint: AdmittedClaim['blueprint']) => {
+    if (!isDeepStrictEqual(blueprint, ctx.blueprint)) return false
     if (!await deviceSessionHeld(tx, deviceId)) return false
     if (policy.subscription && !await nativeRunBinding(tx, caller.userId, agent.id, harness, policy.subscription.workspaceId, policy.subscription.id)) return false
-    if (deploymentSwitch('factoryRouting') && deploymentSwitch('factoryLifecycle')) {
+    if (run.issueId) {
+      if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return false
       const { guardFactoryClaim } = await import('@/lib/factory/runtime')
       try { factoryClaim = await guardFactoryClaim(tx, caller.userId, deviceId, runId) }
       catch (error) { if (error instanceof FactoryError) return false; throw error }
@@ -303,7 +305,7 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
       issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly, gitPush: assignmentPolicy.permissions.git_push,
       repository, branch: publication?.pushBranch, baseBranch: run.baseBranch ?? undefined,
     }) : {}),
-    ...skillAssignment, ...benchmarkAssignment, policy: assignmentPolicy,
+    ...skillAssignment, ...benchmarkAssignment, policy: assignmentPolicy, blueprint: ctx.blueprint,
     ...(distribution ? { policySnapshotRequired: distribution.required, policySnapshot: issuePolicySnapshot(distribution, assignmentPolicy) } : {}),
   }, { headers: PRIVATE_NO_STORE })
 }
@@ -360,8 +362,10 @@ async function verifyClaimFence(current: PreparedClaim['run'], tx: ClaimFenceTx,
 }
 
 async function settleRefusedClaim(refusal: 'requeue' | 'revoked' | undefined, ctx: LeasedClaim) {
-  const { caller, device, deviceId, runId, leaseExpiresAt, factoryClaim } = ctx
-  if (refusal === 'requeue' && device.kind !== 'cloud' && !Object.keys(factoryClaim).length) {
+  const { caller, device, deviceId, runId, leaseExpiresAt, blueprint, run } = ctx
+  // Execution metadata is present on every Factory claim. A local execution
+  // can requeue with the same assignment, which the next claim checks again.
+  if (refusal === 'requeue' && device.kind !== 'cloud' && blueprint.stage === 'execute' && !run.questionContinuation) {
     const { requeueLocalClaim, CLAIM_REQUEUE_LIMIT } = await import('@/lib/computer/claim')
     const requeued = await requeueLocalClaim(pool, { runId, userId: caller.userId, deviceId, leaseExpiresAt })
     if (requeued === 'requeued') {
@@ -385,8 +389,9 @@ async function claimAdmittedRun(admitted: AdmittedClaim) {
   let refusal: 'requeue' | 'revoked' | undefined
   const refuse = (kind: 'requeue' | 'revoked'): false => { refusal = kind; return false }
   const response = await authorizedClaimResponse(caller.userId, run, leaseExpiresAt, current => buildClaimPayload(current, prepared),
-    (current, tx) => {
+    (current, tx, blueprint) => {
       refusal = undefined
+      if (!isDeepStrictEqual(blueprint, prepared.blueprint)) return Promise.resolve(refuse('revoked'))
       return verifyClaimFence(current, tx, refuse, prepared)
     }, refuse).catch((error: unknown) => {
     if (error instanceof McpValidationError || error instanceof ExecutionMcpAuthorityError || error instanceof PluginError && error.code === 'mcpUnavailable') {

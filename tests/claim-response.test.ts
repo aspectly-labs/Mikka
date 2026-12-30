@@ -19,6 +19,8 @@ import { overrideDeploymentSwitch } from '../lib/deployment-switches'
 import { freezeWorkerDefinition } from '../lib/agent-kit/worker'
 import { AgentProfileAdmissionError } from '../lib/factory/profile-admission'
 import { AgentProfileError } from '../lib/factory/agent-profile-definition'
+import { resolveBlueprintIntake } from '../lib/factory/blueprint-engine'
+import { blueprintDigest, CORE_FACTORY_BLUEPRINT } from '../lib/factory/blueprint-spec'
 import type { ProjectExecutionSnapshot } from '../lib/project-resources/contracts'
 import type { ProjectExecutionInput } from '../lib/project-resources/store'
 import { resolveAppOrigin } from '../lib/auth-config'
@@ -47,9 +49,16 @@ function claimEnvironment(t: TestContext, values: Record<string, string>) {
   Object.assign(process.env, values)
 }
 
+function assignment(needsSpec = false) {
+  const { stage, transitionIds } = resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { needsSpec })
+  return { taskId: randomUUID(), attemptId: randomUUID(), stage, blueprint: { digest: blueprintDigest(CORE_FACTORY_BLUEPRINT), transitionIds } }
+}
+
 function fixture() {
   const repository = normalizeRepository('https://github.com/synthetic/claim-fixture.git')
   const probe = {
+    assignment: assignment() as ReturnType<typeof assignment> | null,
+    blueprintChecks: [] as string[],
     cloud: undefined as { subscription?: unknown } | undefined,
     workspace: { id: workspaceId, kind: 'team', ownerId: 'owner' },
     rootRunId: 'root-run' as string | null,
@@ -221,8 +230,35 @@ test('a claim leases the run for its device session, not for a heartbeat interva
   const started = Date.now()
   const response = await claim(probe)
   assert.equal(response.status, 200)
+  const { taskId, attemptId, stage, blueprint } = probe.assignment!
+  assert.deepEqual((await response.json()).blueprint, { taskId, attemptId, stage, workerId: 'implementer', digest: blueprint.digest })
+  assert.deepEqual(probe.blueprintChecks, ['preflight', 'lease', 'response'])
   const lease = new Date(probe.run.leaseExpiresAt as unknown as string).getTime()
   assert.ok(lease >= started + SESSION_LEASE_MS && lease <= Date.now() + SESSION_LEASE_MS, 'the lease is the session lease bound; a disconnect ends it')
+})
+
+test('claim requires a current dispatch transition before preparing secrets or issuing a lease', async () => {
+  for (const invalid of ['absent', 'stale', 'foreman']) {
+    const probe = fixture()
+    if (invalid === 'absent') probe.assignment = null
+    if (invalid === 'stale') probe.assignment!.blueprint.digest = '0'.repeat(64)
+    if (invalid === 'foreman') probe.assignment!.stage = 'clarify'
+    const response = await claim(probe, [])
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).code, 'runInvalid')
+    assert.deepEqual(probe.blueprintChecks, ['preflight'])
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+  }
+})
+
+test('a superseded attempt cannot receive an assignment already prepared for a different attempt', async () => {
+  const probe = fixture()
+  probe.beforeToken = async () => { probe.assignment!.attemptId = randomUUID() }
+  const response = await claim(probe)
+  assert.equal(response.status, 409)
+  assert.deepEqual(probe.blueprintChecks, ['preflight', 'lease', 'response'])
+  assert.doesNotMatch(await response.text(), /private claim instructions|blueprint|runToken/)
 })
 
 test('a claim hands the Codex Goal only to a capable daemon and only on its admitted run', async () => {
@@ -733,7 +769,7 @@ test('every github.com run of a connected owner gets the owner credential endpoi
     probe.customBranchCapability = variant !== 'legacy'
     Object.assign(probe.publication, { pushBranch: 'team/changes/mik-42', defaultDraft: variant === 'draft' })
     probe.publication.policy.permissions.git_push = 'allow'
-    if (variant === 'plan') probe.run.kind = 'plan'
+    if (variant === 'plan') { probe.run.kind = 'plan'; probe.assignment = assignment(true) }
     if (variant === 'readOnly') Object.assign(probe.run, { agentDefinition: { readOnly: true } })
     Object.assign(probe.cliPolicy.policy.permissions, { git_push: 'deny', network: 'deny', install_dependency: 'deny' })
     probe.cliPolicy.policy.networkAllow = ['cli-policy.invalid']

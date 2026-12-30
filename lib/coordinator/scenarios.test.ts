@@ -106,9 +106,9 @@ test('「派给 Codex」: the Agent alone is a valid choice; no model id is aske
   const schema = registry.coordinatorTools(OWNER, COORDINATOR_BOT).dispatch_run.inputSchema as unknown as { safeParse: (value: unknown) => { success: boolean } }
   assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'codex' } }).success, true)
   assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'gemini' } }).success, false)
-  // Decision 2026-11-17-1800: the Agent is a required parameter, so the model must name it.
-  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x' }).success, false, 'a dispatch without an Agent is refused')
-  assert.match(system, /when they named none, ask which Agent should run it before dispatching, and never choose one yourself/)
+  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x' }).success, true, 'the stage Worker can supply a saved Agent')
+  assert.match(system, /stage Worker's saved Agent, model and reasoning effort/)
+  assert.match(system, /Ask which Agent to use only if the host returns agentRequired and never choose one yourself/)
   assert.match(system, /a retry or more work never moves to the other Agent/)
 })
 

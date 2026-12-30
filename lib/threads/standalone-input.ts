@@ -33,6 +33,9 @@ export type StandaloneAdmission = {
   environmentId: string
   machine: TaskDestination
   repositoryKey?: string
+  /** Passed by the host only after the matching Eve execution handoff. */
+  foremanAttemptId?: string
+  selection?: import('../factory/agent-profile').AgentProfileDispatchResult
 } & (
   | { model?: StartThreadInput['model']; sourceRun?: never }
   | { sourceRun: typeof agentRuns.$inferSelect; model?: never }

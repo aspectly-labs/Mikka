@@ -24,7 +24,7 @@ test('the exact ordered rule and scope exit are recorded, even when destinations
   assert.deepEqual(intake({ outcome: 'deliverable' }), [...entry, 'triage:2'])
   assert.deepEqual(intake({ needsSpec: true }), [...entry, 'triage:3'])
   assert.deepEqual(next('spec').transitionIds, ['spec:0'])
-  assert.deepEqual(next('clarify', { outcome: 'answer', directAnswer: true }).transitionIds, ['triage:0', 'work:0'])
+  assert.deepEqual(next('clarify', { outcome: 'answer', directAnswer: true }).transitionIds, ['triage:0', 'work:2'])
   assert.deepEqual(next('execute', { outcome: 'answer' }).transitionIds, ['implement:0', 'work:0'])
   assert.deepEqual(next('execute', { outcome: 'deliverable', directDelivery: true }).transitionIds, ['implement:1', 'work:1'])
   assert.deepEqual(next('execute', { reviewed: true }).transitionIds, ['implement:2', 'work:2'])
@@ -53,12 +53,16 @@ test('missing context takes priority over planning, direct answers and immediate
   assert.equal(start({ outcome: 'pull_request', missingPermissions: ['Repository'] }), 'clarify')
 })
 
-test('a direct answer ends at triage and researched answers end after the work, without a handoff', () => {
+test('a direct answer visits handoff and completes without a decision, publication or implementation', () => {
   for (const needsSpec of [true, false]) {
     const question = { outcome: 'answer', needsSpec } as const
     const direct = next('clarify', { ...question, directAnswer: true })
-    assert.equal(direct.nextInternalStage, undefined)
-    assert.equal(direct.matchedTransition.to, 'completed')
+    assert.equal(direct.nextInternalStage, 'approval')
+    assert.equal(direct.matchedTransition.to, 'handoff')
+    const finish = next('approval', question)
+    assert.equal(finish.nextInternalStage, undefined)
+    assert.equal(finish.matchedTransition.to, 'completed')
+    assert.deepEqual(finish.transitionIds, ['handoff:1'])
     assert.equal(next('clarify', question).nextInternalStage, 'execute')
     for (const reviewed of [false, true]) assert.equal(next('execute', { ...question, reviewed }).nextInternalStage, undefined)
   }

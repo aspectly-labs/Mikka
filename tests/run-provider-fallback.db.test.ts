@@ -151,10 +151,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   for (const harness of ['codex', 'claude_code'] as const) {
     await t.test(`standalone ${harness} claims, submits and resumes an isolated workspace without a publication`, async () => {
       const { p, entries } = await twoModels('standalone-device')
-      const { startStandaloneThread } = await import('../lib/threads/standalone')
+      const { seedNativeThread } = await import('./support/native-thread')
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const { requestRunStop } = await import('../lib/agent-runs')
-      const { threadId } = await startStandaloneThread({ id: p.id }, p.workspaceId, {
+      const { threadId } = await seedNativeThread({ id: p.id }, p.workspaceId, {
         expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
         message: 'Inspect this workspace', machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents[harness] },
         model: { id: entries.find(item => item.harness === harness)!.model },
@@ -235,9 +235,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
 
   await t.test('a direct thread keeps the selected model and exposes a terminal provider failure without a phantom fallback', async () => {
     const { p, entries } = await twoModels('standalone-pinned-provider', true)
-    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { seedNativeThread } = await import('./support/native-thread')
     const { sendThreadMessage } = await import('../lib/thread-continue')
-    const { threadId } = await startStandaloneThread({ id: p.id }, p.workspaceId, {
+    const { threadId } = await seedNativeThread({ id: p.id }, p.workspaceId, {
       expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
       message: 'Explain the last edit', machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents.claude_code },
       model: { id: entries[0].model },
@@ -929,6 +929,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { pendingProviderFallback } = await import('../lib/run-provider-fallback')
     observePoolCommits(pool)
     const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+    liveTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
     process.env.DEVICE_GATEWAY_URL = 'https://provider-live.example.invalid'
     process.env.DEVICE_GATEWAY_PUSH_SECRET = 'synthetic-live-fixture'
     const scheduled: (() => Promise<void>)[] = [], sent: { path: string; events: { kind: string; id: string }[] }[] = []

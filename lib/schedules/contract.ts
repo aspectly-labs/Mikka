@@ -30,7 +30,7 @@ export const taskSchema = z.discriminatedUnion('kind', [
     kind: z.literal('dispatch_task'), botId: z.uuid().nullable(), prompt: z.string().trim().min(1).max(8000),
     title: taskTitleInputSchema.optional(), destination: taskDestinationSchema.optional(), profileId: agentProfileReferenceSchema.optional(),
     outcome: z.enum(FACTORY_OUTCOMES).optional(),
-    // The Agent each run's task runs on (decision 2026-11-17-1800). A schedule without one is refused at dispatch (agentRequired).
+    // Fallback Agent when the active stage Worker inherits task settings.
     agent: taskAgentSchema.optional(),
   }).strict(),
 ])

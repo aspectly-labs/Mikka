@@ -12,7 +12,9 @@ import { Daemon } from "../src/main"
 import * as probe from "../src/model-probe"
 import { MemoryServer } from "./memory-server"
 import { preflightLocalSubscription } from "../src/subscription-preflight"
-import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, makeRepo, tempDir, waitFor } from "./helpers"
+import { ToolApprovalGate } from "../src/agents/tool-approval"
+import { CLOUD_SERVER } from "../src/device-server"
 
 const daemons: Daemon[] = []
 afterEach(async () => {
@@ -59,7 +61,7 @@ function installFake(store: HarnessStore, harness: ManagedHarness, cli: ReturnTy
   return binary
 }
 
-describe("subscription startup preflight", () => {
+describe("subscription worker preflight", () => {
   it.each(["codex", "claude_code"] as const)("%s checks the child environment, strips dirty parent credentials and uses an empty home", async harness => {
     const cli = fakeCli(harness), config = options()
     const result = await preflightLocalSubscription(harness, { ...config, binary: cli.binary,
@@ -164,22 +166,21 @@ describe("daemon subscription capability", () => {
     expect(approval).not.toHaveBeenCalled()
   })
 
-  it("redetect withdraws a formerly healthy broker and clears the failure after recovery", async () => {
+  it("redetect uses executable presence without running --version or model discovery", async () => {
     const cli = fakeCli("codex"), { daemon, context, approval, redetect } = await daemonFor(cli.binary)
     const codex = () => daemon.status().harnesses.find(info => info.harness === "codex")!
-    expect(codex()).toMatchObject({ subscriptionBroker: true, version: HARNESS_PINS.harnesses.codex.version })
-    expect(codex().subscriptionPreflight).toBeUndefined()
-    cli.write({ version: "0.0.1" })
+    expect(codex()).toMatchObject({ subscriptionBroker: true, version: null })
+    chmodSync(cli.binary, 0o600)
     await redetect()
     expect(codex().subscriptionBroker).toBeUndefined()
-    expect(codex().subscriptionPreflight).toBe("cli_version_mismatch")
+    expect(codex().subscriptionPreflight).toBe("cli_missing")
     cli.write()
     await redetect()
     expect(codex().subscriptionBroker).toBe(true)
     expect(codex().subscriptionPreflight).toBeUndefined()
     expect(context).not.toHaveBeenCalled()
     expect(approval).not.toHaveBeenCalled()
-    expect(cli.calls()).toHaveLength(3)
+    expect(cli.calls()).toEqual([])
   })
 
   function holdNextDockerCheck() {
@@ -210,34 +211,6 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     const codex = daemon.status().harnesses.find(info => info.harness === "codex")!
     expect(codex.subscriptionBroker).toBe(true)
     expect(codex.subscriptionPreflight).toBeUndefined()
-  })
-
-  it("redetect rechecks a removed CLI when an earlier scan is waiting on Docker", async () => {
-    const { dir, started, release } = holdNextDockerCheck()
-    const server = new MemoryServer(), link = server.link(), codex = fakeCli("codex")
-    link.nativeContext = vi.fn()
-    link.prepareRunToolApproval = vi.fn()
-    vi.spyOn(installer, "ensureHarness").mockImplementation(async store => installFake(store, "codex", codex))
-    const daemon = await new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
-      modelProbe: true, harnessBinaries: { claude_code: join(dir, "absent") }, log: createLogger({ level: "silent" }) }).start()
-    daemons.push(daemon)
-    const id = randomUUID()
-    try {
-      await waitFor(() => existsSync(started) && server.reports.length)
-      rmSync(harnessBinaryPath({ root: daemon.paths.harness }, "codex"))
-      vi.spyOn(link, "fetchCommands").mockImplementationOnce(async () => {
-        setImmediate(() => writeFileSync(release, ""))
-        return { commands: [], deviceCommands: [{ id, kind: "redetect" }] }
-      })
-      await daemon.syncWithServer()
-    } finally {
-      if (!existsSync(release)) writeFileSync(release, "")
-    }
-    const receipt = server.reports.find(report => report.completedDeviceCommands?.includes(id))
-    const info = receipt?.harnesses?.find(item => item.harness === "codex")
-    expect(info?.subscriptionBroker).toBeUndefined()
-    expect(info?.subscriptionPreflight).toBe("cli_missing")
-    expect(codex.calls().map(call => call.args)).toEqual([["app-server"]])
   })
 
   async function localInventory(store: HarnessStore, modelProbe = true) {
@@ -286,124 +259,62 @@ while [ ! -f "${release}" ]; do sleep 0.01; done
     expect(device.harnesses[1].subscriptionPreflight).toBe("cli_missing")
   })
 
-  it.each(["scheduled", "redetect"] as const)("%s withdraws missing brokers while a reinstall is pending", async trigger => {
+  it.each(["scheduled", "redetect"] as const)("%s observes manual installs and removals without starting or downloading a CLI", async trigger => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(0)
-    const store = { root: tempDir() }, codex = fakeCli("codex")
+    const install = vi.spyOn(installer, "ensureHarness")
+    const read = vi.spyOn(probe, "probeHarnessModels")
+    const store = { root: tempDir() }, codex = fakeCli("codex"), claude = fakeCli("claude_code")
+    const device = await localInventory(store)
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, undefined])
     const binary = installFake(store, "codex", codex)
-    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
-    const device = await localInventory(store)
-    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([true, true])
-
-    let start!: () => void, release!: () => void
-    const started = new Promise<void>(resolve => { start = resolve })
-    const download = new Promise<void>(resolve => { release = resolve })
-    vi.spyOn(installer, "ensureHarness").mockImplementation(async (store, harness) => {
-      if (harness === "claude_code") return claude
-      start()
-      await download
-      return installFake(store, harness, codex)
-    })
-    const read = vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
-    rmSync(binary)
+    installFake(store, "claude_code", claude)
     clock.mockReturnValue(5 * 60_000)
-    const refresh = device.refresh(trigger)
-    await started
-    const pending = device.harnesses
-    rmSync(claude)
-    clock.mockReturnValue(10 * 60_000)
-    await device.refresh("scheduled")
-    const missing = device.harnesses
-    const runner = device.runner
-    release()
-    await refresh
-
-    expect(runner?.harnesses.map(info => info.state)).toEqual(["not_installed", "not_installed"])
-    expect.soft(pending.map(info => info.subscriptionBroker)).toEqual([true, undefined])
-    expect.soft(missing.map(info => info.subscriptionBroker)).toEqual([undefined, undefined])
-    expect(missing[0].subscriptionModelCatalogue).toBeUndefined()
-    for (const info of missing) expect(info).toMatchObject({ installed: true, subscriptionPreflight: "cli_missing" })
-    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, true])
-    expect(device.harnesses[1].subscriptionPreflight).toBeUndefined()
-    expect(read.mock.calls.map(([harness]) => harness).sort()).toEqual(["claude_code", "codex"])
-  })
-
-  async function holdRemovalScan(device: HarnessInventory, binary: string) {
-    const { started, release } = holdNextDockerCheck()
+    await device.refresh(trigger)
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([true, true])
     rmSync(binary)
-    vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + 5 * 60_000)
-    const scan = device.refresh("scheduled")
-    await waitFor(() => existsSync(started))
-    return { scan, release: () => writeFileSync(release, "") }
-  }
-
-  it("redetect reports the removal found by a later scheduled scan still checking Docker", async () => {
-    const store = { root: tempDir() }
-    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
-    installFake(store, "codex", fakeCli("codex"))
-    const device = await localInventory(store)
-    let finish!: (models: null) => void
-    const models = new Promise<null>(resolve => { finish = resolve })
-    const read = vi.spyOn(probe, "probeHarnessModels").mockReturnValue(models)
-    const receipt = device.refresh("redetect")!.then(() => device.harnesses)
-    await waitFor(() => read.mock.calls.length === 2)
-    const { scan, release } = await holdRemovalScan(device, claude)
-    finish(null)
-    setImmediate(release)
-    const reported = await receipt
-    const sendSeparateReport = await scan
-    expect(reported[0].subscriptionBroker).toBeUndefined()
-    expect(reported[0].subscriptionPreflight).toBe("cli_missing")
-    expect(reported[1].subscriptionBroker).toBe(true)
-    expect(sendSeparateReport).toBe(false)
-    expect(read).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(10 * 60_000)
+    await device.refresh(trigger)
+    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([true, undefined])
+    expect(device.harnesses[1].subscriptionPreflight).toBe("cli_missing")
+    expect(codex.calls()).toEqual([])
+    expect(claude.calls()).toEqual([])
+    expect(install).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
   })
 
-  it("keeps a completed install when an older scan finishes checking Docker", async () => {
-    const store = { root: tempDir() }
-    const claude = installFake(store, "claude_code", fakeCli("claude_code"))
-    const device = await localInventory(store)
-    let finish!: (binary: string) => void
-    const download = new Promise<string>(resolve => { finish = resolve })
-    vi.spyOn(installer, "ensureHarness").mockImplementation(async (_, harness) => harness === "codex" ? download : claude)
-    vi.spyOn(probe, "probeHarnessModels").mockResolvedValue(null)
-    const refresh = device.refresh("scheduled")
-
-    const { scan, release } = await holdRemovalScan(device, claude)
-    finish(installFake(store, "codex", fakeCli("codex")))
-    await refresh
-    release()
-    await scan
-    expect(device.harnesses.map(info => info.subscriptionBroker)).toEqual([undefined, true])
-  })
-
-  it("a completed background install rechecks the broker without waiting for anything else", async () => {
-    const server = new MemoryServer(), link = server.link()
-    link.nativeContext = vi.fn(async () => { throw new Error("no subscription login in preflight") })
-    link.prepareRunToolApproval = vi.fn(async () => { throw new Error("no run in preflight") })
-    const cli = { codex: fakeCli("codex"), claude_code: fakeCli("claude_code") }
-    let release!: () => void
-    const download = new Promise<void>(resolve => { release = resolve })
-    vi.spyOn(installer, "ensureHarness").mockImplementation(async (store, harness) => {
-      await download
-      return installFake(store, harness, cli[harness])
+  it.each([CLOUD_SERVER, 'https://own.example/mikka'])('only an admitted managed worker installs its CLI on %s', async serverUrl => {
+    const server = new MemoryServer(), cli = fakeCli('codex', { version: '0.0.1' })
+    const install = vi.spyOn(installer, 'ensureHarness').mockImplementation(async store => installFake(store, 'codex', cli))
+    const link = Object.assign(server.link(), {
+      serverUrl,
+      nativeContext: vi.fn(),
+      prepareRunToolApproval: async ({ runId }: {runId:string}) => new ToolApprovalGate(runId, { isLive: () => true }),
     })
-    const daemon = new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
-      modelProbe: true, log: createLogger({ level: "silent" }) })
+    server.addRepo(server.deviceId, { repoId: 'repo', name: 'fixture', path: await makeRepo() })
+    const daemon = await new Daemon({ dataDir: tempDir(), flavor: 'dev', link, credential: 'fixture', modelProbe: true,
+      log: createLogger({ level: 'silent' }) }).start()
     daemons.push(daemon)
-    await daemon.start()
-    const initial = await waitFor(() => server.reports[0])
-    expect(initial.harnesses?.filter(info => info.subscriptionPreflight === "cli_missing")).toHaveLength(2)
-    // These version-only CLIs return no models. Installation still changes readiness.
-    release()
-    const ready = await waitFor(() => server.reports.find(report => report.harnesses?.filter(info => info.subscriptionBroker).length === 2))
-    expect(ready.harnesses).toEqual(daemon.status().harnesses)
-    for (const harness of ["codex", "claude_code"] as const) {
-      const report = daemon.status().harnesses.find(info => info.harness === harness)
-      expect(report?.subscriptionBroker).toBe(true)
-      expect(report?.subscriptionPreflight).toBeUndefined()
-      expect(cli[harness].calls().map(call => call.args)).toEqual([expect.any(Array), ["--version"]])
+    await daemon.syncWithServer()
+    expect(install).not.toHaveBeenCalled()
+    expect(cli.calls()).toEqual([])
+    const input = { issueId: randomUUID(), repoId: 'repo', baseBranch: 'main', harness: 'codex' as const, model: 'fixture',
+      prompt: 'Update the fixture', kind: 'implement' as const, modelCredential: gatewayCredential('openai'),
+      subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' as const },
+      subscriptionContext: { accountId: 'fixture', revision: 1, route: 'codex_cli' as const, modelId: 'fixture', expiresAt: new Date(Date.now() + 60_000).toISOString() } }
+    const execute = async (blueprint?: ReturnType<typeof blueprintGrant>) => {
+      const id = server.queueRun(server.deviceId, { ...input, blueprint })
+      await daemon.syncWithServer()
+      await waitFor(() => daemon.supervisor.list().some(run => run.runId === id))
+      await daemon.supervisor.idle()
+      return daemon.supervisor.get(id)
     }
-    expect(link.nativeContext).not.toHaveBeenCalled()
-    expect(link.prepareRunToolApproval).not.toHaveBeenCalled()
+    expect((await execute()).error).toContain('Blueprint')
+    expect((await execute(blueprintGrant('spec'))).error).toContain('Blueprint')
+    expect(install).not.toHaveBeenCalled()
+    expect(cli.calls()).toEqual([])
+    const result = await execute(blueprintGrant())
+    expect(result.error).toContain(serverUrl === CLOUD_SERVER ? 'cli_version_mismatch' : 'cli_missing')
+    expect(install).toHaveBeenCalledTimes(serverUrl === CLOUD_SERVER ? 1 : 0)
+    expect(cli.calls().map(entry => entry.args)).toEqual(serverUrl === CLOUD_SERVER ? [['--version']] : [])
   })
 })

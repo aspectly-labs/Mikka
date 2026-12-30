@@ -84,18 +84,29 @@ type FactoryTaskRequest = {
   replacement?: ThreadReplacement & { cloudWorkspaceId?: string }
   selection?: unknown
   /** An explicit Fork starts its own Factory task without replacing a sibling. */
-  fork?: { workspaceId: string; parentRunId: string }
+  fork?: { workspaceId?: string; parentRunId: string }
+  /** A fresh local request must not cancel the most recent task for its issue. */
+  independent?: true
   queue: FactoryQueue
 }
 
 async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTaskRequest) {
   // A continuation with a Factory-bound Run must target that attempt's task,
   // not whichever sibling happened to enter the Factory most recently.
-  const task: FactoryTask | undefined = input.fork ? undefined : (await tx.query<FactoryTask>(`SELECT * FROM factory_tasks t
+  const task: FactoryTask | undefined = input.fork || input.independent ? undefined : (await tx.query<FactoryTask>(`SELECT * FROM factory_tasks t
     WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $3::uuid
-      AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$5))
-    ORDER BY EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4::uuid) DESC,t."createdAt" DESC,t.id DESC
-    LIMIT 1 FOR UPDATE OF t`, [userId, input.issueId, input.botId, input.previousRunId ?? null, input.replacement?.runId ?? null])).rows[0]
+      AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4))
+    ORDER BY t."createdAt" DESC,t.id DESC LIMIT 1 FOR UPDATE OF t`,
+    [userId, input.issueId, input.botId, input.previousRunId ?? input.replacement?.runId ?? null])).rows[0]
+  if (input.previousRunId && !task) {
+    // Only a genuinely unbound historical run can acquire a first Factory
+    // request. Never substitute another thread or revive a different Bot.
+    const prior = await tx.query(`SELECT 1 FROM agent_runs r JOIN issues i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
+      WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."botId" IS NOT DISTINCT FROM $4::uuid
+        AND r."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id) FOR SHARE OF r`,
+    [input.previousRunId, userId, input.issueId, input.botId])
+    if (!prior.rowCount) throw new FactoryError('factorySourceMismatch')
+  }
   if (task && !isFactoryStage(task.stage)) throw new FactoryError('factoryNotFound')
   const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
     (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))

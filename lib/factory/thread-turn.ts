@@ -4,12 +4,14 @@ import type { CoordinatorChatState } from '../coordinator/chat-state'
 import type { agentRuns } from '../db/schema'
 import { attemptBlockReason, type TaskStateRun } from '../task-state'
 import type { FactoryOutcome, FactoryStatus } from './contract'
-import { blueprintStart, evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
+import type { Delegation } from './foreman-decision'
+import { FactoryError } from './contract'
+import { evaluateBlueprintNextStage } from './blueprint-engine'
 import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { publicFactoryState, type FactoryFlowView } from './public-flow'
 
 type TurnOutcome = Extract<FactoryOutcome, 'answer' | 'deliverable'>
-export type ThreadTurnEvidence = { outcome: string | null; stopReason: string | null; question: boolean | null }
+export type ThreadTurnEvidence = { delegated?: boolean; outcome: string | null; stopReason: string | null; question: boolean | null }
 export type ThreadFactoryFlow = Pick<FactoryFlowView, 'stage' | 'stages' | 'completion' | 'workStatus' | 'needsYou'>
 
 export type BotChatLatestTurn =
@@ -41,17 +43,18 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
 
 function turnCompletion(outcome: TurnOutcome, standalone: boolean) {
   return evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
-    currentInternalStage: outcome === 'answer' ? 'clarify' : 'execute', outcome,
-    directDelivery: standalone && outcome === 'deliverable', directAnswer: outcome === 'answer',
+    currentInternalStage: 'execute', outcome,
+    directDelivery: standalone && outcome === 'deliverable',
   })
 }
 
-/** Only the owning turn can record its path. A pending result proves entry, not delivery. */
-export function directThreadReceipt(outcome?: TurnOutcome) {
-  const entry = outcome === 'deliverable'
-    ? resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { outcome }).transitionIds
-    : blueprintStart(CORE_FACTORY_BLUEPRINT)
-  return blueprintReceipt(outcome ? [...entry, ...turnCompletion(outcome, true).transitionIds] : entry)
+/** Only a delegated worker can submit a run report. Eve settles its own
+ * direct answers in the Foreman transaction, without entering this path. */
+export function directThreadReceipt(outcome: TurnOutcome, decision: Delegation) {
+  const exit = turnCompletion(outcome, true)
+  if (decision.stage !== 'execute' || exit.matchedTransition.to !== 'completed')
+    throw new FactoryError('factoryTransition')
+  return blueprintReceipt([...decision.transitionIds, ...exit.transitionIds])
 }
 
 type CurrentTurn = Pick<TaskStateRun, 'failureDetails' | 'deviceOffline' | 'pauseReason'> & {
@@ -74,17 +77,18 @@ export function turnStatus(run: TurnSignals, { stopReason, question, outcome }: 
   return run.status === 'queued' ? 'pending' : 'running'
 }
 
-/** Only the current direct turn is visible. Its one worker can answer in
- * triage. Producing a file also visits implementation, without Task acceptance. */
+/** A native worker started by the Foreman visits implementation even
+ * while waiting for input or when it returns a text answer. */
 export function publicThreadTurn(run: CurrentTurn, evidence: ThreadTurnEvidence): ThreadFactoryFlow {
   const outcome = evidence.outcome === 'answer' || evidence.outcome === 'deliverable' ? evidence.outcome : undefined
   const status = turnStatus({ ...run, finished: Boolean(run.finishedAt), stopRequested: Boolean(run.stopRequestedAt) }, evidence)
-  const stage = status === 'passed' ? 'execute' : 'clarify'
+  const stage = evidence.delegated || status === 'passed' ? 'execute' : 'clarify'
   const flow = publicFactoryState(
     { stage, status, issueId: null, route: { factoryExecution: { entrypoint: 'thread' } } },
-    { outcome, createdAt: run.createdAt, finishedAt: run.finishedAt },
+    { outcome: status === 'passed' ? outcome : undefined, createdAt: run.createdAt, finishedAt: run.finishedAt },
   )
-  if (flow.completion === 'delivered') return { ...flow, stages: ['triage', 'implement', 'completed'] }
+  if (evidence.delegated || flow.completion === 'delivered') return { ...flow,
+    stages: flow.stage === 'implement' ? ['triage', 'implement'] : ['triage', 'implement', flow.stage] }
   return { ...flow, stages: flow.stage === 'triage' ? ['triage'] : ['triage', flow.stage] }
 }
 
@@ -153,11 +157,8 @@ export function publicBotChatTurn(input: BotChatTurnInput): ThreadFactoryFlow | 
       const flow = publicFactoryState({ stage: 'clarify', status: 'cancelled' })
       return { ...flow, stages: ['triage', flow.stage] }
     }
-    const flow = publicFactoryState(
-      { stage: 'execute', status: 'passed' },
-      { outcome: 'answer', createdAt: latest.createdAt, finishedAt: latest.createdAt },
-    )
-    return { ...flow, stages: ['triage', flow.stage] }
+    // A reply without the matching Factory handoff can be a wake or a tool summary.
+    return undefined
   }
   if (latest.pending) return undefined
   if (latest.failure || latest.error) return turnFailureFlow(latest)

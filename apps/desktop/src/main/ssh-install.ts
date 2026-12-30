@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
 import { LOCAL_TARGET, type LocalInstallState } from '@mikka/protocol/bridge'
+import { sameAccount, type DesktopScope } from './server-policy'
 import type { LocalSetup } from '../../../../lib/local-device-setup'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 
@@ -60,14 +61,16 @@ export function runProcess(command: string, args: string[], input?: string, time
 
 class LocalAccountUnconfirmed extends Error {}
 
+export type InstallationProfile = DesktopScope & { dataDir: string; resources?: string }
+
 export class LocalInstaller {
   private controller = new AbortController()
   private pending: Promise<void> = Promise.resolve()
   private current?: LocalInstallState
-  private ownerId!: string
+  private profile!: InstallationProfile
   private nodeBin?: string
   constructor(
-    private server: string | (() => string),
+    private readonly currentProfile: (ownerId: string) => InstallationProfile | null,
     private mintToken: (signal: AbortSignal) => Promise<string>,
     private verifyLocalDevice: (deviceId: string, ownerId: string) => Promise<boolean>,
     private flavor: 'prod' | 'dev' = 'prod',
@@ -78,13 +81,23 @@ export class LocalInstaller {
   private report(patch: Partial<LocalInstallState>) {
     this.current = { ...this.current!, ...patch }
   }
-  /** Read at each step, so a daemon set up after a server switch registers with the new server. */
-  private get appUrl(): string { return typeof this.server === 'function' ? this.server() : this.server }
-  state() { return this.current ? { ...this.current } : null }
+  private assertCurrent() {
+    if (sameAccount(this.profile, this.currentProfile(this.profile.ownerId))) return
+    this.controller.abort()
+    throw new Error('Signed-in account changed')
+  }
+  state() { return this.current && sameAccount(this.profile, this.currentProfile(this.profile.ownerId)) ? { ...this.current } : null }
+  async scopeChanged() {
+    if (this.current?.status === 'running' && !this.state()) await this.cancel(this.current.id)
+    if (!this.state()) this.current = undefined
+  }
   async start(ownerId: string, action: LocalSetup) {
+    const profile = this.currentProfile(ownerId)
+    if (!profile || profile.ownerId !== ownerId) throw new Error('Sign in to register a device')
     // Cancellation reports failure before the old command has closed.
     if (this.controller.signal.aborted) await this.pending
-    if (this.current?.status === 'running' && this.ownerId !== ownerId) await this.cancel(this.current.id)
+    if (this.current?.status === 'running' && !sameAccount(profile, this.profile)) await this.cancel(this.current.id)
+    if (!sameAccount(profile, this.currentProfile(ownerId))) throw new Error('Signed-in account changed')
     if (this.current?.status === 'running') return this.state()
     if (action === 'none') {
       this.current = undefined
@@ -92,7 +105,7 @@ export class LocalInstaller {
     }
     this.controller = new AbortController()
     this.nodeBin = undefined
-    this.ownerId = ownerId
+    this.profile = profile
     this.current = { id: randomUUID(), target: LOCAL_TARGET, step: action === 'install' ? 'check' : 'service', status: 'running' }
     this.pending = action === 'install' ? this.install() : this.repair()
     return this.state()
@@ -106,10 +119,12 @@ export class LocalInstaller {
   }
   private async run(command: string, input?: string, timeout?: number) {
     const signal = this.controller.signal
+    this.assertCurrent()
     signal.throwIfAborted()
     const path = this.nodeBin ? `export PATH=${quote(join(this.home, '.mikka/npm/bin'))}:${quote(this.nodeBin)}:"$PATH"; ` : ''
     const output = await this.execute(this.shell.command, this.shell.args(path + command), input, timeout, signal)
     signal.throwIfAborted()
+    this.assertCurrent()
     return output
   }
   private async fail(error: unknown) {
@@ -129,10 +144,11 @@ export class LocalInstaller {
     if (!this.controller.signal.aborted) this.report({ status: 'failed', retryable: true, reason, error: failure })
   }
   private flags() {
-    return this.flavor === 'dev' ? ' --dev' : ''
+    const { ownerId, dataDir, resources } = this.profile
+    return ` --owner-id ${quote(ownerId)} --data-dir ${quote(dataDir)}` + (resources ? ` --local-resources ${quote(resources)}` : '') + (this.flavor === 'dev' ? ' --dev' : '')
   }
   private installService() {
-    return this.run(`mikka daemon service install --server ${quote(this.appUrl)} --device-type laptop${this.flags()}`)
+    return this.run(`mikka daemon service install --server ${quote(this.profile.serverUrl)} --device-type laptop${this.flags()}`)
   }
   private async install() {
     try {
@@ -149,10 +165,11 @@ export class LocalInstaller {
   }
   private async connect() {
     this.report({ step: 'connect' })
+    this.assertCurrent()
     const token = await this.mintToken(this.controller.signal)
     this.controller.signal.throwIfAborted()
     // Token travels only on stdin, never argv, logs or shell text.
-    await this.run(`mikka daemon login --server ${quote(this.appUrl)} --registration-token-stdin${this.flags()}`, `${token}\n`)
+    await this.run(`mikka daemon login --server ${quote(this.profile.serverUrl)} --registration-token-stdin${this.flags()}`, `${token}\n`)
     await this.waitOnline()
   }
   private async selectNode(minimum = 22) {
@@ -180,17 +197,19 @@ export class LocalInstaller {
   private async waitOnline(allowUnregistered = false): Promise<'online' | 'unregistered'> {
     for (let attempt = 0; attempt < 30; attempt++) {
       this.controller.signal.throwIfAborted()
-      const status = await this.run(`mikka daemon status${this.flags()}`).catch(() => '')
+      const status = await this.run(`mikka daemon status --server ${quote(this.profile.serverUrl)}${this.flags()}`).catch(() => '')
       let daemon: { server?: string; deviceId?: string; signedIn?: boolean }
       try { const parsed = JSON.parse(status); daemon = parsed && typeof parsed === 'object' ? parsed : {} } catch { daemon = {} }
       if (allowUnregistered && daemon.server === 'unregistered' && daemon.signedIn === false) return 'unregistered'
       if (daemon.server === 'online') {
         if (typeof daemon.deviceId !== 'string' || !daemon.deviceId) throw new Error('Device does not belong to the signed-in account')
         let owned: boolean
-        try { owned = await this.verifyLocalDevice(daemon.deviceId, this.ownerId) }
+        this.assertCurrent()
+        try { owned = await this.verifyLocalDevice(daemon.deviceId, this.profile.ownerId) }
         catch (error) { throw new LocalAccountUnconfirmed('Device account could not be confirmed', { cause: error }) }
         if (!owned) throw new Error('Device does not belong to the signed-in account')
         this.controller.signal.throwIfAborted()
+        this.assertCurrent()
         this.report({ status: 'online', deviceId: daemon.deviceId })
         return 'online'
       }

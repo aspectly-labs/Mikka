@@ -98,10 +98,13 @@ for (const optedIn of [false, true]) test(`real bootstrap keeps masking and natu
     .replace(/^import .*\n/gm, '')
   const f = fixture()
   let config
-  const client = { ...f.client, register() {}, capture() {} }
+  const controller = new AbortController()
+  const stops = []
+  const client = { ...f.client, register() {}, capture() {}, set_config(config) { stops.push(config.tracing_headers.length) }, shutdown() { stops.push('shutdown') } }
   const target = { location: { hostname: 'example.invalid' } }
   if (optedIn) Object.defineProperty(target, ACCEPTANCE_REPLAY_MARKER, { value: Date.now() + 60_000 })
   runInNewContext(source, { window: target, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test',
+    cloudAnalyticsSignal: () => controller.signal,
     posthogConfig: { token: 'SYNTHETIC_PUBLIC_PROJECT_TOKEN', apiHost: 'https://example.invalid', uiHost: 'https://example.invalid' },
     posthog: { init(_token, value) { config = value } },
     acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest })
@@ -119,6 +122,9 @@ for (const optedIn of [false, true]) test(`real bootstrap keeps masking and natu
   assert.equal(config.session_recording.maskTextSelector, '*')
   assert.equal(config.session_recording.recordBody, false)
   assert.equal(config.session_recording.recordHeaders, false)
+  controller.abort()
+  assert.deepEqual(stops, [0, 'shutdown'])
+  assert.equal(config.before_send(input), null)
 })
 
 test('acceptance opt-in requires an unexpired bounded own data marker without reading accessors', () => {

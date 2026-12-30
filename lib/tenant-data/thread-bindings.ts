@@ -9,24 +9,37 @@ import { currentTaskThreadRunSql } from '../task-thread-run'
 import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, factoryTasks, issues, runCheckpoints, runPublications, threads } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
-/** Only the current Factory attempt on the originally admitted standalone
- * thread can authorize a direct turn. */
+/** Claims, controls and ordinary retries require the current native attempt. */
 export async function standaloneRunBound(q: Query, userId: string, workspaceId: string, id: string, lock = false) {
   const statement = dialect.sqlToQuery(standaloneRunBinding(userId, workspaceId, id, lock))
   return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
 }
 
-export function standaloneRunBinding(userId: string, workspaceId: string | { workspaceFrom: 'target' }, id: string | SQLWrapper, lock = false) {
+// A trusted Foreman follow-up can read the latest finished native predecessor
+// for this exact handoff. It cannot reclaim or execute that predecessor.
+export function standaloneRunBinding(userId: string, workspaceId: string | { workspaceFrom: 'target' }, id: string | SQLWrapper,
+  lock = false, foremanAttemptId?: string) {
+  const binding = foremanAttemptId === undefined
+    ? sql`ft."attemptId"=a.id AND ft.route#>>'{factoryExecution,entrypoint}'='thread' AND ft.stage=a.stage`
+    : sql`ft."attemptId"=${foremanAttemptId} AND ft.reason='foreman' AND ft.stage='clarify' AND ft.status='passed'
+        AND ft.route->>'eventId'=ft."attemptId"::text AND r."finishedAt" IS NOT NULL
+        AND r.status IN ('succeeded','failed','stopped','cancelled') AND r."threadReplacedBy" IS NULL
+        AND r."conversationArchivedAt" IS NULL AND r."parentRunId" IS NULL
+        AND a.id=(SELECT prior.id FROM ${factoryAttempts} prior WHERE prior."taskId"=ft.id AND prior."runId" IS NOT NULL
+          ORDER BY prior.position DESC LIMIT 1)
+        AND EXISTS (SELECT 1 FROM ${factoryAttempts} handoff WHERE handoff."taskId"=ft.id AND handoff.id=ft."attemptId"
+          AND handoff.stage='clarify' AND handoff.status='passed' AND handoff."runId" IS NULL AND handoff.position>a.position
+          AND handoff.output->>'foremanEventId'=handoff.id::text AND handoff.output->>'foremanOutcome'='execution')`
   const workspace = typeof workspaceId === 'string' ? workspaceId : sql`target."workspaceId"`
   return sql`
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
     JOIN ${bots} b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
       AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
     JOIN ${factoryAttempts} a ON a."runId"=r.id
-    JOIN ${factoryTasks} ft ON ft.id=a."taskId" AND ft."attemptId"=a.id
+    JOIN ${factoryTasks} ft ON ft.id=a."taskId" AND ${binding}
       AND ft."userId"=r."userId" AND ft."workspaceId"=r."workspaceId" AND ft."threadId"=t.id
       AND ft."botId"=t.bot_id AND ft."issueId" IS NULL AND ft."sourceEventId" IS NULL AND ft."candidateId" IS NULL
-      AND ft.route#>>'{factoryExecution,entrypoint}'='thread' AND a.stage IN ('clarify','execute') AND ft.stage=a.stage
+      AND a.stage IN ('clarify','execute')
     WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspace}
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
       AND t.issue_id IS NULL AND t.archived_at IS NULL

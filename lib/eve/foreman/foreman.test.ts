@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import type { RouteHandlerArgs } from 'eve/channels'
+import { z } from 'zod'
+import { internalEveAuthorization, internalEveRequestScope } from '../auth'
+import { handleEveProductRequest, type EveProductGatewayServices } from '../product-gateway'
+import { conversationAddress, scopeAuth, scopeFromAuth } from '../scope'
+import { handleForemanRequest } from './channel'
+import { foremanPath, foremanReply } from './contract'
+import { driveThreadForeman } from './driver'
+import { foremanHost } from './host'
+import { foremanRuntime } from './model'
+import { foremanAddress, foremanAuth, foremanIssuer, foremanResult, threadForeman } from './session'
+
+const owner = { ownerId: 'owner', workspaceId: randomUUID(), botId: randomUUID() }
+const input = { ...owner, threadId: randomUUID(), attemptId: randomUUID() }
+const scope = { ...owner, surface: 'factory' as const }
+const body = { threadId: input.threadId, attemptId: input.attemptId, operation: 'start' }
+const origin = 'http://127.0.0.1:3100/mikka/api/agents'
+const env = { BETTER_AUTH_SECRET: 'local-only-thread-foreman-test-host-credential', MIKKA_EVE_ORIGIN: origin }
+
+test('Foreman has one private conversation per owner, workspace, Bot and thread, with one issuer per attempt', () => {
+  const next = { ...input, attemptId: randomUUID() }
+  assert.equal(foremanAddress(input), foremanAddress(next))
+  assert.notEqual(foremanIssuer(input), foremanIssuer(next))
+  assert.notEqual(foremanAddress(input), conversationAddress(scope))
+  for (const key of ['ownerId', 'workspaceId', 'botId', 'threadId'])
+    assert.notEqual(foremanAddress(input), foremanAddress({ ...input, [key]: randomUUID() }))
+  assert.deepEqual(threadForeman(foremanAuth(input)), input)
+  assert.equal(threadForeman(scopeAuth(scope)), null)
+  assert.throws(() => scopeFromAuth(foremanAuth(input)), /authRequired/)
+  assert.throws(() => threadForeman({ ...foremanAuth(next), issuer: foremanIssuer(input) }), /threadDeliveryUnavailable/)
+})
+
+test('only scoped model snapshots pass and only a single structured result may reach the app', () => {
+  const runtime = { harness: 'ai_sdk', model: 'sample', effort: 'high' as const }
+  assert.deepEqual(foremanRuntime(input, runtime), runtime)
+  for (const harness of ['codex', 'claude_code']) assert.throws(() => foremanRuntime(input, { ...runtime, harness }))
+  const selection = { ownerId: input.ownerId, workspaceId: input.workspaceId, consumerId: input.botId,
+    type: 'api_key' as const, keyId: randomUUID(), modelId: runtime.model }
+  const frozen = { ...runtime, modelSelection: selection, serviceTier: 'fast' as const }
+  const withSearch = { ...frozen, nativeWebSearchBackend: 'openai' as const, token: 'never' }
+  assert.deepEqual(foremanRuntime(input, withSearch), frozen)
+  const withCredential = { ...runtime, modelSelection: { ...selection, apiKey: 'never' } }
+  assert.throws(() => foremanRuntime(input, withCredential))
+  assert.throws(() => foremanRuntime(input, { ...runtime, modelSelection: { ...selection, ownerId: 'other' } }))
+  const result = { kind: 'execution', text: 'Add the requested export' }
+  assert.deepEqual(foremanResult('completed', [result]), result)
+  const failure = { kind: 'failed', text: '' }
+  for (const invalid of [[], [result, result], ['Please run this'], [{ ...result, machine: 'cloud' }],
+    [{ ...result, repositoryKey: 'repo' }], [{ ...result, permissions: ['write'] }], [{ kind: 'execute', text: 'please' }]])
+    assert.deepEqual(foremanResult('completed', invalid), failure)
+  assert.deepEqual(foremanResult('cancelled', [result]), { kind: 'cancelled', text: '' })
+  assert.deepEqual(foremanResult('failed', [result]), failure)
+})
+
+test('signed service-only delivery carries identifiers, refuses caller policy and reuses the admitted key on retry', async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const readForemanTurn = t.mock.fn(async () => ({
+    sessionId: 'bound-session', message: 'trusted message', runtime: { harness: 'ai_sdk', model: 'sample' }, stopRequested: false,
+  }))
+  const bindForemanSession = t.mock.fn(async () => {})
+  const send = t.mock.fn(async (_message: string, _options: unknown) => ({ deliveryId: 'durable' }))
+  const session = { id: 'bound-session', send, stream: () => [] }
+  const args = { resolveSession: async () => session } as unknown as RouteHandlerArgs
+  const handle = (req: Request) => handleForemanRequest(req, args, { readForemanTurn, bindForemanSession,
+    finishForemanTurn: async () => assert.fail('no completed turn to recover') })
+  const post = (authorization: string, payload: unknown) => handle(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization }, body: JSON.stringify(payload),
+  }))
+  for (const surface of ['web', 'slack'] as const)
+    assert.equal((await post(internalEveAuthorization({ ...scope, surface }), body)).status, 401)
+  assert.equal((await post('', body)).status, 401)
+  for (const key of ['ownerId', 'workspaceId', 'botId', 'sessionId', 'message', 'model', 'instructions', 'apiKey', 'repositoryKey', 'harness'])
+    assert.equal((await post(internalEveAuthorization(scope), { ...body, [key]: 'override' })).status, 400)
+  assert.equal(readForemanTurn.mock.callCount(), 0)
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, origin + foremanPath)
+    assert.deepEqual(JSON.parse(String(init.body)), body)
+    return handle(new Request(url, init))
+  })
+  for (let replay = 0; replay < 2; replay++) await driveThreadForeman(input)
+  for (const call of send.mock.calls) {
+    assert.equal(call.arguments[0], 'trusted message')
+    assert.deepEqual(call.arguments[1], { auth: foremanAuth(input), turnPolicy: 'queue',
+      idempotencyKey: foremanIssuer(input), outputSchema: z.toJSONSchema(foremanReply) })
+  }
+  assert.equal(send.mock.callCount(), 2)
+  session.id = 'replacement'
+  await assert.rejects(driveThreadForeman(input), { code: 'coordinatorUnavailable' })
+  assert.equal(send.mock.callCount(), 2)
+})
+
+test('retry recovers a missed callback from the exact settled Eve turn without resending', async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const value = { kind: 'execution', text: 'Build the approved export' }
+  const facts = (id: string, issuer: string, text: string) => [
+    { type: 'delivery.admitted', data: { deliveryId: id, source: { channel: 'http' }, principal: { type: 'user', id: owner.ownerId, issuer } } },
+    { type: 'delivery.consumed', data: { deliveryId: id, turnId: id, parts: [] } },
+    { type: 'turn.started', data: { turnId: id, cause: { deliveryId: id }, follows: null } },
+    { type: 'content.completed', scope: { turnId: id }, data: { partId: id, kind: 'result', phase: 'reply', value: { ...value, text } } },
+    { type: 'turn.settled', data: { turnId: id, outcome: 'completed', reply: [id] } },
+    { type: 'delivery.settled', data: { deliveryId: id, turnId: id, outcome: 'handled' } },
+  ]
+  const events = [...facts('earlier', 'other', 'Ignore me'), ...facts('this', foremanIssuer(input), value.text)]
+    .map((fact, line) => ({ ...fact, meta: { position: { line, index: 0 }, at: '2026-11-11T00:00:00Z', endOfLine: true } }))
+  const session = { id: 'bound', stream: () => events, send: () => assert.fail('must not send again') }
+  const args = { resolveSession: async () => session } as unknown as RouteHandlerArgs
+  const finishForemanTurn = t.mock.fn(async () => {})
+  const response = await handleForemanRequest(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization: internalEveAuthorization(scope) }, body: JSON.stringify(body),
+  }), args, { readForemanTurn: async () => ({ message: 'retry', runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: false }),
+    bindForemanSession: async () => assert.fail('already bound'), finishForemanTurn })
+  assert.equal(response.status, 202)
+  assert.deepEqual(finishForemanTurn.mock.calls[0].arguments, [input, session.id, value])
+})
+
+test('a delayed stop targets only the turn admitted by its own delivery', async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const principal = { type: 'user', id: owner.ownerId, issuer: foremanIssuer(input) }
+  const source = { channel: 'http' }
+  const events = [
+    { type: 'delivery.admitted', data: { principal, source: { control: 'cancel' }, deliveryId: 'earlier-stop' } },
+    { type: 'delivery.admitted', data: { principal, source, deliveryId: 'd' } },
+    { type: 'delivery.admitted', data: { principal, source, deliveryId: 'retry' } },
+    { type: 'delivery.settled', data: { deliveryId: 'retry', outcome: 'ignored' } },
+    { type: 'turn.started', data: { turnId: 'mine', cause: { deliveryId: 'd' } } },
+  ] as unknown[]
+  const cancel = t.mock.fn(async () => {})
+  const session = { id: 'bound', cancel, stream: () => events }
+  const args = { resolveSession: async () => session } as unknown as RouteHandlerArgs
+  const stop = () => handleForemanRequest(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization: internalEveAuthorization(scope) },
+    body: JSON.stringify({ ...body, operation: 'stop' }),
+  }), args, { readForemanTurn: async () => ({ message: 'stop me', runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: true }),
+    bindForemanSession: async () => assert.fail('stop must not open a session'),
+    finishForemanTurn: async () => assert.fail('stop must not recover an execution request') })
+  assert.equal((await stop()).status, 202)
+  assert.deepEqual(cancel.mock.calls[0].arguments, [{ turnId: 'mine', auth: foremanAuth(input) }])
+  events.push({ type: 'turn.settled', data: { turnId: 'mine' } }, { type: 'turn.started', data: { turnId: 'later', cause: { deliveryId: 'other' } } })
+  assert.equal((await stop()).status, 202)
+  assert.equal(cancel.mock.callCount(), 1)
+})
+
+test('the signed host bridge rejects public surfaces and extra execution authority before running any operation', async t => {
+  const app = 'http://127.0.0.1:3100'
+  t.mock.property(process, 'env', { ...process.env, ...env, BETTER_AUTH_URL: app, MIKKA_APP_ORIGIN: app })
+  const service = app + '/mikka/api/internal/eve/tools'
+  const calls: unknown[] = []
+  const services: EveProductGatewayServices = {
+    authorize: async request => internalEveRequestScope(request),
+    assertSession: async () => assert.fail('a private thread must not acquire a public Bot chat session'),
+    run: async (actor, operation) => {
+      assert.deepEqual(actor, scope)
+      assert.equal(operation.operation, 'threadForeman')
+      assert.equal(operation.threadId, input.threadId)
+      assert.equal(operation.attemptId, input.attemptId)
+      calls.push(operation.action)
+      return { sessionId: 'bound' }
+    },
+  }
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, service)
+    return handleEveProductRequest(new Request(url, init), services)
+  })
+  const payload = { operation: 'threadForeman', threadId: input.threadId, attemptId: input.attemptId }
+  const finish = { kind: 'finish', sessionId: 'bound', result: { kind: 'execution', text: 'Build it' } }
+  const request = async (surface: 'web' | 'slack' | 'factory', action: unknown) => handleEveProductRequest(new Request(service, {
+    method: 'POST', headers: { authorization: internalEveAuthorization({ ...owner, surface }) },
+    body: JSON.stringify({ ...payload, action }),
+  }), services)
+  assert.equal((await request('web', finish)).status, 404)
+  assert.equal((await request('slack', finish)).status, 404)
+  for (const result of [{ ...finish.result, repository: 'override' }, { ...finish.result, permissions: ['publish'] },
+    { kind: 'failed', text: 'private provider trace' }])
+    assert.equal((await request('factory', { ...finish, result })).status, 400)
+  assert.deepEqual(calls, [])
+  assert.equal((await foremanHost.readForemanTurn(input, 'bound')).sessionId, 'bound')
+  await foremanHost.bindForemanSession(input, 'bound')
+  await foremanHost.finishForemanTurn(input, 'bound', { kind: 'execution', text: 'Build it' })
+  assert.deepEqual(calls, [{ kind: 'read', sessionId: 'bound' }, { kind: 'bind', sessionId: 'bound' }, finish])
+})

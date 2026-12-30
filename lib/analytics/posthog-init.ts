@@ -3,8 +3,11 @@ import { posthogConfig } from '@/lib/posthog-config'
 import { redactReplayRequest, sanitizeAnalyticsEvent } from '@/lib/analytics-policy'
 import { acceptanceReplayOptIn, installReplayReadiness } from '@/lib/replay-readiness'
 import { getNodeEnv } from '@/lib/env/public'
+import { cloudAnalyticsSignal } from './browser'
 
-if (posthogConfig.token) {
+// A server switch can occur while the lazy bundle is still loading.
+const lifetime = cloudAnalyticsSignal(window)
+if (posthogConfig.token && !lifetime.aborted) {
   const replayReadiness = installReplayReadiness(window)
   posthog.init(posthogConfig.token, {
   api_host: posthogConfig.apiHost,
@@ -35,7 +38,7 @@ if (posthogConfig.token) {
   capture_heatmaps: false,
   capture_dead_clicks: false,
   // Only this application's API hosts receive opaque person/session headers.
-  tracing_headers: [window.location.hostname, 'app.aspectlylabs.com'],
+  tracing_headers: [window.location.hostname],
   disable_session_recording: false,
   session_recording: {
     maskAllInputs: true,
@@ -56,11 +59,18 @@ if (posthogConfig.token) {
   disable_product_tours: true,
   disable_web_experiments: true,
   before_send: event => {
+    if (lifetime.aborted) return null
     const sanitized = sanitizeAnalyticsEvent(event)
     replayReadiness.observe(sanitized)
     return sanitized
   },
     loaded: client => {
+      const stop = () => {
+        client.set_config({ tracing_headers: [] })
+        void client.shutdown()
+      }
+      if (lifetime.aborted) return stop()
+      lifetime.addEventListener('abort', stop, { once: true })
       replayReadiness.bind(client)
       client.register({ app: 'mikka', environment: getNodeEnv(), runtime: window.mikka?.app?.runtime === 'electron' ? 'electron' : 'browser' })
     },

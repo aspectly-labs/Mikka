@@ -1,3 +1,4 @@
+import { DESKTOP_SESSION_ACTIVE_HEADER } from '@mikka/protocol/version'
 import { resolve, sep } from 'node:path'
 import generated from '../../../api/generated/routes.json'
 
@@ -82,4 +83,26 @@ export function remoteBase(value: string): URL {
   if (url.username || url.password || url.hash || url.search || !['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid desktop server / 桌面服务地址无效')
   if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error('Desktop server requires HTTPS / 桌面服务必须使用 HTTPS')
   return url
+}
+
+/**
+ * Whether URL serialization kept a checked path (no controls, whitespace,
+ * backslashes or dot segments) as written. Serialization may only
+ * percent-encode the path set's characters and non-ASCII; `^` is compared
+ * either way, as URL parsers differ on it.
+ */
+export function sameUrlPath(serialized: string, path: string): boolean {
+  if (/[\ud800-\udfff]/u.test(path)) return false
+  const expected = path.replace(/[^\x21-\x7e]|["<>`{}]/gu, character => encodeURIComponent(character))
+  const caret = (value: string) => value.replace(/%5e/gi, '^')
+  return caret(serialized) === caret(expected)
+}
+
+/** The same response with main's session mark set or removed. */
+export function withSessionActive(response: Response, active: boolean): Response {
+  const headers = new Headers(response.headers)
+  if (active) headers.set(DESKTOP_SESSION_ACTIVE_HEADER, '1')
+  else headers.delete(DESKTOP_SESSION_ACTIVE_HEADER)
+  const empty = response.status === 204 || response.status === 205 || response.status === 304
+  return new Response(empty ? null : response.body, { status: response.status, statusText: response.statusText, headers })
 }

@@ -46,11 +46,11 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
   })
   handle(BUNDLED_IPC.serverState, () => servers.state())
   handle(BUNDLED_IPC.serverProbe, (_owner, address) => servers.probe(address))
-  handle(BUNDLED_IPC.serverSelect, (_owner, url) => { live.closeAll(); return servers.select(url ?? null) })
+  handle(BUNDLED_IPC.serverSelect, (_owner, url) => { live.closeAll(); return servers.select(url) })
   handle(BUNDLED_IPC.serverDisconnect, (_owner, url) => { live.closeAll(); return servers.disconnect(url) })
   // The preload reads this once per page load for `app.serverUrl`. It is the
   // public base the page addresses share links to, never a credential.
   ipcMain.on(BUNDLED_IPC.serverUrl, event => {
-    event.returnValue = trustedIpcSender(event.senderFrame, RENDERER_URL) ? auth.serverUrl() : ''
+    event.returnValue = trustedIpcSender(event.senderFrame, RENDERER_URL) && auth.canConnect() ? auth.serverUrl() : ''
   })
 }

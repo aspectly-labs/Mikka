@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { citationSources } from '@/lib/coordinator/store'
 import { pool } from '@/lib/db'
-import { tokenWorkspace } from '@/lib/tokens/principal'
 import { getUserId, getWorkspaceReader, readableThread, threadIdentityColumns } from './agents-auth'
 
 export async function retryAllQuotaPausedRuns(): Promise<{ runId: string; retried: boolean }[]> {
@@ -64,13 +63,6 @@ export async function getThreadCommands(input: { issueId: string | null; runId: 
 export async function getThreadReplyVersions(issueId: string | null, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool, user.id, row.id)
-}
-
-export async function getThreadContinuationModels(issueId: string, runId: string) {
-  const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  const reader = await getWorkspaceReader()
-  if (reader.id !== user.id) throw new ActionFailureError('runNotFound')
-  return (await import('@/lib/thread-model-menu')).threadModelMenu(reader, reader[tokenWorkspace], issueId, row.id)
 }
 
 export async function getThreadName(runId: string): Promise<string | null> {

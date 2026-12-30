@@ -40,6 +40,7 @@ export function trayCopy(locale: string) {
 }
 
 export interface TrayActions {
+  factory?: MenuItemConstructorOptions
   /** Shows the main window on an in-app page. */
   openHref(href: string): void
   newThread(): void
@@ -75,6 +76,7 @@ export function trayMenu(state: DesktopTrayState, locale: string, actions: TrayA
     { label: copy.newThread, click: actions.newThread },
     { type: 'separator' },
     { label: copy.open, click: actions.openApp },
+    ...(actions.factory ? [actions.factory] : []),
     { type: 'separator' },
     { label: copy.quit, role: 'quit' },
   ]

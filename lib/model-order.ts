@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import { ActionFailureError } from './action-error'
 import { cloudModelSupport, type CloudModelState } from './cloud-template-models'
-import { gatewayLiteLlm } from './model-gateway/config'
+import { defaultModelConfigured } from './default-model-config'
 import { deviceOnlineStates } from './device-presence'
 import { deviceSchedulingView, type SchedulingNode } from './device-scheduling'
 import { providerHealthStates, providerSourceKey } from './model-provider-health'
@@ -160,7 +160,7 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
       WHERE (k."ownerId"=$3 AND ${memberCredentialsAllowedSql('$4')}) OR k."workspaceId"::text=$4`,
     [[...keyOwners.keys()], [...keyOwners.values()], scope.ownerId, scope.workspaceId])).rows : []).map(row => [row.id, row]))
   // Claim admission requires the same gateway for key and credits runs. Subscriptions have their own broker.
-  const gateway: CredentialState = gatewayLiteLlm() ? { usable: true } : { usable: false, reason: 'gatewayNotConfigured' }
+  const gateway: CredentialState = defaultModelConfigured() ? { usable: true } : { usable: false, reason: 'gatewayNotConfigured' }
   const health = await providerHealthStates(query, scope, authorizedCandidates, checkedAt)
   const states = new Map<string, { credential: CredentialState; provider: string; quotaCheckPending?: true }>()
   for (const entry of entries) {

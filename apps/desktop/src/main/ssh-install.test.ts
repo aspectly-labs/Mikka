@@ -20,7 +20,7 @@ test('local failures identify the exact step and stop setup', async t => {
   const commandsByStep = { check: '/bin/sh -c', install: 'npm install', service: 'mikka daemon service install', connect: 'mikka daemon login' }
   for (const [step, command] of Object.entries(commandsByStep)) {
     const commands: string[] = []
-    const installer = new LocalInstaller('https://example.com/mikka', async () => 'synthetic-grant', async () => true, 'prod', async (_command, args) => {
+    const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => 'synthetic-grant', async () => true, 'prod', async (_command, args) => {
       commands.push(args[1])
       if (args[1].startsWith(command)) throw new Error(`${step} rejected`)
       return ''
@@ -92,7 +92,7 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
   let mintCount = 0
   let block = true
   let killed = false
-  const installer = new LocalInstaller('https://example.com/mikka', async () => { mintCount++; return 'synthetic-grant' }, async id => id === 'this-mac', 'prod', async (_command, args, input, timeout, signal) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => { mintCount++; return 'synthetic-grant' }, async id => id === 'this-mac', 'prod', async (_command, args, input, timeout, signal) => {
     if (args[1].startsWith('mikka daemon service install')) serviceStarted = true
     if (args.at(-1)?.startsWith('npm install') && block) {
       installStarted()
@@ -100,7 +100,7 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
         await runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], input, timeout, signal)
       } catch (error) { killed = signal?.aborted === true; throw error }
     }
-    if (args.at(-1) === 'mikka daemon status') return '{"server":"online","deviceId":"this-mac"}'
+    if (args.at(-1)?.startsWith('mikka daemon status ')) return '{"server":"online","deviceId":"this-mac"}'
     return ''
   })
   const setup = localSetupController(installer, unregistered)
@@ -131,7 +131,7 @@ function localInstaller(
 ) {
   const calls: { command: string; args: string[]; input?: string }[] = []
   let minted = 0
-  const installer = new LocalInstaller('https://example.com/mikka', async () => { minted++; return 'private-token' }, verify, flavor, async (command, args, input) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => { minted++; return 'private-token' }, verify, flavor, async (command, args, input) => {
     calls.push({ command, args, input })
     const script = args[1]
     return execute?.(script) ?? (script.startsWith('mikka daemon status') ? '{"server":"online","deviceId":"this-mac"}' : '')
@@ -149,7 +149,7 @@ test('添加这台电脑 installs, starts and signs in the daemon here as a lapt
   assert.equal(t.calls.some(call => ['ssh', 'ssh-keygen', 'ssh-keyscan'].includes(call.command)), false)
   const scripts = t.calls.map(call => call.args[1])
   assert.ok(scripts.some(script => script.startsWith('npm install --global --cache ') && script.includes('--prefix ')))
-  assert.ok(scripts.includes("mikka daemon service install --server 'https://example.com/mikka' --device-type laptop"))
+  assert.ok(scripts.includes("mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --owner-id 'owner' --data-dir '/tmp/test-profile'"))
   assert.equal(t.minted(), 1)
   assert.equal(t.calls.filter(call => call.input === 'private-token\n').length, 1)
   assert.equal(JSON.stringify(t.calls.map(call => call.args)).includes('private-token'), false)
@@ -161,9 +161,9 @@ test('a dev desktop adds its own dev daemon', async context => {
   await t.installer.start('owner', 'install')
   await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   const scripts = t.calls.map(call => call.args[1])
-  assert.ok(scripts.includes("mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --dev"))
-  assert.ok(scripts.includes("mikka daemon login --server 'https://example.com/mikka' --registration-token-stdin --dev"))
-  assert.ok(scripts.includes('mikka daemon status --dev'))
+  assert.ok(scripts.includes("mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --owner-id 'owner' --data-dir '/tmp/test-profile' --dev"))
+  assert.ok(scripts.includes("mikka daemon login --server 'https://example.com/mikka' --registration-token-stdin --owner-id 'owner' --data-dir '/tmp/test-profile' --dev"))
+  assert.ok(scripts.includes("mikka daemon status --server 'https://example.com/mikka' --owner-id 'owner' --data-dir '/tmp/test-profile' --dev"))
 })
 
 test('repair restarts a configured daemon without installing or signing in again', async context => {
@@ -173,7 +173,7 @@ test('repair restarts a configured daemon without installing or signing in again
   assert.equal(first?.step, 'service')
   await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   const scripts = t.calls.map(call => call.args[1])
-  assert.deepEqual(scripts.slice(1), ["mikka daemon service install --server 'https://example.com/mikka' --device-type laptop", 'mikka daemon status'])
+  assert.deepEqual(scripts.slice(1), ["mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --owner-id 'owner' --data-dir '/tmp/test-profile'", "mikka daemon status --server 'https://example.com/mikka' --owner-id 'owner' --data-dir '/tmp/test-profile'"])
   assert.equal(t.minted(), 0)
 })
 
@@ -233,4 +233,26 @@ test('a failed automatic install keeps the reason and retry installs again', asy
   assert.match(failed.reason ?? '', /^Cannot write the Mikka install directory/)
   assert.notEqual((await setup())?.id, failed.id)
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
+})
+test('switching the issuing server mid-enrollment cannot send a pending grant to either daemon', async t => {
+  const profile = { ownerId: 'alice', serverUrl: 'https://self.example/mikka', dataDir: '/tmp/acct', resources: '/app/mikka-local' }
+  let current: typeof profile | null = profile
+  let release!: (grant: string) => void
+  const scripts: string[] = []
+  const installer = new LocalInstaller(() => current, () => new Promise(resolve => { release = resolve }), async () => true, 'prod', async (_command, args) => {
+    scripts.push(args[1])
+    return ''
+  })
+  await installer.start('alice', 'install')
+  await t.waitFor(() => assert.ok(release))
+  assert.ok(scripts.some(script => script.includes("--server 'https://self.example/mikka' --device-type laptop --owner-id 'alice' --data-dir '/tmp/acct' --local-resources '/app/mikka-local'")))
+  current = { ...profile, serverUrl: 'https://cloud.test/mikka' }
+  const cancellation = installer.scopeChanged()
+  release('test-grant')
+  await cancellation
+  await installer.start('alice', 'none')
+  assert.equal(installer.state(), null)
+  assert.equal(scripts.some(script => script.includes('daemon login')), false)
+  current = null
+  await assert.rejects(installer.start('alice', 'install'), /Sign in/)
 })

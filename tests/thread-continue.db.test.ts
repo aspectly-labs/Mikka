@@ -101,17 +101,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   assert.equal(first.thread, 'new', JSON.stringify(first))
 
   await t.test('a standalone submission survives concurrent replay and continues without allocating an issue', async () => {
-    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { seedNativeThread } = await import('./support/native-thread')
     const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
     const { id, ws, deviceId, issueId, botId } = await person()
     const reader = { id }
     const input = { expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
       environmentId: null, machine: { kind: 'device' as const, deviceId } }
-    const submit = () => startStandaloneThread(reader, ws.id, input)
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, expectedOwnerId: a.id }), { code: 'authRequired' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, expectedWorkspaceId: a.ws.id }), { code: 'workspaceAccessDenied' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, machine: { kind: 'device', deviceId: a.deviceId } }))
+    const submit = () => seedNativeThread(reader, ws.id, input)
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...input, expectedOwnerId: a.id }), { code: 'authRequired' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...input, expectedWorkspaceId: a.ws.id }), { code: 'workspaceAccessDenied' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...input, machine: { kind: 'device', deviceId: a.deviceId } }))
     const receipts = await Promise.all([submit(), submit()])
     const threadId = receipts[0].threadId
     assert.equal(receipts[1].threadId, threadId)
@@ -119,9 +119,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const originalRequest = { userId: id, workspaceId: ws.id, message: input.message, machine: input.machine, environmentId: null }
     const originalFingerprint = createHash('sha256').update(JSON.stringify(originalRequest)).digest('hex')
     assert.equal((await pool.query('SELECT "dispatchFingerprint" FROM agent_runs WHERE thread_id=$1', [threadId])).rows[0].dispatchFingerprint, originalFingerprint)
-    assert.deepEqual(await startStandaloneThread(reader, ws.id, { ...input, botId: null }), { threadId, duplicate: true })
+    assert.deepEqual(await seedNativeThread(reader, ws.id, { ...input, botId: null }), { threadId, duplicate: true })
     assert.deepEqual(receipts.map(r => r.duplicate).sort(), [false, true])
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, message: 'Changed' }), { code: 'submissionConflict' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...input, message: 'Changed' }), { code: 'submissionConflict' })
     const actor = { ownerId: id, workspaceId: ws.id, threadId }
     const firstTurn = await readOwnedThread(appPool, actor)
     assert.ok(firstTurn)
@@ -182,8 +182,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
   })
 
-  await t.test('startStandaloneThread binds explicit botId/environmentId and rejects missing Bot or Factory admission', async () => {
-    const { startStandaloneThread } = await import('../lib/threads/standalone')
+  await t.test('a native worker binds explicit botId/environmentId and rejects missing Bot or Factory admission', async () => {
+    const { seedNativeThread } = await import('./support/native-thread')
     const { queueStandaloneDevice } = await import('../lib/threads/queue-device')
     const { admitDirectTurn } = await import('../lib/factory/direct-turn-store')
     const { writeTransaction } = await import('../lib/operations/write-transaction')
@@ -201,26 +201,26 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const baseInput = { expectedOwnerId: id, expectedWorkspaceId: ws.id, message: 'Run with bot', machine: { kind: 'device' as const, deviceId } }
 
     // Rejects archived bot, foreign bot, bot without environment, mismatched env, and env with no bound bot
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: archivedBotId }), { code: 'botNotFound' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: a.botId }), { code: 'botNotFound' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: envlessBotId }), { code: 'botEnvironmentUnavailable' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId, environmentId: unboundEnvId }), { code: 'validationGeneric' })
-    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: unboundEnvId }), { code: 'botNotFound' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: archivedBotId }), { code: 'botNotFound' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: a.botId }), { code: 'botNotFound' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: envlessBotId }), { code: 'botEnvironmentUnavailable' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId, environmentId: unboundEnvId }), { code: 'validationGeneric' })
+    await assert.rejects(seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: unboundEnvId }), { code: 'botNotFound' })
 
     // Explicit botId binds both thread and run to that Bot and its Environment;
     // fingerprint hashes actual caller inputs so switching to environmentId-only conflicts
     const explicitKey = randomUUID()
-    const explicit = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId })
+    const explicit = await seedNativeThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId })
     assert.deepEqual(
-      await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
+      await seedNativeThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
       { threadId: explicit.threadId, duplicate: true },
     )
     await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [customBotId])
-    assert.deepEqual(await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
+    assert.deepEqual(await seedNativeThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
       { threadId: explicit.threadId, duplicate: true })
     await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [customBotId])
     await assert.rejects(
-      startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, environmentId: customEnvId }),
+      seedNativeThread(reader, ws.id, { ...baseInput, requestId: explicitKey, environmentId: customEnvId }),
       { code: 'submissionConflict' },
     )
     assert.deepEqual(
@@ -243,7 +243,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     // Deleting a Bot (ON DELETE SET NULL) revokes continuation.
     const { deleteOwnedBot } = await import('../lib/bot-lifecycle')
     const doomedBotId = await seedBoundBot(pool, ws.id, id, { name: 'Doomed Bot' })
-    const doomed = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: doomedBotId })
+    const doomed = await seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: doomedBotId })
     const doomedChain = await readOwnedThread(appPool, { ownerId: id, workspaceId: ws.id, threadId: doomed.threadId })
     assert.ok(doomedChain)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, doomedChain.rootRunId), doomed.threadId)
@@ -257,7 +257,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(sendThreadMessage(id, doomedChain.rootRunId, 'Should fail after bot delete', 'user', randomUUID()))
 
     // Explicit environmentId without botId resolves the active owned Bot bound to that Environment
-    const byEnv = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: customEnvId })
+    const byEnv = await seedNativeThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: customEnvId })
     assert.deepEqual(
       (await pool.query('SELECT bot_id, environment_id FROM threads WHERE id=$1', [byEnv.threadId])).rows,
       [{ bot_id: customBotId, environment_id: customEnvId }],
@@ -306,12 +306,12 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   })
 
   async function standaloneQueue() {
-    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { seedNativeThread } = await import('./support/native-thread')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
     const { threadReplyTarget } = await import('../lib/thread-submission')
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { id, ws, deviceId, botId } = await person()
-    const { threadId } = await startStandaloneThread({ id }, ws.id, {
+    const { threadId } = await seedNativeThread({ id }, ws.id, {
       expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
       environmentId: null, machine: { kind: 'device', deviceId },
     })
@@ -402,7 +402,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[taskId, threadId, null, stage, status, null]])
       const entry = ['start', 'start:work']
-      const completedEdges = stage === 'implement' ? ['triage:2', 'implement:1', 'work:1'] : ['triage:0', 'work:0']
+      const completedEdges = stage === 'implement' ? ['triage:2', 'implement:1', 'work:1'] : ['triage:0', 'work:2', 'handoff:1']
       assert.deepEqual(recentRuns[0].transitionIds, status === 'done' ? [...entry, ...completedEdges] : entry)
       const directory = await conversationDirectory(appPool, id, ws.id, { botId })
       const current = directory.items.find(item => item.threadId === threadId)
@@ -1062,30 +1062,89 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query(`UPDATE devices SET harnesses=$2 WHERE id=$1`, [b.deviceId, JSON.stringify(mac.map(h => ({ ...h, modelSlots: [...h.modelSlots, { slot: second, model: second, name: second }] })))])
   }
 
-  await t.test('a supported continuation freezes the selected model and subscription, including across a lost acknowledgement', async () => {
+  await t.test('a supported continuation freezes the selected model, subscription and effort across a lost acknowledgement', async () => {
     const b = await person()
     const initial = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: 'picked:' + randomUUID() }, undefined, b.botId) as unknown as { runId: string }
     const second = 'gpt-5.1', id = randomUUID()
-    const choice = { model: second, source: { kind: 'subscription' as const, connectionId: b.connection } }
+    const choice = { model: second, source: { kind: 'subscription' as const, connectionId: b.connection }, effort: 'high' as const }
     const { threadModelMenu } = await import('../lib/thread-model-menu')
     assert.equal(await threadModelMenu(b.id, b.ws.id, b.issueId, initial.runId), null)
     await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Running stays frozen.', 'user', randomUUID(), undefined, choice), /threadCannotContinue/)
     await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Queued model stays frozen.', 'user', randomUUID(), 'queue', choice), /threadCannotContinue/)
     await end(initial.runId, 'succeeded')
     await offerSecondModel(b, second)
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||$2::jsonb WHERE id=$1`,
+      [b.connection, { effortSupport: { [second]: ['low', 'high'] }, defaultEffort: { [second]: 'low' } }])
     const menu = await threadModelMenu(b.id, b.ws.id, b.issueId, initial.runId)
-    assert.ok(menu?.groups.some(group => group.options.some(option => option.modelId === second)))
+    assert.deepEqual(menu?.current, { model: 'gpt-5', source: choice.source, effort: null })
+    const option = menu?.options.find(item => item.model === second)
+    assert.deepEqual(option?.source, choice.source)
+    assert.deepEqual(option?.efforts, ['low', 'high'])
+    assert.equal(option?.defaultEffort, 'low')
     assert.equal(await threadModelMenu(a.id, a.ws.id, b.issueId, initial.runId), null)
     assert.equal(await threadModelMenu(b.id, b.ws.id, a.issueId, initial.runId), null)
     await assert.rejects(threadModelMenu(b.id, a.ws.id, b.issueId, initial.runId), (error: {code?: string}) => error.code === 'workspaceAccessDenied')
-    const receipt = await sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', id, undefined, choice)
+    const send = (pick: import('../lib/thread-model-choice').ThreadModelChoice, requestId = id) =>
+      sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', requestId, undefined, pick)
+    await assert.rejects(send({ ...choice, effort: 'max' }, randomUUID()), { code: 'threadModelUnavailable' })
+    await assert.rejects(send({ ...choice, source: { ...choice.source, connectionId: a.connection } }, randomUUID()), { code: 'threadModelUnavailable' })
+    const receipt = await send(choice)
     assert.equal(receipt.continued, true)
     const {rows: [frozen]} = await pool.query(`SELECT "agentDefinition" FROM agent_runs WHERE id=$1`, [receipt.runId])
     assert.equal(frozen.agentDefinition.model, second)
     assert.equal(frozen.agentDefinition.modelDispatch.entry.source.connectionId, b.connection)
     assert.equal(frozen.agentDefinition.modelDispatch.mode, 'picked')
-    assert.deepEqual(await sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', id, undefined, choice), receipt)
-    await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', id, undefined, { ...choice, model: 'gpt-5' }), /submissionConflict/)
+    assert.equal(frozen.agentDefinition.modelDispatch.effort, 'high')
+    assert.deepEqual(await send(choice), receipt)
+    await assert.rejects(send({ ...choice, model: 'gpt-5' }), /submissionConflict/)
+    await assert.rejects(send({ ...choice, effort: 'low' }), /submissionConflict/)
+    await assert.rejects(send({ ...choice, effort: undefined }), /submissionConflict/)
+    await end(receipt.runId, 'succeeded')
+    assert.equal((await threadModelMenu(b.id, b.ws.id, b.issueId, receipt.runId))?.current.effort, 'high')
+    await assert.rejects(send(choice, randomUUID()), { code: 'threadReplaced' })
+  })
+
+  await t.test('the owner menu and reply stay on the latest execution and cannot supersede approval', async () => {
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getThreadModelMenu, replyToThread } = await import('../app/actions/agents')
+    const owner = await person()
+    const root = await steps.dispatchRun(owner.id, { model: { harness: 'codex' }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: randomUUID() }, undefined, owner.botId)
+    assert.ok('runId' in root && root.runId)
+    const threadId = (await readRunChain(appPool, owner.id, root.runId))!.threadId
+    const session = await threadActionSession(owner.id, owner.ws.id)
+    const selection = (runId: string) => session.run(() => getThreadModelMenu({ threadId, expectedLatestRunId: runId }))
+    assert.equal(await selection(root.runId), null)
+    await end(root.runId, 'succeeded')
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||$2::jsonb WHERE id=$1`,
+      [owner.connection, { effortSupport: { 'gpt-5': ['low', 'high'] } }])
+    const menu = await selection(root.runId)
+    assert.deepEqual(menu?.options[0]?.efforts, ['low', 'high'])
+    const { model, source } = menu!.options[0]!
+    const message = {
+      expectedOwnerId: owner.id, expectedWorkspaceId: owner.ws.id, expectedLatestRunId: root.runId, threadId,
+      requestId: randomUUID(), modelChoice: { model, source, effort: 'high' as const }, text: 'Use more reasoning for this turn.',
+    }
+    assert.equal((await session.run(() => replyToThread({ ...message, expectedLatestRunId: undefined }))).error, 'validationGeneric')
+    assert.equal((await session.run(() => replyToThread({ ...message, expectedWorkspaceId: randomUUID() }))).error, 'workspaceAccessDenied')
+    const accepted = await session.run(() => replyToThread(message))
+    assert.ok(!accepted.error && accepted.continued, JSON.stringify(accepted))
+    const successor = accepted.runId
+    assert.deepEqual(await session.run(() => replyToThread(message)), accepted)
+    assert.equal(await selection(root.runId), null)
+    assert.equal((await session.run(() => replyToThread({ ...message, requestId: randomUUID() }))).error, 'threadReplaced')
+    await end(successor, 'succeeded')
+    assert.deepEqual((await selection(successor))?.current, message.modelChoice)
+    const snapshot = async () => (await pool.query(`SELECT id,stage,status,revision,"attemptId","sourceEventId" FROM factory_tasks
+      WHERE "userId"=$1 AND "issueId"=$2`, [owner.id, owner.issueId])).rows
+    await pool.query(`UPDATE factory_tasks SET stage='approval',status='waiting' WHERE "userId"=$1 AND "issueId"=$2`,
+      [owner.id, owner.issueId])
+    const before = await snapshot()
+    assert.equal(await selection(successor), null)
+    const refused = await session.run(() => replyToThread({ ...message, requestId: randomUUID(), expectedLatestRunId: successor }))
+    assert.equal(refused.error, 'threadCannotContinue')
+    assert.deepEqual(await snapshot(), before)
+    assert.equal((await readRunChain(appPool, owner.id, root.runId))?.latestRunId, successor)
   })
 
   await t.test('a newer fork on the same Agent cannot supply the primary thread’s model or account', async () => {

@@ -8,7 +8,7 @@ export type TaskAgent = z.infer<typeof taskAgentSchema>
 /** A host-owned automation command. Human chat context cannot supply it. */
 export const dispatchTaskIntent = z.strictObject({
   version: z.literal(1), intent: z.literal('create_and_dispatch'), teamId: z.uuid().optional(), projectId: z.uuid().optional(), description: z.string().trim().min(1).max(10_000),
-  /** Required to dispatch: a command without it is refused with agentRequired. Optional here so stored commands still parse. */
+  /** Fallback Agent when the active stage Worker inherits task settings. */
   agent: taskAgentSchema.optional(),
   /** How the new thread is set up (an automation's Environment, model and effort, machine size, pin). */
   run: taskRunSettingsSchema.optional(),

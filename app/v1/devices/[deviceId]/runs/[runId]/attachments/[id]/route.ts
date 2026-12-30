@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { CHAT_FILE_BUFFERED_MAX_BYTES } from '@mikka/protocol/chat-attachments'
 import { pool } from '@/lib/db'
-import { withDeviceRoute } from '@/lib/device-route'
+import { bufferedDeviceTransfer, withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
 import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
@@ -62,7 +62,7 @@ async function handleGET(
     const streaming = new URL(request.url).searchParams.get('transfer') === 'stream'
     if (!streaming && file.size > CHAT_FILE_BUFFERED_MAX_BYTES)
       return Response.json({ error: 'Upgrade the Mikka daemon to download this attachment.' }, { status: 422, headers })
-    const downloadUrl = streaming || file.sha256 ? await chatFileDownloadUrl(file) : null
+    const downloadUrl = streaming || (file.sha256 && !bufferedDeviceTransfer(request)) ? await chatFileDownloadUrl(file) : null
     const bytes = downloadUrl ? null : Buffer.from(await chatFileBytes(file))
     const storageEtag = chatAttachmentStorageEtag(file.storageKey)
     const transfer = downloadUrl

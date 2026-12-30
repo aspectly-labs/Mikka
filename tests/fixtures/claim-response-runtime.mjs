@@ -186,7 +186,18 @@ export async function environmentSecretSnapshot(...args){
   return p.environmentSnapshot??p.environmentInjection.snapshot
 }
 `
+export function blueprintRows(sql, args, step) {
+  const p = globalThis.claimResponseProbe
+  assert.match(sql, /FROM factory_tasks t JOIN factory_attempts a/)
+  assert.match(sql, /FOR UPDATE OF t,a/)
+  assert.deepEqual(args, [p.run.id, p.run.userId, p.run.workspaceId, p.device.id])
+  p.blueprintChecks.push(step)
+  const rows = p.assignment && !p.run.stopRequestedAt ? [structuredClone(p.assignment)] : []
+  return { rows, rowCount: rows.length }
+}
+
 const dbSource = `import assert from 'node:assert/strict'
+import {blueprintRows} from ${JSON.stringify(import.meta.url)}
 import {PgDialect} from ${JSON.stringify(import.meta.resolve('drizzle-orm/pg-core'))}
 import {observeCommitEffects} from ${JSON.stringify(new URL('../../lib/db/commit-effects.ts', import.meta.url).href)}
 
@@ -232,6 +243,7 @@ let checkedOutClient
 export const db={session:{client:committedWriter},select:query,update,transaction:async fn=>{const p=globalThis.claimResponseProbe;assert.equal(p.appActive,1,'claim transaction uses the checked-out APP client');p.transactions++;const error=p.transactionErrors.shift();if(error)throw error;return fn({select:query,update,session:{client:checkedOutClient}})}}
 export const pool={async query(sql,args){
   const p=globalThis.claimResponseProbe
+  if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'preflight')
   if (sql === 'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3') {
     assert.deepEqual(args,[p.run.id,p.run.userId,p.run.workspaceId])
     return {rows:p.historicalReplyVersion ? [{}] : [],rowCount:p.historicalReplyVersion ? 1 : 0}
@@ -246,7 +258,7 @@ export const pool={async query(sql,args){
   assert.equal(p.projectAdmission.active,true,'resource lease survives through the final response fence')
   assert.equal(p.locks.at(-1),'workspace_members','Workspace admission precedes APP checkout')
   p.appActive=1;p.appCheckouts++
-  const client={async query(){throw new Error('unexpected raw claim transaction query')},release(){
+  const client={async query(sql,args){return blueprintRows(sql,args,'response')},release(){
     assert.equal(checkedOutClient,client,'release the exact owning APP client')
     assert.equal(p.appActive,1)
     checkedOutClient=undefined;p.appActive=0;p.appReleases++
@@ -291,6 +303,11 @@ const sources = new Map([
   ['/lib/cloud-computer/task-workspace-archive-store.ts', 'export function portableTaskArchiveEnabled(){return Boolean(globalThis.claimResponseProbe.portableMachine)}'],
   ['/lib/computer/claim.ts', `
     import assert from 'node:assert/strict'
+    import {blueprintRows} from ${JSON.stringify(import.meta.url)}
+    import {authorizeBlueprintWorker} from ${JSON.stringify(new URL('../../lib/factory/blueprint-authority.ts',import.meta.url).href)}
+    function assignment(tx,p,runId,deviceId){
+      return authorizeBlueprintWorker(tx,{userId:p.run.userId,workspaceId:p.run.workspaceId,runId,deviceId})
+    }
     // The same lease-scoped requeue as lib/computer/claim.ts: only this claim's still-preparing lease.
     export const CLAIM_REQUEUE_LIMIT=3
     export async function requeueLocalClaim(_pool,claim){
@@ -303,6 +320,7 @@ const sources = new Map([
     function claimTransaction(){
       const p=globalThis.claimResponseProbe
       return {query(sql,args){
+        if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'lease')
         if(sql==='SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE'){
           assert.deepEqual(args,[p.run.id,p.run.userId]);if(p.portableMachine)p.portableOperations.push('lock-run')
           return Promise.resolve({rows:[{id:p.run.id}],rowCount:1})
@@ -327,7 +345,8 @@ const sources = new Map([
     export async function claimLocalRun(_pool,_run,_device,lease,_binding,beforeClaim,afterClaim){
       const p=globalThis.claimResponseProbe;const tx=claimTransaction()
       if(typeof beforeClaim!=="function"||typeof afterClaim!=="function")throw new Error("claim callbacks missing")
-      if(await beforeClaim(tx)===false)return "unavailable"
+      const blueprint=await assignment(tx,p,_run,_device)
+      if(!blueprint||await beforeClaim(tx,blueprint)===false)return "unavailable"
       if(p.claimError){p.preparation.push("claim-rejected");throw p.claimError}
       p.preparation.push("claim");p.run.status="preparing";p.run.leaseExpiresAt=lease
       await afterClaim(tx);return "claimed"
@@ -335,7 +354,8 @@ const sources = new Map([
     export async function claimCloudRun(_pool,_actor,_run,_device,lease,_binding,beforeClaim,afterClaim){
       const p=globalThis.claimResponseProbe;const tx=claimTransaction()
       if(!p.cloud)throw new Error("unexpected cloud claim")
-      if(await beforeClaim(tx)===false)return null
+      const blueprint=await assignment(tx,p,_run,_device)
+      if(!blueprint||await beforeClaim(tx,blueprint)===false)return null
       if(p.claimError){p.preparation.push("claim-rejected");throw p.claimError}
       p.preparation.push("claim");p.run.status="preparing";p.run.leaseExpiresAt=lease
       await afterClaim(tx);return {botId:"bot",ownerId:"member",display:":1",policyVersion:1,permission:"ask"}

@@ -1,4 +1,5 @@
 import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
+import { threadForeman } from '../../../../lib/eve/foreman/session'
 import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
 import { defineDynamic, defineMcpClientConnection } from 'eve/connections'
 import { turnPolicy, turnRequest } from '../../../../lib/eve/runtime'
@@ -6,7 +7,7 @@ import { scopeFromAuth } from '../../../../lib/eve/scope'
 import { agentKitEnabled } from '../../../../lib/agent-kit/config'
 
 export default defineDynamic(async ctx => {
-  if (subscriptionCommand(ctx.session.auth.current)) return {}
+  if (threadForeman(ctx.session.auth.current) || subscriptionCommand(ctx.session.auth.current)) return {}
   if(evaluationBindingId(ctx.session.auth.current))return null
   const { scheduledRead, planMode } = turnRequest.get()
   if (scheduledRead || planMode) return null

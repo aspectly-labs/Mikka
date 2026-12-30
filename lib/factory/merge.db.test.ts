@@ -200,7 +200,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       [task.id, randomUUID(), randomUUID()]);
     }
 
-    await t.test('accepted deliverables refresh connected panels only after COMMIT, with no replay, rollback or unchanged-status notification', async () => {
+    await t.test('accepted deliverables refresh connected panels only after COMMIT, with no replay, rollback or unchanged-status notification', async workerTest => {
       const pending: (() => Promise<void>)[] = [];
       const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = [];
       const notify = await import('../live/notify');
@@ -215,6 +215,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { ...workspace, workspacePool: pool } }),
       ];
       const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET };
+      workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' });
       process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid';
       process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-factory-relations-fixture';
       observePoolCommits(pool);
@@ -757,7 +758,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal(x.github.calls.length, 0);
     });
 
-    await t.test('a pending PR parks its terminal producer; merged delivery refreshes it without deciding acceptance', async () => {
+    await t.test('a pending PR parks its terminal producer; merged delivery refreshes it without deciding acceptance', async workerTest => {
       // Real PG, lifecycle/park and merge writers; only provider I/O and live
       // transport are fixtures. Signature admission has its own route tests.
       await pool.query(`
@@ -868,6 +869,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
         assert.deepEqual(await runs(), beforeRuns);
 
+        workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' });
         process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid';
         process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-pr-lifecycle-fixture';
         const { refreshPublishedPullRequest } = await import('../github/publication-webhook');

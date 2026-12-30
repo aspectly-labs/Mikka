@@ -11,6 +11,7 @@ import { withDatabaseClient } from '../db'
 import { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { lockApprovedHandoff, type PausedPlanner } from './approved-spec-handoff'
+import { authorizeBlueprintWorker } from './blueprint-authority'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { withPoolTransaction } from '../db/pool-transaction'
@@ -27,22 +28,17 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
     JOIN issues i ON i.id=r."issueId"
     LEFT JOIN agent_runs previous ON previous.id=$4
     WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"
-      AND (EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-        WHERE a."runId"=r.id AND t."userId"=r."userId" AND t."issueId"=r."issueId" AND t.status='running')
-        OR ($5::boolean AND NOT EXISTS (SELECT 1 FROM factory_attempts a WHERE a."runId" IN (r.id,$4::uuid))))
       AND r."stopRequestedAt" IS NULL
       AND ((r.status='queued' AND r."deletedAt" IS NULL) OR (r.status IN ('preparing','running','waiting_input') AND r."leaseExpiresAt">now()
         AND EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=r.id AND m."ownerId"=r."userId"
           AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=r."issueId"
           AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
       AND ($4::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
-        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId, providerContinuation])
-  if (!handoff) return false // A cancelled, superseded or unowned handoff has no work.
+        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId])
+  if (!handoff || !await authorizeBlueprintWorker(pool, { ...actor, runId })) return false
   if (providerContinuation) {
     const [{ providerContinuationLaunchMatches }, { mayCompleteIssue }] = await Promise.all([import('../run-provider-fallback'), import('../run-completion')])
-    // The same lifecycle can serve a non-Factory provider continuation only
-    // with its immutable host receipt. A superseded Factory attempt cannot use
-    // this path to escape the current-task binding above.
+    // A provider continuation needs both the current assignment and its host receipt.
     if (!handoff.previous || handoff.previous.status !== 'failed' || !await providerContinuationLaunchMatches(pool, handoff.previous, handoff.run) ||
       handoff.run.agentDefinition?.executionIdentity?.workspaceId !== actor.workspaceId ||
       ['done', 'cancelled', 'canceled'].includes(handoff.issue.status) || !await mayCompleteIssue(handoff.issue, actor.userId)) return false
@@ -56,6 +52,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
       try {
         if (previousRunId) {
           const retained = await withPoolTransaction(pool, async client => {
+            if (!await authorizeBlueprintWorker(client, { ...actor, runId })) return false
             const approval = handoff.run.kind === 'implement' ? await lockApprovedHandoff(client, actor, runId) : undefined
             if (approval?.closed) return 'closed' as const
             if (approval && approval.previousRunId !== previousRunId) return false

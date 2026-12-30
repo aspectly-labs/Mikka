@@ -38,7 +38,7 @@ type Agent = Awaited<ReturnType<typeof deviceAgent>>
 async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent) {
   const { userId, workspaceId, botId, model } = input, { harness, deviceId } = agent
   const scope = { ownerId: userId, workspaceId, botId }
-  const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
+  const target = input.selection?.target ?? await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, requestedModel: model, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
@@ -49,7 +49,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   if (source.kind === 'subscription' && (!binding || binding.id !== target.subscriptionBindingId ||
       binding.connectionId !== source.connectionId || binding.modelId !== target.model)) throw new ActionFailureError('executionAccountUnavailable')
   const keyId = source.kind === 'api_key' ? source.keyId : undefined
-  const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
+  const dispatch = workerModelDispatchFromTarget(target, { mode: input.selection?.selectionMode ?? (model ? 'picked' : 'preference'), location: 'local' })
   const credential = await runCredentialSource(client, {
     selection: { modelDispatch: dispatch, subscriptionBindingId: target.subscriptionBindingId },
     ownerId: userId, workspaceId, harness, model: target.model, keyId, subscription: binding, localLogin: true,
@@ -59,6 +59,8 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   return freezeWorkerDefinition({
     harness, instructions: agent.instructions, prompt: input.message, parent: null, executionId: null,
     model: target.model, modelDispatch: dispatch, pinnedDeviceId: deviceId, ...credential,
+    agentProfile:input.selection?.agentProfile,policyCeiling:input.sourceRun?.agentDefinition?.policyCeiling,
+    readOnly:input.sourceRun?.agentDefinition?.readOnly,
   })
 }
 
@@ -80,16 +82,17 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
   return withStandaloneAdmission(client, input, async () => {
     const source = await lockDeviceThread(input, deviceId)
     if (source && agentId && source.agentId !== agentId) throw new ActionFailureError('threadCannotContinue')
-    const agent = await deviceAgent(client, input, deviceId, source?.agentId ?? agentId)
+    const chosen=input.selection?.target
+    const agent = await deviceAgent(client, input, deviceId, chosen?.kind==='device'?chosen.agentId:source?.agentId ?? agentId)
     const repo = await deviceThreadRepository(client, input, deviceId, source)
     const execution = await admitStandaloneExecution(input, {
       runtime: 'local', harness: agent.harness, repositoryKey: repo.repositoryKey,
       baseBranch: repo.baseBranch, frozen: source?.execution,
     })
-    const definition = source ? await continueWorker(client, input, agent, source.definition) : await newWorker(client, input, agent)
+    const definition = source && !input.selection ? await continueWorker(client, input, agent, source.definition) : await newWorker(client, input, agent)
     const runId = await sealStandaloneRun(client, input, {
       agentId: agent.id, deviceId, deviceRepoId: repo.id, definition, execution,
-      isContinuation: Boolean(source), freezeIdentity: !source,
+      isContinuation: Boolean(source), freezeIdentity: !source || Boolean(input.selection),
     })
     return { runId }
   }).catch(rethrowIdentityFailure)

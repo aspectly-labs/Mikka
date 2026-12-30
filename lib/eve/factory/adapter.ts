@@ -8,6 +8,7 @@ import { runListChanged } from '../../live/lists'
 import { runChanged } from '../../live/panels'
 import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
+import { authorizeBlueprintWorker, requirePendingBlueprintWorker } from '../../factory/blueprint-authority'
 import { resolveWorkerExecutionRoute, resolveWorkerForStage } from '../../factory/worker-contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
 import { queueFactoryTask } from '../../factory/task-dispatch'
@@ -44,13 +45,16 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     id: string; userId: string; issueId: string; botId: string | null; stage: FactoryStage; route: unknown; sourceEventId: string
   }>(
     `SELECT t.id,t."userId",t."issueId",t."botId",t.stage,t.route,t."sourceEventId" FROM factory_attempts a
-     JOIN factory_tasks t ON t.id=a."taskId" WHERE a.id=$1 AND t."userId"=$2`,
+     JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
+     WHERE a.id=$1 AND t."userId"=$2 AND t.status='pending' FOR UPDATE OF t`,
     [context.attemptId, userId],
   )
   const stage = context.stage ?? task?.stage
   const stageWorker = stage && resolveWorkerForStage(stage)
   const role = stageWorker?.capabilityRole
   if (!task || !stageWorker || !role || role === 'classifier') eveFactoryRefusal('eveFactoryRouteMismatch')
+  const authorized = await requirePendingBlueprintWorker(tx, { ...task, attemptId: context.attemptId })
+  if (authorized.stage !== stage || authorized.workerId !== stageWorker.id) eveFactoryRefusal('eveFactoryRouteMismatch')
   const eve = task.route && typeof task.route === 'object' ? (task.route as Record<string, unknown>).eveFactory : undefined
   const { descriptor, model, effort } = admitEveFactoryProvider(eve)
   const capabilityLimitations = assertEveFactoryRoleCapability(descriptor, role)
@@ -259,6 +263,7 @@ export async function driveEveFactoryStage(runId: string) {
     `SELECT r."userId",b."botId",b."workspaceId" FROM agent_runs r
      JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" WHERE r.id=$1`, [runId])
   if (!run?.botId || !run.workspaceId) eveFactoryRefusal('eveFactoryRouteMismatch')
+  if (!await authorizeBlueprintWorker(pool, { userId: run.userId, workspaceId: run.workspaceId, runId })) eveFactoryRefusal('eveFactoryRouteMismatch')
   const scope: EveScope = { ownerId: run.userId, botId: run.botId, workspaceId: run.workspaceId, surface: 'web' }
   const target = new URL(eveInternalOrigin())
   target.pathname = target.pathname.replace(/\/$/, '') + '/eve/v1/mikka/factory-attempts'

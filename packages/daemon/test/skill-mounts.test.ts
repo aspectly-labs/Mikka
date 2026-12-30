@@ -13,7 +13,7 @@ import { createLogger } from '../src/log'
 import { RunJournal, type JournalEntry } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(cleanupTempDirs)
 
@@ -25,7 +25,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
   const benchmarkPolicy = { ...defaultRunPolicy(), readOnly: true }
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim()
   const assignment = { runId, issueId: receipt.issueId, repoId: receipt.repoId, deviceId: receipt.deviceId,
-    baseBranch: 'main', harness: 'codex' as const, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
+    baseBranch: 'main', blueprint: blueprintGrant(), harness: 'codex' as const, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
       mode === 'old-server' ? {} : { skills: [BASELINE_SKILL], skillReceipt: receipt }),
     leaseExpiresAt: receipt.leaseExpiresAt,
     ...(benchmark ? { policy: benchmarkPolicy, model: 'requested-model', verifyCommand: 'node verify-report.mjs', benchmark: {

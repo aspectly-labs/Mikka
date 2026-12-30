@@ -1,5 +1,8 @@
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
+import { admitForemanTurn } from '../factory/foreman'
+import { ensureBotHomeThread } from '../threads/store'
 import { ActionFailureError } from '../action-error'
 import type { MessageContent } from 'eve/channels'
 import type { Session } from 'eve/sessions'
@@ -99,6 +102,14 @@ async function validateTaskSubmissionTargets(scope: EveScope, product: ProductCo
   }
 }
 
+/** Caller owns the Bot chat lock and the newly inserted personal event. */
+export async function admitHostedBotMessage(tx: Pick<NodePgDatabase, 'select' | 'insert' | 'execute'>,
+  scope: Pick<EveScope, 'ownerId' | 'botId' | 'workspaceId'>, eventId: string) {
+  const home = await ensureBotHomeThread(tx, scope)
+  if (!home) throw new ActionFailureError('botNotFound')
+  await admitForemanTurn(tx, { ...scope, threadId: home.id }, eventId)
+}
+
 export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
   sessionId?: string, isGoalSession?: () => Promise<boolean>) {
   const parsed = eveProductContext.safeParse(context ?? {})
@@ -108,6 +119,10 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if ((product.expectedOwnerId && product.expectedOwnerId !== scope.ownerId) ||
     (product.expectedWorkspaceId && product.expectedWorkspaceId !== scope.workspaceId) ||
     (product.botId && product.botId !== scope.botId)) throw new Error('workspaceAccessDenied')
+  // A device-bound Bot must never start a second, hosted Eve session in
+  // response to stale renderer state or a replay of the old chat endpoint.
+  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId))
+    throw new ActionFailureError('threadModelUnavailable')
   const rawText = typeof message === 'string' ? message : message.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   const images = typeof message === 'string' ? [] : message.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.data.startsWith('data:image/') ? [{ dataUrl: part.data }] : [])
   const input = personalSubmissionInput.parse({ text: rawText, images: images.length ? images : undefined, submissionId: request.headers.get('x-mikka-submission-id') ?? undefined })
@@ -185,6 +200,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     return withDatabaseTransaction(tx, async () => {
       const { eventId, duplicate } = await recordMessage()
+      if (!duplicate && scope.surface === 'web') await admitHostedBotMessage(tx, scope, eventId)
       if (planMode && sessionId && scope.surface === 'web') {
         const receipt = duplicate ? await readPlanReceipt(tx, scope, eventId, sessionId) : null
         if (receipt) return { eventId, planReceipt: receipt, goalStart: null }
@@ -220,10 +236,11 @@ function scheduledTaskContext(event: { kind: string; issueId: string | null; pay
 export const botChatLockSql = (ownerId: string, botId: string) => `bot-chat:${ownerId}:${botId}`
 
 /** The person's stored message for an accepted (or stopped) event: the same projection either way. */
-export async function projectEventMessage(tx: { execute: (query: any) => Promise<any> }, scope: Pick<EveScope, 'ownerId' | 'botId'>, event: any, accepted = true, failure?: 'threadReplaced') {
+export async function projectEventMessage(tx: Pick<NodePgDatabase, 'execute'>, scope: Pick<EveScope, 'ownerId' | 'botId'>, event: any, accepted = true, failure?: 'threadReplaced') {
   const [{ sql }, { sourcedEventMessage }, { eventPrompt }, { maskDeep, credentialMasker }] = await Promise.all([
     import('drizzle-orm'), import('../coordinator/message-safety'), import('../coordinator/context'), import('../secrets/mask'),
   ])
+  if (!accepted) await (await import('./foreman')).settleBotForeman(tx, scope, event.id, failure ? 'failed' : 'cancelled', [])
   // Input stopped before its turn is no eve input: unmarked, it never reads as a turn eve still runs (nativePendingForChat).
   const message = maskDeep({ ...sourcedEventMessage({ ...event, createdAt: new Date(event.createdAt), deliveredAt: new Date() }, eventPrompt(event)), ...(accepted ? { mikkaEveAccepted: true } : {}), ...(failure ? { mikkaFailure: failure } : {}) }, credentialMasker)
   await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT ${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,coalesce(max(position),0)+1,${JSON.stringify(message)}::jsonb FROM coordinator_messages WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
@@ -281,6 +298,8 @@ export async function commitEveIngress(request: Request, sessionId?: string, res
 export async function deliverEveEvent(scope: EveScope, session: Session, eventId: string,
   savedGoal?: Awaited<ReturnType<typeof recoverEveGoalStart>>): Promise<EveEventDelivery> {
   await assertEveScope(scope)
+  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId))
+    throw new ActionFailureError('threadModelUnavailable')
   const goalStart = savedGoal === undefined ? await recoverEveGoalStart(scope, eventId) : savedGoal
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
   const [{ db }, { coordinatorEvents }] = await Promise.all([import('../db'), import('../db/schema')])

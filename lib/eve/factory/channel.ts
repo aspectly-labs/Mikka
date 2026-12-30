@@ -2,6 +2,8 @@ import 'server-only'
 import { z } from 'zod'
 import { POST, type RouteHandlerArgs } from 'eve/channels'
 import { writeTransaction } from '../../operations/write-transaction'
+import { authorizeBlueprintWorker } from '../../factory/blueprint-authority'
+import { resolveWorkerForStage } from '../../factory/worker-contract'
 import { internalEveRequestScope } from '../auth'
 import { eveFactoryRoleResultSchema } from './evidence'
 import {
@@ -25,6 +27,9 @@ export function eveFactoryAttemptsRoute() {
     const { pool } = await import('../../db')
     try {
       const payload = await writeTransaction(pool, async tx => {
+        const grant = await authorizeBlueprintWorker(tx, { userId: scope.ownerId, workspaceId: scope.workspaceId, runId })
+        if (!grant) eveFactoryRefusal('eveFactoryRouteMismatch')
+        const worker = resolveWorkerForStage(grant.stage)
         const { rows: [row] } = await tx.query<{
           runId: string; ownerId: string; issueId: string; botId: string | null; status: string; prompt: string
           agentDefinition: Record<string, unknown> | null; attemptId: string; taskId: string; stage: string
@@ -36,11 +41,14 @@ export function eveFactoryAttemptsRoute() {
            FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
            JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
            JOIN computer_run_bindings b ON b."runId"=r.id AND b."botId"=$3::uuid AND b."workspaceId"=$4::uuid AND b."ownerId"=r."userId"
-           WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF a`,
+           WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF a,r`,
           [runId, scope.ownerId, scope.botId, scope.workspaceId],
         )
         const plan = readEveFactoryPlan(row?.output), route = readEveFactoryRoute(row?.output)
         if (!row || !plan || !route || !row.agentDefinition || !isEveFactoryDefinition(row.agentDefinition)
+          || row.taskId !== grant.taskId || row.attemptId !== grant.attemptId || row.stage !== grant.stage
+          || plan.workerId !== grant.workerId || worker?.id !== grant.workerId || worker.capabilityRole !== plan.role
+          || row.agentDefinition.role !== plan.role
           || row.taskStatus !== 'running' || row.attemptStatus !== 'running' || row.status !== 'queued') {
           eveFactoryRefusal('eveFactoryRouteMismatch')
         }

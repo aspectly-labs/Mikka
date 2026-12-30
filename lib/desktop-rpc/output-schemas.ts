@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { threadModelChoice } from '../thread-model-choice'
+import { MODEL_ROUTING_EFFORTS } from '../model-routing'
 import type { DesktopActionName } from './schemas'
 import { count, object, uuid } from './output-schemas-primitives'
 import {
@@ -107,9 +109,16 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   ]),
   'task-runs.revokeThreadShare': z.union([object({ revoked: count }), object({ error: z.literal('runNotFound') })]),
   'team-relations.getIssueTeam': uuid.nullable(),
-  'agents.replyToThread': sendIssueThreadReplyOutput,
+  'agents.replyToThread': z.union([sendIssueThreadReplyOutput, object({ sent: z.literal(true), threadId: uuid, duplicate: z.boolean() })]),
+  'agents.getThreadModelMenu': object({
+    current: object({ model: z.string(), source: threadModelChoice.shape.source.nullable(), effort: z.enum(MODEL_ROUTING_EFFORTS).nullable() }),
+    options: z.array(object({
+      model: z.string(), source: threadModelChoice.shape.source, provider: z.string(), label: z.string(),
+      efforts: z.array(z.enum(MODEL_ROUTING_EFFORTS)), defaultEffort: z.enum(MODEL_ROUTING_EFFORTS).nullable(),
+    })),
+  }).nullable(),
   'agents.startThread': object({ threadId: uuid, duplicate: z.boolean() }),
-  'agents.stopThread': object({ stoppedRunIds: z.array(uuid).length(1) }),
+  'agents.stopThread': z.union([object({ stoppedRunIds: z.array(uuid).length(1) }), object({ stoppedRunIds: z.array(uuid).length(0), stoppedTurnId: uuid })]),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.compactThread': compactThreadOutput,

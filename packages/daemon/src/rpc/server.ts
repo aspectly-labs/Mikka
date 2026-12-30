@@ -83,13 +83,13 @@ export class RpcServer {
   async listen() {
     const { socketPath } = this.options
     // We hold the data-dir lock, so a socket file here is stale.
-    rmSync(socketPath, { force: true })
+    if (process.platform !== 'win32') rmSync(socketPath, { force: true })
     const server = createServer((socket) => this.accept(socket))
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject)
       server.listen(socketPath, () => resolve())
     })
-    chmodSync(socketPath, 0o600)
+    if (process.platform !== 'win32') chmodSync(socketPath, 0o600)
     this.server = server
   }
 
@@ -185,6 +185,6 @@ export class RpcServer {
       this.server.close(() => resolve())
     })
     this.server = null
-    rmSync(this.options.socketPath, { force: true })
+    if (process.platform !== 'win32') rmSync(this.options.socketPath, { force: true })
   }
 }

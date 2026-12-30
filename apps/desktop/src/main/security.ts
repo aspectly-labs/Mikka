@@ -61,7 +61,9 @@ export function externalUrl(candidate: string): string | null {
 /** The app-origin URL handed to `shell.openExternal` for OAuth, or null. */
 export function appExternalUrl(candidate: string, appUrl: string): string | null {
   const url = sameAppUrl(candidate, appUrl)
-  return url?.protocol === 'http:' || url?.protocol === 'https:' ? url.href : null
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return null
+  const path = new URL(appUrl).pathname.replace(/\/+$/, '')
+  return url.pathname === path || url.pathname.startsWith(`${path}/`) ? url.href : null
 }
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,512}$/

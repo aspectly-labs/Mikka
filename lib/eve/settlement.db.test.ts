@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { randomUUID } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { readFile } from 'node:fs/promises'
@@ -32,7 +33,7 @@ test('host settlement receipts preserve product publication across native RPC re
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")VALUES($1,'Eve settlement fixture',$2,true,now(),now())`,[ownerId,ownerId+'@example.invalid'])
     await pool.query(`INSERT INTO mikka_workspaces(id,"userId",name)VALUES($1,$2,'Eve settlement fixture')`,[workspaceId,ownerId])
     await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)VALUES($1,$2,'Owner',$3,'admin')`,[workspaceId,ownerId,ownerId+'@example.invalid'])
-    await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,'Eve settlement fixture')`,[botId,ownerId,workspaceId])
+    await seedBoundBot(pool, workspaceId, ownerId, { id: botId, name: 'Eve settlement fixture' })
     await t.test('a native finish without an Agent Kit execution does not initialize its prepare workflow', async () => {
       const { handleEveProductRequest } = await import('./product-gateway')
       const { internalEveAuthorization } = await import('./auth')
@@ -533,8 +534,7 @@ test('host settlement receipts preserve product publication across native RPC re
         return {id:sessionId,snapshot:async()=>({events:events as never,session:{sessionId,streamIndex:0}}),send:async(message,options)=>{sent.push({message,options} as ReturnType<typeof eveRetrySubmission>);return {} as never}}
       }}
       const credentials=new Headers({cookie:'current-fixture=session',origin:'https://app.test','x-mikka-workspace-id':workspaceId,'content-length':'999'})
-      assert.deepEqual(await retryEveTurn(ownerId,botId,credentials,services),{queued:true})
-      assert.deepEqual(await retryEveTurn(ownerId,botId,credentials,services),{queued:true})
+      for(let i=0;i<2;i++)assert.deepEqual(await retryEveTurn(ownerId,botId,credentials,services),{queued:true})
       assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1])
       assert.deepEqual(sent[0],eveRetrySubmission(sessionId,'turn_retry',source))
       const replacement=await nativeSession()
@@ -550,8 +550,9 @@ test('host settlement receipts preserve product publication across native RPC re
       const accepted=await acceptEveMessage(scope,sent[0].message,sent[0].options.clientContext,request)
       await commitEveIngress(request)
       assert.ok(accepted.context.some(text=>text.includes('completed tool receipts')))
-      const payload=(await pool.query('SELECT payload FROM coordinator_events WHERE id=$1',[accepted.eventId])).rows[0].payload
-      assert.deepEqual(payload.taskCommand,taskCommand,'retry restores the command from the scoped event')
+      const { rows:[{payload}] }=await pool.query(`SELECT e.payload FROM coordinator_events e JOIN factory_tasks t USING("userId","botId")
+        WHERE e.id=$1 AND t."attemptId"=e.id AND t.stage='clarify' AND t.status='running'`,[accepted.eventId])
+      assert.deepEqual(payload.taskCommand,taskCommand,'retry restores the command only on its own Bot intake')
       assert.equal(payload.text,text);assert.equal(payload.profileId,'default');assert.equal(payload.taskTitle,'Original task title')
       assert.deepEqual(payload.taskDestination,{kind:'cloud'});assert.equal(payload.images[0].dataUrl,images[0].dataUrl)
       assert.deepEqual(payload.threadRunSettings,threadRunSettings)

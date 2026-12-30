@@ -1,7 +1,4 @@
-import { WORKSPACE_REQUEST_HEADER, type WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
-import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
-import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
-import { MCP_CHECK_HEADER } from '@mikka/protocol/mcp-check'
+import type { WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 // HTTP transport for `ServerLink`: the routes apps/server serves for the
 // daemon (ADR 0016). Paths and payloads come from packages/protocol
 // (`devicePaths`, `runCompletePath` and their zod schemas); responses are
@@ -23,50 +20,32 @@ import { MCP_CHECK_HEADER } from '@mikka/protocol/mcp-check'
 // that retrying cannot fix.
 import { z } from "zod"
 import { CHAT_FILE_BUFFERED_MAX_BYTES, chatFileTransferSchema } from '@mikka/protocol/chat-attachments'
+import { deviceRequestHeaders, deviceSessionHeaders } from "./device-request-headers"
 import { ToolApprovalGate } from "./agents/tool-approval"
-import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION, POLICY_SNAPSHOT_REFRESH_MS, policyDistributionContextSchema, policyIssuer, signedPolicySnapshotSchema } from '@mikka/protocol/policy-snapshot'
-import { TASK_SECRETS_HEADER, TASK_SECRETS_VERSION } from '@mikka/protocol/task-secrets'
+import { POLICY_SNAPSHOT_REFRESH_MS, policyDistributionContextSchema, policyIssuer, signedPolicySnapshotSchema } from '@mikka/protocol/policy-snapshot'
 import { verifyPolicySnapshot } from '@mikka/protocol/node-policy-snapshot'
-import { SKILL_ARTIFACT_HEADER, TEAM_SKILL_HEADER, skillReceiptRevalidationSchema } from '@mikka/protocol/skill'
-import { TASK_MCP_HEADER, TASK_MCP_TOOL_FILTER_HEADER, TASK_MCP_VERSION } from '@mikka/protocol'
-import { nativeBrokerContextSchema, SUBSCRIPTION_GATEWAY_HEADER, SUBSCRIPTION_MODEL_CATALOGUE_HEADER } from '@mikka/protocol/subscription'
+import { skillReceiptRevalidationSchema } from '@mikka/protocol/skill'
+import { nativeBrokerContextSchema } from '@mikka/protocol/subscription'
 import { captureCompleteResponse, capturePaths, captureUploadResponse, screenCaptureResponse, type CaptureUploadRequest, type CaptureUploadResponse, type ScreenCaptureRequest } from '@mikka/protocol/capture'
 
 import {
   CLIENT_VERSION_HEADER,
-  HOSTED_API_HEADERS,
   hostedApiUpgrade,
-  REPO_ORIGIN_HEADER,
-  STANDALONE_THREAD_HEADER,
-  STANDALONE_PRELAUNCH_HEADER,
-  PROJECT_ENVIRONMENT_HEADER,
-  CODEX_GOAL_HEADER,
-  CODEX_GOAL_RESUME_HEADER,
-  CLAUDE_GOAL_HEADER,
-  ENVIRONMENT_SNAPSHOT_HEADER,
-  PORTABLE_TASK_WORKSPACE_HEADER,
-  ENVIRONMENT_REPOSITORIES_HEADER,
-  RECOVERY_WORKTREE_HEADER,
   RUN_CHECKPOINT_MAX_BODY_BYTES,
-  MODEL_CREDENTIAL_HEADER,
-  MODEL_GATEWAY_LOOPBACK_HEADER,
-  RUN_CREDENTIALS_HEADER,
-  INITIAL_REPOSITORY_HEADER,
-  CUSTOM_TASK_BRANCH_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER,
-  MAILBOX_NOTICE_HEADER,
-  ACTIVE_TURN_STEER_HEADER,
-  RUN_CONTROL_COMMANDS_HEADER,
   DAEMON_RPC_ERRORS,
-  DEVICE_SESSION_HEADER,
-  DEVICE_SESSION_VERSION,
   COMMANDS_SKIP_PARAM,
   devicePaths,
   deviceRegistered,
+  deviceForemanRequest,
+  deviceForemanResponses,
+  type DeviceForemanRequest,
+  type DeviceForemanResponse,
   deviceReposResponse,
   deviceGatewaySchema,
   deviceReportResultSchema,
   pendingRunsResponse,
   runAssignmentSchema,
+  deviceClaimSchema,
   runCheckpointReceiptFor,
   runGitHubCredentialSchema,
   runCommandsResponse,
@@ -92,6 +71,7 @@ import {
   ServerUnreachableError,
 } from "./errors"
 import { DAEMON_VERSION } from "./paths"
+import { canonicalDeviceServer, CLOUD_SERVER } from './device-server'
 import { createRunMailbox } from './run-mailbox'
 import { createRunDrive } from './run-drive'
 import { homedir } from 'node:os'
@@ -106,6 +86,8 @@ import type {
   ServerLink,
 } from "./server-link"
 
+export { deviceSessionHeaders } from "./device-request-headers"
+
 const deviceSessionRejection = z.object({ error: z.enum(["Unauthorized", "authRequired"]) }).strict()
 /** A refusal's machine-readable reason, under `code` or `error`. */
 const refusalCode = (body: unknown) => {
@@ -113,8 +95,6 @@ const refusalCode = (body: unknown) => {
   const { code, error } = body as { code?: unknown; error?: unknown }
   return typeof code === "string" ? code : typeof error === "string" ? error : undefined
 }
-/** The header every daemon request sends; without it the server answers 426. */
-export const deviceSessionHeaders = { [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION), ...HOSTED_API_HEADERS } as const
 
 /**
  * Ids go into the path as one escaped segment each. `.` and `..` survive
@@ -169,9 +149,18 @@ export class HttpServerLink implements ServerLink {
   onUpgradeRequired(listener: (latest?: string) => void) {
     this.upgradeListeners.add(listener)
   }
+  /** A custom server owns its storage. Never follow an off-server transfer
+   * capability, even when an older server ignores the requested transport. */
+  private captureTransferPath(path: string) {
+    return this.serverUrl === CLOUD_SERVER ? path : path + '?transfer=buffered'
+  }
+
   async downloadChatFile(assignment: RunAssignment, id: string, signal: AbortSignal) {
-    const transfer = await this.call('GET', `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}?transfer=stream&expired=metadata`, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
+    const mode = this.serverUrl === CLOUD_SERVER ? 'stream' : 'buffered'
+    const path = `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}?transfer=${mode}&expired=metadata`
+    const transfer = await this.call('GET', path, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
     if ('data' in transfer || 'expired' in transfer) return transfer
+    if (mode === 'buffered') throw Error('Attachment must be relayed by the selected server')
     const url = new URL(transfer.downloadUrl)
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.r2.cloudflarestorage.com') || url.username || url.password || url.port) throw Error('Invalid attachment storage origin')
     // The capability is sufficient: never forward the device session to storage.
@@ -245,6 +234,16 @@ export class HttpServerLink implements ServerLink {
 
   /** Device session, set by `registerDevice`. */
   private credential: string | null = null
+  private registeredDevice?: string
+  private session = new AbortController()
+
+  get serverUrl() { return new URL(this.baseUrl).href.replace(/\/+$/, '') }
+
+  clearCredential() {
+    this.credential = null
+    this.registeredDevice = undefined
+    this.session.abort()
+  }
 
   constructor(
     private readonly baseUrl: string,
@@ -264,7 +263,11 @@ export class HttpServerLink implements ServerLink {
     const measured = runRuntimeTimings.taskRequest(runId, endpoint, init?.method ?? "GET")
     let status: number | undefined
     try {
-      const response = await this.fetchImpl(input, init)
+      const session = this.session.signal
+      session.throwIfAborted()
+      const response = await this.fetchImpl(input, {
+        ...init, signal: init?.signal ? AbortSignal.any([session, init.signal]) : session,
+      })
       status = response.status
       if (response.status === 426 && endpoint !== 'storage_transfer') await this.refuseUpgrade(response)
       return response
@@ -309,54 +312,22 @@ export class HttpServerLink implements ServerLink {
     const measured = runRuntimeTimings.request(method, path, body)
     let status: number | undefined
     try {
+      const session = this.session.signal
+      session.throwIfAborted()
       const response = await this.fetchImpl(serverUrl(this.baseUrl, path), {
         method,
         redirect: "manual",
         headers: {
           "content-type": "application/json",
           [CLIENT_VERSION_HEADER]: this.clientVersion,
-          [POLICY_SNAPSHOT_HEADER]: POLICY_SNAPSHOT_VERSION,
-          [SKILL_ARTIFACT_HEADER]: '1',
-          [TEAM_SKILL_HEADER]: '1',
-          [REPO_ORIGIN_HEADER]: '1',
-          [STANDALONE_THREAD_HEADER]: '1',
-          [STANDALONE_PRELAUNCH_HEADER]: '1',
-          [PROJECT_ENVIRONMENT_HEADER]: '1',
-          [CODEX_GOAL_HEADER]: '1',
-          [CODEX_GOAL_RESUME_HEADER]: '1',
-          [CLAUDE_GOAL_HEADER]: '1',
-          [ENVIRONMENT_SNAPSHOT_HEADER]: '1',
-          [PORTABLE_TASK_WORKSPACE_HEADER]: '1',
-          [ENVIRONMENT_REPOSITORIES_HEADER]: '1',
-          [RECOVERY_WORKTREE_HEADER]: '1',
-          [MODEL_CREDENTIAL_HEADER]: '1',
-          [MODEL_GATEWAY_LOOPBACK_HEADER]: '1',
-          [TASK_SECRETS_HEADER]: TASK_SECRETS_VERSION,
-          [RUN_CREDENTIALS_HEADER]: '1',
-          [CUSTOM_TASK_BRANCH_HEADER]: '1',
-          [NATIVE_PR_SUBSCRIPTIONS_HEADER]: '1',
-          [TASK_MCP_HEADER]: TASK_MCP_VERSION,
-          [TASK_MCP_TOOL_FILTER_HEADER]: '1',
-          ...(initialRepository ? { [INITIAL_REPOSITORY_HEADER]: '1' } : {}),
-          [SUBSCRIPTION_MODEL_CATALOGUE_HEADER]: '1',
-          [SUBSCRIPTION_GATEWAY_HEADER]: '1',
-          [MAILBOX_NOTICE_HEADER]: '1',
-          [ACTIVE_TURN_STEER_HEADER]: '1',
-          [RUN_CONTROL_COMMANDS_HEADER]: '1',
-          [WORKSPACE_REQUEST_HEADER]: '1',
-          [WORKSPACE_DIFF_REQUEST_HEADER]: '1',
-          [WORKSPACE_GIT_REQUEST_HEADER]: '1',
-          [MCP_CHECK_HEADER]: '1',
-          ...deviceSessionHeaders,
+          ...deviceRequestHeaders(initialRepository),
           ...daemonTracer.headers(),
           ...(token ? { authorization: `Bearer ${token}` } : {}),
           ...(this.protectionBypass ? { 'x-vercel-protection-bypass': this.protectionBypass } : {}),
         },
         ...(this.protectionBypass ? { redirect: 'error' as const } : {}),
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-          : AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([session, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       })
       status = response.status
       // Deployment protection is not device-session rejection; never follow it with credentials.
@@ -429,12 +400,31 @@ export class HttpServerLink implements ServerLink {
     info: DeviceInfo,
     knownDeviceId?: string
   ) {
+    if (this.session.signal.aborted) this.session = new AbortController()
+    const current = this.session
     this.credential = credential
-    const { deviceId, tracing } = await this.call("POST", devicePaths.register(), {
+    this.registeredDevice = undefined
+    const { deviceId, tracing, ownerId, foremanModel } = await this.call("POST", devicePaths.register(), {
       body: { ...info, ...(knownDeviceId ? { deviceId: knownDeviceId } : {}) },
       schema: deviceRegistered,
     })
-    return { deviceId, tracing }
+    if (current !== this.session || this.credential !== credential) throw new ServerUnreachableError('Device session changed')
+    this.registeredDevice = deviceId
+    return { deviceId, ownerId, foremanModel, tracing: this.serverUrl === CLOUD_SERVER ? tracing : undefined }
+  }
+
+  async foreman<A extends DeviceForemanRequest['action']>(
+    deviceId: string, request: DeviceForemanRequest & { action: A }, signal: AbortSignal,
+  ): Promise<DeviceForemanResponse<A>> {
+    signal.throwIfAborted()
+    if (!this.credential || this.registeredDevice !== deviceId) throw new SessionRejectedError()
+    const response = await this.call<DeviceForemanResponse<DeviceForemanRequest['action']>>('POST', devicePaths.foreman(checkId(deviceId)), {
+      body: deviceForemanRequest.parse(request),
+      schema: deviceForemanResponses[request.action],
+      signal, timeoutMs: 8_000,
+    })
+    // The same discriminant selected both the response decoder and result type.
+    return response as DeviceForemanResponse<A>
   }
 
   async report(deviceId: string, report: DeviceReport): Promise<DeviceReportResult> {
@@ -466,7 +456,7 @@ export class HttpServerLink implements ServerLink {
     const assignment = await this.call(
       "POST",
       devicePaths.claim(checkId(deviceId), checkId(runId)),
-      { schema: runAssignmentSchema, claimOf: runId, signal, initialRepository: options?.initialRepository }
+      { schema: deviceClaimSchema, claimOf: runId, signal, initialRepository: options?.initialRepository }
     )
     if (assignment.issueId === null && (assignment.runId !== runId || assignment.deviceId !== deviceId))
       throw new Error('Unexpected standalone thread assignment')
@@ -496,22 +486,25 @@ export class HttpServerLink implements ServerLink {
   }
 
   async beginCapture(runId: string, request: CaptureUploadRequest, signal?: AbortSignal) {
-    return this.call("POST", capturePaths.begin(checkId(runId)), { body: request, schema: captureUploadResponse, signal })
+    return this.call("POST", this.captureTransferPath(capturePaths.begin(checkId(runId))), { body: request, schema: captureUploadResponse, signal })
   }
 
   async resumeCapture(runId: string, captureId: string, signal?: AbortSignal) {
-    return this.call("POST", capturePaths.upload(checkId(runId), checkId(captureId)), { schema: captureUploadResponse, signal })
+    const path = this.captureTransferPath(capturePaths.upload(checkId(runId), checkId(captureId)))
+    return this.call("POST", path, { schema: captureUploadResponse, signal })
   }
 
-  /** Straight to object storage with the signed headers, or to the server when it has no bucket. */
+  /** Only the managed cloud can authorize a direct storage upload. */
   async sendCapture(runId: string, captureId: string, upload: CaptureUploadResponse["upload"], bytes: Uint8Array, contentType: string, signal?: AbortSignal) {
     const server = upload.target === "server"
+    if (!server && this.serverUrl !== CLOUD_SERVER) throw new Error('Capture must be relayed by the selected server')
+    const target = server ? serverUrl(this.baseUrl, this.captureTransferPath(capturePaths.upload(checkId(runId), checkId(captureId)))) : upload.url
     const body = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
       ? bytes as Uint8Array<ArrayBuffer>
       : new Uint8Array(bytes)
     let response: Response
     try {
-      response = await this.taskFetch(runId, server ? "task_data" : "storage_transfer", server ? serverUrl(this.baseUrl, capturePaths.upload(checkId(runId), checkId(captureId))) : upload.url, {
+      response = await this.taskFetch(runId, server ? "task_data" : "storage_transfer", target, {
         method: "PUT",
         headers: server
           ? { "content-type": contentType, [CLIENT_VERSION_HEADER]: this.clientVersion, ...deviceSessionHeaders, ...(this.credential ? { authorization: `Bearer ${this.credential}` } : {}), ...(this.protectionBypass ? { 'x-vercel-protection-bypass': this.protectionBypass } : {}) }
@@ -563,13 +556,20 @@ export class HttpServerLink implements ServerLink {
   }
 
   async deviceGateway(deviceId: string, signal?: AbortSignal) {
-    return this.call("GET", devicePaths.gateway(checkId(deviceId)), {
+    const ticket = await this.call("GET", devicePaths.gateway(checkId(deviceId)), {
       schema: deviceGatewaySchema,
       signal,
       timeoutMs: 10_000,
       // A server without a gateway has no devices: a refusal, not an outage.
       gatewayRequired: true,
     })
+    if (this.serverUrl !== CLOUD_SERVER) {
+      const server = new URL(canonicalDeviceServer(this.serverUrl))
+      const gateway = new URL(ticket.url)
+      if (gateway.username || gateway.password || gateway.hash || gateway.host !== server.host ||
+        gateway.protocol !== (server.protocol === 'http:' ? 'ws:' : 'wss:')) throw new DeviceGatewayRequiredError()
+    }
+    return ticket
   }
 
   async fetchCommands(

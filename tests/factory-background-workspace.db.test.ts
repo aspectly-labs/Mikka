@@ -313,20 +313,30 @@ test('background Factory transactions use persisted tenants before the APP pool 
   })
 
   const deviceId = randomUUID()
+  const repoId = randomUUID()
   await controls.query('INSERT INTO devices(id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt","sessionOpenedAt") VALUES($1,$2,\'Background local fixture\',\'local\',true,3,now(),now())', [deviceId, owner])
-  const run = async (workspaceId: string | null) => {
+  await controls.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl")
+    VALUES ($1,$2,$3,'v2/github.com/synthetic/background','https://github.com/synthetic/background.git')`, [repoId, deviceId, owner])
+  const run = async (workspaceId: string | null, issueId: string | null = null) => {
     const id = randomUUID()
-    await controls.query('INSERT INTO agent_runs(id,"userId","workspaceId","agentId","deviceId",status,prompt) VALUES($1,$2,$3,$4,$5,\'queued\',\'Synthetic claim; no executor\')', [id, owner, workspaceId, agentId, deviceId])
+    await controls.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","deviceId","issueId","deviceRepoId",kind,status,prompt)
+      VALUES($1,$2,$3,$4,$5,$6,$7,'implement','queued','Synthetic claim; no executor')`, [id, owner, workspaceId, agentId, deviceId, issueId, repoId])
     return id
   }
 
   await t.test('real local claim waits for Workspace before APP and retains the original transaction hook', async () => {
-    const id = await run(alpha)
+    const { task, issueId } = await fixture(alpha)
+    const id = await run(alpha, issueId)
+    assert.equal(await claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60000)), 'unavailable')
+    await factoryRuntimeForBot(null).store.apply(owner, factoryBinding(task), randomUUID(), { action: 'bind_run', runId: id })
     let guarded = false
-    const result = await behindWorkspaceWriter(() => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60000), undefined, async tx => {
+    const { withProjectResourceLease } = await import('../lib/project-resources/store')
+    const result = await behindWorkspaceWriter(() => withProjectResourceLease(owner, alpha, () => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60000), undefined, async (tx, grant) => {
+      assert.equal(grant.taskId, task.id)
+      assert.equal(grant.attemptId, task.attemptId)
       await guardFactoryClaim(tx, owner, deviceId, id)
       guarded = true
-    }))
+    })))
     assert.equal(result, 'claimed'); assert.equal(guarded, true)
     const saved = (await controls.query('SELECT status,"workspaceId" FROM agent_runs WHERE id=$1', [id])).rows[0]
     assert.equal(saved.status, 'preparing'); assert.equal(saved.workspaceId, alpha)

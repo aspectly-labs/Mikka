@@ -11,6 +11,8 @@ import { runChanged } from '../live/panels'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
+import type { BlueprintGrant } from '../factory/blueprint-authority'
+import { verifyWorkerAssignment } from './thread-machine-assignment'
 import { captureTraceContext } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
@@ -58,6 +60,7 @@ type UnclaimedQuestionRuntimeRecovery = {
 }
 
 export type ProvisionContext = {
+  blueprint?: BlueprintGrant
   standalone?: boolean; reconnectAllocation?: boolean; retainedStopAcknowledged?: boolean
   pool: Pool; client: PoolClient; actor: Actor; runId: string; leaseId: string
   provider: EnsureThreadMachineProvider; desktop: typeof threadDesktop; refreshRuntime: boolean
@@ -297,6 +300,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
     recovery: Boolean(ctx.unclaimedQuestionRecovery),
     upgradeQuestionId: ctx.questionRuntimeUpgrade ? run.questionContinuation.questionId : undefined,
   })
+  await verifyWorkerAssignment(ctx)
   // Provision and end both lock the parent run before its machine.
   const current = (await client.query(ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])).rows[0]
   const activeLease = await client.query('SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\' FOR UPDATE', [runId, leaseId])
@@ -404,6 +408,9 @@ export async function publishAndRegisterThreadWorker(
     if (!(await client.query(publication.sql, publication.params)).rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
   }
   ctx.refreshPhase = ctx.timings.next('start_worker')
+  // Upload may have outlived the attempt. The broker and the legacy worker
+  // must both pass through this last check on the newly bound device.
+  await verifyWorkerAssignment(ctx, deviceId)
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
     const publication = ctx.workerBroker?.active

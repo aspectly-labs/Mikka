@@ -41,15 +41,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   const { Pool } = await import('pg')
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { pool: appPool, db } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const keys = await import('../lib/model-api-keys')
   const { queueRun } = await import('../lib/agent-runs')
-  const { queueCloudRun: rawQueueCloudRun } = await import('../lib/computer/queue-run')
-  const queueCloudRun: typeof rawQueueCloudRun = async (...args) => {
+  const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
+  const queueCloudRun: typeof queueFactoryCloudRun = async (...args) => {
     const templates = templateModelsFixture(['key-model-a', 'subscription-model'], { hostedSizes: true })
-    try { return await rawQueueCloudRun(...args) } finally { templates.restore() }
+    try { return await queueFactoryCloudRun(...args) } finally { templates.restore() }
   }
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const users: string[] = []
@@ -138,6 +139,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const first = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }, p.botId)
     const firstClaim = await claim(p.deviceId, first.runId, p.token)
     assert.equal(firstClaim.status, 200, await firstClaim.clone().text())
+    const firstGrant = (await firstClaim.json()).blueprint
+    assert.equal(firstGrant.stage, 'execute')
     await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=coalesce("startedAt",now()),"finishedAt"=now(),
       "leaseExpiresAt"=NULL,"sessionId"=$2,"worktreePath"='/synthetic/native-reader-worktree' WHERE id=$1`, [first.runId, 'native-reader-session-' + first.runId])
     const sessionId = randomUUID()
@@ -200,9 +203,19 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const first = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }, p.botId)
     const firstClaim = await claim(p.deviceId, first.runId, p.token)
     assert.equal(firstClaim.status, 200, await firstClaim.clone().text())
+    const firstGrant = (await firstClaim.json()).blueprint
+    assert.equal(firstGrant.stage, 'execute')
     await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=coalesce("startedAt",now()),"finishedAt"=now(),
       "leaseExpiresAt"=NULL,"sessionId"=$2,"worktreePath"='/synthetic/native-writer-worktree' WHERE id=$1`, [first.runId, 'native-writer-session-' + first.runId])
     const source = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
+    // Model an archived pre-Factory source only after testing real admission.
+    // The feedback writer must create a new authorized attempt for its child.
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { factoryBinding } = await import('../lib/factory/dispatch')
+    const store = factoryRuntimeForBot(p.botId).store
+    const { task } = await store.read(p.id, firstGrant.taskId)
+    await store.apply(p.id, factoryBinding(task), randomUUID(), { action: 'cancel', reason: 'Archive the admitted history fixture' })
+    assert.equal((await pool.query('UPDATE factory_attempts SET "runId"=NULL WHERE id=$1 AND "runId"=$2', [firstGrant.attemptId, first.runId])).rowCount, 1)
     const sessionId = randomUUID(), sessionToken = randomUUID()
     await pool.query(`INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt")
       VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, sessionToken, p.id])
@@ -793,11 +806,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const frozen = await definition(queued.runId)
     assert.equal(frozen.model, providerModel)
     assert.equal(frozen.model, frozen.subscription.modelId)
+    const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
+    const blueprint = await authorizeBlueprintWorker(pool, { userId: p.id, workspaceId: p.workspaceId, runId: queued.runId, deviceId: target.deviceId })
+    assert.ok(blueprint)
     const root = mkdtempSync(join(tmpdir(), 'mikka-native-model-'))
     try {
       execFileSync('git', ['init', '-q', root])
       const output = execFileSync(process.execPath, ['--import', 'tsx', resolve('tests/support/subscription-native-model.mjs'), root, JSON.stringify({
-        runId: queued.runId, deviceId: target.deviceId, model: frozen.model, subscription: frozen.subscription,
+        runId: queued.runId, deviceId: target.deviceId, model: frozen.model, subscription: frozen.subscription, blueprint,
         binding: { bindingId: frozen.subscription.bindingId, ownerId: p.id, workspaceId: p.workspaceId, consumerId: target.agentId, route: 'claude_code_cli' },
       })], { encoding: 'utf8', timeout: 15_000 })
       assert.deepEqual(JSON.parse(output), { model: providerModel, baseUrl: 'https://mikka.test/api/model-gateway/anthropic', outcome: 'succeeded' }, 'the native CLI uses the frozen provider model through the run gateway')
@@ -827,7 +843,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await definition(queued.runId)).subscription?.bindingId, bindingA, 'task A must freeze the account it selected, not task B’s latest binding')
     assert.equal(selectedA, bindingA, 'the binding returned to the dispatcher is the exact frozen identity')
     assert.equal((await queue(bindingA)).runId, queued.runId)
-    await assert.rejects(queue(bindingB), cloud ? { status: 409 } : { code: 'runDispatchKeyConflict' }, 'the same request key cannot acquire a different subscription')
+    await assert.rejects(queue(bindingB), { code: cloud ? 'factoryReplayMismatch' : 'runDispatchKeyConflict' }, 'the same request key cannot acquire a different subscription')
     assert.equal((await definition(queued.runId)).subscription?.bindingId, bindingA)
     const key = await addKey(p.id, 'anthropic', randomUUID(), ['subscription-model'])
     await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [second.connection, { revision: '1', models: ['subscription-model'] }])
@@ -909,10 +925,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   })
 
   await t.test('explicit repository threads use the selected Factory on a device and in the cloud', async t => {
-    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { startFactoryThread } = await import('../lib/threads/foreman-intake')
+    const { readForemanTurn, bindForemanSession, finishForemanTurn } = await import('../lib/threads/foreman-runtime')
+    const { apiKeyOptionId } = await import('../lib/bot-model-menu-view')
+    const driver = mock.module('../lib/eve/foreman/driver', { namedExports: { driveThreadForeman: async () => {} } })
+    t.after(() => driver.restore())
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
     const p = await person('repository-thread')
-    const key = await addKey(p.id, 'anthropic', `sk-ant-${randomBytes(16).toString('hex')}`, ['key-model-a'])
+    const key = await keys.addApiKey(pool, p.id, { provider: 'anthropic', apiKey: `sk-ant-${randomBytes(16).toString('hex')}` }, {
+      env: process.env, fetch: models(['key-model-a', { id: 'key-model-b', capabilities: { effort: { supported: true, high: { supported: true } } } }]),
+    })
     const github = githubAppStub()
     t.after(() => github.restore())
     const repositoryKey = normalizeRepository(p.remote).key
@@ -924,11 +946,28 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const input = {
       expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
       botId: p.botId, environmentId, message: 'Fix private checkout rounding 🧾', repositoryKey,
-      delivery: 'pull_request' as const, machine: { kind: 'device' as const, deviceId: p.deviceId, agentId: p.agents.claude_code },
-      model: { id: 'key-model-a' },
+      delivery: 'pull_request' as const, machine: { kind: 'device' as const, deviceId: p.deviceId },
+      foremanModel: { id: apiKeyOptionId(key.id, 'key-model-a') },
     }
-    const submit = (overrides: Partial<Parameters<typeof startStandaloneThread>[2]> = {}) =>
-      startStandaloneThread({ id: p.id }, p.workspaceId, { ...input, ...overrides })
+    const owner = { ownerId: p.id, workspaceId: p.workspaceId }
+    const submit = (overrides: Record<string, unknown> = {}) =>
+      startFactoryThread(owner, { ...input, ...overrides })
+    const dispatch = async (threadId: string) => {
+      const target = { ...owner, botId: p.botId, threadId, attemptId: (await pool.query(
+        'SELECT attempt_id FROM factory_thread_turns WHERE thread_id=$1 AND owner_id=$2', [threadId, p.id])).rows[0].attempt_id }
+      const before = await readForemanTurn(target)
+      assert.equal(before.runtime.harness, 'ai_sdk')
+      assert.equal(before.message, input.message)
+      assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE thread_id=$1', [threadId])).rowCount, 0)
+      const session = randomUUID()
+      await bindForemanSession(target, session)
+      await finishForemanTurn(target, session, { kind: 'execution', text: input.message })
+      return (await pool.query('SELECT outcome, failure_code FROM factory_thread_turns WHERE attempt_id=$1', [target.attemptId])).rows[0]
+    }
+    const refusedDispatch = async (overrides: Record<string,unknown>, code: string) => {
+      const receipt = await submit({ ...overrides, requestId: randomUUID() })
+      assert.deepEqual(await dispatch(receipt.threadId), { outcome: 'failed', failure_code: code })
+    }
     const rows = async () => (await pool.query(`SELECT r.id,r.thread_id,r."issueId",r."botId",r."deviceId",r."agentId",r."agentDefinition" AS worker,
       r.kind,substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") AS opening,
       r.origin,t.route,t.stage,t.status,e.payload,e.tier,e."deliveredAt",i.title,i.content,p."remoteKey",m.state AS machine
@@ -939,20 +978,21 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       WHERE r."userId"=$1 ORDER BY r."createdAt"`, [p.id])).rows
     for (const missing of [{ botId: null }, { environmentId: null }, { repositoryKey: undefined }])
       await assert.rejects(submit(missing), { code: 'validationGeneric' })
-    await assert.rejects(submit({ repositoryKey: 'v2/github.com/other/forbidden' }), { code: 'projectRepositoryDenied' })
-    await assert.rejects(submit({ model: { id: 'unavailable' } }), { code: 'threadModelUnavailable' })
-    await assert.rejects(submit({ machine: { ...input.machine, deviceId: randomUUID() } }), { code: 'agentProfilePinConflict' })
+    await assert.rejects(submit({ foremanModel: { id: 'unavailable' } }), { code: 'threadModelUnavailable' })
+    await assert.rejects(submit({ machine: { ...input.machine, agentId: p.agents.claude_code } }), { code: 'validationGeneric' })
+    await refusedDispatch({ repositoryKey: 'v2/github.com/other/forbidden' }, 'projectRepositoryDenied')
+    await refusedDispatch({ machine: { ...input.machine, deviceId: randomUUID() } }, 'executionPlaceInvalid')
     const { saveWorkspaceRepositoryPolicy } = await import('../lib/project-resources/store')
     t.after(async () => {
       await workspacePool.query('DELETE FROM workspace_repository_policies WHERE "workspaceId"=$1', [p.workspaceId])
       await workspacePool.query('DELETE FROM workspace_resource_events WHERE "workspaceId"=$1', [p.workspaceId])
     })
     const policy = await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: 0, mode: 'restricted', repositoryKeys: [] })
-    await assert.rejects(submit(), { code: 'projectRepositoryDenied' })
+    await refusedDispatch({}, 'projectRepositoryDenied')
     await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: policy.revision, mode: 'inherit', repositoryKeys: [] })
     assert.deepEqual((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [p.id])).rows, [{ id: p.issueId }])
     assert.equal((await pool.query(`SELECT id FROM agent_runs WHERE "userId"=$1
-      UNION ALL SELECT id FROM factory_tasks WHERE "userId"=$1
+      UNION ALL SELECT id FROM factory_tasks WHERE "userId"=$1 AND "issueId" IS NOT NULL
       UNION ALL SELECT id FROM coordinator_events WHERE "userId"=$1`, [p.id])).rowCount, 0)
 
     const receipts = await Promise.all([submit(), submit()])
@@ -961,6 +1001,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(receipts[1].threadId, threadId)
     await assert.rejects(submit({ delivery: 'plan' }), { code: 'submissionConflict' })
     await assert.rejects(submit({ delivery: undefined }), { code: 'submissionConflict' })
+    assert.deepEqual(await dispatch(threadId), { outcome: 'execution', failure_code: null })
     const [run] = await rows()
     assert.equal(run.thread_id, threadId)
     assert.equal((await readOwnedThread(appPool, { ownerId: p.id, workspaceId: p.workspaceId, threadId }))?.rootRunId, run.id)
@@ -983,11 +1024,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const workflow = await import('workflow/api')
     const scheduler = mock.module('workflow/api', { namedExports: { ...workflow, start: async () => ({ runId: 'synthetic-thread-lifecycle' }) } })
     const machines = await fakeThreadMachines(pool, taskMachine)
-    const catalogue = templateModelsFixture(['key-model-a'], { hostedSizes: true })
+    const catalogue = templateModelsFixture(['key-model-a', 'key-model-b'], { hostedSizes: true })
     t.after(() => { catalogue.restore(); machines.restore(); scheduler.restore() })
     const plan = { delivery: 'plan' as const, machine: { kind: 'cloud' as const }, requestId: randomUUID() }
     const first = await submit(plan)
     assert.deepEqual(await submit(plan), { threadId: first.threadId, duplicate: true })
+    assert.deepEqual(await dispatch(first.threadId), { outcome: 'execution', failure_code: null })
     const saved = await rows()
     assert.equal(saved.length, 2)
     const planner = saved[1]
@@ -1004,6 +1046,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(machines.publications, 1)
 
     const hosted = await submit({ machine: plan.machine, requestId: randomUUID() })
+    assert.deepEqual(await dispatch(hosted.threadId), { outcome: 'execution', failure_code: null })
     const cloud = (await rows()).find(row => row.thread_id === hosted.threadId)
     assert.deepEqual([cloud.kind, cloud.stage, cloud.route.outcome, cloud.machine], ['implement', 'execute', 'pull_request', 'running'])
     assert.equal(cloud.remoteKey, repositoryKey)
@@ -1012,12 +1055,32 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(cloud.opening, input.message)
     assert.equal(machines.publications, 2)
 
+    const { threadModelMenu } = await import('../lib/thread-model-menu')
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=ANY($1::uuid[])`, [[cloud.id, planner.id]])
+    await pool.query(`UPDATE thread_machines SET state='ended',"runningSince"=NULL,"endedAt"=now(),"sandboxId"=NULL,
+      lifecycle='{"phase":"retired"}' WHERE "runId"=$1`, [cloud.id])
+    assert.equal(await threadModelMenu(p.id, p.workspaceId, planner.issueId, planner.id), null)
+    const offer = (await threadModelMenu(p.id, p.workspaceId, cloud.issueId, cloud.id))?.options.find(item => item.model === 'key-model-b')
+    assert.deepEqual(offer?.efforts, ['high'])
+    assert.deepEqual(offer?.source, { kind: 'api_key', keyId: key.id })
+    const selection = { model: offer!.model, source: offer!.source, effort: 'high' as const }
+    const reply = await sendThreadMessage(p.id, cloud.id, 'Check the calculations again.', 'user', randomUUID(), undefined, selection)
+    const followup = (await rows()).find(row => row.id === reply.runId)
+    assert.deepEqual([followup.thread_id, followup.issueId, followup.stage], [cloud.thread_id, cloud.issueId, 'execute'])
+    assert.equal(followup.machine, 'running')
+    assert.equal(followup.worker.model, selection.model)
+    assert.equal(followup.worker.modelDispatch.effort, selection.effort)
+    assert.equal(followup.worker.apiKey.keyId, key.id)
+    assert.equal(followup.worker.projectExecution.environment.id, environmentId)
+
     const localClaim = await claim(p.deviceId, run.id, p.token)
     assert.equal(localClaim.status, 200)
     const assignment = runAssignmentSchema.parse(await localClaim.json())
     assert.equal(assignment.pushBranch, run.worker.repositoryAdmission.targetBranch)
     assert.equal(await recorded(run.id), key.id)
-    const localPlan = await submit({ model: undefined, delivery: 'plan', requestId: randomUUID() })
+    const localPlan = await submit({ delivery: 'plan', requestId: randomUUID() })
+    assert.deepEqual(await dispatch(localPlan.threadId), { outcome: 'execution', failure_code: null })
     const specification = (await rows()).find(row => row.thread_id === localPlan.threadId)
     assert.deepEqual([specification.kind, specification.worker.readOnly, specification.remoteKey], ['plan', true, null])
 
@@ -1025,6 +1088,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const requestId = randomUUID()
     const direct = await submit({ delivery: undefined, requestId })
     await assert.rejects(submit({ requestId }), { code: 'submissionConflict' })
+    assert.deepEqual(await dispatch(direct.threadId), { outcome: 'execution', failure_code: null })
     const { rows: [answer] } = await pool.query(`SELECT "issueId","agentDefinition" AS worker FROM agent_runs
       WHERE "userId"=$1 AND thread_id=$2`, [p.id, direct.threadId])
     assert.equal(answer.issueId, null)
@@ -1050,6 +1114,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { withProjectResourceLease, saveEnvironment } = await import('../lib/project-resources/store')
     const { createThread } = await import('../lib/threads/store')
     const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
+    const { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } = await import('../lib/factory/foreman')
     const { admitDirectTurn } = await import('../lib/factory/direct-turn-store')
     const { readOwnedBotEnvironment } = await import('../lib/tenant-data/bot-ownership')
     const { claimCloudRun } = await import('../lib/computer/claim')
@@ -1082,16 +1147,20 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         const binding = options.binding ?? defaultBinding
         const threadId = options.threadId ?? options.sourceRun?.threadId ??
           (await createThread(tx, { workspaceId, ownerId: userId, ...binding })).id
+        const scope = { threadId, ...binding, ownerId: userId, workspaceId }
+        const { attemptId } = await admitForemanTurn(client, scope, randomUUID())
+        await authorizeForemanDelegation(client, scope, attemptId, { needsSpec: false, outcome: 'deliverable' })
+        await settleForemanTurn(client, scope, attemptId, 'execution')
         const { runId } = await queueStandaloneCloud(client, {
-          ...actor, threadId, ...binding, machine: { kind: 'cloud' },
+          ...actor, threadId, ...binding, foremanAttemptId: attemptId, machine: { kind: 'cloud' },
           ...(options.sourceRun ? { message: 'Continue', sourceRun: options.sourceRun }
             : { message: 'Inspect', model: options.model ? { id: options.model } : undefined }),
         })
         const [run] = await tx.update(agentRuns).set({
-          dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${randomUUID()}` : `standalone:${randomUUID()}`,
+          dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${attemptId}` : `standalone:${randomUUID()}`,
           dispatchFingerprint: createHash('sha256').update(runId).digest('hex'), continuesRunId: options.sourceRun?.id ?? null,
         }).where(eq(agentRuns.id, runId)).returning()
-        await admitDirectTurn(client, runId, userId, workspaceId)
+        await admitDirectTurn(client, runId, userId, workspaceId, attemptId)
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
@@ -1727,7 +1796,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(checkout.agentDefinition?.projectExecution?.repositoryKey, repositoryKey)
     assert.equal(checkout.baseBranch, 'release')
     assert.equal(checkout.agentDefinition?.modelDispatch?.mode, 'preference')
-    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, binding }), { code: 'threadCannotContinue' })
+    // A second request cannot enter triage while the target thread has an active worker.
+    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, binding }), { message: 'factoryStale' })
 
     await t.test('quota fallback protects the connecting worker on the same private machine', async t => {
       const { planQuotaExhausted, continueCloudQuotaRun } = await import('../lib/run-quota')

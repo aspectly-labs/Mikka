@@ -6,7 +6,7 @@ import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/sh
 import { createTokenInput } from '@/lib/tokens/format'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
-import { startThreadInput } from '@/lib/threads/standalone-input'
+import { factoryThreadStart, foremanReply } from '@/lib/threads/foreman-input'
 
 const factSubject = s.text(200).trim().min(1)
 const memberId = s.text(128).min(1)
@@ -105,17 +105,17 @@ export const desktopActionSchemas = {
   'agents.getThreadGitStatus': threadTarget,
   'agents.getThreadTurnChanges': s.tuple(s.uuid.nullable(), s.uuid, s.uuid),
   'agents.getThreadInstructions': threadTarget,
-  'agents.replyToThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid.optional(), ...s.threadReplyFields })),
+  'agents.replyToThread': s.tuple(z.union([foremanReply, s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid.optional(), ...s.threadReplyFields })])),
   'agents.sendIssueThreadReply': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, ...s.threadReplyFields })),
-  'agents.startThread': s.tuple(startThreadInput),
-  'agents.stopThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
+  'agents.startThread': s.tuple(factoryThreadStart),
+  'agents.stopThread': s.tuple(z.union([s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid }), s.object({ threadId: s.uuid, expectedTurnId: s.uuid })])),
   'agents.pauseThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.resumeThreadGoal': s.tuple(s.threadGoalActionTarget.extend({ requestId: s.uuid })),
   'agents.clearThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.createThreadReplyVersion': s.createThreadReplyVersionInput,
   'agents.getThreadReplyVersions': threadTarget,
   'agents.changeQueuedThreadReply': s.tuple(s.object({issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
-  'agents.getThreadContinuationModels': s.tuple(s.uuid, s.uuid),
+  'agents.getThreadModelMenu': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
   'agents.getThreadName': s.oneId,
   'agents.stopRun': s.oneId,
   'agents.resumeQuotaPausedRunOnApiKey': s.oneId,

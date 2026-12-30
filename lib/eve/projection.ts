@@ -71,6 +71,9 @@ export async function projectTurnState(scope:EveScope,sessionId:string,turnId:st
     if (reply) {
       const inserted = await tx.execute(sql`INSERT INTO eve_projection_receipts(session_id,event_key) VALUES(${sessionId},${turnId}) ON CONFLICT DO NOTHING RETURNING event_key`)
       if (!inserted.rows.length) return !stopping
+      if (settlement?.sourceEventId) await (await import('./foreman')).settleBotForeman(
+        tx, scope, settlement.sourceEventId, stopping ? 'cancelled' : settlement.outcome, reply,
+      )
       const position = Number((await tx.execute(sql`SELECT coalesce(max(position),0) AS last FROM coordinator_messages WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)).rows[0]?.last ?? 0)
       for (const [index,message] of reply.entries()) await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES(${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,${position+index+1},${JSON.stringify(message)}::jsonb)`)
     }

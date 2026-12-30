@@ -5,6 +5,7 @@ import { AgentProfileError, type AgentProfile, type AgentProfileScope } from './
 import { validateProfileScope, type AgentProfileStore } from './agent-profile-store'
 import {
   BUILTIN_FACTORY_WORKERS,
+  DEFAULT_WORKER_ROUTING,
   factoryWorkerSchema,
   workerArchiveInputSchema,
   workerCreateInputSchema,
@@ -15,7 +16,12 @@ import {
   type WorkerUpdateInput,
 } from './worker-contract'
 
-export type WorkerProfileStore = Pick<AgentProfileStore, 'list' | 'get' | 'create' | 'update' | 'archive'>
+export type WorkerProfileStore = Pick<AgentProfileStore, 'list' | 'get' | 'create' | 'update' | 'archive'> & Partial<Pick<AgentProfileStore, 'routes' | 'setStageRoute'>>
+
+function configured(worker: FactoryWorker, settings?: import('./worker-route').WorkerPreference): FactoryWorker {
+  const version=worker.kind==='builtin' && worker.id!=='triager' ? (settings?.version ?? 1) : worker.version
+  return {...worker,...(version?{version}:{}),routing:settings?.routing??DEFAULT_WORKER_ROUTING}
+}
 
 const BUILTIN_BY_ID = new Map(BUILTIN_FACTORY_WORKERS.map(worker => [worker.id, worker]))
 
@@ -45,13 +51,7 @@ function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
     capabilityRole,
     stageIds: [...ROLE_DEFAULT_STAGES[capabilityRole]],
     conversationMode: 'isolated',
-    routing: {
-      harness: profile.harness === 'auto' ? 'inherit' : profile.harness,
-      place: 'inherit',
-      provider: null,
-      model: profile.model.mode === 'fixed' ? profile.model.model : null,
-      effort: profile.effort ?? null,
-    },
+    routing: DEFAULT_WORKER_ROUTING,
     instructions: profile.instructions,
     skills: profile.skills,
     enabled: profile.enabled,
@@ -102,7 +102,8 @@ export async function listWorkspaceWorkers(
 ): Promise<FactoryWorker[]> {
   validateProfileScope(scope)
   const profiles = await store.list(scope)
-  return [...BUILTIN_FACTORY_WORKERS, ...profiles.map(agentProfileToWorker)]
+  const settings = await store.routes?.(scope)
+  return [...BUILTIN_FACTORY_WORKERS, ...profiles.map(agentProfileToWorker)].map(worker=>configured(worker,settings?.get(worker.id)))
 }
 
 /** Read a single built-in or workspace custom worker. */
@@ -113,10 +114,10 @@ export async function getWorkspaceWorker(
 ): Promise<FactoryWorker> {
   validateProfileScope(scope)
   const builtin = BUILTIN_BY_ID.get(workerId)
-  if (builtin) return builtin
+  if (builtin) return configured(builtin,(await store.routes?.(scope,workerId))?.get(workerId))
   const parsedId = z.uuid().safeParse(workerId)
   if (!parsedId.success) throw new AgentProfileError('agentProfileNotFound', 404)
-  return agentProfileToWorker(await store.get(scope, parsedId.data))
+  return configured(agentProfileToWorker(await store.get(scope, parsedId.data)),(await store.routes?.(scope,workerId))?.get(workerId))
 }
 
 /** Create a custom workspace worker backed by `AgentProfileStore` (preserving content-only storage). */
@@ -135,11 +136,11 @@ export async function createWorkspaceWorker(
   }
   const effectiveKey = bodyKey?.toLowerCase() ?? (z.uuid().safeParse(headerKey).success ? headerKey?.toLowerCase() : headerKey)
   const requestId = effectiveKey ? deriveScopedRequestId(scope, effectiveKey) : undefined
-  const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark)
-  return agentProfileToWorker(created)
+  const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark, input.routing)
+  return {...agentProfileToWorker(created), routing:input.routing}
 }
 
-/** Update an existing custom workspace worker; built-in workers are immutable. */
+/** A built-in stage exposes only execution settings. Its role and instructions stay with the Blueprint. */
 export async function updateWorkspaceWorker(
   store: WorkerProfileStore,
   scope: AgentProfileScope,
@@ -147,8 +148,13 @@ export async function updateWorkspaceWorker(
   rawInput: unknown,
 ): Promise<FactoryWorker> {
   validateProfileScope(scope)
-  const id = assertMutableWorkerId(workerId)
   const input: WorkerUpdateInput = workerUpdateInputSchema.parse(rawInput)
+  if (!('name' in input)) {
+    const worker=BUILTIN_BY_ID.get(workerId)
+    if (!worker || worker.capabilityRole==='classifier' || !store.setStageRoute) throw new AgentProfileError('workerBuiltinImmutable',409)
+    return configured(worker,await store.setStageRoute(scope,workerId,input.version,input.routing))
+  }
+  const id = assertMutableWorkerId(workerId)
   const current = await store.get(scope, id)
   const updated = await store.update(scope, id, input.version ?? current.version, {
     name: input.name,
@@ -156,8 +162,9 @@ export async function updateWorkspaceWorker(
     instructions: input.instructions ?? current.instructions,
     skills: input.skills ?? current.skills,
     enabled: input.enabled ?? current.enabled,
-  }, input.mark)
-  return agentProfileToWorker(updated)
+  }, input.mark,input.routing)
+  const routing=input.routing??(await store.routes?.(scope,id))?.get(id)?.routing??DEFAULT_WORKER_ROUTING
+  return {...agentProfileToWorker(updated),routing}
 }
 
 /** Archive a custom workspace worker; built-in workers cannot be archived. */

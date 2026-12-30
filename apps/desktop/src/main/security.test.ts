@@ -49,6 +49,8 @@ test('external app-origin opens stay on the app origin', () => {
   assert.equal(appExternalUrl('https://app.aspectlylabs.com/mikka/sign-in?desktop=1', APP), 'https://app.aspectlylabs.com/mikka/sign-in?desktop=1')
   assert.equal(appExternalUrl('http://localhost:3000/mikka/sign-in', 'http://localhost:3000/mikka'), 'http://localhost:3000/mikka/sign-in')
   assert.equal(appExternalUrl('https://app.aspectlylabs.com.evil.example/mikka/sign-in', APP), null)
+  assert.equal(appExternalUrl('https://self.example/another/sign-in', 'https://self.example/mikka'), null)
+  assert.equal(appExternalUrl('https://self.example/mikka-other/sign-in', 'https://self.example/mikka'), null)
   assert.equal(appExternalUrl('https://evil.example/mikka/sign-in', APP), null)
   assert.equal(appExternalUrl('file:///etc/passwd', APP), null)
   assert.equal(appExternalUrl('https://user:pass@app.aspectlylabs.com/mikka/sign-in', APP), null)

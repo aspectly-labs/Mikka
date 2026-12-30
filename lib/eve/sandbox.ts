@@ -1,6 +1,7 @@
 import { defineSandboxProvider, type SandboxPrepareContext, type SandboxSessionContext, type SandboxSessionEndOptions } from 'eve/sandbox/provider'
 import { z } from 'zod'
 import { eveScopeSchema,scopeFromAuth } from './scope'
+import { threadForeman } from './foreman/session'
 import { emptyScratchSnapshot,scratchConnection,type ScratchSnapshot } from './sandbox-filesystem'
 import type { ScratchIdentity,ScratchStore } from './sandbox-store'
 
@@ -85,6 +86,9 @@ export const PortableScratchSandbox = defineSandboxProvider({
         return scratch.resume(ctx, artifact, state)
       },
       async onSessionEnd(ctx: SandboxSessionContext, state: Readonly<State | FactoryState> | null, options: SandboxSessionEndOptions) {
+        // A Foreman has no scratch identity. Eve also invokes this hook for
+        // sessions that never started a sandbox.
+        if (!state && threadForeman(ctx.session.auth.current ?? ctx.session.auth.initiator)) return
         const factory = await factoryProvider(ctx)
         if (state && 'runId' in state) {
           if (!factory) throw new Error('workspaceAccessDenied')

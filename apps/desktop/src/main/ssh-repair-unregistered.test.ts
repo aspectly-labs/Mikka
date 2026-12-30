@@ -18,7 +18,7 @@ function recoveredUnregistered(options: { denied?: boolean; owned?: boolean } = 
   const calls: { script: string; input?: string }[] = []
   const verified: { deviceId: string; ownerId: string }[] = []
   let serviceInstalls = 0, minted = 0, signedIn = false
-  const installer = new LocalInstaller('https://example.com/mikka', async () => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => {
     minted++
     if (options.denied) throw new Error('Sign in to register a device')
     return 'private-registration-token'
@@ -47,10 +47,10 @@ test('repair registers an already running unregistered daemon without reinstalli
   assert.deepEqual(flow.verified, [{ deviceId: 'current-device', ownerId: 'current-owner' }])
   assert.match(flow.calls[0].script, /MIKKA_NODE_BIN=/)
   assert.deepEqual(flow.calls.slice(1).map(call => call.script), [
-    "mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --dev",
-    'mikka daemon status --dev',
-    "mikka daemon login --server 'https://example.com/mikka' --registration-token-stdin --dev",
-    'mikka daemon status --dev',
+    "mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --owner-id 'current-owner' --data-dir '/tmp/test-profile' --dev",
+    "mikka daemon status --server 'https://example.com/mikka' --owner-id 'current-owner' --data-dir '/tmp/test-profile' --dev",
+    "mikka daemon login --server 'https://example.com/mikka' --registration-token-stdin --owner-id 'current-owner' --data-dir '/tmp/test-profile' --dev",
+    "mikka daemon status --server 'https://example.com/mikka' --owner-id 'current-owner' --data-dir '/tmp/test-profile' --dev",
   ])
   assert.deepEqual(flow.calls.filter(call => call.input).map(call => call.input), ['private-registration-token\n'])
   assert.equal(JSON.stringify(flow.installer.state()).includes('private-registration-token'), false)
@@ -89,7 +89,7 @@ test('repair does not replace a starting or unconfirmed credential based on the 
   for (const signedIn of [true, undefined]) {
     const scripts: string[] = []
     let reads = 0, minted = 0
-    const installer = new LocalInstaller('https://example.com/mikka', async () => {
+    const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => {
       minted++; throw new Error('must not mint while a credential may exist')
     }, async (deviceId, ownerId) => deviceId === 'current-device' && ownerId === 'current-owner', 'dev', async (_command, args) => {
       scripts.push(args[1])

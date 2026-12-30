@@ -4,6 +4,8 @@ import type { Pool } from 'pg'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { PaidResourceError } from '../../abuse/policy'
 import { lockQueuedFactoryMachine } from '../../tenant-data/thread-bindings'
+import { authorizeBlueprintWorker } from '../../factory/blueprint-authority'
+import { resolveWorkerForStage } from '../../factory/worker-contract'
 import { writeTransaction } from '../../operations/write-transaction'
 import { armDueTimerAfterCommit } from '../../due-timer'
 import { hostedSnapshot, verifiedMachineQuota, type TaskMachineActor } from '../../cloud-computer/sponsored-task'
@@ -11,7 +13,7 @@ import { holdCloudflareCompute, settleCloudflareCompute } from '../../cloud-comp
 import { isMachineSize, MACHINE_CHUNK_MS, machineSkuListPrice, provisionableMachineSize } from '../../cloud-computer/machine-pricing'
 import { openOwnedCloudflareTaskMachine, releaseOwnedCloudflareTaskMachine } from '../cloudflare-task-bridge'
 import { jsonbFlagIsTrueSql, jsonbSafeIntSql } from '../../primitives/jsonb-predicates'
-import { eveFactoryRefusal } from './contract'
+import { eveFactoryRefusal, type EveFactoryDispatchRole } from './contract'
 import type { SandboxConnection } from 'eve/sandbox/provider'
 
 const markMachineError = (pool: Pool, runId: string, operationId: string) => pool.query(
@@ -30,12 +32,18 @@ const markMachineError = (pool: Pool, runId: string, operationId: string) => poo
  * approval, or CI waits hold no compute.
  */
 export async function openEveFactoryMachine(
-  pool: Pool, actor: TaskMachineActor, runId: string,
+  pool: Pool, actor: TaskMachineActor,
+  session: { runId: string; taskId: string; attemptId: string; workerId?: string; role: EveFactoryDispatchRole },
 ): Promise<{ connection: SandboxConnection; operationId: string }> {
+  const { runId } = session
   const handoff = await writeTransaction(pool, async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['eve-factory-machine:' + runId])
+    const grant = await authorizeBlueprintWorker(tx, { ...actor, runId })
+    if (!grant || grant.taskId !== session.taskId || grant.attemptId !== session.attemptId || grant.workerId !== session.workerId ||
+      resolveWorkerForStage(grant.stage)?.capabilityRole !== session.role) eveFactoryRefusal('eveFactoryRouteMismatch')
     const row = await lockQueuedFactoryMachine(tx, actor, runId, hostedSnapshot)
-    if (!row || (row.state === 'running' && row.sandboxId && row.sponsoredUntil && row.sponsoredUntil.getTime() > Date.now())) {
+    if (!row) eveFactoryRefusal('eveFactoryComputeUnavailable')
+    if (row.state === 'running' && row.sandboxId && row.sponsoredUntil && row.sponsoredUntil.getTime() > Date.now()) {
       return null
     }
     const size = row.taskComputeSize

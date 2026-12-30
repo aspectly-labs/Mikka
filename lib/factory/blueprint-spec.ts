@@ -1,5 +1,6 @@
 import { dump as dumpYaml } from 'js-yaml'
 import { z } from 'zod'
+import coreDefinition from './core-blueprint.json'
 import { digest } from '@/lib/agent-kit/definition'
 import { FACTORY_OUTCOMES, FACTORY_STAGES, type FactoryStage } from './contract'
 
@@ -131,72 +132,17 @@ export const factoryBlueprintSchema = z.strictObject({
 }).superRefine(validateBlueprintTopology)
 export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
 
-/** The runtime and the read-only workflow explorer consume this same definition. */
-export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.parse({
-  specVersion: OPEN_FACTORY_SPEC_VERSION,
-  id: 'core',
-  name: 'Core Factory',
-  description: 'Answer questions, deliver files, or prepare a reviewed change for approval.',
-  entry: 'work',
-  stages: [
-    {
-      id: 'triage', name: 'Triage', description: 'Clarify missing information or permissions, or answer straightforward questions directly.',
-      internalStage: 'clarify', scopeId: 'work', workerId: 'triager', skippable: true,
-      to: [
-        { to: 'completed', when: 'If the question can be answered immediately', rule: { outcomeIn: ['answer'], directAnswer: true } },
-        { to: 'implement', when: 'If the answer needs research or a tool', rule: { outcomeIn: ['answer'] } },
-        { to: 'implement', when: 'If the work can start without a plan', rule: { outcomeNotIn: ['answer'], needsSpec: false } },
-        { to: 'spec', when: 'If the work requires a plan' },
-      ],
-    },
-    {
-      id: 'spec', name: 'Plan', description: 'Author a concrete plan and acceptance criteria.',
-      internalStage: 'spec', scopeId: 'work', workerId: 'planner', gate: 'spec_approval', skippable: true,
-      to: [
-        { to: 'implement', when: 'Once the owner approves the plan' },
-      ],
-    },
-    {
-      id: 'implement', name: 'Implement', description: 'Execute the requested change or produce the answer.',
-      internalStage: 'execute', scopeId: 'work', workerId: 'implementer',
-      to: [
-        { to: 'completed', when: 'When the answer is ready to send', rule: { outcomeIn: ['answer'] } },
-        { to: 'completed', when: 'If the files can be delivered directly in the thread', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
-        { to: 'handoff', when: 'If this task has already had its independent review', rule: { outcomeNotIn: ['answer'], reviewed: true } },
-        { to: 'review', when: 'If the candidate needs its first independent review', rule: { outcomeNotIn: ['answer'], reviewed: false } },
-      ],
-    },
-    {
-      id: 'review', name: 'Review', description: 'Independently verify acceptance criteria on the immutable candidate.',
-      internalStage: 'review', scopeId: 'work', workerId: 'reviewer', skippable: true,
-      to: [
-        { to: 'implement', when: 'If the reviewer requests changes', rule: { repair: true } },
-        { to: 'handoff', when: 'When the review is ready for the owner' },
-      ],
-    },
-    {
-      id: 'handoff', name: 'Handoff', description: 'Human review, approval, and publication or acceptance of the candidate.',
-      internalStage: 'approval', internalStages: ['approval', 'publish'], gate: 'human_review', skippable: true,
-      to: [
-        { to: 'implement', when: 'If the owner requests changes', rule: { repair: true } },
-        { to: 'completed', when: 'When the owner accepts the delivery or merges the changes' },
-      ],
-    },
-  ],
-  scopes: [{
-    id: 'work', name: 'Work', description: 'Iterative triage, planning, implementation, and independent review loop.',
-    entry: 'triage', stageIds: ['triage', 'spec', 'implement', 'review'],
-    to: [
-      { to: 'completed', when: 'If the answer needs no approval', rule: { outcomeIn: ['answer'] } },
-      { to: 'completed', when: 'If the files can be delivered directly in the thread', rule: { outcomeIn: ['deliverable'], directDelivery: true } },
-      { to: 'handoff', when: 'If the candidate needs a decision from the owner' },
-    ],
-  }],
-  gates: [
-    { id: 'spec_approval', kind: 'spec_approval', name: 'Spec approval', description: 'Human approval required before implementation starts.', stageId: 'spec' },
-    { id: 'human_review', kind: 'human_review', name: 'Human review', description: 'Human review and approval required before publication or merge.', stageId: 'handoff' },
-  ],
-})
+function immutable<T>(source:T):T {
+  if (source && typeof source==='object' && !Object.isFrozen(source)) {
+    for (const value of Object.values(source)) immutable(value)
+    Object.freeze(source)
+  }
+  return source
+}
+
+/** The checked-in graph is the sole definition. The executor, receipts,
+ * workflow explorer and YAML export all read this validated instance. */
+export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = immutable(factoryBlueprintSchema.parse(coreDefinition))
 
 export function blueprintDigest(bp: FactoryBlueprint): string {
   return digest(bp)

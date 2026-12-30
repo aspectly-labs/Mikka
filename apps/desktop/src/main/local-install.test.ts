@@ -19,7 +19,7 @@ test('installation failure keeps complete output beyond the old 4 KB stderr tail
 
 test('local install uses its own npm prefix and cache and preserves the selected Node for service/login/status', async t => {
   const calls: string[] = []
-  const installer = new LocalInstaller('https://example.com/mikka', async () => 'synthetic-grant', async id => id === 'owned-device', 'prod', async (_command, args) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => 'synthetic-grant', async id => id === 'owned-device', 'prod', async (_command, args) => {
     const script = args.at(-1)!
     calls.push(script)
     if (script.includes('MIKKA_NODE_BIN=')) return 'MIKKA_NODE_BIN=/opt/homebrew/opt/node@22/bin'
@@ -37,7 +37,7 @@ test('local install uses its own npm prefix and cache and preserves the selected
 test('check failure is structured, writes a private full log, and never starts npm', async t => {
   const home = await mkdtemp(join(tmpdir(), 'mikka-check-'))
   const calls: string[] = []
-  const installer = new LocalInstaller('https://example.com/mikka', async () => { throw new Error('must not mint') }, async () => false, 'prod', async (_command, args) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: 'https://example.com/mikka', dataDir: '/tmp/test-profile' }), async () => { throw new Error('must not mint') }, async () => false, 'prod', async (_command, args) => {
     calls.push(args.at(-1)!)
     throw new InstallProcessError('Node.js >=22 required', 'v18.20.8\n', 'Node.js >=22 required\n', 1)
   }, home)

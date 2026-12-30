@@ -51,7 +51,7 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
     const argument = args[0]
     const sql = typeof argument === 'string' ? argument : argument && typeof argument === 'object' && 'text' in argument ? String(argument.text) : ''
     const values = Array.isArray(args[1]) ? args[1] : []
-    const barrier = payloadBarrier?.armed && sql.startsWith('SELECT t.*, c.') && sql.includes('FROM factory_tasks t JOIN issues i')
+    const barrier = payloadBarrier?.armed && sql.startsWith('SELECT t.*, c.') && /FROM factory_tasks t\s+LEFT JOIN factory_candidates c/.test(sql)
       && values[1] === payloadBarrier.issueId ? payloadBarrier : undefined
     if (barrier) barrier.armed = false
     const callback = args.at(-1)
@@ -218,6 +218,9 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       const source = await pool.query(`SELECT e.id,e."botId",b."workspaceId",e.payload FROM coordinator_events e
         JOIN bots b ON b.id=e."botId" WHERE e."userId"=$1 AND e.payload->>'text'=$2`, [owner.userId, text])
       assert.equal(source.rowCount, 1); assert.equal(source.rows[0].workspaceId, alpha)
+      assert.deepEqual((await pool.query(`SELECT t."workspaceId",t."botId",a."runId" FROM factory_tasks t JOIN factory_attempts a
+        ON a."taskId"=t.id AND a.id=t."attemptId" WHERE t."userId"=$1 AND t."attemptId"=$2 AND t.reason='foreman'`,
+      [owner.userId, accepted.eventId])).rows, [{ workspaceId: alpha, botId: source.rows[0].botId, runId: null }])
       const session = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${owner.token}` }), query: { disableCookieCache: true } })
       assert.ok(session); assert.equal(session.user.id, owner.userId)
       assert.deepEqual(source.rows[0].payload, { text, source: 'person', submissionId, humanSessionId: session.session.id })

@@ -69,6 +69,8 @@ export class Updates {
   ready: string | null = null
   /** A menu check found a version that is still downloading; answer once it lands. */
   private required = false
+  private enabled = true
+  private download?: { cancel(): void }
   private announce = false
   private interactive = false
 
@@ -82,7 +84,8 @@ export class Updates {
       if (this.take()) report.upToDate()
     })
     updater.on('update-downloaded', info => {
-      if (this.required) return
+      this.download = undefined
+      if (!this.enabled || this.required) return
       this.ready = info.version
       onReady(info.version)
       if (this.announce) {
@@ -98,6 +101,19 @@ export class Updates {
     })
   }
 
+  /** The official updater cannot continue downloading after leaving Cloud. */
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled
+    this.updater.autoDownload = enabled
+    this.updater.autoInstallOnAppQuit = enabled && !this.required
+    if (!enabled) {
+      this.interactive = this.announce = false
+      this.ready = null
+      this.download?.cancel()
+      this.download = undefined
+    }
+  }
+
   /** Give the gate exclusive control of installations, including a previously downloaded release. */
   beginRequiredUpdate(): string | null {
     this.required = true
@@ -111,19 +127,21 @@ export class Updates {
 
   /** A background check stays silent; once a version is downloaded there is nothing left to check. */
   async check(interactive: boolean): Promise<void> {
-    if (this.required) return
+    if (!this.enabled || this.required) return
     if (this.ready) {
       if (interactive) this.report.ready(this.ready)
       return
     }
     this.interactive = interactive
-    await this.updater.checkForUpdates().catch((error: Error) => {
+    const result = await this.updater.checkForUpdates().catch((error: Error) => {
       if (this.take()) this.report.failed(error)
-    })
+    }) as { cancellationToken?: { cancel(): void } } | undefined
+    if (this.enabled) this.download = result?.cancellationToken
+    else result?.cancellationToken?.cancel()
   }
 
   install(): void {
-    if (this.ready) this.updater.quitAndInstall()
+    if (this.enabled && this.ready) this.updater.quitAndInstall()
   }
 
   private take(): boolean {

@@ -524,6 +524,9 @@ export const threads = pgTable('threads', {
   /** Optional linked Task (Thread-first: null for task-free threads). */
   issueId: uuid('issue_id').references(() => issues.id, { onDelete: 'set null' }),
   title: text('title'),
+  pinnedAt: timestamp('pinned_at', { withTimezone: true }),
+  hiddenAt: timestamp('hidden_at', { withTimezone: true }),
+  restoredAt: timestamp('restored_at', { withTimezone: true }),
   archivedAt: timestamp('archived_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

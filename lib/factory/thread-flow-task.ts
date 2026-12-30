@@ -5,12 +5,13 @@ import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { agentRuns, bots, threads } from '../db/schema';
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings';
+import { resumeWorker } from './blueprint-authority';
+import { verifiedDelegation } from './foreman-decision';
 import { FactoryError, isFactoryStage } from './contract';
 import { factoryChanged } from '../live/factory';
 import type { FactoryTask, FactoryTaskRecord, ThreadFactoryTask } from './store';
 
 const dialect = new PgDialect();
-const CONTINUATION_STAGES = new Set(['spec', 'execute', 'review']);
 
 /** Validates owner, Bot match, active workspace membership, and unarchived thread/Bot rows for thread-only flow reads. */
 async function readOwnedThreadFlowTask(
@@ -69,7 +70,7 @@ export async function adoptThreadProviderContinuation(
   sourceRunId: string,
   retryRunId: string,
 ): Promise<void> {
-  if (!CONTINUATION_STAGES.has(bound.stage)) {
+  if (bound.stage !== 'execute' || bound.reason !== 'direct_turn') {
     throw new FactoryError('factoryTransition');
   }
   if (bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId) {
@@ -100,6 +101,14 @@ export async function adoptThreadProviderContinuation(
   ) {
     throw new FactoryError('factoryRunMismatch');
   }
+  const {rows:[source]} = await tx.query(`SELECT output->>'foremanEventId' AS "foremanEventId",
+      output->'delegation' AS delegation, output->'blueprint' AS blueprint
+    FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND stage=$3 AND "runId"=$4 AND status='running' FOR UPDATE`,
+    [bound.sourceAttemptId, bound.id, bound.stage, sourceRunId]);
+  const delegation = verifiedDelegation(source?.delegation);
+  if (delegation.stage !== bound.stage || !z.uuid().safeParse(source.foremanEventId).success)
+    throw new FactoryError('factoryTransition');
+  const output = { foremanEventId:source.foremanEventId, delegation, blueprint:resumeWorker(bound.stage,source.blueprint) };
   const reason = 'Continue with the next preferred model after the provider failed';
   const nextAttemptId = randomUUID();
   const nextCandidateId = bound.stage === 'execute' ? null : bound.candidateId;
@@ -118,19 +127,19 @@ export async function adoptThreadProviderContinuation(
      SELECT $1, $2, $3,
             coalesce(max(ordinal) FILTER (WHERE stage = $3), 0) + 1,
             coalesce(max(position), 0) + 1,
-            'running', $4, $5, $6, $7, '{}'::jsonb
+            'running', $4, $5, $6, $7, $8::jsonb
      FROM factory_attempts WHERE "taskId" = $2`,
-    [nextAttemptId, bound.id, bound.stage, nextCandidateId, retry.id, retry.sessionId, reason],
+    [nextAttemptId, bound.id, bound.stage, nextCandidateId, retry.id, retry.sessionId, reason, JSON.stringify(output)],
   );
   await tx.query(
     `UPDATE factory_tasks
      SET "attemptId" = $2,
          "candidateId" = $3,
          revision = revision + 1,
-         reason = $4,
+         reason = 'direct_turn',
          "updatedAt" = now()
      WHERE id = $1`,
-    [bound.id, nextAttemptId, nextCandidateId, reason],
+    [bound.id, nextAttemptId, nextCandidateId],
   );
   await factoryChanged(tx, { id: bound.id, userId: bound.userId, issueId: null });
 }
