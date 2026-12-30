@@ -66,7 +66,9 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
           WHERE NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards WHERE "workspaceId"=$1)`, [bot.workspaceId])
         if (!unguarded || !exists || (bot.repository != null && !key)) {
           await client.query('ROLLBACK')
-          if (unguarded) standaloneBots.set(bot.id, bot.rowVersion)
+          if (unguarded) standaloneBots.set(bot.id, {
+            workspaceId: bot.workspaceId, workspaceMissing: !exists, rowVersion: bot.rowVersion,
+          })
           skipped++
           continue
         }

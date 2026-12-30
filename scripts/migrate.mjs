@@ -139,7 +139,7 @@ try {
     console.log(`migrate: bot environments bound=${moved.bound} created=${moved.created} skipped=${moved.skipped}`)
   }
   if (application && files.includes('20261206190808_thread_first_additive_schema.sql')) {
-    const result = await backfillRunThreads(application, { standaloneBots })
+    const result = await backfillRunThreads(application, { standaloneBots, workspace })
     console.log(`migrate: thread-first backfill threadsCreated=${result.threadsCreated} runsLinked=${result.runsLinked}`)
   }
 } finally { await Promise.all(states.map(({ pool }) => pool.end())) }

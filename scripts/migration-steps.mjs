@@ -162,15 +162,41 @@ export async function setLocalLimits(client, limits) {
 const RUN_CHAIN_MAX_DEPTH = 64
 const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
 
+async function standaloneVersions(client, bots, samePool) {
+  const ids = [...new Set(Array.from(bots.values(), bot => bot.workspaceId))]
+  // Match planWorkspaceMemberships' lock order. A separate READ COMMITTED
+  // connection sees guards committed during a wait. In the APP snapshot,
+  // skip contended workspaces instead of waiting with an old snapshot.
+  const { rows: locked } = await client.query(`
+    SELECT id FROM mikka_workspaces WHERE id = ANY($1::uuid[])
+    ORDER BY id FOR SHARE${samePool ? ' SKIP LOCKED' : ''}
+  `, [ids])
+  // Check existence separately so a skipped lock can never count as a missing workspace.
+  const { rows } = await client.query(`
+    SELECT candidate.id, w.id IS NULL AS missing
+    FROM unnest($1::uuid[]) candidate(id)
+    LEFT JOIN mikka_workspaces w ON w.id = candidate.id
+    WHERE (w.id IS NULL OR w.id = ANY($2::uuid[]))
+      AND NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards g WHERE g."workspaceId" = candidate.id)
+  `, [ids, locked.map(row => row.id)])
+  const unguarded = new Map(rows.map(row => [row.id, row.missing]))
+  const versions = {}
+  for (const [id, bot] of bots) {
+    if (unguarded.get(bot.workspaceId) === bot.workspaceMissing) versions[id] = bot.rowVersion
+  }
+  return versions
+}
+
 /**
  * Resolves unbackfilled `agent_runs` rows (with a non-null persisted `workspaceId`,
  * optionally scoped to one `workspaceId` for isolated tests) to their canonical
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
  * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
- * @param {{ workspaceId?: string | null, standaloneBots?: Map<string, string> }} [options]
+ * @param {{ workspaceId?: string | null, workspace?: { connect: () => Promise<any> },
+ *   standaloneBots?: Map<string, { workspaceId: string, workspaceMissing: boolean, rowVersion: string }> }} [options]
  */
-export async function backfillRunThreads(application, { workspaceId = null, standaloneBots = new Map() } = {}) {
+export async function backfillRunThreads(application, { workspaceId = null, workspace = application, standaloneBots = new Map() } = {}) {
   const { rows: [ready] } = await application.query(`
     SELECT
       EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'threads')
@@ -187,7 +213,7 @@ export async function backfillRunThreads(application, { workspaceId = null, stan
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
   const scopeClause = workspaceId ? `r."workspaceId" = $2::uuid` : `r."workspaceId" IS NOT NULL`
-  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), Object.fromEntries(standaloneBots)]
+  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : [])]
 
   const chainCte = `
     WITH RECURSIVE up AS (
@@ -246,14 +272,23 @@ export async function backfillRunThreads(application, { workspaceId = null, stan
         JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
         WHERE root.id = roots.root_id AND root.thread_id IS NULL
           AND b."environmentId" IS NULL
-          AND (($${params.length}::jsonb ->> b.id::text) IS DISTINCT FROM b.xmin::text
+          AND (($${params.length + 1}::jsonb ->> b.id::text) IS DISTINCT FROM b.xmin::text
             OR EXISTS (SELECT 1 FROM account_deletion_guards g WHERE g."subjectId" = b."ownerId"))
       )
     )`
 
+  const samePool = workspace === application
   const client = await application.connect()
+  let workspaceClient
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+    if (standaloneBots.size && !samePool) {
+      workspaceClient = await workspace.connect()
+      await workspaceClient.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    }
+    params.push(standaloneBots.size
+      ? await standaloneVersions(workspaceClient ?? client, standaloneBots, samePool)
+      : {})
 
     // Abort on depth > 64 or cyclic chains (matching lib/threads/history-sql.ts).
     const { rows: overflowRows } = await client.query(`${chainCte} SELECT exceeded FROM overflow`, params)
@@ -308,11 +343,13 @@ export async function backfillRunThreads(application, { workspaceId = null, stan
     `, params)
 
     await client.query('COMMIT')
+    if (workspaceClient) await workspaceClient.query('COMMIT')
     return { threadsCreated: insertedThreads.length, runsLinked: runsLinked ?? 0 }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await Promise.allSettled([client.query('ROLLBACK'), workspaceClient?.query('ROLLBACK')])
     throw new Error('thread-first backfill failed', { cause: error })
   } finally {
+    workspaceClient?.release()
     client.release()
   }
 }
