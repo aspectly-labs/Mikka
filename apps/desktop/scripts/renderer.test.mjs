@@ -13,6 +13,7 @@ const dependency = name => JSON.stringify(join(officialUi.dir, 'apps/web/node_mo
 
 async function browser(callback) {
   const window = new Window({ url: 'mikka://app/mikka/en' })
+  window.localStorage.setItem('mikka:language', 'en')
   const saved = new Map()
   for (const key of ['window', 'document', 'self', 'location', 'localStorage', 'matchMedia', 'Element', 'HTMLElement', 'HTMLFieldSetElement', 'Node', 'Event', 'MessageEvent', 'CloseEvent']) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
@@ -27,6 +28,11 @@ async function browser(callback) {
 }
 
 test('a late successful switch cannot clear the mandatory upgrade screen', { skip: needsOfficialUi, timeout: 30000 }, () => browser(async window => {
+  function assertUpgradeScreen() {
+    assert.equal(document.documentElement.lang, 'en')
+    assert.equal(document.querySelector('h1')?.textContent, 'Update required')
+    assert.equal(document.querySelector('[role="alert"] button')?.textContent, 'Refresh page')
+  }
   const ready = Promise.withResolvers()
   window.mikka = { bundled: { session: () => new Promise(() => {}), onSessionChanged: () => { ready.resolve() } } }
   const { mount, api, isUpgradeRequired } = await loadRenderer(`
@@ -35,6 +41,7 @@ test('a late successful switch cannot clear the mandatory upgrade screen', { ski
     import { QueryClientProvider } from ${dependency('@tanstack/react-query/build/modern/index.js')}
     import { createRouter, createRootRoute, createMemoryHistory, RouterProvider } from ${dependency('@tanstack/react-router')}
     import { ApplicationShell } from ${dependency('@mikka/patterns/src/ApplicationShell.tsx')}
+    import { LanguageProvider } from ${dependency('@mikka/patterns/src/Language.tsx')}
     import { createSessionClient } from ${dependency('../src/session.ts')}
     export { api, isUpgradeRequired } from ${dependency('@mikka/client/src/index.ts')}
     export async function mount() {
@@ -43,7 +50,8 @@ test('a late successful switch cannot clear the mandatory upgrade screen', { ski
       const router = createRouter({ routeTree: createRootRoute({ component: ApplicationShell }), history: createMemoryHistory() })
       const app = createRoot(document.body)
       await router.load()
-      app.render(createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })))
+      app.render(createElement(LanguageProvider, null,
+        createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router }))))
       return { client, unmount: () => { app.unmount(); client.clear() } }
     }
   `)
@@ -67,12 +75,12 @@ test('a late successful switch cannot clear the mandatory upgrade screen', { ski
     }
     await upgraded.promise
     observer.disconnect()
-    assert.match(document.body.textContent, /需要更新客户端/)
+    assertUpgradeScreen()
     const result = { ok: true, data: { workspaceId: workspace } }
     pending.resolve(Response.json({ version: 1, ok: true, result }))
     assert.deepEqual(await older, result)
     await window.happyDOM.waitUntilComplete()
-    assert.match(document.body.textContent, /需要更新客户端/)
+    assertUpgradeScreen()
   } finally { unmount() }
 }))
 
@@ -85,6 +93,7 @@ test('the shared workspace restores only its own tabs and later settings navigat
     import { createElement, useLayoutEffect } from ${dependency('react')}
     import { createRoot } from ${dependency('react-dom/client.js')}
     import { createRouter, createRootRoute, createRoute, createMemoryHistory, RouterProvider } from ${dependency('@tanstack/react-router')}
+    import { LanguageProvider } from ${dependency('@mikka/patterns/src/Language.tsx')}
     import { useWorkspaceTabs } from ${JSON.stringify(join(officialUi.dir, 'packages/patterns/src/useWorkspaceController.ts'))}
     export async function mount(scope, report) {
       function Tabs() {
@@ -97,7 +106,7 @@ test('the shared workspace restores only its own tabs and later settings navigat
       const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/mikka/'] }), basepath: '/mikka' })
       const app = createRoot(document.createElement('div'))
       await router.load()
-      app.render(createElement(RouterProvider, { router }))
+      app.render(createElement(LanguageProvider, null, createElement(RouterProvider, { router })))
       return { router, unmount: () => app.unmount() }
     }
   `)

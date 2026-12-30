@@ -7,6 +7,7 @@ import { workerDefinitionDigest } from '../agent-kit/worker-digest'
 import { db, withDatabaseClient } from '../db'
 import { agentRuns } from '../db/schema'
 import { freezeExecutionIdentity } from '../execution-identity'
+import { buildFactoryExecutionEnvelope, enforceSourceFactoryExecution } from '../factory/execution-envelope'
 import { orderCandidates, readOrder } from '../model-order'
 import { threadModelHarness } from '../model-order-plan'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
@@ -55,6 +56,13 @@ export async function sealStandaloneRun(client: PoolClient, input: StandaloneAdm
   const { agentId, deviceId, deviceRepoId, definition, execution, isContinuation, freezeIdentity } = options
   delete definition.traceContext
   definition.projectExecution = execution
+  // A direct turn can produce files, even without a checkout. It has no
+  // publication assignment, and a continuation retains its read-only ceiling.
+  definition.factoryExecution = buildFactoryExecutionEnvelope({
+    entrypoint: 'thread', requestedOutcome: 'deliverable',
+    readOnly: enforceSourceFactoryExecution(definition)?.readOnly || definition.readOnly,
+  })
+  if (definition.factoryExecution.readOnly) definition.readOnly = true
   definition.definitionDigest = workerDefinitionDigest(definition)
   if (freezeIdentity) {
     definition.executionIdentity = await freezeExecutionIdentity(client,

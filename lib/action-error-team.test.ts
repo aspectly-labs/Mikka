@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ActionFailureError, runAction } from './action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from './action-result'
-import type { createIssueForTeam, promoteIssueToTeam } from '../app/actions/issues'
+import type { createTaskOnly, promoteIssueToTeam } from '../app/actions/issues'
 
 const teamCodes = [
   'teamIssueInvalid', 'teamIssueAccessDenied', 'teamIssueRequestConflict',
@@ -12,7 +12,7 @@ const teamCodes = [
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Expect<T extends true> = T
 type TeamCodes = typeof teamCodes[number] | 'authRequired'
-type CreateFailure = Extract<Awaited<ReturnType<typeof createIssueForTeam>>, { error: string }>
+type CreateFailure = Extract<Awaited<ReturnType<typeof createTaskOnly>>, { error: string }>
 type PromoteFailure = Extract<Awaited<ReturnType<typeof promoteIssueToTeam>>, { error: string }>
 // Check the real exported actions, not a separately declared frontend model.
 export type CreateCodesPreserved = Expect<Equal<Exclude<TeamCodes, CreateFailure['error']>, never>>

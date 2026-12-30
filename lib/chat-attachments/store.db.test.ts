@@ -4,8 +4,9 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Pool } from 'pg'
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_MAX_BYTES, CHAT_FILE_MAX_TEXT, CHAT_IMAGE_MAX_BYTES, withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
 import { observePoolCommits } from '@/lib/db/commit-effects'
+import { PgReceiveCollector } from '@/lib/db/transport-sample'
 import {
   dbUrl,
   seedUser,
@@ -23,7 +24,7 @@ test(
     observePoolCommits(database)
     const store = await import('./store')
     const uploadOperations = await import('./upload')
-    const { pool } = await import('@/lib/db')
+    const { pool, createRequestDatabaseScope } = await import('@/lib/db')
     const { workspacePool } = await import('@/lib/workspace-db')
     const owner = await seedUser(database, 'files-owner'),
       peer = await seedUser(database, 'files-peer'),
@@ -88,6 +89,73 @@ test(
       )
       return file
     }
+
+    await t.test('replay, submission and removal leave inline bytes in PostgreSQL', async (t) => {
+      const scope = { kind: 'bot', id: bot } as const
+      const payload = Buffer.alloc(512 * 1024, 65)
+      const start = () => uploadOperations.beginChatFile(owner, scope, {
+        name: 'sample.zip', mediaType: 'application/zip', size: payload.length,
+      })
+      const draft = await start(), discarded = await start()
+      await store.uploadChatFilePart(owner, draft.id, 0, payload, workspace.id)
+      await uploadOperations.completeChatFile(owner, discarded.id, payload, workspace.id)
+
+      const request = createRequestDatabaseScope(dbUrl!)
+      t.after(() => request.close())
+      await request.run(async () => {
+        let flush!: () => void
+        const samples: number[] = []
+        new PgReceiveCollector({
+          on: () => true, now: Date.now, sink: line => samples.push(JSON.parse(line).pgProtocolReceiveBytes),
+          schedule: callback => { flush = callback; return () => {} },
+        }).watch(pool, 'request')
+        await store.uploadChatFilePart(owner, draft.id, 0, payload, workspace.id)
+        flush()
+        const file = await uploadOperations.completeChatFile(owner, draft.id, undefined, workspace.id)
+        flush()
+        assert.deepEqual(await uploadOperations.completeChatFile(owner, draft.id, undefined, workspace.id), file)
+        flush()
+        await store.validateChatFileIds(owner, scope, [draft.id], { workspaceId: workspace.id })
+        flush()
+        await store.removeChatFile(owner, discarded.id, workspace.id)
+        flush()
+        const downloaded = await store.chatFileBytes(await store.readChatFile(owner, draft.id))
+        assert.equal(Buffer.compare(downloaded, payload), 0)
+        flush()
+        const [partRetry, completion, replay, submission, removal, download] = samples
+        t.diagnostic(JSON.stringify({ pgProtocolReceiveBytes: { partRetry, completion, replay, submission, removal, download } }))
+        assert.ok(completion >= payload.length && download >= payload.length)
+        for (const size of [partRetry, replay, submission, removal]) assert.ok(size > 0 && size < payload.length)
+      })
+      await assert.rejects(store.readChatFile(owner, discarded.id), { code: 'notFound' })
+    })
+
+    await t.test('workspace fences apply to chunks, ready replays, removal and submission', async () => {
+      const scope = { kind: 'bot', id: bot } as const
+      const { id } = await uploadOperations.beginChatFile(owner, scope, {
+        name: 'draft.md', mediaType: 'text/markdown', size: bytes.length,
+      })
+      const other = randomUUID()
+      await assert.rejects(store.uploadChatFilePart(owner, id, 0, bytes, other), { code: 'notFound' })
+      await uploadOperations.completeChatFile(owner, id, bytes, workspace.id)
+      await assert.rejects(uploadOperations.completeChatFile(owner, id, undefined, other), { code: 'notFound' })
+      await assert.rejects(store.removeChatFile(owner, id, other), { code: 'notFound' })
+      await assert.rejects(store.validateChatFileIds(owner, scope, [id], { workspaceId: other }), { code: 'notFound' })
+      await store.validateChatFileIds(owner, scope, [id], { workspaceId: workspace.id })
+    })
+
+    await t.test('submission rejects duplicate IDs and counts extracted text in UTF-16 units', async () => {
+      const scope = { kind: 'bot', id: bot } as const
+      const body = Buffer.from('📎'.repeat(CHAT_FILE_MAX_TEXT / 2))
+      const { id } = await uploadOperations.beginChatFile(owner, scope, {
+        name: 'budget.txt', mediaType: 'text/plain', size: body.length,
+      })
+      await uploadOperations.completeChatFile(owner, id, body)
+      const extra = await upload(scope)
+      await assert.rejects(store.validateChatFileIds(owner, scope, [id, id]), { code: 'notFound' })
+      await assert.rejects(store.validateChatFileIds(owner, scope, [id, extra.id]), { code: 'tooLong' })
+      await store.validateChatFileIds(owner, scope, [id])
+    })
 
     await t.test('the signed Eve attachment operation records custody once in the registered Bot chat', async (t) => {
       t.mock.property(process, 'env', {
@@ -414,6 +482,8 @@ test(
           received: first.length + last.length,
         })
         await assert.rejects(uploadOperations.completeChatFile(owner, started.id), { code: 'tooLong' })
+        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=$1`, [started.id])
+        await assert.rejects(uploadOperations.completeChatFile(owner, started.id), { code: 'unavailable' })
         await store.removeChatFile(owner, started.id)
         await assert.rejects(store.uploadChatFilePart(owner, started.id, 1, last), { code: 'notFound' })
       },

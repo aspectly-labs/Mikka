@@ -26,19 +26,3 @@ export function addThread(doc: Y.Doc, seed: ThreadSeed, origin: unknown) {
   thread.set('messages', messages)
   doc.transact(() => threadMap(doc).set(seed.id, thread), origin)
 }
-
-export function replyToThread(
-  doc: Y.Doc,
-  id: string,
-  message: Omit<ThreadMessage, 'id'> & { id?: string },
-  origin: unknown = 'threads'
-) {
-  const messages = threadMap(doc).get(id)?.get('messages')
-  if (!(messages instanceof Y.Array)) return false
-  // The writer's client id keeps two replies sent apart (offline) distinct.
-  const messageId = message.id ?? `${id}-${doc.clientID}-${messages.length + 1}`
-  if (message.id && messages.toArray().some(item => item.id === messageId)) return true
-  if (message.replyToMessageId && !messages.toArray().some(item => item.id === message.replyToMessageId)) return false
-  doc.transact(() => messages.push([{ ...message, id: messageId }]), origin)
-  return true
-}

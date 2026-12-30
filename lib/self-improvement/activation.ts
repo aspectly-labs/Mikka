@@ -1,18 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { FactoryError } from "../factory/contract";
-import type { FactoryTask } from "../factory/store";
-import type { PublicationAdapter } from "../factory/approval";
+import type { FactoryTask } from "../factory/approval-dependencies";
+import { skillTarget } from "../factory/approval-contract";
 import {
   publicationBindingHash,
   type PublicationInput,
 } from "../factory/publication-operation";
-import type { PublicationAdapterReceipt } from "../factory/publication-receipt";
+import type { SkillReceipt } from "../factory/publication-receipt";
 import { digest } from "./contract";
 import type { createSkillEvaluations } from "./evaluations";
 import { type createSkillRegistry, resolveSkillVersion } from "./registry";
 
-const SKILL_ACTIVATION_TARGET = "mikka-builtin:run-report";
 type Registered = Awaited<ReturnType<SkillActivationDependencies["readRegisteredCandidate"]>>;
 export type SkillActivationDependencies = {
   readRegisteredCandidate: ReturnType<typeof createSkillRegistry>["readRegisteredCandidate"];
@@ -22,25 +21,8 @@ function fail(): never {
   throw new FactoryError("factorySkillActivationEvidenceRequired");
 }
 
-type ActivationEnvironment = "preview" | "production";
-type ActivationAuth = NonNullable<PublicationInput["authorization"]>;
-
-async function loadAuthorizedActivationTask(
-  tx: PoolClient | undefined,
-  input: PublicationInput,
-  environment: ActivationEnvironment,
-): Promise<{ tx: PoolClient; auth: ActivationAuth; task: FactoryTask }> {
-  const auth = input.authorization;
-  if (!tx || !auth || auth.action !== "activate_skill" || auth.target !== SKILL_ACTIVATION_TARGET || auth.targetEnvironment !== environment || !auth.binding.candidateId) fail();
-  const { rows: [task] } = await tx.query<FactoryTask>(
-    'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-    [auth.binding.taskId, auth.ownerId],
-  );
-  if (!task || task.issueId !== auth.binding.issueId || task.candidateId !== auth.binding.candidateId
-    || task.attemptId !== auth.binding.attemptId || task.revision !== auth.binding.revision
-    || task.stage !== "publish" || task.status !== "pending") fail();
-  return { tx, auth, task };
-}
+type ActivationAuth = PublicationInput["authorization"];
+type ActivationMode = "inspect" | (() => Promise<void>);
 
 async function verifyActivationEvidence(
   tx: PoolClient,
@@ -76,11 +58,10 @@ async function recordAndVerifyActivation(
   auth: ActivationAuth,
   registered: Registered,
   metadata: Registered["metadata"],
-  readOnly: boolean,
+  mode: ActivationMode,
 ) {
-  if (!readOnly) {
-    if (!input.beforeCreate) fail();
-    await input.beforeCreate();
+  if (mode !== "inspect") {
+    await mode();
     await tx.query(
       `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
       VALUES($1,$2,$3,$4,$5,'activate',$6,$7) ON CONFLICT ("publicationId",operation) DO NOTHING`,
@@ -108,24 +89,31 @@ async function recordAndVerifyActivation(
   return observed;
 }
 
-async function executeSkillActivation(
+/** The approval owner holds this task lock until the receipt and result commit.
+ * Inspection of a pre-cutover publication may only observe an existing activation. */
+export async function activateSkill(
+  tx: PoolClient,
   dependencies: SkillActivationDependencies,
-  environment: ActivationEnvironment,
+  task: FactoryTask,
   input: PublicationInput,
-  tx: PoolClient | undefined,
-  readOnly = false,
-): Promise<PublicationAdapterReceipt> {
-  const { tx: activeTx, auth, task } = await loadAuthorizedActivationTask(tx, input, environment);
-  const { registered, metadata, evaluation } = await verifyActivationEvidence(activeTx, dependencies, input, auth, task);
-  const observed = await recordAndVerifyActivation(activeTx, input, auth, registered, metadata, readOnly);
+  mode: ActivationMode,
+): Promise<SkillReceipt> {
+  const auth = input.authorization;
+  const target = skillTarget.safeParse(auth);
+  if (!target.success || !auth.binding.candidateId || task.id !== auth.binding.taskId ||
+    task.userId !== auth.ownerId || task.issueId !== auth.binding.issueId || task.candidateId !== auth.binding.candidateId ||
+    task.attemptId !== auth.binding.attemptId || task.revision !== auth.binding.revision ||
+    task.stage !== "publish" || task.status !== "pending") fail();
+  const { registered, metadata, evaluation } = await verifyActivationEvidence(tx, dependencies, input, auth, task);
+  const observed = await recordAndVerifyActivation(tx, input, auth, registered, metadata, mode);
   const reference = `skill-activation:${input.idempotencyKey}:${metadata.versionId}:sha256:${observed.artifact.sha256}`;
   return {
     reference,
     verifiedTarget: {
       kind: "skill-activation",
       operationId: input.idempotencyKey,
-      target: SKILL_ACTIVATION_TARGET,
-      environment,
+      target: target.data.target,
+      environment: target.data.targetEnvironment,
       repository: metadata.repository,
       sha: metadata.commitSha,
       reference,
@@ -141,14 +129,4 @@ async function executeSkillActivation(
       },
     },
   };
-}
-
-export function createSkillActivationAdapters(dependencies: SkillActivationDependencies): PublicationAdapter[] {
-  return (["preview", "production"] as const).map((environment) => ({
-    action: "activate_skill",
-    target: SKILL_ACTIVATION_TARGET,
-    environment,
-    execute: (input, tx) => executeSkillActivation(dependencies, environment, input, tx),
-    reconcile: (input, _checkpoint, tx) => executeSkillActivation(dependencies, environment, input, tx, true),
-  }));
 }

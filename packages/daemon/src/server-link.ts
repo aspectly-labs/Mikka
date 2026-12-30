@@ -19,12 +19,10 @@ import {
   type DeviceRepo,
   type RunAssignment,
   type RunCompletion,
-  type RunCommand,
+  type RunCommandsResponse,
   type RunPatch,
   type RunCheckpoint,
   type RunCheckpointReceipt,
-  type DaemonVersions,
-  type DeviceManagementCommand,
   type DeviceRegistered,
 } from "@mikka/protocol"
 
@@ -33,7 +31,7 @@ import type { RunChunk } from "./chunks"
 import type { ToolApprovalGate } from "./agents/tool-approval"
 import type { RunMailbox } from './run-mailbox'
 import type { RunDrive } from './run-drive'
-import type { WorkspaceReadCommand, WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
+import type { WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import type { DownloadedChatFile } from './agents/chat-files'
 import type { NativeBrokerContext } from '@mikka/protocol/subscription'
 import type { DeviceGatewaySocket } from "./device-gateway"
@@ -124,17 +122,8 @@ export interface ServerLink {
    * keep work on this machine only.
    */
   checkpointRun?(runId: string, checkpoint: RunCheckpoint): Promise<RunCheckpointReceipt | void>
-  /**
-   * Messages people sent this device's runs and stops they asked for
-   * (ADR 0018), runs queued for it (`onQueuedRuns`) and device commands.
-   * The daemon reads once per gateway push or socket open, with
-   * `waitSeconds` 0; it never long-polls (decision 2026-11-17-2215).
-   */
-  fetchCommands(
-    deviceId: string,
-    waitSeconds: number,
-    options?: FetchCommandsOptions
-  ): Promise<RunCommand[]>
+  /** One immediate read per gateway push or socket open (decision 2026-11-17-2215). */
+  fetchCommands(deviceId: string, options?: FetchCommandsOptions): Promise<RunCommandsResponse>
   answerWorkspaceRead?(deviceId: string, requestId: string, receipt: WorkspaceReadReceipt, options: { expiresAt: string; signal?: AbortSignal }): Promise<void>
   /**
    * A short-lived ticket for the device session socket. A server without a
@@ -151,16 +140,12 @@ export interface ServerLink {
 }
 
 export interface FetchCommandsOptions {
-  onMcpChecks?: (commands: import('@mikka/protocol/mcp-check').McpDeviceCheckCommand[]) => void
   signal?: AbortSignal
   workspaceSkip?: readonly string[]
-  onWorkspaceRequests?: (requests: WorkspaceReadCommand[]) => void
   skipRuns?: readonly string[]
-  onQueuedRuns?: (runIds: string[]) => void
   /**
    * The newest release this daemon knows of. Sending it asks the server for
    * releases and the oldest pending device command on this read.
    */
   updates?: { daemonLatest: string; skipDeviceCommands?: readonly string[] }
-  onUpdates?: (updates: { daemonVersions?: DaemonVersions; deviceCommands: DeviceManagementCommand[] }) => void
 }

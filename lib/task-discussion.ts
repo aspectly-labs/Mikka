@@ -6,12 +6,12 @@ export interface ThreadMessage {
   replyToMessageId?: string
   body: string
   at: string
-  /** When its author last changed the body or files; the server stamps it (lib/task-comments/authorship.ts). */
+  /** Last edit to the body or files of a saved comment. */
   editedAt?: string
-  /** A deleted message keeps its place (empty body, no files) while its thread has replies; the server stamps both. */
+  /** A deleted message keeps its place (empty body, no files) while its thread has replies. */
   deletedAt?: string
   deletedBy?: string
-  /** Inline task files the message shows (lib/task-comments/contract.ts). */
+  /** Inline task files the message shows. */
   attachments?: { id: string; name: string; size: number; mediaType: string | null }[]
 }
 

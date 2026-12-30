@@ -29,7 +29,8 @@ test('binding requires same-origin confirmation; bearer parsing never accepts co
 })
 
 test('completion clears fragments before posting only code and state to its own origin and nonce channel', async () => {
-  const response = await GET()
+  const response = await GET(new Request(flow.callback, { headers: { 'X-Request-Id': 'web-complete' } }))
+  assert.equal(response.headers.get('X-Request-Id'), 'web-complete')
   const html = await response.text()
   const script = /<script>([\s\S]+)<\/script>/.exec(html)![1]
   const digest = createHash('sha256').update(script).digest('base64')

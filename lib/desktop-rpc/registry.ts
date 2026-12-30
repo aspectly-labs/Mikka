@@ -5,13 +5,11 @@ import { changeQueuedThreadReply } from '@/app/actions/_internal/agents-thread-w
 import * as threadWorkspace from '@/app/actions/_internal/agents-workspace'
 import * as appPolicy from '@/app/actions/app-policy'
 import * as artifacts from '@/app/actions/artifacts'
-import * as auditLog from '@/app/actions/audit-log'
 import * as automations from '@/app/actions/automations'
 import * as billing from '@/app/actions/billing'
 import * as bots from '@/app/actions/bots'
 import * as collaboration from '@/app/actions/collaboration'
 import * as coordinator from '@/app/actions/coordinator'
-import * as desktopNotifications from '@/app/actions/desktop-notifications'
 import * as enabledModels from '@/app/actions/enabled-models'
 import * as environments from '@/app/actions/environments'
 import * as executionSettings from '@/app/actions/execution-settings'
@@ -48,7 +46,6 @@ import * as workspace from '@/app/actions/workspace'
 import * as workspaceSecrets from '@/app/actions/workspace-secrets'
 import * as workspaceSettings from '@/app/actions/workspace-settings'
 
-import { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction } from '@/lib/task-comments/store'
 import { desktopAccounts, desktopBootstrap, desktopSession, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { desktopActionOutputSchemas } from './output-schemas'
@@ -68,7 +65,6 @@ const modules: Record<string, Record<string, Handler>> = {
   agents: { ...agents, ...threadWorkspace, changeQueuedThreadReply },
   'app-policy': appPolicy,
   artifacts,
-  'audit-log': auditLog,
   automations,
   billing,
   bots: {
@@ -84,7 +80,6 @@ const modules: Record<string, Record<string, Handler>> = {
     session: desktopSession,
     workspaceLink: desktopWorkspaceLink,
   },
-  'desktop-notifications': desktopNotifications,
   'enabled-models': enabledModels,
   environments: {
     ...environments,
@@ -114,7 +109,6 @@ const modules: Record<string, Record<string, Handler>> = {
   projects,
   'review-settings': reviewSettings,
   'settings-activity': settingsActivity,
-  'task-comments': { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction },
   'task-domain': taskDomain,
   'task-list': taskList,
   'task-runs': taskRuns,

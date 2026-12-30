@@ -119,7 +119,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   await pool.query('insert into device_repos (id,"deviceId","userId","repoPath","remoteUrl") values ($1,$2,$3,$4,$5)', [ownerRepo,ownerDevice,owner,remoteKey(ownerRemote),ownerRemote])
   const deviceToken = `synthetic-${randomUUID()}`
   await pool.query('insert into device_tokens (id,"userId","tokenHash") values ($1,$2,$3)', [randomUUID(),member,hashDeviceToken(deviceToken)])
-  const { loadIssueDocument, encodedIssueDocument } = await import('../lib/task-comments/issue-document')
+  const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
   async function seed(id: string, remoteId = id, linked = true) {
     if (!fixtureIds.includes(id)) fixtureIds.push(id)
     const content = id === issue ? mainDoc : doc
@@ -823,6 +823,24 @@ test('provider policy preserves task tenancy and independent membership gates on
     }
     assert.equal(rejectedExternalRequests, 0)
   })
+  async function readOnlyCursor(id: string) {
+    await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [id])
+    await pool.query(`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      values('task',$1,'account',$2,ARRAY['canReadContent'])`, [id, member])
+    const initial = await withRequestContext(() => inWorkspace(member, () => issueScopeActions.pollIssue(id)))
+    assert.ok('issue' in initial && initial.issue)
+    assert.equal(initial.issue.canSteer, false)
+    assert.deepEqual(initial.issue.readOnlyDiscussions, [])
+    return initial.version
+  }
+  function privateDocument(text: string) {
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+    const document = loadIssueDocument(null, content)
+    try {
+      upsertThreadMessage(document, { threadId: 'stage', messageId: 'progress', author: 'Bot', body: text, at: new Date().toISOString() })
+      return { content, state: encodedIssueDocument(document) }
+    } finally { document.destroy() }
+  }
   const privacyEvidence: { caller: string; denied: boolean; safePublicDuplicate: boolean }[] = []
   await scopeSubtest(t, 'in-flight actions cannot mix content across a provider-generation change', async () => {
     const issueActions = await import('../app/actions/issues')
@@ -831,8 +849,7 @@ test('provider policy preserves task tenancy and independent membership gates on
     const collaboration = await import('../app/actions/collaboration')
     const { withDatabaseTransaction } = await import('../lib/db')
     const { sql } = await import('drizzle-orm')
-    const Y = await import('yjs')
-    for (const caller of ['document', 'preference', 'save', 'metadata', 'relation-target', 'duplicate-source', 'duplicate-descendant', 'history', 'members', 'options', 'get', 'poll', 'republished-document'] as const) {
+    for (const caller of ['read-only-poll', 'preference', 'save', 'metadata', 'relation-target', 'duplicate-source', 'duplicate-descendant', 'history', 'members', 'options', 'get', 'poll', 'republished-read-only-poll'] as const) {
       const target = randomUUID(); await seed(target, target, false)
       // The database never lets a task lose its number; the read must leave it exactly as it was.
       const numberBefore = Number((await pool.query('select number from issues where id=$1',[target])).rows[0].number)
@@ -841,13 +858,12 @@ test('provider policy preserves task tenancy and independent membership gates on
       for (const id of new Set([source, target])) await pool.query('insert into issue_members ("issueId","userId","memberId") values ($1,$2,$3)', [id,owner,member])
       if (caller === 'duplicate-descendant') await pool.query('update issues set content=jsonb_set(content,\'{attrs,mikka,parentId}\',to_jsonb($2::text),true) where id=$1', [target,source])
       const privateText = `synthetic-private-fence-${randomUUID()}`
-      const privateDoc = new Y.Doc(), paragraph = new Y.XmlElement('paragraph'), text = new Y.XmlText()
-      text.insert(0, privateText); paragraph.insert(0, [text]); privateDoc.getXmlFragment('default').insert(0, [paragraph])
-      const privateState = Buffer.from(Y.encodeStateAsUpdate(privateDoc)).toString('base64'); privateDoc.destroy()
+      const { content, state } = privateDocument(privateText)
+      const known = caller === 'read-only-poll' || caller === 'republished-read-only-poll' ? await readOnlyCursor(target) : undefined
       const beforeMemberIssues = Number((await pool.query('select count(*) from issues where "userId"=$1',[member])).rows[0].count)
       const invoke = async (): Promise<unknown> => {
         switch (caller) {
-          case 'document': case 'republished-document': return collaboration.exchangeDocument({id:target})
+          case 'read-only-poll': case 'republished-read-only-poll': return issueActions.pollIssue(target, known)
           case 'preference': return operations.toggleIssuePreference({id:target,kind:'favorite'})
           // Deliberately predict the future revision: optimistic concurrency
           // is not a replacement for the captured generation and current member checks.
@@ -876,10 +892,13 @@ test('provider policy preserves task tenancy and independent membership gates on
             const retired = await tx.execute(sql`UPDATE issues SET "linearSyncPolicy"='disabled',"linearSyncBlocked"=true,revision=revision+1
               WHERE id=${target} AND "workspaceId"=${workspace} AND revision=1 AND "linearSyncPolicy"='explicit' RETURNING revision`)
             assert.deepEqual(retired.rows, [{ revision: 2 }])
-            await collaboration.exchangeDocument({id:target,update:privateState})
+            // Stage the private body and discussion under the same row lock,
+            // preserving the task's number, parent and other existing metadata.
+            await tx.execute(sql`UPDATE issues SET content=jsonb_set(content,'{content}',${JSON.stringify(content.content)}::jsonb) WHERE id=${target}`)
+            await tx.execute(sql`UPDATE issue_documents SET state=${state} WHERE "issueId"=${target}`)
             const saved = await issueActions.saveIssue({id:target,revision:2,title:privateText,content:JSON.parse(doc),status:'todo',priority:'normal'})
             assert.ok('issue' in saved && saved.issue); assert.equal(saved.issue.revision,3)
-            if (caller === 'republished-document') {
+            if (caller === 'republished-read-only-poll') {
               const promoted = await promoteExistingIssueForUser(owner,{requestId:randomUUID(),issueId:target,revision:3,teamId:team,expectedTeamId:team})
               assert.ok('issue' in promoted && promoted.issue)
               assert.equal(promoted.issue.scopeVersion,2)
@@ -895,10 +914,15 @@ test('provider policy preserves task tenancy and independent membership gates on
         const row = (await pool.query('select title,content,scope,revision from issues where id=$1',[target])).rows[0]
         assert.ok(row.title===privateText && JSON.stringify(row.content).includes(privateText))
         assert.equal(row.scope,'workspace')
-        assert.equal(row.revision,caller==='republished-document'?4:3)
+        assert.equal(row.revision,caller==='republished-read-only-poll'?4:3)
         assert.equal(readIssueMetadata(row.content).number, numberBefore, 'an obsolete generation read must not change the existing task number')
         assert.equal(Number((await pool.query('select count(*) from issues where "userId"=$1',[member])).rows[0].count),beforeMemberIssues+(safePublicDuplicate?1:0))
         assert.equal((await pool.query('select count(*)::int n from issues where "userId"=$1 and content::text like $2',[member,`%${privateText}%`])).rows[0].n,0)
+        if (known) {
+          const current = await withRequestContext(() => inWorkspace(member, () => issueActions.pollIssue(target, known)))
+          assert.ok('issue' in current && current.issue)
+          assert.equal(current.issue.readOnlyDiscussions?.[0].messages[0].body, privateText)
+        }
         assert.equal(rejectedExternalRequests, 0, caller)
         privacyEvidence.push({caller,denied:!safePublicDuplicate,safePublicDuplicate})
       } finally { if(response) await Promise.allSettled([response]) }
@@ -908,15 +932,18 @@ test('provider policy preserves task tenancy and independent membership gates on
   await scopeSubtest(t, 'member reads blocked on the task lock reject a later suspension without a provider-generation change',async()=>{
     const collaboration=await import('../app/actions/collaboration')
     const {withIssueMetadata}=await import('../lib/issue-metadata')
-    for(const caller of ['get','poll','document'] as const) {
+    for(const caller of ['get','poll','members','cached-read-only-poll'] as const) {
       const id=randomUUID();await seed(id,id,false)
-      const known=await withRequestContext(()=>inWorkspace(member,()=>collaboration.exchangeDocument({id})))
+      const known=await readOnlyCursor(id)
       const original=(await pool.query('select "workspaceId","scopeVersion","linearSyncPolicy",number from issues where id=$1',[id])).rows[0]
       const privateText=`synthetic-revoked-member-${randomUUID()}`
-      const content=withIssueMetadata({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:privateText}]}]},{...readIssueMetadata(JSON.parse(doc)),number:Number(original.number)})
-      const document=loadIssueDocument(null,content)
-      const state=encodedIssueDocument(document);document.destroy()
-      const invoke=async():Promise<unknown>=>caller==='get'?issueScopeActions.getIssue(id):caller==='poll'?issueScopeActions.pollIssue(id):collaboration.exchangeDocument({id})
+      const {content:body,state}=privateDocument(privateText)
+      const content=withIssueMetadata(body,{...readIssueMetadata(JSON.parse(doc)),number:Number(original.number)})
+      const invoke=async():Promise<unknown>=>{
+        if(caller==='get') return issueScopeActions.getIssue(id)
+        if(caller==='members') return collaboration.listMembers(id)
+        return issueScopeActions.pollIssue(id,caller==='poll'?undefined:known)
+      }
       const writer=await pool.connect()
       let reading:Promise<{value?:unknown;error?:unknown}>|undefined
       try {
@@ -934,7 +961,7 @@ test('provider policy preserves task tenancy and independent membership gates on
         assert.equal(JSON.stringify(answer).includes(privateText),false)
         const fresh=await withRequestContext(()=>inWorkspace(member,invoke)).then(value=>({value}),error=>({error}))
         assert.equal(('error' in fresh?fresh.error as {code?:string}:undefined)?.code??('value' in fresh?(fresh.value as {error?:string})?.error:undefined),'issueNotFound')
-        await assert.rejects(withRequestContext(()=>inWorkspace(member,()=>collaboration.exchangeDocument({id,known:known.version}))),error=>(error as {code?:string}).code==='issueNotFound')
+        assert.equal((await withRequestContext(()=>inWorkspace(member,()=>issueScopeActions.pollIssue(id,known)))).error,'issueNotFound')
         assert.deepEqual((await pool.query('select "workspaceId","scopeVersion","linearSyncPolicy",number from issues where id=$1',[id])).rows[0],original)
         const ownerRead=await withRequestContext(()=>inWorkspace(owner,()=>issueScopeActions.getIssue(id)))
         assert.ok('issue' in ownerRead && ownerRead.issue);assert.equal(ownerRead.issue.title,privateText)

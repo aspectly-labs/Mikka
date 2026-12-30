@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
+import { measured } from "../tests/helpers/read-metrics";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { ExecutionSettings } from "./execution-settings";
 import { createRequestScope, runRequestScope } from "../apps/api/src/context";
@@ -221,6 +222,35 @@ test(
       await pool.query(`UPDATE byos_connections SET "accountLabel"='Claude Max', quota='{"plan":"Max"}' WHERE id=$1`, [connection]);
       const option = (await settings.botModels(alice))[0];
       assert.equal(option.accountLabel, 'Claude Max'); assert.equal(option.plan, 'Max');
+      await t.test("a 500-model refresh has a fixed database budget and reuses the cached catalogue", async t => {
+        const provider = await catalogueProvider();
+        const ids = Array.from({ length: 500 }, (_, i) => `offered-${i}`);
+        const ensure = () => settings.ensureCatalogues(other, 8000, provider.discover, { codexPriority: true });
+        const started = performance.now();
+        const pending = measured(ensure);
+        try {
+          await beforeDeadline(provider.received, "missing catalogue never reached the provider");
+          provider.reply(ids.map((id, i) => ({ id, prioritySupported: i < 2 ? i === 0 : undefined })));
+          const cold = await pending;
+          const cachedAt = performance.now();
+          const hot = await measured(ensure);
+          t.diagnostic(JSON.stringify({
+            cold: { statements: cold.statements, resultBytes: cold.resultBytes, ms: cachedAt - started },
+            hot: { statements: hot.statements, resultBytes: hot.resultBytes, ms: performance.now() - cachedAt },
+          }));
+          assert.equal(cold.value, true);
+          assert.equal(hot.value, false);
+          assert.equal(provider.calls.length, 1);
+          const rows = await settings.botModels(other);
+          assert.deepEqual(new Set(rows.map(row => row.modelId)), new Set(ids));
+          assert.ok(rows.every(row => row.consumerId === row.bindingId && row.workspaceId === alice.workspaceId));
+          assert.deepEqual((await pool.query('SELECT "modelCatalog" FROM byos_connections WHERE id=$1', [connection])).rows[0].modelCatalog, {
+            revision: "1", models: ids, webSearchVersion: 1, priorityVersion: 1, prioritySupport: { "offered-0": true, "offered-1": false },
+          });
+          assert.equal(hot.statements, 1);
+          assert.ok(cold.statements <= 7, `catalogue refresh issued ${cold.statements} statements`);
+        } finally { await provider.close(); await pending; }
+      });
       const refreshed = await settings.refreshBotModels(alice, connection, async (owner, id) => {
         assert.equal(owner, 'alice'); assert.equal(id, connection);
         return [{id:'provider-model',prioritySupported:false}, {id:'provider-model',prioritySupported:false}, {id:'second-provider-model',prioritySupported:true}];
@@ -285,7 +315,7 @@ test(
           await beforeDeadline(provider.received, "manual refresh never reached the provider");
           assert.equal(provider.calls[0].signal, undefined, "only an explicit caller budget may add the menu deadline");
           provider.reply([{ id: "provider-model" }, { id: "second-provider-model" }]);
-          assert.deepEqual((await pending).map(row => row.modelId).sort(), legacyCatalogue.models);
+          assert.deepEqual(await pending, refreshed, "relisting the same models preserves their binding identities");
           assert.equal((await pool.query('SELECT "modelCatalog" FROM byos_connections WHERE id=$1', [connection])).rows[0].modelCatalog.priorityVersion, 1);
         } finally {
           await provider.close(); await Promise.allSettled([pending]);
@@ -543,7 +573,8 @@ test(
       assert.equal((await settings.botModels(teammate)).length,0,'bob is never offered her credential');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'hers still works');
       sessionOwner = null;
-      await assert.rejects(actions.listBotModels());
+      await assert.rejects(actions.getBotModelMenu(bot, alice.workspaceId), { code: "authRequired" });
+      await assert.rejects(actions.getUsageLimits(alice.workspaceId), { code: "authRequired" });
       sessionOwner = "alice";
       await pool.query(
         `UPDATE byos_connections SET state='disconnected' WHERE id=$1`,

@@ -75,7 +75,8 @@ test('memory uses authoritative membership across two real PostgreSQL databases'
       { id: otherBot, ownerId: owner, workspaceId: b, name: 'Other workspace memory' },
     ])
     await db.insert(schema.coordinatorSessions).values([
-      { userId: owner, botId, leaseHolder: 'synthetic-authority-turn' }, { userId: owner, botId: otherBot },
+      { userId: owner, botId, leaseHolder: 'synthetic-authority-turn' },
+      { userId: owner, botId: otherBot, leaseHolder: 'synthetic-other-turn' },
     ])
     await db.insert(schema.issues).values({ id: otherTask, userId: owner, workspaceId: b, ownershipState: 'bound', title: 'Synthetic other workspace task', content: {}, status: 'todo', priority: 'normal' })
     let factId = ''
@@ -102,8 +103,9 @@ test('memory uses authoritative membership across two real PostgreSQL databases'
       assert.equal(await memory.setMemoryFactScope(owner, personal, factId, { kind: 'global', ids: [] }), true)
     })
     await t.test('global facts never reveal another workspace usage or an unverified source locator', async () => {
-      assert.equal(await memory.recordMemoryFactUsage(owner, b, { eventId: randomUUID(), kind: 'thread', targetId: otherBot, url: '/mikka/chat' }, [factId]), 1)
-      assert.equal(await memory.recordMemoryFactUsage(owner, b, { eventId: randomUUID(), kind: 'task', targetId: otherTask, url: '/mikka/tasks' }, [factId]), 1)
+      assert.match(await memory.memoryForBotPrompt(owner, otherBot, true), /Authoritative memory fact/)
+      // Historical task receipts remain readable alongside current Bot prompt usage.
+      await db.insert(schema.userFactUses).values({ factId, userId: owner, eventId: randomUUID(), targetKind: 'task', targetId: otherTask })
       await db.update(schema.userFacts).set({ sourceKind: 'thread', sourceId: otherBot, sourceUrl: '/mikka/chat' }).where(eq(schema.userFacts.id, factId))
       const pinned = Object.defineProperty({ id: owner }, tokenWorkspace, { value: a })
       const here = (await memory.readMemoryView(pinned, a)).facts.find(fact => fact.id === factId)!
@@ -112,10 +114,15 @@ test('memory uses authoritative membership across two real PostgreSQL databases'
       assert.deepEqual(here.source, { kind: 'thread', id: null, url: null })
       const there = (await memory.readMemoryView(owner, b)).facts.find(fact => fact.id === factId)!
       assert.equal(there.usedCount, 2)
-      assert.deepEqual(new Set(there.recentUses.map(use => use.id)), new Set([otherBot, otherTask]))
+      assert.deepEqual(new Set(there.recentUses.map(({ kind, id, url }) => ({ kind, id, url }))), new Set([
+        { kind: 'thread', id: otherBot, url: withBasePath(workspaceLink({ bot: otherBot })) },
+        { kind: 'task', id: otherTask, url: withBasePath(workspaceLink({ issue: otherTask })) },
+      ]))
       assert.deepEqual(there.source, { kind: 'thread', id: otherBot, url: withBasePath(workspaceLink({ bot: otherBot })) })
       await db.update(schema.issues).set({ content: { attrs: { mikka: { deletedAt: new Date().toISOString() } } } }).where(eq(schema.issues.id, otherTask))
-      assert.equal((await memory.readMemoryView(owner, b)).facts.find(fact => fact.id === factId)?.usedCount, 1, 'a deleted task is no longer a visible use target')
+      const afterDelete = (await memory.readMemoryView(owner, b)).facts.find(fact => fact.id === factId)!
+      assert.equal(afterDelete.usedCount, 1)
+      assert.deepEqual(afterDelete.recentUses.map(use => use.id), [otherBot], 'a deleted task is no longer a visible use target')
       for (const sourceKind of ['decision', 'file'] as const) {
         await db.update(schema.userFacts).set({ sourceKind, sourceId: 'unverified-target', sourceUrl: '/mikka/unverified' }).where(eq(schema.userFacts.id, factId))
         assert.deepEqual((await memory.readMemoryView(pinned, a)).facts.find(fact => fact.id === factId)?.source, { kind: sourceKind, id: null, url: null })

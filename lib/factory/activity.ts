@@ -1,4 +1,5 @@
 import { taskFactoryEvents } from '../task-factory-events'
+import { factoryOutcome } from './contract'
 import type { PoolClient } from 'pg'
 import { readFactoryComputerSessions } from '../cloud-computer/thread-machine-sessions'
 import { projectFactoryAttempts, type FactoryAttemptTransitionSource } from './attempt-view'
@@ -6,7 +7,7 @@ import { readAttemptHistory } from './execution-view'
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { readFactoryFlow, type FactoryNeedsYou } from './public-flow'
+import { publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
 import { factoryTaskReader, githubPullRequest, iso, text, type Instant } from './task-view'
 
@@ -19,6 +20,22 @@ interface FactoryActivityWait {
   startedAt: string; endedAt: string | null; durationMs: number
 }
 type PlanReference = { artifactId: string; version: number; url: string }
+
+/** A follow-up reuses the task ID. Keep prior answers out of the new question's activity. */
+function currentAnswers<T extends { id: string; requestEpoch?: string | null; runId: string | null }>(attempts: T[],
+  sourceEventId: string, hiddenAttempts: Set<string>, hiddenRuns: Set<string>) {
+  return attempts.filter(attempt => {
+    if (attempt.requestEpoch === sourceEventId) return true
+    hiddenAttempts.add(attempt.id)
+    if (attempt.runId) hiddenRuns.add(attempt.runId)
+    return false
+  })
+}
+
+function answerTransition(event: TransitionRow) {
+  const { stage, status } = event
+  return stage && status ? { ...event, stage: publicFactoryState({ stage, status }, { outcome: 'answer' }).stage } : event
+}
 
 function attention(stage: FactoryTask['stage'] | null, status: FactoryTask['status'] | null): FactoryNeedsYou['kind'] | null {
   if (!stage || !status || status === 'cancelled' || status === 'revoked') return null
@@ -85,24 +102,24 @@ export const readFactoryActivity = factoryTaskReader(projectFactoryActivity)
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
 async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const flow = await readFactoryFlow(tx, task)
+  const outcome = factoryOutcome(task)
   const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
       (SELECT min(m."finishedAt") FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
        WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND c.kind='repository') AS "mergedAt",
       (SELECT min(a."createdAt") FROM factory_deliverable_acceptances a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
        WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND c.kind IN ('report','deliverable')) AS "acceptedAt",
-      (SELECT max(a."finishedAt") FROM factory_attempts a WHERE a."taskId"=t.id AND a.stage='execute' AND a.status='passed') AS "answeredAt",
+      (SELECT a."finishedAt" FROM factory_attempts a WHERE a."taskId"=t.id AND a.id=t."attemptId" AND a.stage='execute' AND a.status='passed') AS "answeredAt",
       (SELECT min(e."createdAt") FROM factory_events e WHERE e."taskId"=t.id
        AND e.request->'change'->>'action' IN ('cancel','revoke') AND e.result->'task'->>'id'=t.id::text
        AND e.result->'task'->>'status' IN ('cancelled','revoked')) AS "cancelledAt"
      FROM factory_tasks t WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
-  const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion === 'accepted' ? 'accepted'
-    : flow.completion === 'answered' ? 'answered' : flow.completion === 'merged' ? 'merged' : null
-  const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
-    : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
+  const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion ?? null
+  const endedAt = endedAtSource && iso(times[`${endedAtSource}At`])
   const observedAt = iso(times.observedAt)!
   const { rows: allAttempts, hiddenRuns, hiddenAttempts, scopedWorkspace } = await readAttemptHistory(tx, task, 'activity')
   const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))
+  const current = outcome === 'answer' ? currentAnswers(attempts, task.sourceEventId, hiddenAttempts, hiddenRuns) : attempts
   const { rows: events } = await tx.query<TransitionRow>(`SELECT e."eventId" AS id,e."createdAt",e.request->'change'->>'action' AS action,
       e.request->>'kind' AS kind,e.result->'task'->>'attemptId' AS "attemptId",e.request->'binding'->>'attemptId' AS "previousAttemptId",
       e.result->'task'->>'stage' AS stage,e.result->'task'->>'status' AS status,
@@ -110,12 +127,12 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
       e.result->'task'->>'id' AS "taskId",e.result->'task'->>'candidateId' AS "receiptCandidateId"
     FROM factory_events e WHERE e."taskId"=$1 AND e.result->'task'->>'id'=$1::text
     ORDER BY e."createdAt",revision,e."eventId"`, [task.id])
-  const presentation = projectFactoryAttempts(attempts, events)
-  const timelineAttempts = attempts.map(attempt => ({ id: attempt.id, runId: attempt.runId, candidateId: attempt.candidateId,
+  const presentation = projectFactoryAttempts(current, events, outcome)
+  const timelineAttempts = current.map(attempt => ({ id: attempt.id, runId: attempt.runId, candidateId: attempt.candidateId,
     position: attempt.position, ...presentation.get(attempt.id)!, status: attempt.status,
     artifactIds: [] as string[], plan: null as PlanReference | null,
     createdAt: iso(attempt.createdAt), startedAt: iso(attempt.startedAt), endedAt: iso(attempt.runId ? attempt.runFinishedAt : attempt.finishedAt) }))
-  const agents = attempts.filter(attempt => attempt.runId !== null).map(attempt => ({
+  const agents = current.filter(attempt => attempt.runId !== null).map(attempt => ({
     attemptId: attempt.id, runId: attempt.runId!, candidateId: attempt.candidateId, ...presentation.get(attempt.id)!,
     status: attempt.runStatus, createdAt: iso(attempt.runCreatedAt), startedAt: iso(attempt.startedAt), endedAt: iso(attempt.runFinishedAt),
     agentId: attempt.agentId, name: text(attempt.agentName), harness: text(attempt.harness), model: text(attempt.model),
@@ -123,7 +140,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     artifactIds: [] as string[], plan: null as PlanReference | null,
   }))
   const computers = (await readFactoryComputerSessions(tx, task)).filter(session => !hiddenRuns.has(session.runId))
-  const media = await readFactoryTaskMedia(tx, task)
+  const media = (await readFactoryTaskMedia(tx, task)).filter(capture => !hiddenRuns.has(capture.runId))
   const documents = (await readFactoryActivityDocuments(tx, task)).filter(document => !hiddenRuns.has(document.runId))
   const { rows: publications } = await tx.query<{ runId: string; attemptId: string; candidateId: string | null; url: string; title: string | null; state: string | null; createdAt: Instant }>(
     `SELECT r.id AS "runId",attempt.id AS "attemptId",attempt."candidateId",p."pullRequest"->>'url' AS url,
@@ -132,7 +149,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     JOIN run_publications p ON p."runId"=r.id AND p."userId"=$2 AND p."issueId"=$3
     WHERE attempt."taskId"=$1 AND p.status='published' AND p."pullRequest" IS NOT NULL ORDER BY p."updatedAt",r.id`,
     [task.id, task.userId, task.issueId])
-  const attemptsByRun = new Map(attempts.filter(attempt => attempt.runId).map(attempt => [attempt.runId!,attempt.id]))
+  const attemptsByRun = new Map(current.filter(attempt => attempt.runId).map(attempt => [attempt.runId!,attempt.id]))
   const artifacts = [
     ...documents,
     ...media.map(capture => ({ ...capture, id: capture.captureId, attemptId: attemptsByRun.get(capture.runId) ?? null })),
@@ -166,7 +183,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   if (flow.needsYou && !hiddenAttempts.has(task.attemptId) && !(flow.needsYou.kind === 'question' && questions.hasWaitingReceipt)
       && !waits.some(wait => wait.kind === flow.needsYou!.kind && wait.endedAt === null)) {
     waits.push({ id: `attention:${task.attemptId}`, kind: flow.needsYou.kind, attemptId: task.attemptId,
-      runId: attempts.find(attempt => attempt.id === task.attemptId)?.runId ?? null,
+      runId: current.find(attempt => attempt.id === task.attemptId)?.runId ?? null,
       startedAt: flow.needsYou.since, endedAt: null, durationMs: Math.max(0, Date.parse(observedAt) - Date.parse(flow.needsYou.since)) })
   }
   waits.sort((a,b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id))
@@ -190,6 +207,6 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     task: { ...taskFlow, status: task.status, createdAt: iso(times.createdAt), startedAt: starts[0] ?? null,
       endedAt, endedAtSource: endedAt ? endedAtSource : null },
     timeline: { attempts: timelineAttempts, computers, waits }, agents, artifacts,
-    events: taskFactoryEvents(task.id, events, attempts, artifacts),
+    events: taskFactoryEvents(task.id, outcome === 'answer' ? events.map(answerTransition) : events, current, artifacts),
   }
 }

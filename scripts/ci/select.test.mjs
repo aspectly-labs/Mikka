@@ -413,7 +413,7 @@ test('on a pull request Desktop follows its Nx closure, its workflow, and lockfi
   assert.equal((await pr([shared])).desktop, true, shared)
   // A file only desktop.yml runs (test:platform) is a Desktop input too.
   for (const file of desktopEntryFiles(process.cwd(), plan.files)) assert.ok(closure.has(file), file)
-  assert.ok(desktopEntryFiles(process.cwd(), plan.files).some(file => file.startsWith('lib/platform/')))
+  assert.ok(desktopEntryFiles(process.cwd(), plan.files).includes('lib/app-build.test.ts'))
   for (const [inputs, expected] of [[{ lockfile: false }, false], [{ lockfile: true }, true], [{}, true]]) {
     assert.equal((await pr(['pnpm-lock.yaml'], { desktopInputs: inputs })).desktop, expected, JSON.stringify(inputs))
   }

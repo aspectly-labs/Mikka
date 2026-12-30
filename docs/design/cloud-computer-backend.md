@@ -14,8 +14,7 @@ and the separate [credential exposure boundary](decisions/2026-11-08-0240-creden
 rules. E2B sandboxes use their owner's personal E2B key. Bot machines are keyed
 by workspace and owner. A task's cloud machine belongs exclusively to that task.
 
-- Design review page: https://claude.ai/artifact/G8aEuFM4rwvGFeZbPYyVwU
-- Figma: file `zPe5LKycb2XuT1ivCLRw07`, section "云端电脑" (node `102:65`)
+- Historical design review page: https://claude.ai/artifact/G8aEuFM4rwvGFeZbPYyVwU
 - Related: #147 (computer use), #161 (local CUA driver, workspace computer policy), #157
   (remote desktop, superseded by this document)
 
@@ -354,9 +353,8 @@ The 添加设备 flow already exists server-side: `POST /api/devices/ssh` stream
 
 ## 6. Not in scope for the backend
 
-All UI (details page, chat card, viewer, dialogs), copy and styling. Those follow
-the Figma section above and are built in a separate frontend thread once
-section 5 is settled.
+Mikka-frontend owns the details page, chat card, viewer, dialogs, copy and styling.
+After settling section 5, use the [frontend design guide](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma) for that work.
 
 ## 7. Open questions for the backend owner
 

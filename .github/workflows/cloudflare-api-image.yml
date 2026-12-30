@@ -1,13 +1,9 @@
 name: Cloudflare API image
 # One-button release (decision 2026-12-01-1500): a rebuild's run name carries its release intent. The selectors read
 # it as the run's `display_title` (scripts/release/rebuild-provenance.mjs); only a promoter's `Release main to
-# production` promotes without autoProduction. Push and pull request runs keep their usual titles.
-run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.overlay_sha != '' && 'Publish API image' || (inputs.release == 'production' && 'Release main to production' || 'Rebuild main')) || (github.event_name == 'pull_request' && github.event.pull_request.title || github.event.head_commit.message) }}
+# production` promotes without autoProduction.
+run-name: ${{ inputs.overlay_sha != '' && 'Publish API image' || (inputs.release == 'production' && 'Release main to production' || 'Rebuild main') }}
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       overlay_sha:
@@ -27,19 +23,14 @@ env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324' }}
 jobs:
   source:
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.overlay_sha == '')
+    if: inputs.overlay_sha == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - uses: ./.github/actions/zero-install-protocol
-      - name: Verify public API and runtime provenance without credentials
-        run: node --test scripts/cloudflare-ci.test.mjs scripts/cloudflare-native-oci.test.mjs scripts/cloudflare-cloud-ci.test.mjs scripts/cloudflare-marketing-ci.test.mjs scripts/cloudflare-runtime-release.test.mjs scripts/cloudflare-registry-credentials.test.mjs scripts/load-cloudflare-api-receipt.test.mjs lib/deployment-id.test.mjs scripts/release/service-builds.test.mjs scripts/release/service-build-ci.test.mjs scripts/release/zero-install-protocol.test.mjs
+      - uses: ./.github/actions/cloudflare-source
   publish:
     permissions:
       contents: read

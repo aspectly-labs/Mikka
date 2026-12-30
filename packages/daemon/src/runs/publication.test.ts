@@ -12,23 +12,12 @@ const runAssignment: RunAssignment = {
   harness: "mock",
 }
 
-it.each([true, false])("honors the Factory check's command inference setting (%s)", async (inferCommand) => {
-  const assignment: RunAssignment = { ...runAssignment, factoryCheck: { stage: "verify", inferCommand, reportOnly: false } }
-  const signal = new AbortController().signal
-  const verify = vi.fn<NonNullable<PublicationDeps["verify"]>>(async () => ({
-    exitCode: 0, signal: null, timedOut: false, output: "checks passed",
-  }))
-  const publish = vi.fn<NonNullable<PublicationDeps["publisher"]>["publish"]>(async () => ({
-    branch: "mikka/issue", commit: "a".repeat(40), pushed: false, remote: null,
-  }))
-  const snapshot = vi.fn(async () => "verified-tree")
-  const result = await verifyAndPublish({
+function publicationContext(assignment: RunAssignment, signal = new AbortController().signal) {
+  return {
     deps: {
       adapterStateDir: "/fixture/adapters",
       journal: { get: () => undefined, update: vi.fn() },
       worktrees: { changedFiles: async () => ["package.json"] },
-      verify,
-      publisher: { snapshot, publish },
     },
     runId: assignment.runId,
     assignment,
@@ -40,6 +29,104 @@ it.each([true, false])("honors the Factory check's command inference setting (%s
     isStopping: () => false,
     logPublishError: vi.fn(),
     emitPublish: vi.fn(),
+  }
+}
+
+const repositorySelection = {
+  repository: "example/correct", reason: "The README identifies a different repository.",
+  observedRemote: null, observedHead: "a".repeat(40),
+}
+const issue = { key: "one", title: "First issue", criteria: [{ body: "It works" }] }
+const plan = {
+  specId: "10000000-0000-4000-8000-000000000001",
+  spec: { title: "Plan", sections: [{ heading: "Goals", items: ["Ship it"] }] },
+  split: { issues: [issue] },
+}
+
+it("admits plans and repository changes only for the assigned work and stop", async () => {
+  const report = { kind: "blocked", summary: "Still useful", plan, repositorySelection }
+  const blocked = { type: "exit", outcome: "failed", stopReason: "blocked", report } as const
+  const implement = { ...runAssignment, kind: "implement" } as const
+  const ordinary = { ...baseReport("Still useful"), filesChanged: ["package.json"] }
+  const check = { ...implement, factoryCheck: { stage: "review", reportOnly: true, inferCommand: false } } as const
+  expect((await verifyAndPublish(publicationContext(check), blocked))?.report).toEqual(ordinary)
+  expect((await verifyAndPublish(publicationContext(implement), {
+    type: "exit", outcome: "succeeded", stopReason: "submitted", report,
+  }))?.report).toEqual(ordinary)
+  expect((await verifyAndPublish(publicationContext(implement), blocked))?.report).toEqual({ ...ordinary, repositorySelection })
+  expect((await verifyAndPublish(publicationContext(implement), {
+    ...blocked, report: { ...report, repositorySelection: { ...repositorySelection, observedHead: "invalid" } },
+  }))?.report).toEqual(ordinary)
+})
+
+it("keeps valid siblings when an adapter sends a broken plan or malformed fields", async () => {
+  const result = await verifyAndPublish(publicationContext({ ...runAssignment, kind: "plan" }), {
+    type: "exit", outcome: "succeeded", stopReason: "submitted", report: {
+      summary: "Partial notes", awaitingCi: "-".repeat(36), openQuestions: ["Valid", null],
+      plan: { ...plan, split: { issues: [{ ...issue, blockedBy: ["unknown"] }] } },
+      question: { question: "Missing ID" }, blockedOn: { secret: "private" }, reviewVerdict: "invented",
+      verificationCommand: { command: "do not run", basis: "  " }, verify: { status: "passed" },
+      sourceCommit: "f".repeat(40), publish: { pushed: true }, filesChanged: ["invented"],
+    },
+  })
+  expect(result?.report).toEqual({ ...baseReport("Partial notes"), filesChanged: ["package.json"] })
+})
+
+it("keeps only admitted report fields when cancellation interrupts collection", async () => {
+  const controller = new AbortController()
+  const context = publicationContext({ ...runAssignment, kind: "fix" }, controller.signal)
+  context.deps.worktrees.changedFiles = async () => {
+    context.active.cancelRequested = true
+    controller.abort()
+    return []
+  }
+  const result = await verifyAndPublish(context, {
+    type: "exit", outcome: "succeeded", stopReason: "submitted", report: {
+      summary: "Stopped", awaitingCi: { private: true }, repositorySelection, plan,
+      verify: { status: "passed" }, failureDetails: { private: true }, safePoint: { session: "exited" },
+    },
+  })
+  expect(result?.stopReason).toBe("cancelled")
+  expect(result?.report).toEqual(baseReport("Stopped"))
+})
+
+it("bounds text and salvages the first 200 valid criteria, skipping malformed entries", async () => {
+  const long = "x".repeat(10_001)
+  const result = await verifyAndPublish(publicationContext(runAssignment), {
+    type: "exit", outcome: "succeeded", stopReason: "submitted", report: {
+      summary: long, openQuestions: Array(51).fill(long), nextStep: long, blockedOn: long,
+      previewDatabaseBranch: "  " + long, verificationCommand: { command: long, basis: long },
+      criteria: [
+        null, { passed: true }, { text: "No reason", passed: false, status: "unverified" },
+        { text: long, passed: false, evidence: long, exitCode: 0, private: true },
+        ...Array.from({ length: 200 }, (_, i) => ({ text: String(i), passed: true })),
+      ],
+    },
+  })
+  const report = result!.report
+  expect(report.summary).toHaveLength(10_000)
+  expect(report.openQuestions).toEqual(Array(50).fill("x".repeat(2_000)))
+  expect(report.nextStep).toHaveLength(2_000)
+  expect(report.blockedOn).toHaveLength(500)
+  expect(report.previewDatabaseBranch).toEqual("x".repeat(500))
+  expect(report.verificationCommand).toEqual({ command: "x".repeat(2_000), basis: "x".repeat(2_000) })
+  expect(report.criteria).toHaveLength(200)
+  expect(report.criteria?.[0]).toEqual({ text: "x".repeat(2_000), passed: false, evidence: "x".repeat(10_000) })
+  expect(report.criteria?.at(-1)?.text).toBe("198")
+})
+
+it.each([true, false])("honors the Factory check's command inference setting (%s)", async (inferCommand) => {
+  const assignment: RunAssignment = { ...runAssignment, factoryCheck: { stage: "verify", inferCommand, reportOnly: false } }
+  const verify = vi.fn<NonNullable<PublicationDeps["verify"]>>(async () => ({
+    exitCode: 0, signal: null, timedOut: false, output: "checks passed",
+  }))
+  const publish = vi.fn<NonNullable<PublicationDeps["publisher"]>["publish"]>(async () => ({
+    branch: "mikka/issue", commit: "a".repeat(40), pushed: false, remote: null,
+  }))
+  const snapshot = vi.fn(async () => "verified-tree")
+  const context = publicationContext(assignment)
+  const result = await verifyAndPublish({
+    ...context, deps: { ...context.deps, verify, publisher: { snapshot, publish } },
   }, {
     type: "exit",
     outcome: "succeeded",

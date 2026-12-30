@@ -1,7 +1,7 @@
 import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
 import { codexGoalExecutionSchema } from '@mikka/protocol/run'
-import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
-import { codexFailureInfo, codexFailureMessage, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
+import type { RunFailure } from "@mikka/protocol/run-failure"
+import { codexFailureInfo, codexFailureMessage, codexTurnFailure, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
 import { codexQuotaSignal, mergeQuota, type CodexRateLimits, type QuotaSignal } from "../runs/quota-exhausted"
 // Codex adapter (ADR 0003): the user's own signed-in `codex app-server`,
 // one process per session, run directly (no sandbox; approvals "never" and
@@ -53,7 +53,7 @@ import { toolOutputTail, type RunChunk } from "../chunks"
 import { DAEMON_VERSION } from "../paths"
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
-import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
+import { ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { normalizeCodexCommands, normalizeCommandName } from "@mikka/protocol/slash-commands"
 import type {
   DeltaNotification,
@@ -126,73 +126,6 @@ function toml(value: string | string[]): string {
 
 function text(value: string): UserInput[] {
   return [{ type: "text", text: value, text_elements: [] }]
-}
-
-/** Only a terminal app-server provider error may reach this classifier. */
-export function codexProviderFailure(error: unknown): ProviderFailure | undefined {
-  if (!error || typeof error !== "object") return undefined
-  const value = error as Record<string, unknown>
-  // turn/start can reject through JSON-RPC's structured error data.
-  if (value.data && typeof value.data === "object" && "codexErrorInfo" in value.data) {
-    const data = value.data as Record<string, unknown>
-    return codexProviderFailure({ ...data, message: typeof data.message === "string" ? data.message : value.message })
-  }
-  const info = codexFailureInfo(error)
-  const categories: Partial<Record<CodexFailureInfo["category"], string>> = {
-    unauthorized: "authentication_failed", rateLimitExceeded: "rate_limit",
-    serverOverloaded: "overloaded", flexUnavailable: "overloaded", internalServerError: "server_error",
-    httpConnectionFailed: "connection_error", responseStreamConnectionFailed: "connection_error",
-    responseStreamDisconnected: "connection_error", responseTooManyFailedAttempts: "connection_error",
-  }
-  const category = categories[info.category]
-  const unspecified = ["unknown", "other", "rpc_refused"].includes(info.category)
-  const modelRefusal = info.category === "badRequest"
-  if (!category && !unspecified && !modelRefusal) return undefined
-  const httpError = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"].includes(info.category)
-  const diagnostic = (httpError || unspecified || modelRefusal) && typeof value.message === "string" ? value.message : ""
-  const bodyStart = diagnostic.indexOf("{")
-  const bodyEnd = diagnostic.lastIndexOf("}")
-  const prefixStatus = /^(?:stream disconnected before completion:\s*)?(?:unexpected status|HTTP status|API Error:)\s*([1-5]\d{2})\b/i.exec(diagnostic)?.[1]
-  // Some official versions retain only this native API status prefix in the
-  // terminal error. No arbitrary model/tool HTTP text is searched.
-  if ((unspecified || modelRefusal) && !prefixStatus) {
-    const failure = classifyProviderFailure(error)
-    return modelRefusal && failure?.kind !== "model" ? undefined : failure
-  }
-  const failure = classifyProviderFailure({
-    status: info.httpStatus ?? (prefixStatus ? Number(prefixStatus) : undefined),
-    code: category,
-    ...(bodyStart >= 0 && bodyEnd >= bodyStart ? { responseBody: diagnostic.slice(bodyStart, bodyEnd + 1) } : {}),
-  })
-  return modelRefusal && failure?.kind !== "model" ? undefined : failure
-}
-
-/** Turn errors are a trusted CLI boundary; arbitrary messages elsewhere are not. */
-function captureCodexRunFailure(error: unknown, context: RunFailureContext): RunFailure {
-  if (failureFrom(error)) return captureRunFailure(error, context)
-  if (!error || typeof error !== "object") return captureRunFailure(error, context)
-  const outer = error as Record<string, unknown>
-  const data = outer.data && typeof outer.data === "object" ? outer.data as Record<string, unknown> : undefined
-  const value = data && "codexErrorInfo" in data ? { ...data, message: typeof data.message === "string" ? data.message : outer.message } : outer
-  const info = codexFailureInfo(value)
-  const codes: Partial<Record<CodexFailureInfo["category"], string>> = {
-    unauthorized: "authentication_failed", usageLimitExceeded: "usage_limit_exceeded", contextWindowExceeded: "context_window_exceeded",
-    rateLimitExceeded: "rate_limit", serverOverloaded: "overloaded", flexUnavailable: "overloaded", internalServerError: "server_error",
-    httpConnectionFailed: "connection_error", responseStreamConnectionFailed: "connection_error", responseStreamDisconnected: "connection_error", responseTooManyFailedAttempts: "connection_error",
-  }
-  const diagnostic = typeof value.message === "string" ? value.message : ""
-  const prefix = /^(?:stream disconnected before completion:\s*)?(?:unexpected status|HTTP status|API [Ee]rror:)\s*([45]\d{2})\b[ :,-]*([\s\S]*)$/i.exec(diagnostic)
-  const status = info.httpStatus ?? (prefix ? Number(prefix[1]) : undefined)
-  const body = prefix?.[2]
-  const start = body?.indexOf("{") ?? -1, end = body?.lastIndexOf("}") ?? -1
-  return captureRunFailure({
-    provider: "codex", ...(status === undefined ? {} : { status }),
-    // A concrete HTTP refusal takes precedence over generic connection labels.
-    ...(codes[info.category] && !(status !== undefined && codes[info.category] === "connection_error") ? { code: codes[info.category] } : {}),
-    ...(prefix ? { message: `API Error: ${prefix[1]} ${body}` } : {}),
-    ...(body && start >= 0 && end >= start ? { responseBody: body.slice(start, end + 1) } : {}),
-    cause: error,
-  }, context)
 }
 
 /** Codex thread items as UI message chunks, at item start and completion. */
@@ -575,10 +508,10 @@ export class CodexAdapter implements AgentAdapter {
     let ending = false
     let cancelling = false
     const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => captureCodexRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
+    const capture = (error: unknown) => codexTurnFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
     let failureDetails: RunFailure | undefined
     let lastError: string | undefined
-    let lastFailure: CodexFailureInfo | undefined
+    let lastFailure: CodexFailureInfo = { category: 'unknown' }
     let providerFailure: ProviderFailure | undefined
     let turnStartFailure: string | undefined
     const subscriptionFailure = (phase: CodexFailurePhase, info: CodexFailureInfo) => {
@@ -810,16 +743,15 @@ export class CodexAdapter implements AgentAdapter {
           return
         case "error": {
           const { error, willRetry, threadId: errorThread } = params as ErrorNotification
-          if (errorThread && errorThread !== sessionId) return
-          if (!willRetry) quota = mergeQuota(quota, codexQuotaSignal(error, rateLimits))
-          if (!willRetry) {
-            failureDetails = capture(error)
-            lastFailure = codexFailureInfo(error)
-            providerFailure = codexProviderFailure(error)
-            lastError = options.subscriptionBinding
-              ? subscriptionFailure('error_notification', lastFailure)
-              : providerFailure ? providerFailureMessage(providerFailure) : `Codex: ${error.message}`
-          }
+          if (willRetry || (errorThread && errorThread !== sessionId)) return
+          quota = mergeQuota(quota, codexQuotaSignal(error, rateLimits))
+          const failure = capture(error)
+          failureDetails = failure.failureDetails
+          lastFailure = failure.info
+          providerFailure = failure.providerFailure
+          lastError = options.subscriptionBinding
+            ? subscriptionFailure('error_notification', lastFailure)
+            : providerFailure ? providerFailureMessage(providerFailure) : `Codex: ${error.message}`
           return
         }
         case "turn/completed":
@@ -868,16 +800,16 @@ export class CodexAdapter implements AgentAdapter {
       const handoff = ctx.readHandoff(log)
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return finish(handoff)
       if (turn.status === "failed" || lastError) {
-        if (turn.error) failureDetails = capture(turn.error)
-        providerFailure = codexProviderFailure(turn.error) ?? providerFailure
+        const failure = turn.error ? capture(turn.error) : undefined
+        if (failure) failureDetails = failure.failureDetails
+        providerFailure = failure?.providerFailure ?? providerFailure
         quota = mergeQuota(quota, codexQuotaSignal(turn.error, rateLimits))
-        const failure = codexFailureInfo(turn.error)
         return finish({
           outcome: "failed",
           ...(providerFailure ? { providerFailure } : {}),
           ...(quota ? { quota } : {}),
           error: options.subscriptionBinding
-            ? subscriptionFailure('turn_completed', failure.category === 'unknown' && lastFailure ? lastFailure : failure)
+            ? subscriptionFailure('turn_completed', failure && failure.info.category !== 'unknown' ? failure.info : lastFailure)
             : providerFailure ? providerFailureMessage(providerFailure)
               : turn.error?.message ? `Codex: ${turn.error.message}` : lastError,
         })
@@ -897,7 +829,7 @@ export class CodexAdapter implements AgentAdapter {
       sensitiveText.push(message)
       failureDetails = undefined
       lastError = undefined
-      lastFailure = undefined
+      lastFailure = { category: 'unknown' }
       providerFailure = undefined
       turnStartFailure = undefined
       quota = undefined
@@ -922,9 +854,10 @@ export class CodexAdapter implements AgentAdapter {
         } : {}),
       } satisfies TurnStartParams)
       const response = result.catch((error: unknown) => {
-        failureDetails = capture(error)
-        providerFailure = codexProviderFailure(error)
-        if (options.subscriptionBinding) turnStartFailure = subscriptionFailure('turn_start', codexFailureInfo(error))
+        const failure = capture(error)
+        failureDetails = failure.failureDetails
+        providerFailure = failure.providerFailure
+        if (options.subscriptionBinding) turnStartFailure = subscriptionFailure('turn_start', failure.info)
         if (providerFailure) throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails, cause: error })
         if (options.subscriptionBinding) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
         throw Object.assign(error instanceof Error ? error : new Error(errorMessage(error), { cause: error }), { failureDetails })
@@ -982,7 +915,7 @@ export class CodexAdapter implements AgentAdapter {
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)
       queue.exit({
         outcome: "failed",
-        failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")),
+        failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")).failureDetails,
         ...(providerFailure ? { providerFailure } : {}),
         ...(quota ? { quota } : {}),
         error: options.subscriptionBinding
@@ -1254,7 +1187,7 @@ export class CodexAdapter implements AgentAdapter {
             if (ending || cancelling || !await approval.checkLive()) return
             if (attempt === 2) {
               if (goalProgress?.status === 'paused') await finishGoal()
-              else await finish({ outcome: 'failed', error: 'Codex did not confirm the Goal pause', failureDetails: capture(error) })
+              else await finish({ outcome: 'failed', error: 'Codex did not confirm the Goal pause', failureDetails: capture(error).failureDetails })
               return
             }
             await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))

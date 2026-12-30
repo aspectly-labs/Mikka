@@ -96,13 +96,11 @@ PR as the accepting person:
   row) on the merge's success or on a verified `pull_request` closed+merged
   webhook, which also completes a merge made directly on GitHub.
 - Preview deployments come from the repository's own integration (Vercel on the
-  PR) and are evidence only. The local and Vercel publication adapters are not
-  registered for acceptance, and the production composition refuses `approve` for
-  a code candidate (`codeCandidatesMerge`, error `factoryAcceptanceIsMerge`).
+  PR) and are evidence only. The approval service refuses
+  deployment actions with HTTP 409 `factoryPublicationUnavailable`.
 
-A skill candidate has no PR. It is still approved and enabled through
-`factory_approvals` / `factory_publications` with the skill activation adapter.
-Those tables stay readable for history.
+A Skill candidate has no PR. [Approval and activation](494-approve-and-publish.md)
+commit together. The ledger retains historical publication receipts.
 
 Deployment requirement: the GitHub App that signs people in must grant
 `contents: write` and `pull_requests: write`, or GitHub refuses the merge

@@ -135,12 +135,15 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
     let quality:Awaited<ReturnType<typeof service.trainingQuality>>
     try {
       await qualityTx.query('BEGIN')
-      quality=await service.trainingQuality(qualityTx,userId,[{id:feedback.id,runId:run.id,reportDigest:digest(trainingReport)}])
+      const sources=[{id:feedback.id,runId:run.id,reportDigest:digest(trainingReport)}]
+      quality=await service.trainingQuality(qualityTx,userId,sources)
       assert.equal(quality.instanceId,instance.id)
       assert.equal(quality.fields.command.missing,1)
-      await assert.rejects(service.trainingQuality(qualityTx,userId,[{id:feedback.id,runId:run.id,reportDigest:'f'.repeat(64)}]),/sourceMismatch/)
-      await qualityTx.query('ROLLBACK')
-    } finally {qualityTx.release()}
+      assert.deepEqual(await service.trainingQuality(qualityTx,userId,sources,quality),quality)
+      await assert.rejects(service.trainingQuality(qualityTx,userId,[{...sources[0],reportDigest:'f'.repeat(64)}],quality),/sourceMismatch/)
+      allowed=false
+      await assert.rejects(service.trainingQuality(qualityTx,userId,sources,quality),/notFound/)
+    } finally {allowed=true;await qualityTx.query('ROLLBACK');qualityTx.release()}
     const proposalId=randomUUID(),taskId=randomUUID(),attemptId=randomUUID(),candidateId=randomUUID(),eventId=randomUUID()
     await pool.query(`INSERT INTO improvement_scorers(digest,id,version,definition) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[SCORER_DIGEST,SCORER.id,SCORER.version,JSON.stringify(SCORER)])
     await pool.query(`INSERT INTO improvement_proposals(id,"userId",bucket,fingerprint,"issueId","scorerDigest",candidate,result,status)

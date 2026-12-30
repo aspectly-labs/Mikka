@@ -14,12 +14,14 @@ import { workspacePool } from "../workspace-db";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { adoptProviderContinuation, createFactoryStore as createCurrentFactoryStore } from "./store";
 import { freezeWorkerDefinition, providerContinuationDefinition } from "../agent-kit/worker";
-import { runReport } from '@mikka/protocol/run';
+import { emptyRunReport, runReport } from '@mikka/protocol/run';
 import type { ExecutionIdentity } from "../execution-identity";
 import { providerContinuationLaunchMatches, providerContinuationMatches, recoverProviderFailure } from "../run-provider-fallback";
 import { providerContinuationPrompt } from "../run-retry";
 import { checkFactoryRepairBudget } from "./check-recovery-evidence";
-import { FactoryError } from "./contract";
+import { FactoryError, type FactoryEvidence, type FactoryOutcome } from "./contract";
+import { buildFactoryExecutionEnvelope } from './execution-envelope';
+import { readFactoryFlowStates } from './public-flow';
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from "./dispatch";
 import { createFactoryHumanStore } from './human-store';
 import { handleFactory } from './http';
@@ -38,6 +40,7 @@ import { AgentProfileError } from "./agent-profile-definition";
 import { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, registerFactoryProfile } from "./transaction";
 import { factoryCheckIndependent } from "./check-independence";
 import { reconcileFactoryAfterCompletion } from "../run-completion-effects";
+import { advanceTaskForStartedRun } from "../task-status-run-start";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
 const url = process.env.E2E_DATABASE_URL;
@@ -190,6 +193,157 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(queried, 0);
     });
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = "1"; process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = "1";
+
+    const outcomeStore = createCurrentFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent });
+    const dispatchOutcome = createFactoryDispatch(pool, outcomeStore, queue);
+    const startOutcome = async (outcome: FactoryOutcome, tx?: PoolClient) => {
+      const db = tx ?? pool;
+      const issue = randomUUID(), source = randomUUID(), session = randomUUID();
+      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', requestedOutcome: outcome, hasRepository: true });
+      await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issue, workspaceId]);
+      await db.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,$3)`, [source, source, { text: 'Task requested', factoryExecution }]);
+      const routed = await outcomeStore.route('owner', { issueId: issue, sourceEventId: source, eventId: randomUUID(), rationale: 'Task requested', needsSpec: outcome === 'answer' }, tx);
+      const { task, runId } = await dispatchOutcome('owner', { binding: factoryBinding(routed.task), agentId, deviceRepoId: repoId }, tx);
+      await db.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [runId, session]);
+      return { task, runId, session };
+    };
+
+    const submitAnswer = async (runId: string) => {
+      const { createRequestDatabaseScope } = await import('../db');
+      const { persistRunCompletion } = await import('../run-publications');
+      const scope = createRequestDatabaseScope(target.toString());
+      try {
+        const result = await scope.run(() => persistRunCompletion('owner', runId, {
+          stopReason: 'submitted', report: emptyRunReport('The worker forwards the request.'),
+        }, deviceId));
+        assert.ok(result);
+        assert.equal(result.review, null);
+      } finally { await scope.close(); }
+    };
+    const board = async (id: string) => (await pool.query('SELECT status,revision FROM issues WHERE id=$1', [id])).rows[0];
+
+    await t.test('a submitted read-only answer completes once with its run report and no candidate', async () => {
+      const { task, runId, session } = await startOutcome('answer');
+      assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
+      await submitAnswer(runId);
+      const result = await outcomeStore.read('owner', task.id);
+      assert.equal(result.task.status, 'passed', result.task.reason);
+      assert.equal(result.task.stage, 'execute');
+      assert.equal(result.task.route.flowVersion, 2);
+      assert.equal(result.task.candidateId, null);
+      assert.deepEqual(result.candidates, []);
+      assert.equal(result.attempts.length, 1);
+      const [attempt] = result.attempts;
+      assert.equal(attempt.sessionId, session);
+      const { rows: [run] } = await pool.query('SELECT "finishedAt" FROM agent_runs WHERE id=$1', [runId]);
+      assert.deepEqual(attempt.evidence, [{ artifact: `run-report:${runId}`, kind: 'report', runId, sessionId: session,
+        candidateId: null, sha: null, environment: `device:${deviceId}`, recordedAt: run.finishedAt.toISOString() }]);
+      const states = await readFactoryFlowStates(pool, [result.task]);
+      assert.deepEqual(states.get(task.id), { stage: 'completed', completion: 'answered', workStatus: 'done' });
+      assert.deepEqual(await board(task.issueId), { status: 'done', revision: 2 });
+      assert.deepEqual((await pool.query('SELECT status,actor_type FROM issue_versions WHERE "issueId"=$1', [task.issueId])).rows,
+        [{ status: 'done', actor_type: 'system' }]);
+      await createFactoryReconciler(pool, outcomeStore).run('owner', runId);
+      assert.deepEqual(await outcomeStore.read('owner', task.id), result);
+      assert.deepEqual(await board(task.issueId), { status: 'done', revision: 2 });
+    });
+
+    await t.test('a bound answer without a frozen envelope cannot move the board before Factory accepts its evidence', async () => {
+      const { task, runId } = await startOutcome('answer');
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'factoryExecution',"sessionId"=NULL WHERE id=$1`, [runId]);
+      assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
+      await submitAnswer(runId);
+      assert.equal((await outcomeStore.read('owner', task.id)).task.status, 'blocked');
+      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
+    });
+
+    await t.test('neither a late answer nor its follow-up owns the original board task', async () => {
+      const { task, runId } = await startOutcome('answer');
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'factoryExecution' WHERE id=$1`, [runId]);
+      const next = randomUUID();
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
+        VALUES ($1,'owner',$2,'user_message',$3,$4)`, [next, task.issueId, next, { text: 'Follow up', source: 'thread_continuation', previousRunId: runId }]);
+      const routed = await outcomeStore.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'Follow up' });
+      const current = await dispatchOutcome('owner', { binding: factoryBinding(routed.task), agentId, deviceRepoId: repoId });
+      await submitAnswer(runId);
+      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
+      await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [current.runId, randomUUID()]);
+      await submitAnswer(current.runId);
+      assert.equal((await outcomeStore.read('owner', task.id)).task.status, 'passed');
+      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
+    });
+
+    await t.test('only a current answer may finish with its own submitted report in place of a candidate', async () => {
+      const tx = await pool.connect();
+      try {
+        await beginFactoryTransaction(tx);
+        for (const outcome of ['pull_request', 'deliverable', 'detect', 'answer'] as const) {
+          const { task, runId, session } = await startOutcome(outcome, tx);
+          const { rows: [run] } = await tx.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',
+            report=$2,"finishedAt"=clock_timestamp() WHERE id=$1 RETURNING "finishedAt"`, [runId, emptyRunReport('Submitted')]);
+          const ref: FactoryEvidence = { artifact: `run-report:${runId}`, kind: 'report', runId, sessionId: session,
+            candidateId: null, sha: null, environment: `device:${deviceId}`, recordedAt: run.finishedAt.toISOString() };
+          const finish = (evidence: FactoryEvidence[], owner = 'owner') => outcomeStore.apply(owner, factoryBinding(task), randomUUID(),
+            { action: 'finish', status: 'passed', reason: 'Submitted', evidence, output: { runId } }, tx);
+          if (outcome !== 'answer') {
+            await assert.rejects(finish([ref]), { code: 'factoryEvidenceRequired' }, outcome);
+            continue;
+          }
+          await assert.rejects(outcomeStore.apply('owner', factoryBinding(task), randomUUID(), { action: 'candidate', runId,
+            candidate: { sha: 'a'.repeat(40), repository: 'acme/fixture', environment: ref.environment, scope: `issue:${task.issueId}` } }, tx), { code: 'factoryTransition' });
+          await assert.rejects(finish([ref], 'other'), { code: 'factoryNotFound' });
+          const chunk = randomUUID();
+          await tx.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [chunk, runId, {}]);
+          await assert.rejects(finish([{ ...ref, kind: 'log', artifact: `run-chunk:${chunk}` }]), { code: 'factoryEvidenceRequired' });
+          for (const wrong of [{ sessionId: randomUUID() }, { runId: d.runId }, { candidateId: randomUUID() }, { sha: 'a'.repeat(40) }, { environment: 'other' }])
+            await assert.rejects(finish([{ ...ref, ...wrong }]), { code: 'factoryEvidenceMismatch' });
+          await assert.rejects(finish([{ ...ref, artifact: `run-report:${d.runId}` }]), { code: 'factoryArtifactMissing' });
+          await tx.query('SAVEPOINT submitted_answer');
+          for (const [sql, values, code] of [
+            [`UPDATE agent_runs SET status='failed' WHERE id=$1`, [runId], 'factoryEvidenceRequired'],
+            [`UPDATE agent_runs SET "stopReason"='turn_ended' WHERE id=$1`, [runId], 'factoryEvidenceMismatch'],
+            [`UPDATE agent_runs SET report=NULL WHERE id=$1`, [runId], 'factoryEvidenceRequired'],
+            [`UPDATE factory_attempts SET "sessionId"='another-session' WHERE id=$1`, [task.attemptId], 'factoryRunMismatch'],
+            [`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [task.attemptId], 'factoryStale'],
+            [`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [task.attemptId, sourceEventId], 'factoryStale'],
+            [`UPDATE coordinator_events SET "issueId"=$2 WHERE id=$1`, [task.sourceEventId, issueId], 'factoryNotFound'],
+          ] as const) {
+            await tx.query(sql, [...values]);
+            await assert.rejects(finish([ref]), { code }, sql);
+            await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
+          }
+          const issue = async () => (await tx.query('SELECT status,revision FROM issues WHERE id=$1', [task.issueId])).rows[0];
+          assert.deepEqual(await issue(), { status: 'todo', revision: 1 }, 'rejected evidence must not move the board');
+          for (const relation of ['side', 'fork', 'subagent']) {
+            await tx.query('UPDATE agent_runs SET "threadRelation"=$2 WHERE id=$1', [runId, relation]);
+            assert.equal((await finish([ref])).task.status, 'passed');
+            assert.deepEqual(await issue(), { status: 'todo', revision: 1 }, relation);
+            await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
+          }
+          for (const offset of [-1, 1]) {
+            await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",status,prompt,"createdAt")
+              VALUES (gen_random_uuid(),'owner',$1,$2,'succeeded','Engineering work',now()+$3*interval '1 second')`, [task.issueId, agentId, offset]);
+            assert.equal((await finish([ref])).task.status, 'passed');
+            assert.deepEqual(await issue(), { status: 'todo', revision: 1 }, 'the question does not own other work on the same task');
+            await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
+          }
+          const next = randomUUID();
+          await tx.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"New request"}')`, [next, next]);
+          await outcomeStore.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'New request' }, tx);
+          assert.equal((await finish([ref])).task.status, 'passed');
+          assert.deepEqual(await issue(), { status: 'todo', revision: 1 }, 'a newer task has not dispatched yet');
+          await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
+          await tx.query(`WITH edited AS (UPDATE issues SET status='backlog',revision=revision+1 WHERE id=$1 RETURNING *)
+            INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id,"createdAt")
+            SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'user','owner',clock_timestamp() FROM edited`, [task.issueId]);
+          assert.equal((await finish([ref])).task.status, 'passed');
+          assert.deepEqual(await issue(), { status: 'backlog', revision: 2 });
+          await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
+          assert.equal((await finish([ref])).task.status, 'passed');
+          assert.deepEqual(await issue(), { status: 'done', revision: 2 });
+        }
+      } finally { await rollbackFactoryTransaction(tx); tx.release(); }
+    });
 
     await t.test('Owner completion retry cannot hand off a submitted producer without its visual evidence', async () => {
       const f = await exhaustedCompletion();

@@ -514,6 +514,62 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     },
   )
 
+  await t.test('attention checks owner availability in one matter read per phase and rechecks the pick', async st => {
+    const { releaseAttention } = await import('../lib/attention/store')
+    const p = await person('attention-release'), other = await person('attention-busy')
+    const { botId } = await bots.coordinatorBot(p.id, p.workspaceId)
+    const id = randomUUID(), suggestion = randomUUID(), competing = randomUUID()
+    const now = new Date()
+    st.after(async () => {
+      await pool.query('DELETE FROM attention_matters WHERE "userId"=ANY($1)', [[p.id, other.id]])
+      await pool.query('DELETE FROM suggestions WHERE id=$1', [suggestion])
+    })
+    await pool.query(`INSERT INTO suggestions(id,"userId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
+      VALUES($1,$2,'github',$3,'review','Review',true,'rule',$4)`, [suggestion, p.id, id, now])
+    const latest = { source: 'github', title: 'Review', actor: null, occurredAt: now.toISOString(), url: null, excerpt: 'Review' }
+    const matter = (owner: string, matterId: string, state: 'waiting' | 'handed', suggestionId: string | null = null) =>
+      pool.query(`INSERT INTO attention_matters(id,"userId","matterKey",source,title,level,state,assessment,evidence,"suggestionId","handedAt",handoffs)
+        VALUES($1::uuid,$2,$1::text,'github','Review','high',$3,'{}',$4,$5,$6,$7)`,
+      [matterId, owner, state, { latest, earlier: [], keys: [matterId] }, suggestionId, state === 'handed' ? now : null, state === 'handed' ? 1 : 0])
+    await matter(p.id, id, 'waiting', suggestion)
+    await matter(other.id, randomUUID(), 'handed')
+    await matter(other.id, randomUUID(), 'waiting')
+
+    const attempt = async (duringChoice?: () => Promise<unknown>) => {
+      let reads = 0, choices = 0
+      const result = await measured(() => releaseAttention(p.id, now, async (owner, purpose, _input, questions) => {
+        choices++
+        assert.equal(owner, p.id)
+        assert.equal(purpose, 'attention-next')
+        assert.equal(questions[0].type, 'choice')
+        assert.deepEqual(questions[0].choices.map(choice => choice.value), [id, 'none'])
+        await duringChoice?.()
+        return new Map([['next', { type: 'choice', name: 'next', choice: id }]])
+      }), statement => { if (/^\s*select\b/i.test(statement) && /\battention_matters\b/i.test(statement)) reads++ })
+      return { handed: result.value, choices, reads }
+    }
+    // One stale check, one candidate read and, only if the model chose, one fresh read.
+    const blocked = { handed: false, choices: 0, reads: 2 }
+    const changed = { handed: false, choices: 1, reads: 3 }
+    assert.deepEqual(await attempt(() => matter(p.id, competing, 'handed')), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query("UPDATE attention_matters SET state='quiet' WHERE id=$1", [competing])
+    assert.deepEqual(await attempt(() => pool.query("UPDATE attention_matters SET state='handled' WHERE id=$1", [id])), changed)
+    await pool.query("UPDATE attention_matters SET state='waiting' WHERE id=$1", [id])
+    assert.deepEqual(await attempt(() => pool.query('UPDATE suggestions SET "rejectedAt"=now() WHERE id=$1', [suggestion])), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query('UPDATE suggestions SET "rejectedAt"=NULL WHERE id=$1', [suggestion])
+    assert.deepEqual(await attempt(() => pool.query(`INSERT INTO inbox_snoozes("workspaceId","userId","itemType","itemId","snoozedUntil")
+      VALUES($1,$2,'suggestion',$3,now()+interval '1 day')`, [p.workspaceId, p.id, suggestion])), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query('DELETE FROM inbox_snoozes WHERE "userId"=$1 AND "itemId"=$2', [p.id, suggestion])
+    assert.deepEqual(await attempt(), { handed: true, choices: 1, reads: 3 })
+    assert.deepEqual((await pool.query(`SELECT "botId","dedupeKey",tier FROM coordinator_events WHERE "userId"=$1 AND kind='matter_handoff'`, [p.id])).rows,
+      [{ botId, dedupeKey: `matter_handoff:${id}:1`, tier: 'attention' }])
+    assert.deepEqual((await pool.query('SELECT "matterId",action,spends FROM attention_log WHERE "userId"=$1', [p.id])).rows,
+      [{ matterId: id, action: 'handoff', spends: true }])
+  })
+
   await t.test('stale attention reads only settlement fields and preserves the decision input and owner log', async st => {
     const p = await person('cost-attention')
     const now = new Date('2030-01-02T12:00:00.000Z')
@@ -602,7 +658,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
     assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])
-    assert.deepEqual(await store.wakingChats(p.id), [coordinator.botId])
+    const { wakingChats } = await import('../lib/coordinator/triage-store')
+    assert.deepEqual(await wakingChats(p.id), [coordinator.botId])
     const runs = (await pool.query<{ id: string; botId: string | null }>('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id])).rows
     assert.deepEqual(Object.fromEntries(runs.map(row => [row.id, row.botId])), { [dispatched]: coordinator.botId, [mcp]: coordinator.botId }, 'every bot-less run of the person\'s (an MCP client\'s too) is the bot row\'s')
     assert.deepEqual((await pool.query('SELECT "botKey","bindingId" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: coordinator.botId, bindingId: null }])

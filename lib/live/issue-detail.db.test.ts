@@ -168,19 +168,28 @@ test('issue members and relations keys reach only the task audience, after the a
 
     await t.test('the actual member writers publish once after COMMIT and recheck membership when sent', async () => {
       const { actAs } = await import('../acting-user')
-      const { inviteMember, removeMember } = await import('../../app/actions/collaboration')
+      const { inviteMember, listMembers, removeMember, setMemberRole, setMemberSubscribed } = await import('../../app/actions/collaboration')
+      const asOwner = <T>(work: () => Promise<T>) => scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, work))
       sent.length = 0
-      const invited = await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => inviteMember(parent, 'outsider@detail.example.invalid')))
+      const invited = await asOwner(() => inviteMember(parent, 'outsider@detail.example.invalid'))
       assert.ok('success' in invited, JSON.stringify(invited))
       await drain()
       assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`, `peer@${team}:${parent}`], 'an invite to a team task never opens the team channel to the invitee')
+      for (const change of [() => setMemberRole(parent, 'outsider', 'owner'), () => setMemberSubscribed(parent, 'outsider', false)]) {
+        sent.length = 0
+        assert.ok('success' in await asOwner(change))
+        await drain()
+        assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`, `peer@${team}:${parent}`])
+      }
+      const roster = await asOwner(() => listMembers(parent))
+      assert.deepEqual(roster.members.map(row => [row.id, row.role, row.subscribed]), [['outsider', 'owner', false]])
       sent.length = 0
-      assert.ok('success' in await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => removeMember(parent, 'outsider'))))
+      assert.ok('success' in await asOwner(() => removeMember(parent, 'outsider')))
       await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
       await drain()
       assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`], 'a member removed between COMMIT and delivery receives nothing')
       sent.length = 0
-      assert.ok('success' in await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => removeMember(parent, 'outsider'))))
+      assert.ok('success' in await asOwner(() => removeMember(parent, 'outsider')))
       await drain(); assert.deepEqual(keys('issue_members'), [], 'removing someone who is not a member is not a change')
       assert.deepEqual(unexpected, [])
     })

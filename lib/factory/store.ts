@@ -1,8 +1,8 @@
 import { registerFactoryProfile, withFactoryTransaction } from './transaction'
 import { withDatabaseClient } from '../db'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, factoryTasks, type factoryAttempts, type factoryCandidates } from '../db/schema'
+import { agentRuns, factoryTasks, runCaptures, runChunks, type factoryAttempts, type factoryCandidates } from '../db/schema'
 import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
@@ -13,7 +13,9 @@ import { assertQuestionExecutionRetry } from './questions/execution-continuation
 import { executionMatchesCandidate } from './execution-receipt'
 import type { RunReport } from '@mikka/protocol/run'
 import { isDeepStrictEqual } from 'node:util'
-import { completeFactoryExecution } from './completed-execution'
+import { completeFactoryExecution, executionEvidenceEnvironment } from './completed-execution'
+import { completeFactoryIssue } from './merge'
+import { readAnswerIssueStart } from '../tenant-data/factory-progress'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
@@ -51,7 +53,6 @@ import {
   type FactoryBindingInput,
   type FactoryChange,
   type FactoryFinish,
-  type FactoryEvidence,
   type FactoryRevisionBinding,
   type FactoryStage,
 } from "./contract";
@@ -179,7 +180,7 @@ type Completion = { kind: 'completion'; task: FactoryTask; runId: string; sessio
 type Recovery = Completion | { kind: 'question'; task: FactoryTask; runId: string } | FactoryCheckStartRecovery;
 export type FactoryCompletionDispatch = (tx: PoolClient, store: ReturnType<typeof createFactoryStore>, task: FactoryTask, run: Record<string, any>, checkStart?: FrozenFactoryCheck) => Promise<(() => Promise<void>) | undefined>;
 type FinishRun = Pick<typeof agentRuns.$inferSelect,
-  'id' | 'botId' | 'sessionId' | 'status' | 'stopReason' | 'stopRequestedAt' | 'startedAt' | 'finishedAt'
+  'id' | 'botId' | 'deviceId' | 'workspaceId' | 'sessionId' | 'status' | 'stopReason' | 'stopRequestedAt' | 'startedAt' | 'finishedAt'
 > & { report: RunReport | null };
 export type FactoryGate = (
   tx: PoolClient,
@@ -275,26 +276,6 @@ async function retryingEvidenceBlockedExecution(tx: PoolClient, task: FactoryTas
     recorded.sourceEventId !== task.sourceEventId || recorded.stage !== 'execute' || recorded.status !== 'blocked' || receipt.result.refusal?.code !== parsed.data.code) return false;
   return requested?.action === 'advance' && requested.stage === 'approval' ||
     requested?.action === 'finish' && requested.status === 'passed' && parsed.data.code === FACTORY_VISUAL_EVIDENCE_REQUIRED;
-}
-
-async function verifyRunEvidenceArtifact(tx: PoolClient, task: FactoryTask, run: FinishRun, evidence: FactoryEvidence) {
-  if (evidence.kind === "report" && evidence.artifact === `run-report:${run.id}` && run.report) return;
-  const captureId = captureIdOf(evidence.artifact);
-  if (captureId && (evidence.kind === "screenshot" || evidence.kind === "video")) {
-    // The run's own ready capture of the stated kind; no other run's file.
-    const { rows } = await tx.query(
-      `SELECT id FROM run_captures WHERE id=$1 AND "runId"=$2 AND "userId"=$3 AND status='ready' AND kind=$4
-        AND ("issueId" IS NULL OR "issueId"=$5)`,
-      [captureId, run.id, task.userId, evidence.kind === "video" ? "video" : "image", task.issueId],
-    );
-    if (!rows.length) fail("factoryArtifactMissing");
-    return;
-  }
-  if (evidence.kind !== "log" || !evidence.artifact.startsWith("run-chunk:")) fail("factoryArtifactMissing");
-  const chunkId = evidence.artifact.slice("run-chunk:".length);
-  uuid(chunkId);
-  const { rows } = await tx.query('SELECT id FROM run_chunks WHERE id=$1 AND "runId"=$2', [chunkId, run.id]);
-  if (!rows.length) fail("factoryArtifactMissing");
 }
 
 async function applyCancelOrRevokeChange(
@@ -477,6 +458,7 @@ async function applyCandidateChange(
 ) {
   if (
     task.stage !== "execute" ||
+    factoryOutcome(task) === "answer" ||
     task.candidateId !== null || attempt.candidateId !== null ||
     (task.status !== "running" && !(recovering && task.status === 'blocked')) ||
     attempt.runId !== change.runId
@@ -495,6 +477,16 @@ async function applyCandidateChange(
   if (!recovering) await tx.query('UPDATE factory_attempts SET "candidateId"=$2 WHERE id=$1', [attempt.id, candidateId]);
 }
 
+const answering = (task: FactoryTask) => task.stage === 'execute' && factoryOutcome(task) === 'answer';
+
+/** A question about another task must not close it. Only the original request
+ * and its own primary attempts can finish the board item. */
+async function completeAnswerIssue(tx: PoolClient, task: FactoryTask, runId: string) {
+  if (task.route.sourceEventId !== task.sourceEventId) return;
+  const since = await readAnswerIssueStart(tx, task, runId);
+  if (since) await completeFactoryIssue(tx, task, since);
+}
+
 async function verifyPassedFinish(
   tx: PoolClient,
   task: FactoryTask,
@@ -504,27 +496,63 @@ async function verifyPassedFinish(
   run: FinishRun | undefined,
 ) {
   if (task.stage === "monitor") fail("factoryConsumerGateRequired");
+  const answer = answering(task);
+  if (run) {
+    if (answer && attempt.sessionId !== null && attempt.sessionId !== run.sessionId) fail("factoryRunMismatch");
+    attempt.sessionId = run.sessionId;
+  }
   const check = task.stage === "review" || task.stage === "verify";
   if (check || ["approval", "publish"].includes(task.stage)) {
     const gate = lifecycle?.gates?.[task.stage as keyof FactoryGates];
     if (!gate || !(await gate(tx, task, attempt, change, run))) fail("factoryConsumerGateRequired");
   }
-  if ((!task.candidateId && task.stage !== "spec") || (!change.evidence.length && task.stage !== 'execute'))
+  // An answer is the current execution's report. It has no candidate to
+  // supply the environment, or to send to visual review and handoff.
+  if (answer) {
+    if (attempt.output.requestEpoch !== task.sourceEventId) fail("factoryStale");
+    if (task.candidateId || attempt.candidateId || attempt.stage !== task.stage || attempt.status !== task.status ||
+        run?.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
+    if (!run?.startedAt || !run.finishedAt || !run.report || !change.evidence.some(ref => ref.kind === "report"))
+      fail("factoryEvidenceRequired");
+  } else if ((!task.candidateId && task.stage !== "spec") || (!change.evidence.length && task.stage !== 'execute'))
     fail("factoryEvidenceRequired");
-  const { rows: [candidate] } = await tx.query('SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2', [task.candidateId, task.id]);
+  const candidate = task.candidateId
+    ? (await tx.query('SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2', [task.candidateId, task.id])).rows[0]
+    : undefined;
+  const environment = answer && run ? executionEvidenceEnvironment(run.deviceId, answer) : candidate?.environment;
   for (const evidence of change.evidence) {
     if (run && (evidence.runId !== run.id || evidence.sessionId !== run.sessionId))
       fail(check ? "factoryConsumerGateRequired" : "factoryEvidenceMismatch");
-    if (evidence.candidateId !== task.candidateId || evidence.sha !== (candidate?.sha ?? null) || (candidate && evidence.environment !== candidate.environment))
+    if (evidence.candidateId !== task.candidateId || evidence.sha !== (candidate?.sha ?? null) || (environment != null && evidence.environment !== environment))
       fail("factoryEvidenceMismatch");
   }
   if (!run) return;
   await requireActiveBinding(tx, task, run);
   if (run.status !== "succeeded" || !run.sessionId) fail(check ? "factoryConsumerGateRequired" : "factoryEvidenceRequired");
-  if (task.stage === "execute" && (run.stopReason !== 'submitted' || !executionMatchesCandidate(run.report, candidate)))
+  if (task.stage === "execute" && (run.stopReason !== 'submitted' || (!answer && !executionMatchesCandidate(run.report, candidate))))
     fail("factoryEvidenceMismatch");
-  for (const evidence of change.evidence) await verifyRunEvidenceArtifact(tx, task, run, evidence);
-  return { runId: run.id, sessionId: run.sessionId };
+  const db = drizzle(tx);
+  const logs = change.evidence.map(({ kind, artifact }) => kind === "log" && artifact.startsWith("run-chunk:")
+    ? z.uuid().safeParse(artifact.slice("run-chunk:".length)) : null);
+  const chunkIds = logs.flatMap(log => log?.success ? [log.data] : []);
+  const captureIds = change.evidence.map(e => captureIdOf(e.artifact)).filter((id): id is string => !!id && z.guid().safeParse(id).success);
+  const chunks = chunkIds.length ? await db.select({ id: runChunks.id }).from(runChunks)
+    .where(and(eq(runChunks.runId, run.id), inArray(runChunks.id, chunkIds))) : [];
+  const captures = captureIds.length ? await db.select({ id: runCaptures.id, kind: runCaptures.kind }).from(runCaptures).where(and(
+    inArray(runCaptures.id, captureIds), eq(runCaptures.runId, run.id), eq(runCaptures.userId, task.userId),
+    eq(runCaptures.status, "ready"), or(isNull(runCaptures.issueId), eq(runCaptures.issueId, task.issueId)))) : [];
+  const found = new Set(chunks.map(row => row.id));
+  const media = new Map(captures.map(row => [row.id, row.kind]));
+  for (const [index, { kind, artifact }] of change.evidence.entries()) {
+    if (kind === "report" && artifact === `run-report:${run.id}` && run.report) continue;
+    const log = logs[index];
+    if (log && !log.success) fail("factoryInvalid");
+    if (log && found.has(log.data.toLowerCase())) continue;
+    const id = captureIdOf(artifact);
+    if (id && (kind === "screenshot" || kind === "video") && media.get(id) === (kind === "video" ? "video" : "image")) continue;
+    fail("factoryArtifactMissing");
+  }
+  return { runId: run.id, sessionId: run.sessionId, answer, requiresVisualEvidence: task.stage === "execute" && !answer };
 }
 
 async function applyFinishChange(
@@ -542,8 +570,7 @@ async function applyFinishChange(
   // passes share the same locked run from the stage gate through artifact checks.
   const needsRun = change.status === "passed" && !["approval", "publish", "monitor"].includes(task.stage);
   const run: FinishRun | undefined = needsRun && attempt.runId ? await lockedRun(tx, task, attempt.runId) : undefined;
-  if (run) attempt.sessionId = run.sessionId;
-  else if (attempt.runId) {
+  if (!run && attempt.runId) {
     const { rows: [source] } = await tx.query('SELECT "sessionId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3',
       [attempt.runId, task.userId, task.issueId]);
     if (!source && change.status !== "blocked") fail("factoryRunMismatch");
@@ -560,7 +587,7 @@ async function applyFinishChange(
   const finishedOutput = { ...attempt.output, ...change.output };
   // Even a successful test report cannot substitute for the current
   // implementation's actual screenshot or recording.
-  if (task.stage === 'execute' && producer && !(await hasFactoryVisualEvidence(tx, task, completion ?? producer))) {
+  if (producer?.requiresVisualEvidence && !(await hasFactoryVisualEvidence(tx, task, completion ?? producer))) {
     task.status = 'blocked';
     task.reason = factoryEvidenceBlockReason(FACTORY_VISUAL_EVIDENCE_REQUIRED);
     finishedOutput.evidenceGate = { code: FACTORY_VISUAL_EVIDENCE_REQUIRED, candidateId: task.candidateId, sourceEventId: task.sourceEventId, eventId };
@@ -576,6 +603,7 @@ async function applyFinishChange(
        "finishedAt"=CASE WHEN $2<>'waiting' THEN clock_timestamp() END WHERE id=$1`,
     [attempt.id, task.status, task.reason, attempt.sessionId, JSON.stringify(finishedOutput), JSON.stringify(change.evidence)],
   );
+  if (producer?.answer) await completeAnswerIssue(tx, task, producer.runId);
 }
 
 async function applyRetryOrRepairChange(
@@ -647,7 +675,7 @@ export function createFactoryStore(
         : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
       [taskId, userId],
     );
-    const issue = task ? await lockedIssue(tx, task.issueId) : undefined;
+    const issue = task ? await lockedIssue(tx, task.issueId, lock && answering(task)) : undefined;
     if (
       !task ||
       (task.botId !== botId && (lock || readScope === "bot")) ||
@@ -658,14 +686,10 @@ export function createFactoryStore(
       fail("factoryNotFound");
     return task;
   }
-  async function lockedIssue(tx: PoolClient, issueId: string) {
-    // No row lock: a task apply may UPDATE this issue (e.g. cancel marks it
-    // canceled), and any share-mode lock held here (FOR SHARE or FOR KEY
-    // SHARE) conflicts with that write's implicit NO KEY UPDATE — two sibling
-    // tasks on one issue would each hold the share lock and then block on the
-    // other's, deadlocking. The unlocked snapshot feeds scope checks only;
-    // apply re-reads and the UPDATE's own row lock serializes the siblings.
-    const { rows: [issue] } = await tx.query<FactoryIssueScope>('SELECT "userId",scope,"scopeVersion","workspaceId","ownershipState" FROM issues WHERE id=$1', [issueId]);
+  async function lockedIssue(tx: PoolClient, issueId: string, forUpdate = false) {
+    // Answer completion takes task → issue → run before checking successors.
+    // Other paths keep a snapshot so sibling writes never upgrade shared locks.
+    const { rows: [issue] } = await tx.query<FactoryIssueScope>(`SELECT "userId",scope,"scopeVersion","workspaceId","ownershipState" FROM issues WHERE id=$1 ${forUpdate ? 'FOR UPDATE' : ''}`, [issueId]);
     return issue;
   }
   async function snapshot(

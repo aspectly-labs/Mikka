@@ -1,17 +1,14 @@
-import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { execa } from 'execa'
 import { visibleWorkspacePath } from '@mikka/protocol/coding-workspace'
 import { CHECKPOINT_REVIEW_MAX_PROOF_BYTES, WORKSPACE_DIFF_MAX_BLOB_BYTES, WORKSPACE_DIFF_MAX_FILES,
-  diffFileVersionMaterial, type CheckpointReviewEvidence, type DiffFileMetadata, type DiffRevision } from '@mikka/protocol/coding-workspace-review'
+  type CheckpointReviewEvidence, type DiffFileMetadata } from '@mikka/protocol/coding-workspace-review'
 import { worktreeGitDir } from '../agents/publish'
 import { buildChildEnv } from '../env'
+import { diffFiles, versionedRevision, type ObjectFile } from './changes'
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 const MANIFEST_BYTES = 1536 * 1024
-type Change = { path: string; previousPath: string | null; oldBlob: string | null; newBlob: string | null;
-  oldMode: string | null; newMode: string | null }
 const regular = (mode: string | null) => mode === null || mode === '100644' || mode === '100755'
 
 /** Consume the already captured immutable tree. This path never scans the
@@ -19,13 +16,9 @@ const regular = (mode: string | null) => mode === null || mode === '100644' || m
 export async function captureCheckpointReview(input: {
   repoPath: string; worktree: string; repoId: string; baseSha: string; headSha: string | null; treeSha: string;
 }): Promise<CheckpointReviewEvidence> {
-  const revision: DiffRevision & { source: 'checkpoint'; baseSha: string; treeSha: string } = {
-    source: 'checkpoint', baseSha: input.baseSha, headSha: input.headSha, treeSha: input.treeSha, version: '0'.repeat(64),
-  }
+  const revision = { source: 'checkpoint' as const, baseSha: input.baseSha, headSha: input.headSha, treeSha: input.treeSha }
   const result = (files: DiffFileMetadata[], blobs: CheckpointReviewEvidence['blobs'], reason: CheckpointReviewEvidence['reason']): CheckpointReviewEvidence => ({
-    version: 1, repoId: input.repoId, revision: { ...revision,
-      version: digest(JSON.stringify([revision.source, revision.baseSha, revision.headSha, revision.treeSha, files.map(file => file.fileVersion)])) },
-    files, blobs, reason,
+    version: 1, repoId: input.repoId, revision: versionedRevision(revision, files), files, blobs, reason,
   })
   if (!input.headSha) return result([], [], 'version_changed')
   if (![input.baseSha, input.headSha, input.treeSha].every(value => oid.test(value))) return result([], [], 'missing_evidence')
@@ -47,35 +40,28 @@ export async function captureCheckpointReview(input: {
       '--no-ext-diff', '--no-textconv', input.baseSha, input.treeSha])
     const parts = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw).split('\0')
     if (parts.pop() !== '' || parts.length % 2) return result([], [], 'missing_evidence')
-    const changes: Change[] = []
+    const old = new Map<string, ObjectFile>(), next = new Map<string, ObjectFile>()
+    const regularBlobs = new Set<string>()
+    const record = (tree: Map<string, ObjectFile>, path: string, mode: string, sha: string) => {
+      if (mode === '000000') return
+      const blob = /^0+$/.test(sha) ? null : sha
+      const file: ObjectFile = { path, mode, blob, size: null }
+      if (!regular(mode)) file.unavailableReason = 'file_type'
+      else if (blob) regularBlobs.add(blob)
+      tree.set(path, file)
+    }
+    let count = 0
     for (let i = 0; i < parts.length; i += 2) {
       const match = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]{40}(?:[a-f0-9]{24})?) ([a-f0-9]{40}(?:[a-f0-9]{24})?) [AMDT]$/.exec(parts[i]!)
       if (!match) return result([], [], 'unsupported')
       const path = parts[i + 1]!
       if (!visibleWorkspacePath(path)) continue
-      changes.push({ path, previousPath: null, oldBlob: /^0+$/.test(match[3]!) ? null : match[3]!,
-        newBlob: /^0+$/.test(match[4]!) ? null : match[4]!, oldMode: match[1] === '000000' ? null : match[1]!,
-        newMode: match[2] === '000000' ? null : match[2]! })
+      count++
+      record(old, path, match[1]!, match[3]!)
+      record(next, path, match[2]!, match[4]!)
     }
-    if (changes.length > WORKSPACE_DIFF_MAX_FILES) return result([], [], 'too_large')
-    const removed = new Map<string, Change[]>()
-    for (const file of changes) if (!file.newBlob && file.oldBlob) {
-      const key = `${file.oldMode}:${file.oldBlob}`, entries = removed.get(key) ?? []
-      entries.push(file); removed.set(key, entries)
-    }
-    const consumed = new Set<string>()
-    for (const file of changes) if (!file.oldBlob && file.newBlob) {
-      const matches = removed.get(`${file.newMode}:${file.newBlob}`)
-      if (matches?.length === 1 && !consumed.has(matches[0]!.path)) {
-        const old = matches[0]!
-        file.previousPath = old.path; file.oldBlob = old.oldBlob; file.oldMode = old.oldMode; consumed.add(old.path)
-      }
-    }
-    const selected = changes.filter(file => !consumed.has(file.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-    const objects = [...new Set(selected.flatMap(file => [
-      ...(file.oldBlob && regular(file.oldMode) ? [file.oldBlob] : []),
-      ...(file.newBlob && regular(file.newMode) ? [file.newBlob] : []),
-    ]))]
+    if (count > WORKSPACE_DIFF_MAX_FILES) return result([], [], 'too_large')
+    const objects = [...regularBlobs]
     const sizes = new Map<string, number>()
     if (objects.length) {
       const checked = (await git(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], objects.join('\n') + '\n', 4 * 1024 * 1024))
@@ -87,13 +73,10 @@ export async function captureCheckpointReview(input: {
         sizes.set(match[1], Number(match[2]))
       }
     }
-    const files: DiffFileMetadata[] = selected.map(change => {
-      const file = { ...change, status: !regular(change.oldMode) || !regular(change.newMode) ? 'unavailable' as const
-        : change.previousPath ? 'renamed' as const : !change.oldBlob ? 'added' as const : !change.newBlob ? 'deleted' as const : 'modified' as const,
-      oldSize: change.oldBlob ? sizes.get(change.oldBlob) ?? null : null, newSize: change.newBlob ? sizes.get(change.newBlob) ?? null : null,
-      ...(!regular(change.oldMode) || !regular(change.newMode) ? { unavailableReason: 'file_type' as const } : {}) }
-      return { ...file, binary: false, additions: 0, deletions: 0, fileVersion: digest(diffFileVersionMaterial(input.repoId, revision, file)) }
-    })
+    for (const tree of [old, next]) for (const file of tree.values()) {
+      if (file.blob) file.size = sizes.get(file.blob) ?? null
+    }
+    const files = diffFiles(input.repoId, revision, old, next)
     if (Buffer.byteLength(JSON.stringify(files)) > MANIFEST_BYTES) return result([], [], 'too_large')
     const wanted = [...new Set(files.filter(file => regular(file.oldMode) && regular(file.newMode)
       && [file.oldSize, file.newSize].every(size => size === null || size! <= WORKSPACE_DIFF_MAX_BLOB_BYTES))

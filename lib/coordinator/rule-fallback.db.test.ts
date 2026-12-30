@@ -33,7 +33,7 @@ mock.module(new URL('../eve/server-client.ts', import.meta.url).href, { namedExp
 test('rule completion persists through the real store and wakes Eve, retaining retryability on a delivery error', { skip: !eligible }, async t => {
   await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, db, pool }, schema, store, wake, { deliverRunCompletion }, { eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('./store'), import('./wake'), import('./run-completion-delivery'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./triage-store'), import('./wake'), import('./run-completion-delivery'), import('drizzle-orm'),
   ])
   const request = createRequestDatabaseScope(target!)
   const owner = `rule-persistence-${randomUUID()}`

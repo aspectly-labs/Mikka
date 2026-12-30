@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { completedCiSuite } from './ci-suite-event'
+import type { CompletedCiSuite } from './ci-suite-event'
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
 const pullEvent = z.object({
@@ -8,11 +8,12 @@ const pullEvent = z.object({
   sender: z.object({ type: z.string() }).optional(),
 })
 type Preference = 'prWakeOnReview' | 'prWakeOnCiFailure' | 'prWakeOnConflict'
-export function pullWakeEvent(event: string, payload: unknown) {
-  const suite = completedCiSuite(event, payload)
-  if (suite && ['failure', 'timed_out', 'action_required'].includes(suite.conclusion)) {
-    return { preference: 'prWakeOnCiFailure' as const, ...suite }
+export function pullWakeEvent(event: string, payload: unknown, suite: CompletedCiSuite | null) {
+  if (event === 'check_suite') {
+    return suite && ['failure', 'timed_out', 'action_required'].includes(suite.conclusion)
+      ? { preference: 'prWakeOnCiFailure' as const, ...suite } : null
   }
+  if (event !== 'pull_request' && event !== 'pull_request_review_comment') return null
   const parsed = pullEvent.safeParse(payload)
   if (!parsed.success) return null
   const { action, repository, installation, pull_request: pull, sender } = parsed.data

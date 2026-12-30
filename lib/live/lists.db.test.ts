@@ -187,21 +187,41 @@ test('real PG: lists retain their reader scope and publish only the originating 
       })
     }
 
-    await t.test('issue lists follow the task tenant without a Team link; body saves do not invalidate unrelated chat/run summaries', async () => {
+    await t.test('issue lists follow the task tenant without a Team link; body saves do not invalidate unrelated chat/run summaries', async t => {
+      const queries = t.mock.method(database, 'query')
       for (const id of [issueId, unlinkedIssueId]) {
+        queries.mock.resetCalls()
         const targets = await issueListTargets(database, database, id)
+        assert.equal(queries.mock.callCount(), 2, 'a body save reads only the task and its active members')
         assert.deepEqual(targets.sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)),
           activeMembers.map(ownerId => ({ scope: { ownerId, workspaceId: team }, events: [{ kind: 'issue_list', id: team }] })))
       }
       assert.deepEqual(await issueListTargets(database, database, personalIssueId), [
         { scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_list', id: home }] },
       ])
+      queries.mock.resetCalls()
       const renamed = await issueListTargets(database, database, issueId, true)
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'task_run_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']))
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'bot_chat_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']), 'only actual owned personal scopes route the derived previews')
+      assert.equal(queries.mock.callCount(), 4, 'a rename reads the task, run owners, active members and personal homes once each')
+      queries.mock.resetCalls()
+      assert.deepEqual(await issueListTargets(database, database, randomUUID(), true), [])
+      assert.equal(queries.mock.callCount(), 1, 'a missing task has no audience to resolve')
+
+      const setAccess = (status: string) => database.query(`UPDATE mikka_workspace_members SET status=$1
+        WHERE ("workspaceId"=$2 AND "userId"='owner') OR "workspaceId"=$3`, [status, team, foreignHome])
+      await setAccess('suspended')
+      try {
+        const restricted = await issueListTargets(database, database, issueId, true)
+        assert.ok(restricted.every(value => value.scope.ownerId !== 'owner' && value.scope.workspaceId === team),
+          'a former run owner gets no rename and an inactive home gets no preview')
+        assert.deepEqual(restricted.find(value => value.scope.ownerId === 'foreign')?.events, [
+          { kind: 'issue_list', id: team }, { kind: 'task_run_list', id: team },
+        ], 'losing a home does not remove active team access')
+      } finally { await setAccess('active') }
     })
 
-    await t.test('sync-policy changes retain the task tenant and recheck members at delivery, while former members clear only their own previews', async () => {
+    await t.test('sync-policy changes retain the task tenant and recheck members at delivery, while former members clear only their own previews', async t => {
       await clear()
       const beforeTransfer = (await database.query('SELECT * FROM issues WHERE id=$1', [policyIssueId])).rows[0]
       await assert.rejects(database.query('UPDATE issues SET "workspaceId"=$2 WHERE id=$1', [policyIssueId, home]), /taskWorkspaceTransferDenied/)
@@ -221,7 +241,10 @@ test('real PG: lists retain their reader scope and publish only the originating 
         await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='foreign'`, [team])
         await wrongScope.run(() => client.query('COMMIT'))
         assert.deepEqual((await database.query('SELECT "workspaceId",scope,"linearSyncPolicy" FROM issues WHERE id=$1', [policyIssueId])).rows, [{ workspaceId: team, scope: 'workspace', linearSyncPolicy: 'disabled' }])
+        const queries = t.mock.method(database, 'query')
         await wrongScope.run(drain)
+        assert.equal(queries.mock.calls.filter(call => /\bmikka_workspaces\b/.test(call.arguments[0])).length, 3,
+          'current and previous memberships are rechecked separately but their homes are resolved together')
         const oldLists = received.filter(value => value.scope.workspaceId === team && value.events.some(event => event.kind === 'issue_list'))
         assert.deepEqual(new Set(oldLists.map(value => value.scope.ownerId)), new Set(['owner', 'peer', 'no-home']))
         assert.ok(received.every(value => !value.events.some(event => event.kind === 'issue_list') || value.scope.workspaceId === team), 'disabling provider sync never moves issue-list invalidations to a personal tenant')
@@ -413,7 +436,7 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.equal(denied.status, 404); await drain(); assert.equal(received.length, 0)
     })
 
-    await t.test('workspace suspension rolls back silently and refreshes only authorized scopes after commit', async () => {
+    await t.test('workspace suspension rolls back silently and refreshes only authorized scopes after commit', async t => {
       await clear()
       const suspend = () => scope.run(() => updateMemberAs('owner', {
         workspaceId: team, userId: 'foreign', role: 'member', status: 'suspended',
@@ -444,7 +467,10 @@ test('real PG: lists retain their reader scope and publish only the originating 
       }
       assert.equal((await suspend()).ok, true)
       assert.deepEqual(await membership(), { status: 'suspended', audits: 1, suspensions: 1 })
+      const queries = t.mock.method(database, 'query')
       await wrongScope.run(drain)
+      assert.equal(queries.mock.calls.filter(call => /\bmikka_workspaces\b/.test(call.arguments[0])).length, 2,
+        'suspension rechecks active members and resolves all affected homes once')
       const old = received.filter(value => value.scope.ownerId === 'foreign')
       // Capturing a former scope never grants delivery after suspension. The
       // source barrier drops that channel; the still-active Personal home

@@ -122,7 +122,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
   const prompts = new ClaudePrompts(binding.sessionId)
   let state: State = 'preparing', consumed = false, exited = false
   let spare: SpareProcess | undefined, closing: Promise<void> | undefined
-  let verification: Promise<void> | undefined
+  let claimedQuery: Query | undefined, verification: Promise<void> | undefined
   const assertOpen = () => {
     lifetime.signal.throwIfAborted()
     if (state === 'closed' || exited) throw Error('Claude prepared session is closed')
@@ -144,7 +144,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
     // Publish before abort: SDK/lease callbacks may re-enter cancellation.
     closing = Promise.resolve().then(async () => {
       await starting.catch(() => undefined)
-      try { spare?.close() }
+      try { (claimedQuery ?? spare)?.close() }
       finally {
         try { await options.stop() }
         finally {
@@ -200,6 +200,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
         assertOpen()
         if (claimed.sessionId !== binding.sessionId || claimed.cwd !== binding.cwd)
           throw Error('Claude claimed session binding changed')
+        claimedQuery = query
         verification = Promise.resolve().then(() => input.verify(query, lifetime.signal))
         await verification
         assertOpen()

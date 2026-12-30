@@ -60,11 +60,10 @@ test('the warn-dedupe set is bounded', (t) => {
   assert.equal(warnedIssueCount(), WARNED_ISSUE_LIMIT)
 })
 
-test('the server schema snapshot is wired into the server', () => {
+test('task creation validates content with the server schema snapshot', () => {
   const schema = serverIssueSchema()
   assert.ok(schema.nodes.taskItem && schema.nodes.richTextOutline && schema.marks.comment)
-  for (const file of ['../app/actions/collaboration.ts', './issue-create.ts'])
-    assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /readableIssueContent/)
+  assert.match(readFileSync(new URL('./issue-create.ts', import.meta.url), 'utf8'), /readableIssueContent\(/)
 })
 
 test('the server schema snapshot matches its serialized spec and validates documents identically', async (t) => {

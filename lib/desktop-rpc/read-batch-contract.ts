@@ -15,10 +15,6 @@ export const READ_BATCH_ACTIONS = [
 ] as const
 
 export type BatchReadAction = typeof READ_BATCH_ACTIONS[number]
-const reads: ReadonlySet<string> = new Set(READ_BATCH_ACTIONS)
-export function isBatchReadAction(action: unknown): action is BatchReadAction {
-  return typeof action === 'string' && reads.has(action)
-}
 
 const revisionKinds: Partial<Record<BatchReadAction, LiveRevisionKind>> = {
   'issues.syncIssueList': 'issue_list',

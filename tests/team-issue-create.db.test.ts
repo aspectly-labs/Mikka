@@ -125,13 +125,13 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   const {teamIssueCreateRequests}=await import('../lib/db/schema')
   const {createIssueForUserInTransaction}=await import('../lib/issue-create')
   const {issueForUser}=await import('../lib/issue-access')
-  const {createIssueForTeam,promoteIssueToTeam,getIssue,saveIssue}=await import('../app/actions/issues')
-  const {exchangeDocument}=await import('../app/actions/collaboration')
+  const {createTeamIssueForUser}=await import('../lib/team-issue-create')
+  const {createTaskOnly,promoteIssueToTeam,getIssue,pollIssue,saveIssue}=await import('../app/actions/issues')
+  const {loadIssueDocument,encodedIssueDocument,upsertThreadMessage}=await import('../lib/task-comments/issue-document')
   const {createRequestScope,runRequestScope}=await import('../apps/api/src/context')
   const {RouteRequest}=await import('../lib/server-runtime/server')
-  const Y=await import('yjs')
-  async function withAfter<T>(fn:()=>Promise<T>) {
-    const scope=createRequestScope(new RouteRequest('http://127.0.0.1/mikka'))
+  async function withAfter<T>(fn:()=>Promise<T>, headers?: HeadersInit) {
+    const scope=createRequestScope(new RouteRequest('http://127.0.0.1/mikka',{headers}))
     return runRequestScope(scope,async()=>{
       try{return await fn()}finally{await scope.after.finish()}
     })
@@ -151,9 +151,17 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   await app.query(`create function team184_fail_create() returns trigger language plpgsql as $$ begin if exists(select 1 from team184_app_controls where title=new.title and "failCreate") then raise exception 'synthetic creation failure'; end if; return new; end $$`)
   await app.query('create trigger team184_fail_create before insert on issue_versions for each row execute function team184_fail_create()')
   const content={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'synthetic task'}]}]}
-  const input=(team:string)=>({requestId:randomUUID(),teamId:team,title:'Explicit team task',content,status:'todo',priority:'normal'})
+  const input=(team:string)=>({requestId:randomUUID(),teamId:team,title:'Explicit team task',content,status:'todo' as const,priority:'normal' as const})
   const testGlobals=globalThis as typeof globalThis & {teamCreateTestUser?:string}
-  const query=(who:string,value:ReturnType<typeof input>)=>{testGlobals.teamCreateTestUser=who;return createIssueForTeam(value)}
+  // These fault injections need the writer's separate APP and Workspace commits, outside the command transaction.
+  const query=(who:string,value:ReturnType<typeof input>)=>createTeamIssueForUser(who,value,userActor(who),workspaceId)
+  async function assertTeamTask(result: Awaited<ReturnType<typeof query>>) {
+    assert.ok('taskId' in result && result.identifier)
+    const {taskId,identifier}=result
+    const task=await app.query('select scope,"linearSyncBlocked","linearSyncPolicy","issuedIdentifier" from issues where id=$1 and "userId"=$2 and "workspaceId"=$3',[taskId,owner,workspaceId])
+    assert.deepEqual(task.rows,[{scope:'workspace',linearSyncBlocked:true,linearSyncPolicy:'disabled',issuedIdentifier:identifier}])
+    return taskId
+  }
   await workspace.query(`create table team184_controls ("teamId" uuid primary key, fail boolean not null default false, pause boolean not null default false)`)
   await workspace.query(`create function team184_inject() returns trigger language plpgsql as $$ begin
     if exists(select 1 from team184_controls where "teamId"=new."teamId" and fail) then raise exception 'synthetic association failure'; end if;
@@ -297,17 +305,29 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   await scopeSubtest(t, 'a stale Team link cannot expose a personal task or publish its edits to Linear',async()=>{
     const created=await withAfter(()=>actAs(owner,()=>saveIssue({title:'Personal task',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in created && created.issue);const id=created.issue.id
+    assert.ok(created.issue.identifier && created.issue.metadata.number)
+    assert.equal(created.issue.identifier,created.issue.issuedIdentifier)
+    assert.equal(created.issue.metadata.assignee,null)
+    assert.equal(created.issue.projectId,null)
+    assert.equal(created.issue.linearTargetVerified,false)
+    const document=loadIssueDocument(null,created.issue.content)
+    let state:string
+    try {
+      upsertThreadMessage(document,{threadId:'private',messageId:'stage',author:'Bot',body:'Private progress',at:new Date().toISOString()})
+      state=encodedIssueDocument(document)
+    } finally {document.destroy()}
+    await app.query('insert into issue_documents ("issueId","userId",state) values ($1,$2,$3)',[id,owner,state])
+    const before=await actAs(owner,()=>pollIssue(id))
+    assert.ok('issue' in before && before.issue)
     await workspace.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,teamId,workspaceId,owner])
     assert.deepEqual(await actAs(owner,()=>getIssue(id)),{error:'issueNotFound',params:undefined},'a stale Team link cannot override the persisted personal tenant')
+    assert.equal((await actAs(owner,()=>pollIssue(id,before.version))).error,'issueNotFound')
+    assert.equal((await actAs({id:racer,[tokenWorkspace]:workspaceId},()=>pollIssue(id))).error,'issueNotFound')
     assert.equal((await app.query('select "workspaceId" from issues where id=$1',[id])).rows[0].workspaceId,personalWorkspaceId)
     await workspace.query('delete from mikka_team_issues where "issueId"=$1',[id])
     const updated=await withAfter(()=>actAs(owner,()=>saveIssue({id,revision:created.issue.revision,title:'Private revised title',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in updated && updated.issue);assert.equal(updated.issue.scope,'personal')
-    const ydoc=new Y.Doc()
-    try {
-      const seed=Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString('base64')
-      await withAfter(()=>actAs(owner,()=>exchangeDocument({id,seed})))
-    } finally {ydoc.destroy()}
+    assert.equal((await app.query('select state from issue_documents where "issueId"=$1',[id])).rows[0].state,state)
     assert.equal((await app.query('select scope from issues where id=$1',[id])).rows[0].scope,'personal')
     for(const table of ['linear_sync_outbox','linear_issue_publications','linear_issue_links']) {
       assert.equal((await app.query(`select count(*)::int n from ${table} where "issueId"=$1`,[id])).rows[0].n,0)
@@ -520,12 +540,10 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   })
   await scopeSubtest(t, 'explicit authorized team succeeds once with durable provider gate and no outbox',async()=>{
     const value=input(teamId), result=await query(owner,value)
-    assert.ok('issue' in result && result.issue);assert.equal(result.issue.scope,'workspace');assert.deepEqual(result.linearSync,{enabled:false,reason:'no_explicit_target'});assert.equal(result.issue.linearSyncBlocked,true)
-    const id=result.issue.id
-    const repeated=await query(owner,value);assert.ok('issue' in repeated && repeated.issue);assert.equal(repeated.issue.id,id)
+    const id=await assertTeamTask(result)
+    assert.deepEqual(await query(owner,value),result)
     assert.equal((await workspace.query('select count(*)::int n from mikka_team_issues where "issueId"=$1 and "teamId"=$2',[id,teamId])).rows[0].n,1)
     assert.equal((await app.query('select count(*)::int n from team_issue_create_requests where "requestId"=$1',[value.requestId])).rows[0].n,1)
-    assert.deepEqual((await app.query('select scope,"linearSyncBlocked" from issues where id=$1',[id])).rows[0],{scope:'workspace',linearSyncBlocked:true})
     await app.query('update issues set title=\'changed after creation\' where id=$1',[id])
     await app.query('insert into linear_sync_outbox (id,"issueId","scopeVersion") values ($1,$2,2)',[randomUUID(),id])
     await app.query('insert into issue_documents ("issueId","userId",state) values ($1,$2,\'synthetic\')',[id,owner])
@@ -535,7 +553,7 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     assert.equal((await app.query('select count(*)::int n from linear_issue_publications where "issueId"=$1',[id])).rows[0].n,0)
     await assert.rejects(app.query('update issues set "linearSyncBlocked"=false where id=$1',[id]),(error:unknown)=>(error as {code:string}).code==='23514')
     assert.deepEqual(await query(owner,{...value,title:'different replay'}),{error:'teamIssueRequestConflict',requestId:value.requestId})
-    assert.deepEqual(await actAs(owner,()=>createIssueForTeam(input(teamId)),agentActor(randomUUID())),{error:'teamIssueAccessDenied'})
+    assert.deepEqual(await actAs(owner,()=>createTaskOnly({version:1,intent:'create_only',workspaceId,...input(teamId)}),agentActor(randomUUID())),{error:'teamIssueAccessDenied',params:undefined})
     assert.equal(externalCalls,0)
     await workspace.query('update mikka_team_issues set "teamId"=$2 where "issueId"=$1',[id,badTeam])
     assert.deepEqual(await query(owner,value),{error:'teamIssueChanged',requestId:value.requestId})
@@ -544,9 +562,8 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   await scopeSubtest(t, 'concurrent replays create one issue and one team association',async()=>{
     const value=input(teamId)
     const results=await Promise.all([query(owner,value),query(owner,value),query(owner,value)])
-    for(const result of results) assert.ok('issue' in result && result.issue)
-    const ids=results.map(result=>'issue' in result && result.issue?.id)
-    assert.equal(new Set(ids).size,1)
+    await assertTeamTask(results[0])
+    for(const result of results) assert.deepEqual(result,results[0])
     assert.equal((await app.query('select count(*)::int n from team_issue_create_requests where "requestId"=$1',[value.requestId])).rows[0].n,1)
     assert.equal((await workspace.query('select count(*)::int n from team_issue_create_receipts where "requestId"=$1',[value.requestId])).rows[0].n,1)
   })
@@ -558,24 +575,31 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     assert.equal((await app.query('select count(*)::int n from issues where title=$1',[value.title])).rows[0].n,0)
     assert.equal((await workspace.query('select count(*)::int n from team_issue_create_receipts where "requestId"=$1',[value.requestId])).rows[0].n,0)
     await app.query('update team184_app_controls set "failCreate"=false where title=$1',[value.title])
-    const retried=await query(owner,value);assert.ok('issue' in retried && retried.issue);assert.equal(retried.issue.scope,'workspace')
+    await assertTeamTask(await query(owner,value))
   })
-  await scopeSubtest(t, 'actual loopback HTTP invokes the public action and returns the blocked sync status',async()=>{
+  await scopeSubtest(t, 'loopback HTTP creates a Team task with a durable receipt and provider sync blocked',async()=>{
+    testGlobals.teamCreateTestUser=owner
+    const command={version:1,intent:'create_only',workspaceId,...input(teamId)} as const
     const server=createServer(async(req,res)=>{
       try {
         const parts:Buffer[]=[];for await(const part of req) parts.push(Buffer.from(part))
-        const value=JSON.parse(Buffer.concat(parts).toString()) as ReturnType<typeof input>
-        const result=await query(owner,value);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result))
+        const value=JSON.parse(Buffer.concat(parts).toString()) as typeof command
+        const result=await withAfter(()=>createTaskOnly(value),req.headers as Record<string,string>)
+        res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result))
       } catch {res.writeHead(500);res.end()}
     })
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
     try {
       const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`
-      const response=await fetch(`${origin}/synthetic-team-create`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input(teamId))})
+      const response=await fetch(`${origin}/synthetic-team-create`,{method:'POST',headers:{'content-type':'application/json','x-mikka-workspace-id':workspaceId},body:JSON.stringify(command)})
       assert.equal(response.status,200)
-      const result=await response.json() as {issue:{id:string;scope:string;linearSyncBlocked:boolean};linearSync:{enabled:boolean;reason:string}}
-      assert.equal(result.issue.scope,'workspace');assert.equal(result.issue.linearSyncBlocked,true);assert.deepEqual(result.linearSync,{enabled:false,reason:'no_explicit_target'})
-      assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[result.issue.id])).rows[0].n,0)
+      const result=await response.json() as Awaited<ReturnType<typeof createTaskOnly>>
+      assert.ok('taskId' in result)
+      const id=await assertTeamTask(result)
+      assert.deepEqual(result,{version:1,taskId:id,identifier:result.identifier,dispatch:null})
+      const receipt=await app.query('select "taskId",identifier,"workspaceId" from task_creation_receipts where "requestId"=$1 and "userId"=$2',[command.requestId,owner])
+      assert.deepEqual(receipt.rows,[{taskId:id,identifier:result.identifier,workspaceId}])
+      assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
     } finally {await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()))}
   })
   await scopeSubtest(t, 'unauthorized team is rejected before an issue or request is created',async()=>{
@@ -591,7 +615,7 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     assert.equal(before.scope,'workspace');assert.equal(before.linearSyncBlocked,true)
     assert.equal((await workspace.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[before.id])).rows[0].n,0)
     await workspace.query('update team184_controls set fail=false where "teamId"=$1',[badTeam])
-    const retried=await query(owner,value);assert.ok('issue' in retried && retried.issue);assert.equal(retried.issue.id,before.id);assert.equal(retried.issue.scope,'workspace')
+    assert.equal(await assertTeamTask(await query(owner,value)),before.id)
     assert.equal((await app.query('select count(*)::int n from team_issue_create_requests where "requestId"=$1',[value.requestId])).rows[0].n,1)
   })
   await scopeSubtest(t, 'failed completion after association keeps the shared tenant and resumes the same request',async()=>{
@@ -603,9 +627,9 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     assert.equal((await workspace.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[row.id])).rows[0].n,1)
     assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[row.id])).rows[0].n,0)
     await app.query('update team184_app_controls set fail=false where title=$1',[value.title])
-    const resumed=await query(owner,value);assert.ok('issue' in resumed && resumed.issue);assert.equal(resumed.issue.id,row.id);assert.equal(resumed.issue.scope,'workspace')
+    assert.equal(await assertTeamTask(await query(owner,value)),row.id)
     await app.query('update issues set "linearSyncPolicy"=\'disabled\',revision=revision+1 where id=$1',[row.id])
-    const replay=await query(owner,value);assert.ok('issue' in replay && replay.issue);assert.equal(replay.issue.scope,'workspace')
+    assert.equal(await assertTeamTask(await query(owner,value)),row.id)
     assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[row.id])).rows[0].n,0)
   })
   await scopeSubtest(t, 'a changed relation while pending is not restored by retry',async()=>{
@@ -640,7 +664,7 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
       assert.equal((await app.query('select scope from issues where id=$1',[row.id])).rows[0].scope,'workspace')
       assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[row.id])).rows[0].n,0)
       mode='normal'
-      const recovered=await query(owner,value);assert.ok('issue' in recovered && recovered.issue);assert.equal(recovered.issue.id,row.id);assert.equal(recovered.issue.scope,'workspace')
+      assert.equal(await assertTeamTask(await query(owner,value)),row.id)
       assert.equal((await app.query('select count(*)::int n from team_issue_create_requests where "requestId"=$1',[value.requestId])).rows[0].n,1)
       assert.equal((await workspace.query('select count(*)::int n from team_issue_create_receipts where "requestId"=$1',[value.requestId])).rows[0].n,1)
     } finally {restore()}
@@ -652,11 +676,13 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     const id=randomUUID()
     const {withTaskWorkspace}=await import('../lib/task-workspace')
     await withTaskWorkspace(owner,workspaceId,()=>db.transaction(async tx=>{
-      assert.ok(await createIssueForUserInTransaction(tx,owner,fields,userActor(owner),{workspaceId,id,linearSyncBlocked:true}))
+      assert.ok(await createIssueForUserInTransaction(tx,owner,fields,userActor(owner),{workspaceId,id}))
       await tx.insert(teamIssueCreateRequests).values({requestId,issueId:id,ownerId:owner,teamId:selectedTeam,fingerprint})
     }))
     await workspace.query('insert into team_issue_create_receipts ("requestId","issueId","ownerId","teamId","workspaceId") values ($1,$2,$3,$4,$5)',[requestId,id,owner,selectedTeam,workspaceId])
-    assert.deepEqual(await query(owner,value),{error:'teamIssueChanged',requestId})
+    const {priority,...rest}=value
+    const replay={priority,workspaceId,...rest}
+    assert.deepEqual(await query(owner,replay),{error:'teamIssueChanged',requestId})
     assert.equal((await workspace.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[id])).rows[0].n,0)
     assert.equal((await app.query('select scope from issues where id=$1',[id])).rows[0].scope,'workspace')
     assert.ok(await issueForUser(owner,id));assert.ok(await issueForUser(racer,id))

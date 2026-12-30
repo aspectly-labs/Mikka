@@ -10,12 +10,6 @@ import { startThreadInput } from '@/lib/threads/standalone-input'
 
 const factSubject = s.text(200).trim().min(1)
 const memberId = s.text(128).min(1)
-const encodedState = s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional()
-const documentExchange = s.object({
-  id: s.uuid, vector: encodedState, update: encodedState, seed: encodedState, known: s.version.optional(), inlineFiles: z.literal(1).optional(),
-  restore: s.object({ versionId: s.uuid, revision: s.positive, documentVersion: s.version }).optional(),
-})
-export type DocumentExchangeInput = z.output<typeof documentExchange>
 
 const threadTitleInput = s.object({
   workspaceId: s.workspace,
@@ -132,9 +126,7 @@ export const desktopActionSchemas = {
   'artifacts.stopSharingArtifact': s.oneId,
   // semantic-lint-allow: no-direct-tenant-sql — RPC action key literal, not SQL
   'artifacts.saveArtifactVersion': artifactSaveVersionInput,
-  'audit-log.listAuditLog': s.tuple(s.object({ filter: z.enum(['all', 'security']).optional(), cursor: s.text(200).nullish() }).optional(), s.workspace),
   'billing.getBilling': s.inWorkspace,
-  'billing.getCreditBilling': s.inWorkspace,
   'billing.cardVerificationStatus': s.inWorkspace,
   'billing.getHostedUsage': s.inWorkspace,
   'billing.openBillingPortal': s.tuple(s.text(2048).min(1), s.workspace),
@@ -177,7 +169,6 @@ export const desktopActionSchemas = {
   'automations.cancelAutomationRun': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, runId: s.uuid }), s.workspace),
   'automations.runAutomationNow': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, requestId: s.uuid }), s.workspace),
   'bots.listBotsForWorkspace': s.oneId,
-  'collaboration.exchangeDocument': s.tuple(documentExchange),
   'collaboration.listMembers': s.oneId,
   'collaboration.inviteMember': s.tuple(s.uuid, z.email().max(254).toLowerCase()),
   'collaboration.removeMember': s.tuple(s.uuid, memberId),
@@ -191,7 +182,6 @@ export const desktopActionSchemas = {
   'coordinator.retryCoordinatorTurn': s.tuple(s.bot.optional()),
   'coordinator.sendSuggestion': s.oneId,
   'coordinator.getBotCommands': s.tuple(s.bot.optional()),
-  'desktop-notifications.chooseDesktopNotifications': s.tuple(s.candidatesSchema),
   'execution-settings.getBotModelMenu': s.tuple(s.bot, s.workspace),
   'execution-settings.refreshBotModelMenuAction': s.tuple(s.bot),
   'execution-settings.chooseBotModel': s.tuple(s.bot, s.text(1000).min(1)),
@@ -210,10 +200,6 @@ export const desktopActionSchemas = {
   'issue-prefix.getIssuePrefixState': s.none,
   'issue-prefix.saveIssuePrefix': s.tuple(s.object({ prefix: s.text(20).min(1) })),
   'issue-states.getIssueStates': s.oneId,
-  'task-comments.getTaskCommentState': s.oneId,
-  'task-comments.editTaskComment': s.tuple(s.editTaskCommentInput),
-  'task-comments.deleteTaskComment': s.tuple(s.taskCommentRefSchema),
-  'task-comments.setTaskCommentReaction': s.tuple(s.setTaskCommentReactionInput),
   'task-list.countTaskListViews': s.oneId,
   'task-list.listUnreadTaskIds': s.oneId,
   'task-list.setTaskUnread': s.tuple(s.object({ id: s.uuid, unread: s.bool })),
@@ -299,7 +285,6 @@ export const desktopActionSchemas = {
   'projects.archiveProject': s.tuple(s.object({ id: s.uuid, revision: s.positive.optional(), workspaceId: s.uuid.optional() })),
   'projects.restoreProject': s.tuple(s.object({ id: s.uuid, revision: s.positive.optional(), workspaceId: s.uuid.optional() })),
   'projects.deleteProject': s.tuple(s.object({ id: s.uuid, revision: s.positive, confirmation: s.text(200), workspaceId: s.uuid.optional() })),
-  'settings-activity.listSavedLogins': s.none,
   'settings-activity.deleteSavedLogin': s.oneId,
   'settings-activity.saveSavedLogin': s.tuple(s.object({ site: s.text(2048).min(1), account: s.text(4096).min(1).regex(/^[^\r\n\0]+$/), password: s.text(4096).min(1).regex(/^[^\r\n\0]+$/) })),
   'settings-activity.replaceSavedLoginPassword': s.tuple(s.uuid, s.text(4096).min(1).regex(/^[^\r\n\0]+$/)),
@@ -366,8 +351,6 @@ export const desktopActionSchemas = {
   'workspace-secrets.saveE2BKey': s.tuple(s.object({ apiKey: s.text(1024).min(1) }), s.workspace),
   'workspace-secrets.deleteE2BKey': s.inWorkspace,
   'workspace-settings.getWorkspaceGeneral': s.inWorkspace,
-  'workspace-settings.getWorkspaceDeletionImpact': s.inWorkspace,
-  'workspace-settings.getWorkspaceTransferTargets': s.inWorkspace,
   'workspace-settings.listArchivedBots': s.inWorkspace,
   'workspace-settings.updateWorkspace': s.tuple(s.updateWorkspaceInput.extend({ slug: s.slug.optional() }), s.workspace),
   'workspace-settings.transferWorkspace': s.tuple(s.id, s.workspace),

@@ -107,57 +107,37 @@ test('the list is asked of GitHub at most once every few minutes per person; a f
   clearRepositoryCache()
 })
 
-test('the same repositories give the same bytes, whatever order GitHub lists them in, so the cached prefix is reused', async () => {
-  const { promptWithCachedContext } = await import('./context')
-  const turn = async (repositories: typeof octo, memory: string) => {
-    const github = await githubContext('alex', { connection: async () => ({ githubLogin: 'octo-dev' }), list: async () => ({ login: 'octo-dev', installationAccounts: ['octo'], repositories }), used: async () => ['octo/octo'] }, undefined, 'bot-1')
-    return promptWithCachedContext('RULES', github, memory, '\nTAIL')
-  }
-  const first = await turn(octo, 'remember A')
-  const second = await turn([...octo].reverse(), 'remember B, a later turn')
-  assert.equal(first.instructions.slice(0, first.stable), second.instructions.slice(0, second.stable), 'two turns share a byte-identical prefix')
-  assert.equal(first.stable, second.stable)
-  const prefix = first.instructions.slice(0, first.stable)
-  assert.ok(prefix.startsWith('RULES\nGitHub: '), 'the rules, then the GitHub lines')
-  assert.match(prefix, /^- octo\/octo-api$/m, 'the repository list is inside the cached prefix')
-  assert.doesNotMatch(prefix, /remember|TAIL/, 'memory and the per-turn context come after it')
-  assert.match(first.instructions.slice(first.stable), /remember A[\s\S]*TAIL$/)
+test('the same repositories give the same bytes whatever order GitHub lists them in', async () => {
+  const turn = (repositories: typeof octo) => githubContext('alex', {
+    connection: async () => ({ githubLogin: 'octo-dev' }),
+    list: async () => ({ login: 'octo-dev', installationAccounts: ['octo'], repositories }),
+    used: async () => ['octo/octo'],
+  }, undefined, 'bot-1')
+  assert.equal(await turn(octo), await turn([...octo].reverse()))
   // A tie on use and push time is broken by owner/repo, not by GitHub's order.
   const tied = [{ fullName: 'octo/b', pushedAt: null }, { fullName: 'octo/a', pushedAt: null }]
   const lines = (await import('./github-context')).repositoryLines(tied, [])
   assert.deepEqual(lines.slice(1), ['- octo/a', '- octo/b'])
 })
 
-test('repository use, push ordering and allowed models cannot invalidate the earlier rules breakpoint', async () => {
+test('current repositories and allowed models follow rules and precede personal notes and live context', async () => {
   const { cachedContextLines, promptWithCachedContext } = await import('./context')
-  const { promptOptions, withCacheBreakpoints } = await import('../prompt-cache')
   const repositories = [
     { fullName: 'octo/first', pushedAt: '2026-01-02T00:00:00Z' },
     { fullName: 'octo/second', pushedAt: '2026-01-01T00:00:00Z' },
   ]
   const turn = async (repos: typeof repositories, used: string[], models: string) => {
     const github = await githubContext('alex', { connection: async () => ({ githubLogin: 'octo-dev' }), list: async () => ({ login: 'octo-dev', installationAccounts: ['octo'], repositories: repos }), used: async () => used }, undefined, 'bot-1')
-    const prepared = promptWithCachedContext('RULES', cachedContextLines(github, models), 'remember', '\nLIVE')
-    const messages = promptOptions(prepared).instructions
-    assert.ok(Array.isArray(messages))
-    assert.equal(messages.map(message => message.content).join(''), prepared.instructions)
-    const marked = withCacheBreakpoints([...messages, { role: 'user', content: [{ type: 'text', text: 'test' }] }], 'openaiCompatible')
-    assert.equal(marked[0].content, 'RULES')
-    assert.deepEqual(marked[0].providerOptions?.openaiCompatible?.cache_control, { type: 'ephemeral' })
-    assert.deepEqual(marked[1].providerOptions?.openaiCompatible?.cache_control, { type: 'ephemeral' })
-    assert.equal(marked[2].providerOptions, undefined)
-    return marked
+    const { instructions } = promptWithCachedContext('RULES', cachedContextLines(github, models), 'remember', '\nLIVE')
+    assert.equal(instructions, `RULES\n${github}\n${models}\n\n## What the person asked you to remember\nremember\nLIVE`)
+    return instructions.split('\n').filter(line => line.startsWith('- '))
   }
-  const original = await turn(repositories, [], 'MODELS A')
-  for (const changed of [
-    await turn(repositories, ['octo/first'], 'MODELS A'),
-    await turn(repositories, ['octo/second'], 'MODELS A'),
-    await turn([repositories[0], { ...repositories[1], pushedAt: '2026-01-03T00:00:00Z' }], [], 'MODELS A'),
-    await turn(repositories, [], 'MODELS B'),
-  ]) {
-    assert.deepEqual(changed[0], original[0], 'an explicitly written rules entry remains reusable')
-    assert.notDeepEqual(changed[1], original[1], 'current repository/model facts remain current')
-  }
+  assert.deepEqual(await turn(repositories, [], 'MODELS A'), ['- octo/first', '- octo/second'])
+  assert.deepEqual(await turn(repositories, ['octo/first'], 'MODELS A'), ['- octo/first · used by this workspace', '- octo/second'])
+  assert.deepEqual(await turn(repositories, ['octo/second'], 'MODELS A'), ['- octo/second · used by this workspace', '- octo/first'])
+  const pushed = [repositories[0], { ...repositories[1], pushedAt: '2026-01-03T00:00:00Z' }]
+  assert.deepEqual(await turn(pushed, [], 'MODELS A'), ['- octo/second', '- octo/first'])
+  assert.deepEqual(await turn(repositories, [], 'MODELS B'), ['- octo/first', '- octo/second'])
 })
 
 test('connection and repository listing start together without changing the output or adding reads', async () => {

@@ -10,6 +10,8 @@ import { join } from 'node:path'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { conflictPath, createDriveMirror } from '@mikka/daemon/run-drive'
+import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
+import { measured } from '../../tests/helpers/read-metrics'
 import { createThread } from '../threads/store'
 import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
@@ -140,8 +142,11 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   await t.test('Drive: a Bot shares its own folder by version; others need the ACL', async () => {
     const listed = await runInteropTool(asTeammateBot, 'drive_list', { scope: 'bot', scopeId: teammateBot }) as { volume: null; volumes: unknown[] }
     assert.deepEqual([listed.volume, listed.volumes], [null, []])
-    const conflict = await runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1', expectedDigest: 'f'.repeat(64), mutationId: 'write-0001' }) as { error: string; headDigest: string }
+    const [conflict, concurrent] = await Promise.all(['write-0001', 'write-race'].map(mutationId =>
+      runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1',
+        expectedDigest: 'f'.repeat(64), mutationId }) as Promise<{ error: string; headDigest: string; headVersionId: string }>))
     assert.equal(conflict.error, 'interop_drive_conflict')
+    assert.deepEqual(concurrent, conflict, 'concurrent first writes find the same empty head')
     const head = conflict.headDigest
     const written = await runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1', expectedDigest: head, mutationId: 'write-0002' }) as { headDigest: string; replayed: boolean; volumeId: string }
     assert.equal(written.replayed, false)
@@ -165,6 +170,124 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const deletion = { scope: 'bot', scopeId: teammateBot, path: 'notes.md', expectedDigest: written.headDigest, mutationId: 'delete-0001' }
     await runInteropTool(asTeammateBot, 'drive_write', deletion)
     assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+  })
+
+  await t.test('Drive reads one file and its current head without fetching unrelated paths', async t => {
+    const { agentDriveOwner } = await import('../drive/contract')
+    const { createDriveVolume, setPersonalDriveArchive } = await import('../drive/volumes')
+    const { applyDriveWrite } = await import('../drive/store')
+    const location = { workspaceId: team.id, driveScope: 'bot', scopeId: teammateBot } as const
+    const ownerId = agentDriveOwner(team.id, 'bot', teammateBot)
+    const actor = { ownerId, authorName: 'Bot' }
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+    const volume = await createDriveVolume(pool, actor, { ...location, name: 'Mirror' }, sha256)
+    const target = { scope: 'bot', scopeId: teammateBot, volumeId: volume.id, path: 'notes.md' }
+    const write = (content: string, expectedDigest: string) => runInteropTool(asTeammateBot, 'drive_write', {
+      ...target, content, expectedDigest, mutationId: randomUUID(),
+    }) as Promise<{ headDigest: string }>
+    const read = () => measured(() => runInteropTool(asTeammateBot, 'drive_read', { ...target, encoding: 'base64' }))
+    const first = await write('v1', volume.headDigest)
+    const small = await read()
+    const expected = { ...target, sha256: sha256('v1'), sizeBytes: 2, encoding: 'base64', content: 'djE=' }
+    assert.deepEqual(small.value, { ...expected, headDigest: first.headDigest })
+
+    const expanded = await applyDriveWrite(pool, { ownerId, volumeId: volume.id, driveScope: 'bot' }, actor, {
+      expectedDigest: first.headDigest, mutationId: 'mirror-expand',
+      changes: Array.from({ length: 999 }, (_, i) => ({
+        op: 'put', mode: 0o644, path: `other/${i}.md`, sha256: expected.sha256, sizeBytes: expected.sizeBytes,
+      })),
+    })
+    const large = await read()
+    assert.deepEqual(large.value, { ...expected, headDigest: expanded.headDigest })
+    t.diagnostic(`Drive read PostgreSQL result bytes for 1 and 1,000 paths: ${small.resultBytes} and ${large.resultBytes}`)
+    assert.ok(small.resultBytes > 0 && large.resultBytes > 0)
+    assert.ok(large.resultBytes < small.resultBytes + 1024, 'unrelated paths stay in PostgreSQL')
+
+    const cleared = await write('', expanded.headDigest)
+    assert.deepEqual((await read()).value, { ...expected, sha256: sha256(''), sizeBytes: 0, content: '', headDigest: cleared.headDigest })
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'workspace', volumeId: volume.id, path: target.path }), notFound)
+    await setPersonalDriveArchive(pool, { ...location, ownerId }, volume.id, true)
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', target), notFound)
+  })
+
+  await t.test('Drive lists a literal prefix at the current head and the daemon refuses a truncated tree', async t => {
+    const { createDriveVolume, setPersonalDriveArchive } = await import('../drive/volumes')
+    const { applyDriveWrite } = await import('../drive/store')
+    const scope = { scope: 'workspace', scopeId: team.id } as const
+    const location = { workspaceId: team.id, driveScope: 'team-workspace', scopeId: team.id } as const
+    const actor = { ownerId: `drive-team:${team.id}`, authorName: 'Member' }
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+    const create = (name: string) => createDriveVolume(pool, actor, { ...location, name }, sha256)
+    const list = async (options: { volumeId?: string; prefix?: string } = {}) => {
+      const result = await runInteropTool(asTeammate, 'drive_list', { ...scope, ...options })
+      assert.ok('volume' in result && 'volumes' in result)
+      const { volume, volumes } = result
+      assert.ok(Array.isArray(volumes))
+      assert.ok(volume && typeof volume === 'object' && 'id' in volume && 'entries' in volume)
+      return { ...result, volume, volumes }
+    }
+    const first = await create('First')
+    const prefix = 'z%_/', path = prefix + 'report.md'
+    const written = await runInteropTool(asTeammate, 'drive_write', {
+      ...scope, path, content: 'ok', expectedDigest: first.headDigest, mutationId: randomUUID(),
+    })
+    assert.ok('headDigest' in written && typeof written.headDigest === 'string')
+    const small = await measured(() => list({ prefix }))
+    const file = { sha256: sha256('ok'), sizeBytes: 2 }
+    assert.deepEqual(small.value.volume.entries, [{ path, ...file }])
+    const paths = ['z!_/other', 'z%0/other', 'a/😀', 'a/\uE000', ...Array.from({ length: MCP_DRIVE_LIMITS.entries }, (_, i) => `item/${i}`)]
+    const next = await applyDriveWrite(pool, { ownerId: actor.ownerId, volumeId: first.id, driveScope: location.driveScope }, actor, {
+      expectedDigest: written.headDigest, mutationId: randomUUID(),
+      changes: paths.map(path => ({ op: 'put', mode: 0o644, path, ...file })),
+    })
+    const large = await measured(() => list({ prefix }))
+    t.diagnostic(`Drive prefix PostgreSQL result bytes and statements for 1 and ${next.entryCount} paths: ${small.resultBytes}/${small.statements} and ${large.resultBytes}/${large.statements}`)
+    assert.deepEqual(large.value.volume, { id: first.id, name: first.name, headVersionId: next.headVersionId,
+      headDigest: next.headDigest, entries: [{ path, ...file }] })
+    const { rows: [head] } = await pool.query('SELECT "updatedAt" FROM drive_volumes WHERE id=$1', [first.id])
+    assert.deepEqual(large.value.volumes, [{ id: first.id, name: first.name, headDigest: next.headDigest, entryCount: paths.length + 1,
+      totalBytes: 2 * (paths.length + 1), updatedAt: head.updatedAt.toISOString() }])
+    assert.deepEqual((await list({ prefix: '\0' })).volume.entries, [])
+    assert.deepEqual((await list()).volume.entries, paths.sort().slice(0, MCP_DRIVE_LIMITS.entries).map(path => ({ path, ...file })))
+    const root = await mkdtemp(join(tmpdir(), 'drive-truncated-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const mirror = createDriveMirror({ root, runId: randomUUID(), scopes: [{ ...scope, write: true }],
+      call: async (name, args) => {
+        const value = await runInteropTool(asTeammate, name, args)
+        assert.ok(!Array.isArray(value))
+        return { isError: 'error' in value, value }
+      },
+    })
+    assert.equal(await mirror.pull(), false)
+
+    // Select the oldest creation time (then ID) across the whole scope, outside the 100 newest IDs.
+    const others = []
+    for (let i = 0; i < 102; i++) others.push(await create(`Folder ${i}`))
+    const [oldest, tied] = others
+    // JavaScript dates tie within one millisecond, even when the smaller ID was created later.
+    await pool.query(`UPDATE drive_volumes SET "createdAt"=CASE id
+      WHEN $1 THEN TIMESTAMPTZ '2000-01-01 00:00:00.000900+00'
+      ELSE TIMESTAMPTZ '2000-01-01 00:00:00.000100+00' END WHERE id IN ($1,$2)`, [oldest!.id, tied!.id])
+    const page = await measured(() => list())
+    t.diagnostic(`Drive list PostgreSQL result bytes and statements for 103 volumes: ${page.resultBytes}/${page.statements}`)
+    assert.deepEqual(page.value.volumes.map(row => row.id), others.slice(-100).reverse().map(row => row.id))
+    assert.equal(page.value.volume.id, oldest!.id)
+    const write = { ...scope, path, content: 'current', expectedDigest: oldest!.headDigest, mutationId: randomUUID() }
+    const receipt = await runInteropTool(asTeammate, 'drive_write', write)
+    assert.ok('volumeId' in receipt)
+    assert.equal(receipt.volumeId, oldest!.id)
+    const read = await measured(() => runInteropTool(asTeammate, 'drive_read', { ...scope, path }))
+    assert.ok('content' in read.value)
+    assert.equal(read.value.content, 'current')
+    assert.ok(read.resultBytes < 2048, 'default reads only load the chosen volume')
+    assert.deepEqual((await list({ volumeId: first.id, prefix })).volume, large.value.volume)
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_list', { scope: 'workspace', volumeId: first.id }), notFound)
+    await setPersonalDriveArchive(pool, { ...location, ownerId: actor.ownerId }, oldest!.id, true)
+    assert.deepEqual(await runInteropTool(asTeammate, 'drive_list', { ...scope, volumeId: oldest!.id }), notFound)
+    assert.deepEqual(await runInteropTool(asTeammate, 'drive_write', { ...write, volumeId: oldest!.id }), notFound)
+    assert.equal((await list()).volume.id, tied!.id)
+    assert.ok(small.resultBytes > 0 && large.resultBytes < small.resultBytes + 1024, 'unrelated files stay in PostgreSQL')
+    assert.ok(page.resultBytes < page.responseBytes + 2048, 'only the summary page and selected head leave PostgreSQL')
   })
 
   await t.test('Drive checkpoints preserve repeated edits, missing files and concurrent writers', async t => {
@@ -283,9 +406,16 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const written = await volumes.PUT(new Request('http://localhost/mikka/api/v1/drive/volumes', { method: 'PUT', headers: auth,
       body: JSON.stringify({ scope: 'thread', scopeId: teammateRun, path: 'hello.md', content: 'hi', expectedDigest: headDigest, mutationId: 'api-first-0002' }) }))
     assert.equal(written.status, 200)
-    const { volumeId } = await written.json() as { volumeId: string }
-    const file = await files.GET(new Request(`http://localhost/mikka/api/v1/drive/volumes/${volumeId}/files?path=hello.md`, { headers: auth }), { params: Promise.resolve({ volumeId }) })
+    const { volumeId, headDigest: current } = await written.json() as { volumeId: string; headDigest: string }
+    const readDrive = () => files.GET(new Request(`http://localhost/mikka/api/v1/drive/volumes/${volumeId}/files?path=hello.md`, { headers: auth }), { params: Promise.resolve({ volumeId }) })
+    const file = await readDrive()
     assert.equal(((await file.json()) as { content: string }).content, 'hi')
+    await runInteropTool(asTeammate, 'drive_write', { scope: 'thread', scopeId: teammateRun, volumeId, path: 'hello.md',
+      content: 'x'.repeat(MCP_DRIVE_LIMITS.readBytes + 1), expectedDigest: current, mutationId: 'api-oversize' })
+    const oversized = await measured(readDrive)
+    assert.equal(oversized.value.status, 413)
+    assert.deepEqual(await oversized.value.json(), { error: 'interop_drive_unavailable', detail: 'file_too_large' })
+    assert.ok(oversized.resultBytes > 0 && oversized.resultBytes < MCP_DRIVE_LIMITS.readBytes, 'oversized inline bytes stay in PostgreSQL')
 
     const token = `mksvc_${randomBytes(32).toString('base64url')}`
     const serviceId = randomUUID()
