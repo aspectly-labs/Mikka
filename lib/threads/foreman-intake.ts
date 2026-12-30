@@ -20,6 +20,7 @@ import { admitDeviceHome, threadTitle } from './foreman-home'
 import { authorizeSubscriptionWorkspace, subscriptionRuntime } from '../subscription-runtime'
 import { saveDeviceModel } from '../tenant-data/device-turns'
 import { readOwnedBotEnvironment } from '../tenant-data/bot-ownership'
+import { validateThreadAttachments } from '../thread-continue-runs'
 import { readOwnedThread } from '../thread-lifecycle-owner'
 import { factoryThreadStart, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
 import { createThread } from './store'
@@ -40,10 +41,10 @@ type Target = ForemanScope & { environmentId: string }
 type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null; host?: ForemanHost }
 type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; device?:boolean }
 
-function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string }, message: string): Request {
+function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string; source?: 'queue' }, message: string): Request {
   if (data.expectedOwnerId !== owner.ownerId) throw new ActionFailureError('authRequired')
   if (data.expectedWorkspaceId.toLowerCase() !== owner.workspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  if (splitChatFiles(message).files.length) throw new ActionFailureError('messageRequired')
+  if (data.source !== 'queue' && splitChatFiles(message).files.length) throw new ActionFailureError('messageRequired')
   return { owner, message, requestId: data.requestId.toLowerCase(), hash: createHash('sha256').update(JSON.stringify(data)).digest('hex') }
 }
 
@@ -154,6 +155,14 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const chain = await readOwnedThread(client, { ownerId, workspaceId, threadId })
       if (chain?.latestRunId !== target.expectedLatestRunId) throw new ActionFailureError('threadReplaced')
       if (chain) {
+        if (splitChatFiles(req.message).files.length) {
+          const claim = await client.query(`SELECT 1 FROM thread_queued_messages
+            WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "rootRunId"=$4 AND "claimRunId"=$5
+              AND "claimMode"='afterRun' AND "systemEvent" IS NULL AND status='delivering' AND text=$6 FOR SHARE`,
+            [req.requestId, ownerId, workspaceId, chain.rootRunId, chain.latestRunId, req.message])
+          if (!claim.rowCount) throw new ActionFailureError('threadDeliveryUnavailable')
+          await validateThreadAttachments(ownerId, chain.latestRunId, req.message, client)
+        }
         continuation = await boundWorkerContext(client,{...binding,threadId},chain.latestRunId)
         if (continuation.accepted && settings.workerModel) throw new ActionFailureError('threadModelUnavailable')
       }
@@ -213,7 +222,7 @@ function replySource(req: Request, threadId: string, runId?: string) {
  * when the host stopped after the database commit and before the wake. */
 export async function deliverQueuedForemanMessage(owner: Owner, threadId:string, runId:string, requestId:string, text:string) {
   const input = {expectedOwnerId:owner.ownerId, expectedWorkspaceId:owner.workspaceId,
-    requestId,threadId,runId,text,source:'queue'}
+    requestId,threadId,runId,text,source:'queue' as const}
   const req = request(owner, input, text)
   const { existing, previous: prior } = await replySource(req,threadId,runId)
   if (existing) return deliver(existing)

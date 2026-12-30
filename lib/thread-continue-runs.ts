@@ -1,5 +1,6 @@
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import 'server-only'
+import type { PoolClient } from 'pg'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runMessages } from '@/lib/db/schema'
 import { threadModelKey, type ThreadModelChoice } from '@/lib/thread-model-choice'
@@ -15,12 +16,12 @@ import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
 export type ThreadMessageControl = NonNullable<import('@mikka/protocol/device').RunAssignment['followUpControl']>
 
-export async function validateThreadAttachments(userId: string, runId: string, text: string): Promise<void> {
+export async function validateThreadAttachments(userId: string, runId: string, text: string, client?: PoolClient): Promise<void> {
   if (!splitChatFiles(text).files.length) return
   const { validateChatFiles } = await import('@/lib/chat-attachments/store')
   const { ChatFileError } = await import('@/lib/chat-attachments/extract')
   try {
-    await validateChatFiles(userId, { kind: 'thread', id: runId }, text)
+    await validateChatFiles(userId, { kind: 'thread', id: runId }, text, client)
   } catch (error) {
     if (error instanceof ChatFileError) throw new ActionFailureError('messageRequired', undefined, undefined, { cause: error })
     throw error

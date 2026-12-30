@@ -1,5 +1,6 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { overrideDeploymentSwitch } from "../deployment-switches";
 import { lifecycleCases } from "./lifecycle.db-cases";
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
@@ -380,7 +381,12 @@ test(
           );
         },
       );
-      await lifecycleCases(t,pool,authorize,fixture);
+      overrideDeploymentSwitch("byos", true);
+      try {
+        await lifecycleCases(t, pool, authorize, fixture);
+      } finally {
+        overrideDeploymentSwitch("byos", undefined);
+      }
     } finally {
       await closeWorkspace();
       await pool.end();

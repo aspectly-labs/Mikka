@@ -34,7 +34,7 @@ test('a device Worker reports provider failures to the same Factory thread', { s
   const { pairForeman, finishNativeDelegation, resumeNativeWorker } = await import('./support/native-thread')
   const { startFactoryThread } = await import('../lib/threads/foreman-intake')
   const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
-  const { updateWorkspaceWorker, getWorkspaceWorker } = await import('../lib/factory/worker-service')
+  const { createWorkspaceWorker, updateWorkspaceWorker, getWorkspaceWorker } = await import('../lib/factory/worker-service')
   const { persistRunCompletion } = await import('../lib/run-publications')
   const { changeOrder } = await import('../lib/model-order')
   const { POST } = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
@@ -54,12 +54,12 @@ test('a device Worker reports provider failures to the same Factory thread', { s
     const routing = { place: 'device' as const, deviceId, agentId: agents[harness], harness, model, source }
     const worker = await updateWorkspaceWorker(profiles, owner, 'implementer', { version: 1, routing })
     await pairForeman(ownerId, deviceId)
-    const start = async (message: string) => {
+    const start = async (message: string, brief?: string) => {
       const { threadId } = await startFactoryThread(owner, {
         expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId, message,
         foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
       })
-      const { runId } = await finishNativeDelegation(ownerId, threadId, deviceId, message)
+      const { runId } = await finishNativeDelegation(ownerId, threadId, deviceId, message, brief)
       return { threadId, runId }
     }
     const headers = { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
@@ -82,8 +82,36 @@ test('a device Worker reports provider failures to the same Factory thread', { s
     }
     const runs = async () => (await pool.query(`SELECT id,status,"stopReason",report,"agentId","deviceId","retryOf","leaseExpiresAt",
       "agentDefinition" AS worker FROM agent_runs WHERE "userId"=$1 ORDER BY "createdAt",id`, [ownerId])).rows
-    return { owner, ownerId, workspaceId, deviceId, routing, worker, alternative, start, claim, running, runs }
+    return { owner, ownerId, workspaceId, botId, deviceId, routing, worker, alternative, start, claim, running, runs }
   }
+
+  for (const harness of ['codex', 'claude_code'] as const) await t.test(`${harness} receives the assigned role once on a new direct thread`, async () => {
+    const { updateOwnedBot } = await import('../lib/bot-update')
+    const f = await setup(harness)
+    const instructions = 'Use the local release checklist.\nKeep the final section intact.'
+    const worker = await createWorkspaceWorker(profiles, f.owner, { name: 'Release writer', instructions, routing: f.routing })
+    await updateOwnedBot(f.owner, { botId: f.botId, defaultProfileId: worker.id })
+    const message = 'Prepare release notes.'
+    const brief = harness === 'codex' ? undefined : 'Include only public changes.'
+    const { runId } = await f.start(message, brief)
+    await updateOwnedBot(f.owner, { botId: f.botId, defaultProfileId: null })
+    const initial = await f.claim(runId)
+    const role = { kind: 'instructions', text: instructions }
+    assert.equal(initial.prompt, message)
+    assert.deepEqual(initial.inputContext, brief ? [role, { kind: 'brief', text: brief }] : [role])
+    const sessionId = randomUUID()
+    await f.running(runId, sessionId)
+    await persistRunCompletion(f.ownerId, runId, {
+      stopReason: 'submitted', report: { ...emptyRunReport('Notes ready'), safePoint: safePoint() },
+    }, f.deviceId)
+    const next = 'Add the upgrade steps.\nDo not change the title.'
+    const resumed = await f.claim((await resumeNativeWorker(f.ownerId, runId, next)).runId)
+    assert.equal(resumed.resumeSessionId, sessionId)
+    assert.equal(resumed.followUp, next)
+    assert.equal(resumed.followUpContext, undefined)
+    assert.equal(resumed.prompt, next)
+    assert.deepEqual(resumed.inputContext, [role], 'a fresh session uses the original role without the previous brief')
+  })
 
   for (const harness of ['codex', 'claude_code'] as const) await t.test(`${harness} retains its checkout and stops at the first provider failure`, async () => {
     const f = await setup(harness)

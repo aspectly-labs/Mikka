@@ -4,6 +4,7 @@ import { factoryOutcome } from '../factory/contract'
 import { blueprintReceipt } from '../factory/blueprint-spec'
 import { factoryCandidateEvidence } from '../factory/public-flow'
 import { agentRuns, issues, bots, devices, threads } from '../db/schema'
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { pgStatement } from './pg-statement'
 import { threadParentVisible } from './thread-bindings'
 import type { FactoryTask } from '../factory/store'
@@ -16,6 +17,31 @@ type Scope = { ownerId:string; workspaceId:string; botId:string; threadId:string
 // Every Foreman lookup binds the prior Worker as r. Historical forks are read-only.
 const availableWorker = sql`r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
   AND r."conversationArchivedAt" IS NULL AND r."threadRelation" IS DISTINCT FROM 'fork'`
+
+// A read-only boundary can put the queued request in a new work thread.
+// The queue records the first Worker. Later stages of the same task have
+// different run IDs and must present the same file in their frozen input.
+export async function queuedChildRequest(client: Pick<PoolClient,'query'>, ownerId: string, workspaceId: string,
+  taskId: string, fileRunId: string) {
+  const { rows: [request] } = await client.query<{ text: string }>(...pgStatement(sql`
+    SELECT q.text FROM factory_attempts dispatch
+    JOIN ${agentRuns} r ON r.id=dispatch."runId"
+    JOIN factory_thread_turns child ON child.worker_run_id=r.id AND child.thread_id=r.thread_id
+      AND child.owner_id=r."userId" AND child.workspace_id=r."workspaceId" AND child.bot_id=r."botId"
+    JOIN factory_attempts a ON a.id=child.attempt_id
+    JOIN factory_thread_turns parent ON parent.attempt_id=${jsonbSafeUuid(sql`a.output`, 'delegatedBy')}
+      AND parent.worker_run_id=r.id AND parent.owner_id=child.owner_id AND parent.workspace_id=child.workspace_id
+      AND parent.bot_id=child.bot_id AND parent.environment_id=child.environment_id AND parent.message=child.message
+    JOIN factory_attempts prior ON prior.id=parent.attempt_id
+    JOIN thread_queued_messages q ON q.id=parent.request_id AND q."sentRunId"=r.id AND q.text=parent.message
+      AND q."userId"=r."userId" AND q."workspaceId"=r."workspaceId" AND q.status='sent'
+      AND q."claimMode"='afterRun' AND q."systemEvent" IS NULL AND q."claimRunId"::text=prior.output#>>'{continuation,runId}'
+    JOIN ${agentRuns} source ON source.id=${fileRunId} AND source.thread_id=parent.thread_id
+      AND source."userId"=parent.owner_id AND source."workspaceId"=parent.workspace_id AND source."botId"=parent.bot_id
+      AND source."deletedAt" IS NULL AND source."threadReplacedBy" IS NULL AND source."conversationArchivedAt" IS NULL
+    WHERE dispatch."taskId"=${taskId} AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId}`))
+  return request?.text
+}
 
 /** A Bot or automation may create real work before a person writes in
  * that thread. Its current authorized worker supplies the first anchor.

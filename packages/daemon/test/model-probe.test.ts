@@ -29,7 +29,10 @@ describe("parsing what the CLIs answer", () => {
   it("Codex: every visible model of model/list, by id, with the one Codex marks default", () => {
     const report = parseCodexModelList(codexAnswer.result)!
     expect(report.models).toEqual(codexAnswer.result.data.filter((m: { hidden: boolean }) => !m.hidden).map((m: { id: string }) => m.id))
-    expect(report.modelSlots![0]).toEqual({ slot: "gpt-6.1-sol", model: "gpt-6.1-sol", name: "GPT-6.1-Sol" })
+    expect(report.modelSlots![0]).toEqual({
+      slot: "gpt-6.1-sol", model: "gpt-6.1-sol", name: "GPT-6.1-Sol",
+      efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low",
+    })
     expect(report.defaultModelSlot).toBe(codexAnswer.result.data.find((m: { isDefault: boolean }) => m.isDefault).id)
   })
 
@@ -41,10 +44,10 @@ describe("parsing what the CLIs answer", () => {
   })
 
   it("Claude Code: each alias it accepts, the model it resolves to, and its own `default` alias as the default", () => {
-    const models = claudeAnswer.response.response.models as { value: string; resolvedModel: string; displayName: string }[]
+    const models = claudeAnswer.response.response.models as { value: string; resolvedModel: string; displayName: string; supportedEffortLevels: string[] }[]
     const report = parseClaudeInitialize(claudeAnswer.response.response)!
     expect(report.models).toEqual(models.map(m => m.value))
-    expect(report.modelSlots).toEqual(models.map(m => ({ slot: m.value, model: m.resolvedModel, name: m.displayName })))
+    expect(report.modelSlots).toEqual(models.map(m => ({ slot: m.value, model: m.resolvedModel, name: m.displayName, efforts: m.supportedEffortLevels })))
     expect(report.defaultModelSlot).toBe("default")
     const withoutDefault = parseClaudeInitialize({ models: models.filter(m => m.value !== "default") })!
     expect(withoutDefault.defaultModelSlot).toBeUndefined()

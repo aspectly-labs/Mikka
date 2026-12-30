@@ -11,7 +11,7 @@ import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type PoolDevice, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram, type ModelCapabilities } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -111,6 +111,14 @@ async function localCliTarget(pool: Pool, scope: OrderScope, exact: OrderEntry, 
     ...(effort ? { effort } : {}) }
 }
 
+function namedDeviceUnavailable(devices: readonly PoolDevice[], wanted: OrderEntry): ModelDispatch {
+  const device = whyNoDevice(devices, wanted)
+  const named = { agent: HARNESS_NAMES[wanted.harness], model: wanted.model }
+  if (device.why === 'notInstalled')
+    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { ...named, installed: false }) }
+  return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { ...named, device }) }
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   const exact = dependencies.exactEntry
   if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
@@ -183,10 +191,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   if (plan.kind === 'none' && deviceId && plan.reason === 'noDevice') {
     // What the named computer lacks for the model that would otherwise run (the thread's own model when it named one).
     const wanted = chosen ?? plan.skipped.find(item => item.block.reason === 'noDevice')?.entry ?? ordered[0]
-    const device = whyNoDevice(devices, wanted)
-    if (device.why !== 'notInstalled')
-      return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, device }) }
-    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, installed: false }) }
+    return namedDeviceUnavailable(devices, wanted)
   }
   if (plan.kind === 'none' && plan.reason === 'noDevice' && !named) {
     // 云端 with a key that should run: the cloud being off is the news, not the computers.

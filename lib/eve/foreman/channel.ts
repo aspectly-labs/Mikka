@@ -1,6 +1,7 @@
 import type { RouteHandlerArgs } from 'eve/channels'
 import { deliveries, emptySessionView, foldEvents, parts, session as readSession, turn } from 'eve/events'
 import { z } from 'zod'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
 import { internalEveRequestScope } from '../auth'
 import { deviceForeman } from './device'
@@ -83,13 +84,18 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const context = quote != null ? `Quote from another conversation\n${quote}\n\n`
       : previousWork ? `Previous Worker report (${previousWork.stage}, ${previousWork.status})\n${previousWork.summary}\n\n`
         : undefined
+    const { text, files } = splitChatFiles(message)
+    const attachments = files.length ? JSON.stringify({ attachmentNames: files.map(file => file.name) }) : undefined
+    const blocks = [context, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
+    const { kind } = foremanReply.shape
+    const reply = quote != null ? foremanReply.extend({ kind: kind.extract(['answer', 'question']) })
+      : attachments ? foremanReply.extend({ kind: text.trim() ? kind.extract(['research', 'execution']) : kind.extract(['research']) })
+      : foremanReply
     let delivery
     try {
-      delivery = await session.send(context ? [{ type: 'text', text: context }, { type: 'text', text: message }] : message, {
+      delivery = await session.send(context || attachments ? blocks : message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
-        outputSchema: z.toJSONSchema(quote == null ? foremanReply : foremanReply.extend({
-          kind: foremanReply.shape.kind.exclude(['execution', 'research']),
-        })) as Parameters<Session['send']>[1]['outputSchema'],
+        outputSchema: z.toJSONSchema(reply) as Parameters<Session['send']>[1]['outputSchema'],
       })
     } catch (error) {
       if (deviceForeman()) throw error

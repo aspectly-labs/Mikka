@@ -339,12 +339,13 @@ export class Daemon {
     if (this.stopped) throw new Error("daemon stopped during startup")
     const store = { root: paths.harness }
     const allowInstall = this.options.link.serverUrl === CLOUD_SERVER
+    const computerProvider = (runId: string) => this.localComputerFor(runId)
     const local = this.localAgents ? createLocalAdapters({
       stateDir: paths.adapterState,
       store, allowInstall,
       binaries: this.options.harnessBinaries,
       journal: this.journal,
-      computerProvider: runId => this.localComputerFor(runId),
+      computerProvider,
     }) : undefined
     const adapters = local?.adapters ?? new Map<Harness, AgentAdapter>()
     if (daemonTestMode(process.env)) {
@@ -385,7 +386,7 @@ export class Daemon {
       saveCheckpoint: this.options.link.checkpointRun?.bind(this.options.link),
       outbox: this.outbox,
       worktrees: this.worktrees,
-      adapters,
+      adapters, computerProvider,
       startSubscription: hosted?.start ?? local?.startSubscription,
       startCredential: hosted?.start,
       prepareSubscription: hosted?.prepare,

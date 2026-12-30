@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { AgentAdapter, AgentSession, ExitEvent, StartOptions } from '../adapters/types'
 import { sessionRunContext } from '../adapters/types'
 import { claimRunDir, type EventQueue } from './child'
-import { RunContext, runPaths } from './run-context'
+import { RunContext, runPaths, type ComputerSpecProvider, type McpServerSpec } from './run-context'
 import { ToolApprovalGate } from './tool-approval'
 import { SessionMcp } from './session-mcp'
 
@@ -18,18 +18,20 @@ function launchSettings(harness: AgentAdapter['harness'], options: StartOptions)
   // These have a per-run transport, environment, or explicit end-of-run
   // contract. Keep their native resume path and never cache their credentials.
   if ((!localCli && harness !== 'cursor') || modelCredential || subscriptionBinding || machineEnvironment ||
-    apps || mailbox || github || githubEnvironment || skillReceipt || skills?.length || planTask ||
+    apps || mailbox || (github && !githubEnvironment?.GH_CONFIG_DIR) || skillReceipt || skills?.length || planTask ||
     codexGoal || factoryCheck || requireSessionResume || options.kind === 'acceptance' ||
     Object.keys(taskSecretEnv ?? {}).length || continueSession?.followUpControl?.kind === 'plan') return
   const { MIKKA_RUN_ID: _run, ...env } = options.env
   const { cwd, model, effort, serviceTier, kind, standaloneThread, policy, policyHash,
     networkAllow, nativeInput, profileSkills, repositorySkills } = options
   return { harness, env, cwd, model, effort, serviceTier, kind, standaloneThread, policy,
-    policyHash, networkAllow, nativeInput, profileSkills, repositorySkills, catalogue: mcp?.decisionCatalogue }
+    policyHash, networkAllow, nativeInput, profileSkills, repositorySkills, catalogue: mcp?.decisionCatalogue,
+    repo: github && [github.repository, github.branch, github.subscribePr, github.draft, github.issueId] }
 }
 
 export class LocalTurns {
   readonly mcp = new SessionMcp()
+  readonly computer?: SessionMcp
   readonly gate: ToolApprovalGate
   private active?: StartOptions
   private disconnect?: () => void
@@ -37,21 +39,23 @@ export class LocalTurns {
   private expired = false
   context?: RunContext
 
-  constructor(options: StartOptions) {
+  constructor(options: StartOptions, computer?: McpServerSpec) {
+    if (computer) this.computer = new SessionMcp()
     this.gate = new ToolApprovalGate(options.runId, {
       isLive: () => this.active?.toolApproval?.checkLive() ?? false,
     })
-    this.activate(options)
+    this.activate(options, computer)
   }
 
-  private activate(options: StartOptions) {
+  private activate(options: StartOptions, computer?: McpServerSpec) {
+    if (computer) this.computer!.bind(computer, options.cwd)
     this.active = options
     this.disconnect = options.toolApproval?.onRevoke(() => this.gate.revoke())
   }
 
   bind(context: RunContext) {
     this.context = context
-    this.mcp.bind(context)
+    this.mcp.bind(context.mcpServer(), context.worktree)
     return this.mcp.spec
   }
 
@@ -60,6 +64,7 @@ export class LocalTurns {
     this.disconnect?.()
     this.active = this.disconnect = this.context = undefined
     this.mcp.unbind()
+    this.computer?.unbind()
     this.queue = queue
     queue.idle(event)
     return true
@@ -67,7 +72,7 @@ export class LocalTurns {
 
   get ready() { return !this.expired && !this.gate.revoked && this.queue?.idleTurn === true }
 
-  async next(session: AgentSession, options: StartOptions, stateDir: string, harness: NativeHarness) {
+  async next(session: AgentSession, options: StartOptions, stateDir: string, harness: NativeHarness, computer?: McpServerSpec) {
     const { message, inputContext, followUpControl: control } = options.continueSession!
     const paths = runPaths(stateDir, options.runId)
     const runDir = await claimRunDir(paths)
@@ -77,7 +82,8 @@ export class LocalTurns {
     if (!this.ready || options.toolApproval?.revoked) throw new Error('Native session unavailable')
     this.queue!.beginTurn()
     this.queue = undefined
-    this.activate(options)
+    this.activate(options, computer)
+    this.mcp.gitEnvironment(options.githubEnvironment)
     this.bind(ctx)
     if (control?.kind === 'compact') {
       if (!session.compact) throw new Error('Native compaction unavailable')
@@ -100,6 +106,7 @@ export class LocalTurns {
     if (this.expired) return
     this.expired = true
     this.disconnect?.()
+    this.computer?.close()
     this.mcp.close()
     this.gate.revoke()
   }
@@ -127,19 +134,21 @@ export class LocalSessions {
 
   constructor(private readonly idleMs = 5 * 60_000) {}
 
-  async start(adapter: AgentAdapter, options: StartOptions, stateDir: string, computer: boolean) {
+  async start(adapter: AgentAdapter, options: StartOptions, stateDir: string, computerFor?: ComputerSpecProvider) {
     const { harness } = adapter
     if (harness !== 'codex' && harness !== 'claude_code' && harness !== 'cursor') return adapter.start(options)
-    const settings = !computer && launchSettings(harness, options)
+    const settings = launchSettings(harness, options)
+    const computer = settings ? computerFor?.(options.runId, options.policy) : undefined
     const prior = options.continueSession
     if (prior) {
       const item = this.idle.get(prior.runId)
       if (item) {
         this.idle.delete(prior.runId)
         clearTimeout(item.timer)
-        if (settings && item.turns.ready && item.session.sessionId === prior.sessionId && isDeepStrictEqual(settings, item.settings)) {
+        if (settings && item.turns.ready && item.session.sessionId === prior.sessionId &&
+          Boolean(item.turns.computer) === Boolean(computer) && isDeepStrictEqual(settings, item.settings)) {
           try {
-            await item.turns.next(item.session, options, stateDir, harness)
+            await item.turns.next(item.session, options, stateDir, harness, computer)
             item.log = options.log
             return this.track(options.runId, item)
           } catch (error) { await close(item); throw error }
@@ -148,10 +157,11 @@ export class LocalSessions {
       }
     }
     if (!settings || this.stopping) return adapter.start(options)
-    const turns = new LocalTurns(options)
+    const turns = new LocalTurns(options, computer)
     try {
-      await turns.mcp.listen()
+      await Promise.all([turns.mcp.listen(), turns.computer?.listen()])
       const session = await adapter.start({ ...options, env: settings.env, localTurns: turns,
+        githubEnvironment: turns.mcp.gitEnvironment(options.githubEnvironment),
         toolApproval: turns.gate, onRuntimeModel: (id, model) => turns.observeModel(id, model) })
       return this.track(options.runId, { session, turns, settings, log: options.log })
     } catch (error) { turns.close(); throw error }

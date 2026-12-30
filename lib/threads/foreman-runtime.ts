@@ -1,5 +1,6 @@
 import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
@@ -105,8 +106,12 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   }
   if (row.outcome) return
   const { kind: outcome } = result
-  const research = outcome === 'research'
-  const kind = row.stop_requested_at ? 'cancelled' : research ? 'execution' : outcome
+  // A device result must respect the same limits as Eve's structured reply.
+  const { text, files } = splitChatFiles(row.message)
+  const directReply = outcome === 'answer' || outcome === 'question'
+  const research = outcome === 'research' || (files.length > 0 && !text.trim())
+  const kind = row.stop_requested_at ? 'cancelled'
+    : files.length && directReply ? 'failed' : outcome === 'research' ? 'execution' : outcome
   if ((kind === 'question' || kind === 'answer' || kind === 'execution') && !result.text.trim())
     throw new ActionFailureError('validationGeneric')
   const previous = row.continuation

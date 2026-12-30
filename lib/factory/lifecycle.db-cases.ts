@@ -4,7 +4,6 @@ import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
-import { overrideDeploymentSwitch } from '../deployment-switches';
 import { queueFactoryRun } from '../agent-runs';
 import { bindFactoryQuestionsWorkspace, factoryTaskWorkspaceBoundary } from './background-workspace';
 import { queueLocalQuestionContinuation } from './questions/queue-local-continuation';
@@ -30,20 +29,26 @@ import { claimLocalRun } from '../computer/claim';
 import { createFactoryReconciler } from './reconcile';
 import { LOOPBACK_IPV4, loopbackUrl } from '@/lib/env/hosts';
 
-export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAuthorize,fixture:()=>Promise<FactoryRoute>) {
+export async function lifecycleCases(t: TestContext, pool: Pool, authorize: FactoryAuthorize, fixture: () => Promise<FactoryRoute>) {
   const previousWake = coordinatorWakeTransport.wake;
   coordinatorWakeTransport.wake = async () => undefined;
-  overrideDeploymentSwitch('byos', true);
   try {
-    await withFixtureAppDatabase(pool, () => runLifecycleCases(t, pool, authorize, fixture));
+    await withFixtureAppDatabase(pool, async () => {
+      const context = await createLifecycleFixture(pool, authorize, fixture);
+      await dispatchAndClaimCases(t, context);
+      await humanAnswerCases(t, context);
+      await answerDeliveryCases(t, context);
+      await reconciliationCases(t, context);
+    });
   } finally {
     coordinatorWakeTransport.wake = previousWake;
-    overrideDeploymentSwitch('byos', undefined);
     await builtinGateway()?.stop();
   }
 }
 
-async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryAuthorize, fixture: () => Promise<FactoryRoute>) {
+type LifecycleFixture = Awaited<ReturnType<typeof createLifecycleFixture>>;
+
+async function createLifecycleFixture(pool: Pool, authorize: FactoryAuthorize, fixture: () => Promise<FactoryRoute>) {
   const denies=(fn:()=>Promise<unknown>,code:string)=>assert.rejects(fn,e=>e instanceof FactoryError&&e.code===code);
   const workspaceId = await seedFixtureWorkspace(pool, 'owner');
   const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId, { configureWorkers: true });
@@ -76,6 +81,11 @@ async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryA
     const { sessionId } = await stopWithQuestion(d.runId, kind, text);
     return { r, d, sessionId, q: await questions.record('owner', d.runId) };
   };
+  return { pool, fixture, workspaceId, deviceId, agentId, repoId, store, queue, dispatch, questions, reconcile, claim, stopWithQuestion, ask, denies };
+}
+
+async function dispatchAndClaimCases(t: TestContext, context: LifecycleFixture) {
+  const { pool, fixture, workspaceId, deviceId, agentId, repoId, store, queue, dispatch, questions, claim, stopWithQuestion, denies } = context;
   const input=await fixture();
   let state=await store.route('owner',input);
   const request={binding:factoryBinding(state.task),agentId,deviceRepoId:repoId};
@@ -147,6 +157,10 @@ async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryA
     await questions.settle('owner',result.continuationRunId);
     assert.equal((await store.read('owner',state.task.id)).task.status,'blocked');
   });
+}
+
+async function humanAnswerCases(t: TestContext, context: LifecycleFixture) {
+  const { pool, store, questions, ask, denies } = context;
   await t.test('a decision requires a human answer and cancellation blocks a later reply',async()=>{
     const { r, q } = await ask('decision', 'Which release should this go into?');
     assert.equal(q.kind,'decision');
@@ -198,6 +212,10 @@ async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryA
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[r.task.issueId])).rows[0].n,2);
     }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
   });
+}
+
+async function answerDeliveryCases(t: TestContext, context: LifecycleFixture) {
+  const { pool, fixture, deviceId, agentId, repoId, store, dispatch, questions, claim, ask, denies } = context;
   await t.test('BE-8(C) answer delivery: run_messages lands in the origin run once, continuation carries the resume contract, failure leaves nothing',async()=>{
     const messages=async(id:string)=>(await pool.query('SELECT "runId","userId","deliveredAt",text FROM run_messages WHERE id=$1',[id])).rows;
     const runs=async(issueId:string)=>(await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[issueId])).rows[0].n;
@@ -277,6 +295,10 @@ async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryA
     assert.equal((await questions.read('owner',q.id)).status,'expired');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[r.task.issueId])).rows[0].n,1);
   });
+}
+
+async function reconciliationCases(t: TestContext, context: LifecycleFixture) {
+  const { pool, fixture, deviceId, agentId, repoId, store, dispatch, questions, reconcile, claim, stopWithQuestion, denies } = context;
   await t.test('unadopted retry and revoked issue access cannot claim',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});

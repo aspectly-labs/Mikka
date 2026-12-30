@@ -1419,7 +1419,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM factory_thread_turns WHERE owner_id=$1 AND message=$2', [owner.id, 'Later, two.'])).rows[0].n, 1)
   })
 
-  await t.test('a device receives a file only after the owner sends it to the active Worker', async context => {
+  await t.test('steered and queued files reach only their assigned Worker', async context => {
     const { GET } = await import('../app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route')
     const { POST } = await import('../app/v1/runs/[runId]/events/route')
     const { beginChatFile, completeChatFile } = await import('../lib/chat-attachments/upload')
@@ -1444,8 +1444,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await claim(runId)
     const bytes = Buffer.from('Notes from the owner.')
-    const upload = async (name: string) => {
-      const file = await beginChatFile(owner.id, { kind: 'thread', id: runId }, { name, mediaType: 'text/plain', size: bytes.length })
+    const upload = async (name: string, source = runId) => {
+      const file = await beginChatFile(owner.id, { kind: 'thread', id: source }, { name, mediaType: 'text/plain', size: bytes.length })
       return completeChatFile(owner.id, file.id, bytes)
     }
     const notes = await upload('notes.txt')
@@ -1469,6 +1469,45 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(Buffer.from(data.data, 'base64'), bytes)
     await persistRunCompletion(owner.id, runId, { stopReason: 'turn_ended' }, deviceId)
     assert.equal((await download(runId, notes.id)).status, 404, 'the completed run no longer has access')
+
+    const { seedNativeThread } = await import('./support/native-thread')
+    const { editQueuedThreadReply, threadDeliveryView } = await import('../lib/thread-delivery-queue')
+    const { threadId } = await seedNativeThread(owner, owner.ws.id, {
+      expectedOwnerId: owner.id, expectedWorkspaceId: owner.ws.id, requestId: randomUUID(),
+      message: 'Check the workspace', machine: { kind: 'device', deviceId },
+    })
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const source = (await readOwnedThread(appPool, { ownerId: owner.id, workspaceId: owner.ws.id, threadId }))!.latestRunId
+    await claim(source)
+    const attachment = await upload('write changes.txt', source)
+    const text = withChatFiles('', [attachment]).trim()
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { replyToThread, startThread } = await import('../app/actions/agents')
+    const session = await threadActionSession(owner.id, owner.ws.id)
+    const request = { expectedOwnerId: owner.id, expectedWorkspaceId: owner.ws.id, requestId: randomUUID() }
+    const reply = { ...request, threadId, expectedLatestRunId: source, text }
+    await assert.rejects(session.run(() => startThread({ ...request, botId: owner.botId, message: text })), { code: 'messageRequired' })
+    assert.equal((await session.run(() => replyToThread({ ...reply, expectedTurnId: null }))).error, 'messageRequired')
+    const queue = () => session.run(() => replyToThread(reply))
+    assert.deepEqual(await queue(), { sent: true, runId: source, continued: false })
+    const { queued } = await threadDeliveryView(appPool, owner.id, source, source)
+    assert.deepEqual(queued.map(q => q.text), [text])
+    await assert.rejects(editQueuedThreadReply(appPool, owner.id, source, queued[0].id, quoted), { code: 'messageRequired' })
+    assert.equal((await download(source, attachment.id)).status, 404, 'queued input is not steering')
+    await persistRunCompletion(owner.id, source, { stopReason: 'turn_ended' }, deviceId)
+    const child = await finishNativeDelegation(owner.id, threadId, deviceId, text, 'Inspect the attachment.', 'execution')
+    const worker = await claim(child.runId)
+    assert.equal(worker.prompt, text)
+    assert.equal(worker.agentDefinition.readOnly, true, 'a filename cannot authorize changes')
+    const childChain = await readRunChain(appPool, owner.id, child.runId)
+    assert.ok(childChain && childChain.threadId !== threadId)
+    const delivered = await download(child.runId, attachment.id)
+    assert.equal(delivered.status, 200)
+    assert.deepEqual(Buffer.from((await delivered.json()).data, 'base64'), bytes)
+    assert.equal((await download(child.runId, notes.id)).status, 404)
+    assert.deepEqual(await queue(), { sent: true, runId: source, continued: false })
+    await persistRunCompletion(owner.id, child.runId, { stopReason: 'turn_ended' }, deviceId)
+    assert.equal((await download(child.runId, attachment.id)).status, 404)
   })
 
   await t.test('native steer requires current device support and exposes refused or acknowledged delivery on that same device', async () => {

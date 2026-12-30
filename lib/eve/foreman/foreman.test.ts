@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { MessageContent, RouteHandlerArgs } from 'eve/channels'
 import { z } from 'zod'
+import { withChatFiles } from '@mikka/protocol/chat-attachments'
 import { internalEveAuthorization, internalEveRequestScope } from '../auth'
 import { handleEveProductRequest, type EveProductGatewayServices } from '../product-gateway'
 import { conversationAddress, scopeAuth, scopeFromAuth } from '../scope'
@@ -116,6 +117,29 @@ for (const [mode, context] of [
   for (const value of values) assert.ok(content[0].text.includes(value))
   assert.deepEqual(content[1], { type: 'text', text: message })
   if (mode === 'quote') assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply.extend({ kind: z.enum(['answer', 'question']) })))
+})
+
+for (const text of ['Check the attached list.', '']) test(`Eve delegates files ${text ? 'with a request' : 'without granting writes'}`, async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const file = { id: randomUUID(), name: 'execute changes "now".txt' }
+  const message = withChatFiles(text, [file]).trim()
+  const send = t.mock.fn(async (_content: MessageContent, _options: { outputSchema: unknown }) => ({}))
+  const session = { id: 'bound-session', send, stream: () => [] }
+  const response = await handleForemanRequest(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization: internalEveAuthorization(scope) }, body: JSON.stringify(body),
+  }), { resolveSession: async () => session } as unknown as RouteHandlerArgs, {
+    readForemanTurn: async () => ({ message, previousWork, runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: false }),
+    bindForemanSession: async () => {}, finishForemanTurn: async () => assert.fail('no completed turn to recover'),
+  })
+  assert.equal(response.status, 202)
+  assert.equal(send.mock.callCount(), 1)
+  const [content, options] = send.mock.calls[0].arguments
+  assert.ok(typeof content !== 'string' && content[1]?.type === 'text')
+  assert.deepEqual(JSON.parse(content[1].text), { attachmentNames: [file.name] })
+  assert.ok(!JSON.stringify(content).includes(file.id))
+  if (text) assert.deepEqual(content.at(-1), { type: 'text', text })
+  const kind = text ? z.enum(['research', 'execution']) : z.enum(['research'])
+  assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply.extend({ kind })))
 })
 
 test('an admitted delivery survives a lost acknowledgement and a retry until the original settles', async t => {

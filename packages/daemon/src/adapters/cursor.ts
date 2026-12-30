@@ -103,10 +103,8 @@ export class CursorAdapter implements AgentAdapter {
       if (handoff) return endedSession(options.restartId, handoff)
     }
     ctx.clearHandoff()
-    const computerMcp = this.options.computerProvider?.(
-      options.runId,
-      options.policy
-    )
+    const computerMcp = options.localTurns ? options.localTurns.computer?.spec
+      : this.options.computerProvider?.(options.runId, options.policy)
     const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
     ctx.assertLaunchInputs()
     const local = options.localTurns?.bind(ctx)

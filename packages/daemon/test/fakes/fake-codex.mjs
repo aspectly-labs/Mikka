@@ -240,6 +240,11 @@ async function runTurn(text) {
   })
   item("completed", { ...message, text: said })
   if (text.includes("WAIT")) return
+  if (text === 'SUBMIT_WITH_TOOLS') {
+    const { result } = await callMcpTool(computer, 'get_desktop_state', {})
+    const repo = readFileSync(join(process.env.GH_CONFIG_DIR, 'fixture'), 'utf8')
+    appendFileSync('turns.txt', repo + ' ' + result + '\n')
+  }
   if (text.includes("SUBMIT")) {
     const command = {
       type: "commandExecution",

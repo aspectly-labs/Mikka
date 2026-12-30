@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { defaultRunPolicy, readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
 import { CursorAdapter } from '../src/adapters/cursor'
@@ -45,18 +46,34 @@ async function finish(session: AgentSession) {
   expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', sessionExited: false })
 }
 
+it('advertises the bound repository reader to a local read-only Codex worker', async () => {
+  const { adapter, options, stateDir } = await fixture('codex')
+  const sessions = new LocalSessions()
+  try {
+    const session = await sessions.start(adapter, {
+      ...options('run-1'), kind: 'implement', prompt: 'MIKKA_REPOSITORY_INSPECT_ELICITATION_TEST',
+      policy: readOnlyRunPolicy(defaultRunPolicy()),
+    }, stateDir)
+    let output = ''
+    for await (const event of session.events()) {
+      if (event.type === 'chunk' && event.chunk.type === 'text-delta') output += event.chunk.delta
+    }
+    expect(JSON.parse(output).first.action).toBe('accept')
+  } finally { await sessions.stop() }
+})
+
 it.each(['codex', 'claude', 'acp'] as const)('%s uses one native session for two turns with independent handoffs', async name => {
   const { adapter, options, stateDir, pids } = await fixture(name)
   const sessions = new LocalSessions()
   try {
     const first = options('first')
-    const start = await sessions.start(adapter, first, stateDir, false)
+    const start = await sessions.start(adapter, first, stateDir)
     await finish(start)
     first.toolApproval!.revoke()
     expect(pids()).toHaveLength(1)
     expect(existsSync(join(stateDir, 'runs/first/handoff.json'))).toBe(true)
     const second = { ...options('second'), continueSession: { runId: first.runId, sessionId: start.sessionId, message: 'SUBMIT again' } }
-    const continued = await sessions.start(adapter, second, stateDir, false)
+    const continued = await sessions.start(adapter, second, stateDir)
     expect(continued.sessionId).toBe(start.sessionId)
     await finish(continued)
     expect(existsSync(join(stateDir, 'runs/second/handoff.json'))).toBe(true)
@@ -64,4 +81,49 @@ it.each(['codex', 'claude', 'acp'] as const)('%s uses one native session for two
     expect(() => process.kill(pids()[0], 0)).not.toThrow()
   } finally { await sessions.stop() }
   expect(() => process.kill(pids()[0], 0)).toThrow()
+}, 15_000)
+
+it('keeps the CLI process while repository credentials and computer tools follow the active turn', async () => {
+  const { adapter, options, stateDir, pids } = await fixture('codex')
+  const computer = (runId: string) => ({
+    command: process.execPath,
+    args: ['-e', `require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const { id }=JSON.parse(line)
+      console.log(JSON.stringify({ jsonrpc:'2.0', id, result:process.env.FIXTURE_RUN }))
+    })`],
+    env: { FIXTURE_RUN: runId },
+  })
+  const turn = (runId: string): StartOptions => {
+    const dir = tempDir()
+    writeFileSync(join(dir, 'fixture'), runId)
+    return { ...options(runId), prompt: 'SUBMIT_WITH_TOOLS',
+      github: { endpoint: 'https://example.invalid', repository: 'owner/repo', issueId: null },
+      githubEnvironment: { GH_CONFIG_DIR: dir } }
+  }
+  const sessions = new LocalSessions()
+  try {
+    const first = turn('first')
+    const session = await sessions.start(adapter, first, stateDir, computer)
+    await finish(session)
+    const second = { ...turn('second'),
+      continueSession: { runId: first.runId, sessionId: session.sessionId, message: 'SUBMIT_WITH_TOOLS' } }
+    await finish(await sessions.start(adapter, second, stateDir, computer))
+    expect(pids()).toHaveLength(1)
+    expect(readFileSync(join(first.cwd, 'turns.txt'), 'utf8')).toBe('first first\nsecond second\n')
+  } finally { await sessions.stop() }
+}, 20_000)
+
+it('resumes the same Codex conversation only when the original process is gone', async () => {
+  const { adapter, options, stateDir, pids } = await fixture('codex')
+  const sessions = new LocalSessions(150)
+  try {
+    const first = await sessions.start(adapter, options('one'), stateDir)
+    await finish(first)
+    await vi.waitFor(() => expect(() => process.kill(pids()[0], 0)).toThrow(), { timeout: 6_000 })
+    const next = await sessions.start(adapter, { ...options('two'),
+      continueSession: { runId: 'one', sessionId: first.sessionId, message: 'SUBMIT after idle' } }, stateDir)
+    await finish(next)
+    expect(next.sessionId).toBe(first.sessionId)
+    expect(pids()).toHaveLength(2)
+  } finally { await sessions.stop() }
 }, 15_000)

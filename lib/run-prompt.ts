@@ -22,14 +22,21 @@ interface RunPromptScopedOptions {
   targetThreadId?: string | null
 }
 
+/** Only the frozen Agent and Worker supply standing instructions on a direct turn. */
+export function workerRoleInstructions(worker?: Pick<WorkerDefinitionSnapshot, 'instructions' | 'agentProfile'> | null): RunInputBlock[] {
+  const blocks: RunInputBlock[] = []
+  if (worker?.instructions) blocks.push({ kind: 'instructions', text: worker.instructions })
+  if (worker?.agentProfile?.instructions) blocks.push({ kind: 'instructions', text: worker.agentProfile.instructions })
+  return blocks
+}
+
 export function workerInstructions(
   worker?: Pick<WorkerDefinitionSnapshot, 'instructions' | 'agentProfile' | 'followUpControl'> | null,
   scoped?: RunPromptScopedOptions,
 ): RunInputBlock[] {
-  const instructions = worker?.followUpControl?.kind === 'plan'
-    ? [] : [DELIVERY_INSTRUCTIONS, PROJECT_DECISION_INSTRUCTIONS]
-  if (worker?.instructions) instructions.push(worker.instructions)
-  if (worker?.agentProfile?.instructions) instructions.push(worker.agentProfile.instructions)
+  const blocks = workerRoleInstructions(worker)
+  if (worker?.followUpControl?.kind !== 'plan')
+    blocks.unshift({ kind: 'instructions', text: DELIVERY_INSTRUCTIONS }, { kind: 'instructions', text: PROJECT_DECISION_INSTRUCTIONS })
   if (scoped?.scopedLayers?.length) {
     if (scoped.scopedLayers.some(layer => layer.layer === 'thread')) {
       assertContextScopeBoundary({
@@ -42,8 +49,8 @@ export function workerInstructions(
     const { layers } = mergeInstructionLayers(scoped.scopedLayers)
     for (const layer of layers) {
       if (layer.truncated) throw new ActionFailureError('validationGeneric')
-      instructions.push(formatInstructionLayerSection(layer.layer, layer.content))
+      blocks.push({ kind: 'instructions', text: formatInstructionLayerSection(layer.layer, layer.content) })
     }
   }
-  return instructions.map(text => ({ kind: 'instructions', text }))
+  return blocks
 }

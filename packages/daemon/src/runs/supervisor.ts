@@ -46,7 +46,7 @@ import { materializeRunInput, sensitiveRunInput } from '../agents/run-input'
 import { checkExecutionInputs, fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
-import { runPaths } from "../agents/run-context"
+import { runPaths, type ComputerSpecProvider } from "../agents/run-context"
 import { removeRunCredentials } from "../run-scratch"
 import { createRunMasker, type RunMasker } from "../secret-mask"
 import { stdSerializers } from 'pino'
@@ -125,6 +125,7 @@ import { WorkspaceWaitCancelledError, type WorkspaceControl } from './workspace-
 import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 
 export interface SupervisorDeps extends PublicationDeps {
+  computerProvider?: ComputerSpecProvider
   runActivityChanged?(active: boolean): void
   acquireWorkspaceControl?(assignment: RunAssignment, signal: AbortSignal, onLost: () => void): Promise<WorkspaceControl>
   /** Trusted candidate launcher opt-in, shared with the official CLI collector. */
@@ -740,9 +741,8 @@ export class RunSupervisor {
 
   private chatFileSource(run: ActiveRun, assignment?: RunAssignment) {
     const { adapterStateDir, downloadChatFile } = this.deps
-    if (!assignment || !downloadChatFile) return
-    const download = (id: string) => downloadChatFile(assignment, id, run.abort.signal)
-    return { adapterStateDir, runId: assignment.runId, download }
+    if (assignment && downloadChatFile) return { adapterStateDir, runId: assignment.runId,
+      download: (id: string) => downloadChatFile(assignment, id, run.abort.signal) }
   }
 
   /** Late or repeated answers must never become a new user message. */
@@ -766,11 +766,9 @@ export class RunSupervisor {
     }
     // The agent's answer to this goes in a new message, after the person's.
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
-    const prompt = splitChatFiles(text)
-    const message = prompt.files.length
-      ? (await materializeChatFiles([prompt], this.chatFileSource(run, this.deps.journal.get(runId)?.assignment)))[0]!
-      : text
-    await run.session.send(message, options)
+    const source = this.chatFileSource(run, this.deps.journal.get(runId)?.assignment)
+    const [message] = await materializeChatFiles([splitChatFiles(text)], source)
+    await run.session.send(message!, options)
   }
 
   async compact(runId: string, instructions?: string) {
@@ -1723,8 +1721,7 @@ export class RunSupervisor {
         if (assignment.requireSessionResume && !resuming && (!startBound || assignment.subscriptionBinding))
           this.deps.journal.update(runId, { questionResumeState: "starting" })
         if (startBound) return startBound(assignment, start)
-        return this.localSessions.start(adapter, start, this.deps.adapterStateDir,
-          Boolean(assignment.computer || assignment.localComputer || run.workspaceControl))
+        return this.localSessions.start(adapter, start, this.deps.adapterStateDir, this.deps.computerProvider)
       }, undefined, preparedSession)
       const evidence: SessionEvidence = {}
       if (assignment.requireSessionResume) {

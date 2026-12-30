@@ -66,6 +66,8 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
 ]
 
 export const MODULE_MOCK_TEST_FILES = [
+  'lib/factory/review-device.test.ts',
+  'lib/threads/queue-device.test.ts',
   'lib/db/listen.test.ts',
   'lib/mcp/reply-live.test.ts',
   'lib/captures/evidence-origin-route.test.ts',

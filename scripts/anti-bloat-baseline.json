@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2217,
-    "totalProductionLines": 193536
+    "totalProductionLines": 193668
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 452,
@@ -33,13 +33,12 @@
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 172,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 170,
     "lib/factory/check-independence.ts::factoryCheckIndependent": 213,
-    "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 293,
     "lib/factory/merge.ts::createFactoryMerges": 198,
     "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 201,
     "lib/factory/store.ts::createFactoryStore": 572,
     "lib/factory/watchdog.ts::sweepFactoryWatchdog": 165,
     "lib/mcp/reply-wait.ts::waitForReply": 166,
-    "lib/model-dispatch.ts::resolveModelDispatch": 146,
+    "lib/model-dispatch.ts::resolveModelDispatch": 143,
     "lib/operations/approved-writes.ts::createApprovedWrites": 211,
     "lib/operations/write-transaction.ts::writeTransaction": 130,
     "lib/run-admission-store.ts::acceptLocalRun": 208,

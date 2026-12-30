@@ -1,4 +1,5 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
+import { ClaudeContentStream } from './claude-stream'
 import { claudeCanUseTool } from './native-callbacks'
 import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
@@ -11,15 +12,8 @@ import { DAEMON_VERSION } from "../paths"
 // 2026-11-01-2335): nothing is asked per tool. The run's live gate stops it
 // when the run is revoked. Hosted runs spawn through the hosted runner.
 //
-// Personal runs retain their existing session storage: every run gets its
-// own `HOME` and `CLAUDE_CONFIG_DIR` in its run dir, so the person's
-// `~/.claude`, their login (Claude Code keys its macOS Keychain entry by the
-// config dir) and their settings are never read or written. The run's
-// run-scoped model credential is supplied only in the child environment.
-// `settingSources: []` and `strictMcpConfig` keep project settings and other
-// MCP servers out too. The session store lives in that run home, so `resume`
-// works after a daemon restart; a follow-up run copies the earlier run's
-// `projects` store first.
+// Device CLI runs use the installed CLI's existing login and session.
+// Managed credentials use a private run home and resume the native store.
 // Cloud tasks own the VM and use its normal HOME/settings with direct native
 // credentials (decision 2026-11-06-1800); no extra inner environment is made.
 import { claudeQuotaSignal, mergeQuota, type QuotaSignal } from "../runs/quota-exhausted"
@@ -153,22 +147,20 @@ function claudeMailboxServer(mailbox: RunMailbox) {
 const SUBSCRIPTION_EXECUTION_ERROR = "Claude subscription execution failed"
 
 /** Claude Code SDK messages as UI message chunks. */
-export function claudeChunks(message: SDKMessage, turnModel?: string): RunChunk[] {
-  const chunks: RunChunk[] = []
+export function claudeChunks(message: SDKMessage, turnModel?: string, stream?: ClaudeContentStream): RunChunk[] {
+  if (message.type === 'stream_event') return stream?.read(message) ?? []
+  const chunks: RunChunk[] = message.type === 'result' && stream ? stream.finish() : []
   if (message.type === "assistant") {
     message.message.content.forEach((block, index) => {
-      const id = `${message.message.id ?? randomUUID()}-${index}`
-      if (block.type === "text" && block.text) {
+      if (block.type === "text" || block.type === "thinking") {
+        const kind = block.type === "text" ? "text" : "reasoning"
+        const delta = block.type === "text" ? block.text : block.thinking
+        if (!delta || stream?.received(message.parent_tool_use_id, message.message.id, kind)) return
+        const id = `${message.message.id ?? randomUUID()}-${index}`
         chunks.push(
-          { type: "text-start", id },
-          { type: "text-delta", id, delta: block.text },
-          { type: "text-end", id },
-        )
-      } else if (block.type === "thinking" && block.thinking) {
-        chunks.push(
-          { type: "reasoning-start", id },
-          { type: "reasoning-delta", id, delta: block.thinking },
-          { type: "reasoning-end", id },
+          { type: `${kind}-start`, id },
+          { type: `${kind}-delta`, id, delta },
+          { type: `${kind}-end`, id },
         )
       } else if (block.type === "tool_use") {
         chunks.push({
@@ -510,7 +502,8 @@ export class ClaudeAdapter implements AgentAdapter {
       throw new Error('Clear the active Claude Code Goal before starting Plan mode')
     }
     const credentialEnv = claudeCredentialEnv(options.modelCredential)
-    const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
+    const computerMcp = plan ? undefined : options.localTurns ? options.localTurns.computer?.spec
+      : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = options.localCli ? installedBinary("claude_code", this.options.binary)
       : this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
     if (options.localCli && !binary) throw new Error("The selected local Claude Code CLI is no longer installed")
@@ -604,6 +597,7 @@ export class ClaudeAdapter implements AgentAdapter {
       return failure
     }
     const traceContext = options.traceContext ?? daemonTracer.capture()
+    const contentStream = new ClaudeContentStream()
     const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, traceContext))
     const observeNative = (child: SpawnedProcess & { stderr?: Readable }) => {
       nativeExit = new Promise<boolean>(resolve => {
@@ -617,7 +611,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions())) : undefined
     const sdkOptions = (context: Pick<RunContext, "worktree" | "tmpDir" | "tempEnv" | "mcpServer">, append: string): Options => ({
-        includePartialMessages: daemonTracer.enabled,
+        includePartialMessages: true,
         cwd: context.worktree,
         // The official CLI echoes the exact stdin user frame after reading
         // it. Its UUID distinguishes this task from init and resumed history.
@@ -894,7 +888,7 @@ export class ClaudeAdapter implements AgentAdapter {
           // CLI API errors can contain provider diagnostics or credentials;
           // they are not assistant output, on either API keys or subscriptions.
           if (!(message.type === "assistant" && message.error))
-            for (const chunk of claudeChunks(message, turnModel)) queue.chunk(chunk)
+            for (const chunk of claudeChunks(message, turnModel, contentStream)) queue.chunk(chunk)
           if (message.type !== "result") continue
           turnModel = undefined
           results++

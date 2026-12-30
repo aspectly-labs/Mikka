@@ -649,8 +649,11 @@ test('dispatch_task automations run as their creator through their Factory', { s
       const completed = await occurrence(first.id)
       assert.equal(completed.status, 'succeeded')
       assert.equal(posted.length, 1)
-      assert.deepEqual({ ...posted[0], task: undefined }, { status: 'succeeded', channel: 'C0RUNS', locale: 'en', task: undefined })
       assert.equal(posted[0]!.task, null, 'a private thread must never appear as a shared task')
+      assert.deepEqual(posted[0], {
+        ownerId: owner, workspaceId: workspace.id, scheduleId: schedule.id, title: definition(builder).title,
+        status: 'succeeded', channel: 'C0RUNS', locale: 'en', task: null, error: null,
+      })
       await tick()
       assert.equal(posted.length, 1, 'a run is posted once')
       refuse = true

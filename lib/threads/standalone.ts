@@ -7,6 +7,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { pool } from '@/lib/db'
 import { verifiedDelegation } from '@/lib/factory/foreman-decision'
+import { freezeDirectInput } from '@/lib/factory/worker-input'
 import { admitDirectTurn } from '@/lib/factory/direct-turn-store'
 import { agentRuns, devices, runMessages, threads } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -21,7 +22,7 @@ import { StandaloneMachineBusy, type StandaloneAdmission } from './standalone-in
 
 type Run = typeof agentRuns.$inferSelect
 
-export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string,
+export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission & { workerBrief?: string }, dispatchKey: string, fingerprint: string,
   foremanAttemptId?: string) {
   if (!input.sourceRun && !foremanAttemptId) throw new ActionFailureError('threadCannotContinue')
   const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation,
@@ -63,9 +64,10 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
     eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId),
     eq(agentRuns.botId, input.botId),
     eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'),
-  )).returning({ id: agentRuns.id })
+  )).returning({ id: agentRuns.id, prompt: agentRuns.prompt, agentDefinition: agentRuns.agentDefinition })
   if (!saved) throw new ActionFailureError('runInvalid')
   await admitDirectTurn(client, runId, input.userId, input.workspaceId, foremanAttemptId)
+  await freezeDirectInput(client, input.userId, input.workspaceId, saved, input.workerBrief)
   return runId
 }
 

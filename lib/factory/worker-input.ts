@@ -4,7 +4,7 @@ import { runAssignmentSchema, runInputBlockLimit, runInputContextSchema, type Ru
 import { digest } from '../agent-kit/definition'
 import type { WorkerDefinitionSnapshot } from '../agent-kit/worker'
 import { messageReferenceContext } from '../run-message-prompt'
-import { workerInstructions } from '../run-prompt'
+import { workerInstructions, workerRoleInstructions } from '../run-prompt'
 import { tiptapToText } from '../tiptap-text'
 import { maskFactoryNote } from './note-mask'
 import { FactoryError } from './contract'
@@ -109,16 +109,21 @@ export async function freezeFactoryInput(tx: Query, task: FactoryTask, run: Work
   await storeInput(tx, task.id, task.userId, run.id, input, handoff.eventId)
 }
 
-export async function freezeDirectBrief(tx: Query, scope: { runId: string; userId: string; workspaceId:string },
-  message:string, brief:string) {
-  const { rows:[attempt] } = await tx.query(`SELECT a."taskId" FROM factory_attempts a
+/** A new native session needs the assigned role. A resumed one already
+ * has it and receives only the current message and its own optional brief. */
+export async function freezeDirectInput(tx: Query, userId: string, workspaceId: string,
+  run: WorkerPrompt & { id: string; prompt: string }, brief?: string) {
+  const inputContext = workerRoleInstructions(run.agentDefinition)
+  const followUpContext: RunInputBlock[] = brief ? [{ kind: 'brief', text: maskFactoryNote(brief) }] : []
+  inputContext.push(...followUpContext)
+  if (!inputContext.length) return
+  const { rows: [attempt] } = await tx.query(`SELECT a."taskId" FROM factory_attempts a
     JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
     WHERE a."runId"=$1 AND t."userId"=$2 AND t."workspaceId"=$3 AND a.stage='execute' AND t."issueId" IS NULL`,
-    [scope.runId,scope.userId,scope.workspaceId])
+    [run.id, userId, workspaceId])
   if (!attempt) throw new FactoryError('factoryRunMismatch')
-  const inputContext: RunInputBlock[] = [{ kind:'brief', text:maskFactoryNote(brief) }]
-  await storeInput(tx,attempt.taskId,scope.userId,scope.runId,{
-    prompt: message, inputContext, followUp: message, followUpContext: inputContext,
+  await storeInput(tx, attempt.taskId, userId, run.id, {
+    prompt: run.prompt, inputContext, followUp: run.prompt, ...(followUpContext.length ? { followUpContext } : {}),
   })
 }
 

@@ -52,7 +52,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const key = 'standalone:' + row.request_id
   const message = row.message
   const brief = workerBrief?.trim() && workerBrief.trim() !== message.trim() ? workerBrief.trim() : undefined
-  const target = { userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message }
+  const target = { userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief }
   const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, threadId })
   if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')
   if (decision.continuation?.issueId || row.acceptedWork || delivery || decision.needsSpec) {
@@ -60,7 +60,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
     if (delivery && !repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
     const queued = await queueRepositoryThread(client, {
-      ...target, repositoryKey, workerModel, workerBrief:brief, delegation:decision, key, fingerprint: row.request_hash,
+      ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message, acceptedWork:row.acceptedWork,
     })
     return workerWake(queued.runId, true)
@@ -83,11 +83,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   }, 'thread:' + sourceRun.id + ':' + attemptId, row.request_hash, attemptId)
   return workerWake(id, false)
 
-  async function workerWake(runId: string, repository: boolean) {
-    if (!repository && brief) {
-      const { freezeDirectBrief } = await import('../factory/worker-input')
-      await freezeDirectBrief(client, { runId, userId, workspaceId }, message, brief)
-    }
+  function workerWake(runId: string, repository: boolean) {
     const device = machine?.kind === 'device' ? machine.deviceId : null
     return { runId, wake: () => wakeThreadExecution(userId, workspaceId, runId, device, repository ? 'factoryPending' : 'standalonePending') }
   }

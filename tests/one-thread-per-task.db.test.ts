@@ -578,7 +578,10 @@ test('dispatch follows the original thread and never picks a replacement', { ski
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { emptyRunReport } = await import('@mikka/protocol/run')
     await startFactoryRun(pool, b.id, b.deviceId, viaMcp.runId)
-    assert.ok(await persistRunCompletion(b.id, viaMcp.runId, { stopReason: 'error', report: emptyRunReport('Test failed.') }, b.deviceId))
+    // An execution error starts the Blueprint's repair step independently of MCP.
+    // An ordinary end leaves the thread idle until a new request arrives.
+    assert.ok(await persistRunCompletion(b.id, viaMcp.runId, { stopReason: 'turn_ended', report: emptyRunReport('Inspected the checkout.') }, b.deviceId))
+    assert.deepEqual((await runs(b.id)).map(row => [row.id, row.status]), [[viaMcp.runId, 'stopped']])
     assert.deepEqual(await send(), expected)
     assert.equal((await runs(b.id)).length, 1)
     const continued = await send({ requestKey: prefix + 'b' })

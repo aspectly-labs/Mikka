@@ -15,6 +15,7 @@ import { agentRuns } from './db/schema'
 import { standaloneRunBound } from './tenant-data/thread-bindings'
 import { deferStandaloneReplies, factoryReplyTarget, pendingReplyRows, possibleDelivery, queueControlKey, queueSupported, readQueuedControl, replyCapabilities } from './tenant-data/standalone-replies'
 import { StandaloneMachineBusy } from './threads/standalone-input'
+import { validateThreadAttachments } from './thread-continue-runs'
 import { claimQueuedReply, type QueueRow } from './threads/queued-reply'
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
@@ -252,6 +253,7 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
         await client.query('ROLLBACK')
         return 'invalid' as const
       }
+      await validateThreadAttachments(userId, chain.latestRunId, text, client)
       await client.query(
         `${queueEventInsert} NOTHING`,
         [crypto.randomUUID(), userId, locked.botId, locked.issueId, originalQueueKey(messageId),

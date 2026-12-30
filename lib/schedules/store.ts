@@ -302,7 +302,7 @@ export class ScheduleStore {
     const event = !o.trigger ? undefined : 'event' in o.trigger ? (o.trigger.event.source === 'linear' ? describeLinearEvent(o.trigger.event) : o.trigger.event.source === 'slack' ? describeSlackEvent(o.trigger.event) : describeGitHubEvent(o.trigger.event)) : describeWebhook(o.trigger.webhook.requests)
     if (o.trigger && 'event' in o.trigger && event && !await this.runWhenHolds(row, o, event)) return this.skipQuietly(row, o, 'runWhenNotMet')
     const result = await this.automation.dispatch({
-      ownerId: runner, workspaceId: row.workspace_id, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
+      ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
       ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
     })
     const recorded = await this.workspace(row.owner_id, workspaceId, () => this.transaction(async tx => {

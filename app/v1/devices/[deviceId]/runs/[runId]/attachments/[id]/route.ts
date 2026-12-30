@@ -9,6 +9,7 @@ import { referencesRunFile } from '@/lib/chat-attachments/run-reference'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
 import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
 import { readFactoryInput } from '@/lib/factory/worker-input'
+import { queuedChildRequest } from '@/lib/tenant-data/foreman-work'
 import { readThreadRunIds } from '@/lib/threads/read'
 import {
   authorizeFileScope,
@@ -57,18 +58,29 @@ async function handleGET(
   try {
     const workspace = await authorizeFileScope(actor.userId, { kind: 'thread', id: runId })
     if (actor.scopeWorkspaceId && actor.scopeWorkspaceId !== workspace) throw Error('scope')
-    if (run.fileRunId && run.fileRunId !== runId &&
-      !(await readThreadRunIds(pool, actor.userId, runId))?.runIds.includes(run.fileRunId)) throw Error('scope')
+    const fileRef = { id, name: run.name }
+    let sourceRunId: string | undefined
+    if (run.fileRunId && run.fileRunId !== runId) {
+      const chain = await readThreadRunIds(pool, actor.userId, runId)
+      if (!chain) throw Error('scope')
+      if (!chain.runIds.includes(run.fileRunId)) sourceRunId = run.fileRunId
+    }
     // Use the same frozen input and current Worker grant as the device claim.
     // Never search unrelated runs, handoffs, or an earlier version of the task.
     let input: Awaited<ReturnType<typeof readFactoryInput>>
-    if (run.inputDigest !== null) {
+    if (run.inputDigest !== null || sourceRunId) {
       const grant = await authorizeBlueprintWorker(pool, { userId: actor.userId, workspaceId: workspace, runId, deviceId })
       if (!grant) throw Error('scope')
-      input = await readFactoryInput(pool, grant.taskId, run.inputDigest)
-      if (!input) throw Error('scope')
+      if (run.inputDigest !== null) {
+        input = await readFactoryInput(pool, grant.taskId, run.inputDigest)
+        if (!input) throw Error('scope')
+      }
+      if (sourceRunId) {
+        const prompt = await queuedChildRequest(pool, actor.userId, workspace, grant.taskId, sourceRunId)
+        if (!prompt || !referencesRunFile(fileRef, { prompt }, [])) throw Error('scope')
+      }
     }
-    if (!referencesRunFile({ id, name: run.name }, input ?? run, run.messages)) throw Error('scope')
+    if (!referencesRunFile(fileRef, input ?? run, sourceRunId ? [] : run.messages)) throw Error('scope')
     const file = await readChatFile(actor.userId, id)
     if ((await authorizeFileScope(actor.userId, fileScope(file))) !== workspace) throw Error('scope')
     if (!file.usedAt) return Response.json({ error: 'Unavailable' }, { status: 404, headers })

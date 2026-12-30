@@ -43,10 +43,12 @@ import {
   RESUME_MESSAGE,
   RESUME_PLAN_MESSAGE,
   RunContext,
+  runMcpProfile,
   runPaths,
   type McpServerSpec,
   type ComputerSpecProvider,
 } from "../agents/run-context"
+import { mikkaMcpToolCatalogue } from "../agents/mikka-mcp-backend.mjs"
 import { requireRunToolApproval } from "../agents/tool-approval"
 import { codexMcpServer, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
@@ -384,7 +386,8 @@ export class CodexAdapter implements AgentAdapter {
       mode === 'continue' ? options.continueSession!.runId : options.runId,
       codexHome.home, threadId, mailboxCatalogue,
     ) : null
-    const computerMcp = planTask ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
+    const computerMcp = planTask ? undefined : options.localTurns ? options.localTurns.computer?.spec
+      : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = options.localCli ? installedBinary("codex", this.options.binary)
       : this.options.binary ?? await this.options.ensureBinary?.() ?? "codex"
     if (!binary) throw new Error("The selected local Codex CLI is no longer installed")
@@ -392,12 +395,15 @@ export class CodexAdapter implements AgentAdapter {
     // Only an absolute host-selected CLI directory enters the filtered PATH.
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
     const credential = codexCredential(options.modelCredential)
-    const ctx = new RunContext({
+    const context = {
       ...sessionRunContext(options, this.harness),
       childPath,
       runDir,
       privateDir: paths.privateDir,
-    })
+    }
+    const ctx = new RunContext(context)
+    // Ask the same catalogue as tools/list, independent of the stdio transport.
+    const handInTools = new Set(mikkaMcpToolCatalogue(runMcpProfile(context)).map(tool => tool.name))
     // A hand-in the last daemon never got to act on ends the session now.
     const earlier = mode === "restart" ? ctx.readHandoff(log) : null
     if (threadId && earlier) return endedSession(threadId, earlier)
@@ -536,13 +542,6 @@ export class CodexAdapter implements AgentAdapter {
       if (nativeGenerations) nativeGenerations.collector.observeFallback(metrics, sessionId)
       else daemonTracer.generation({ ...metrics, nativeUnavailableReason }, traceContext)
     })
-    // Match the host-created MCP server's advertised capabilities. A fixed
-    // check may inspect its artifact, but cannot select another repository.
-    const handInTools = new Set(['submit', 'report_blocked', 'submit_capture',
-      ...(options.nativeInput ? [] : ['request_help', 'ask_human']),
-      ...(mcp.args.includes('--repository-selection') ? ['switch_repository'] : []),
-      ...(mcp.args.includes('--factory-artifacts') ? ['inspect_artifact', 'inspect_repository'] : []),
-    ])
     const registeredMcpTool = (server: string, tool: string) =>
       (server === MCP_SERVER_NAME && handInTools.has(tool)) ||
       (Boolean(computerMcp) && server === COMPUTER_MCP_SERVER_NAME && ['get_desktop_state','click','type_text','press_key','scroll'].includes(tool)) ||
