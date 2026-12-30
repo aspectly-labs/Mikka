@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import type { PoolClient } from 'pg'
+import type { Pool } from 'pg'
 import type { FactoryTask } from './store'
-import { projectFactoryExecution, FACTORY_EXECUTION_VIEW_VERSION } from './execution-view'
+import { readFactoryExecutionView } from './execution-view'
 import { EXECUTION_ROUTE_VERSION } from './execution-route'
 
 const task: FactoryTask = {
@@ -14,26 +14,30 @@ const task: FactoryTask = {
 const runId = randomUUID(), attemptId = randomUUID(), deviceId = randomUUID(), agentId = randomUUID(), rootRunId = randomUUID()
 
 const baseRow = {
-  attemptId, stage: 'execute', stageStatus: 'running', position: 1,
-  attemptCreatedAt: new Date('2026-11-21T00:00:00Z'), attemptFinishedAt: null,
+  id: attemptId, stage: 'execute', status: 'running', position: 1,
+  createdAt: new Date('2026-11-21T00:00:00Z'), finishedAt: null,
   candidateId: null, boundRunId: runId, recordedRoute: null, evidence: [],
   rootRunId: null, persistentThreadId: null,
-  runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), runStartedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
+  runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), startedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
   agentId, agentName: 'Codex agent', harness: 'codex', model: 'gpt-5.6',
   deviceId, deviceName: 'Build server', deviceKind: 'local',
   candidateSha: null, hasMachine: false, computeSeconds: null,
 }
 
-function fakeTx(rows: unknown[]) {
+function attemptFixture(rows: unknown[]) {
   const calls: string[] = []
   const tx = {
     async query(text: string) {
+      if (text.startsWith('BEGIN') || text === 'COMMIT' || text === 'ROLLBACK') return { rows: [] }
       calls.push(text)
       if (text.includes('FROM factory_attempts a')) return { rows }
       throw new Error(`unexpected query: ${text.slice(0, 80)}`)
     },
+    release() {},
   }
-  return { tx: tx as unknown as PoolClient, calls }
+  const pool = { connect: async () => tx } as unknown as Pool
+  const store = { readTask: async () => task }
+  return { read: () => readFactoryExecutionView(pool, store, task.userId, task.id), calls }
 }
 
 test('#3087 envelope: task + attempt + run + route + cost assemble into one shape', async () => {
@@ -41,10 +45,10 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
   const persistentThreadId = randomUUID()
-  const { tx, calls } = fakeTx([{ ...row, rootRunId, persistentThreadId, pullUrl: 'https://github.com/o/r/pull/7' }])
-  const view = await projectFactoryExecution(tx, task)
+  const { read, calls } = attemptFixture([{ ...row, rootRunId, persistentThreadId, pullUrl: 'https://github.com/o/r/pull/7' }])
+  const view = await read()
   assert.equal(calls.length, 1)
-  assert.equal(view.version, FACTORY_EXECUTION_VIEW_VERSION)
+  assert.equal(view.version, 1)
   assert.equal(view.task.id, task.id)
   assert.equal(view.task.stage, 'execute')
   assert.equal(view.executions.length, 1)
@@ -69,8 +73,8 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
 })
 
 test('older attempts derive their route from the persisted run when no receipt exists', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
-  const [execution] = (await projectFactoryExecution(tx, task)).executions
+  const { read } = attemptFixture([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
+  const [execution] = (await read()).executions
   assert.equal(execution.routeSource, 'derived')
   assert.equal(execution.route?.routeId, 'cloud.claude_code')
   assert.equal(execution.route?.declared, true)
@@ -78,8 +82,8 @@ test('older attempts derive their route from the persisted run when no receipt e
 })
 
 test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
-  const [execution] = (await projectFactoryExecution(tx, task)).executions
+  const { read } = attemptFixture([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
+  const [execution] = (await read()).executions
   assert.equal(execution.route, null)
   assert.equal(execution.routeSource, null)
   assert.equal(execution.executor, null)
@@ -89,11 +93,11 @@ test('unmatched persisted combinations surface as an explicit null route, never 
 })
 
 test('an unbound or other-owner run is hidden and cost is marked unavailable', async () => {
-  const { tx } = fakeTx([
+  const { read } = attemptFixture([
     { ...baseRow, runId: null, pullUrl: 'https://github.com/o/r/pull/8' },                       // bound run failed the owner join
-    { ...baseRow, attemptId: randomUUID(), position: 2, boundRunId: null, runId: null, hasMachine: false },
+    { ...baseRow, id: randomUUID(), position: 2, boundRunId: null, runId: null, hasMachine: false },
   ])
-  const view = await projectFactoryExecution(tx, task)
+  const view = await read()
   assert.equal(view.executions[0].runId, null)
   assert.equal(view.executions[0].runUnavailable, true)
   assert.deepEqual(view.executions[0].artifacts, [])
@@ -106,8 +110,8 @@ test('an unbound or other-owner run is hidden and cost is marked unavailable', a
 })
 
 test('a run without an assigned thread keeps its execution ID without guessing a root', async () => {
-  const { tx } = fakeTx([baseRow])
-  const [execution] = (await projectFactoryExecution(tx, task)).executions
+  const { read } = attemptFixture([baseRow])
+  const [execution] = (await read()).executions
   assert.equal(execution.threadId, null)
   assert.equal(execution.persistentThreadId, null)
   assert.equal(execution.runId, runId)
