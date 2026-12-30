@@ -1,17 +1,17 @@
 import type { Pool, PoolClient } from 'pg'
-import { mcpAuthoritySchema, PluginError, type McpAuthority, type McpServerGrant, type McpWorkspacePage, type McpWorkspaceServerView } from './contracts'
+import { mcpAuthoritySchema, PluginError, type McpAuthority, type McpServerGrant, type McpWorkspacePage } from './contracts'
 import { mcpServerKey } from './contracts'
 import { validateWorkspaceMcpGrants, workspaceMcpGrants } from './workspace-servers'
 
 type Query = Pick<Pool | PoolClient, 'query'>
-type Workspace = { id: string; kind: 'personal' | 'team'; name: string }
+type Workspace = { id: string; kind: 'personal' | 'team' }
 type Row = { id: string; user_id: string; name: string; url: string; transport: 'http' | 'sse' | 'stdio'; enabled: boolean; revision: number; auth_header: string | null; created_at: Date; oauth_enabled: boolean; connection_status: string }
 const columns = 's.id,s.user_id,s.name,s.url,s.transport,s.enabled,s.revision,s.auth_header,s.created_at,s.oauth_enabled,s.connection_status'
 const unavailable = () => new PluginError('mcpUnavailable', 403)
 
-/** The workspace and the member's own display name in it. */
+/** The workspace for an active member. */
 async function workspaceMember(query: Query, userId: string, workspaceId: string): Promise<Workspace> {
-  const { rows: [row] } = await query.query<Workspace>(`SELECT w.id,w.kind,m.name FROM mikka_workspaces w
+  const { rows: [row] } = await query.query<Workspace>(`SELECT w.id,w.kind FROM mikka_workspaces w
     JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=$2 AND m.status='active'
     WHERE w.id=$1`, [workspaceId, userId])
   if (!row) throw new PluginError('workspaceAccessDenied', 403)
@@ -89,40 +89,36 @@ export class WorkspaceMcpStore {
     return workspaceMember(await this.members(), userId, workspaceId)
   }
 
-  private async available(userId: string, workspaceId: string | null, query: Query): Promise<Row[]> {
-    if (workspaceId) await this.workspace(userId, workspaceId)
+  private async personalServers(userId: string, query: Query): Promise<Row[]> {
     const { rows } = await query.query<Row>(`SELECT ${columns} FROM personal_mcp_servers s WHERE s.user_id=$1 ORDER BY s.created_at,s.id`, [userId])
     return rows
   }
 
-  /**
-   * The member's own servers. `shared` and `canShare` are always false; they stay in the
-   * response for one release so clients built before sharing was retired keep working.
-   */
+  /** Only the member's own servers; published Desktop uses mine to enable editing. */
   async list(userId: string, workspaceId: string): Promise<McpWorkspacePage> {
     const workspace = await this.workspace(userId, workspaceId)
-    const rows = await this.available(userId, workspaceId, this.pool)
-    const servers: McpWorkspaceServerView[] = rows.map(row => ({
+    const rows = await this.personalServers(userId, this.pool)
+    const servers: McpWorkspacePage['servers'] = rows.map(row => ({
       id: row.id, name: row.name, url: row.url,
       transport: row.transport, enabled: row.enabled, revision: row.revision, authKind: row.oauth_enabled ? 'oauth' : row.transport === 'stdio' ? (row.auth_header === '__stdio_noenv__' ? 'none' : 'env') : row.auth_header ? 'header' : 'none',
-      createdAt: row.created_at.toISOString(), ownerId: row.user_id, ownerName: workspace.name ?? null,
-      mine: true, shared: false,
+      createdAt: row.created_at.toISOString(), mine: true,
     }))
-    return { workspaceId, workspaceKind: workspace.kind, canShare: false, servers, count: servers.length }
+    return { workspaceId, workspaceKind: workspace.kind, servers, count: servers.length }
   }
 
   /** Freeze IDs, revisions and the owner (always the requester); no URL, headers, skills or private instructions. */
   async freeze(userId: string, workspaceId: string | null, query: Query = this.pool, environmentId?: string | null): Promise<McpAuthority> {
     // A connection whose OAuth consent is still pending has no usable credential: freezing it
     // would fail every claim, including a task that needs no MCP tool at all.
-    const available = (await this.available(userId, workspaceId, query))
+    if (workspaceId) await this.workspace(userId, workspaceId)
+    const available = (await this.personalServers(userId, query))
       .filter(row => row.enabled && !(row.oauth_enabled && row.connection_status === 'needs_connect')).slice(0, 64)
     const { rows: bindings } = await query.query<{ server_id: string; workspace_id: string; environment_id: string }>('SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [available.map(row => row.id)])
     const rows = available.filter(row => { const scoped = bindings.filter(binding => binding.server_id === row.id); return !scoped.length || scoped.some(binding => binding.workspace_id === workspaceId && binding.environment_id === environmentId) })
     const personal: McpServerGrant[] = rows.map(row => ({ id: row.id, name: row.name, revision: row.revision, ownerId: row.user_id, grantId: null }))
     // The workspace's servers join the requester's own (Capy: "a thread uses the organization's
     // servers plus the private servers of the person who started it"); on a key clash the
-    // requester's own server wins. `available` already checked active membership.
+    // requester's own server wins. Membership was checked before listing servers.
     const workspaceGrants = workspaceId ? await workspaceMcpGrants(query, userId, workspaceId, environmentId, new Set(rows.map(row => mcpServerKey(row.name)))) : []
     return { requester: userId, workspaceId, ...(environmentId ? { environmentId } : {}), servers: [...personal, ...workspaceGrants].slice(0, 64) }
   }
