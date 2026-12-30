@@ -104,7 +104,7 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     const { rows: [attempt] } = await pool.query(`SELECT output->'executionRoute' AS route FROM factory_attempts WHERE id=$1`, [task.attemptId])
     assert.deepEqual(attempt.route, {
       version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon',
-      harness: 'codex', provider: null, declared: true,
+      harness: 'codex', provider: null,
     }, 'resolved route is frozen on the attempt record')
 
     // The canonical envelope reads the same route, run, thread and cost shape.

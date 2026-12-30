@@ -33,8 +33,11 @@ export type ForemanHost =
 async function eligibleDevices(scope:Owner, botId:string, host?:ForemanHost) {
   if (host?.kind === 'hosted') return null
   const rows = await readDeviceModels(pool,scope,botId)
-  if (!rows.length && host?.kind !== 'device' && !await deviceChoiceStored(pool,scope,botId)) return null
-  return host ? rows.filter(row => row.id === host.deviceId) : rows
+  const eligible = host ? rows.filter(row => row.id === host.deviceId) : rows
+  // The first private turn may use its hosted Bot when another, unrelated
+  // computer is paired. A saved local choice remains binding if unavailable.
+  if (eligible.length || host?.kind === 'device') return eligible
+  return await deviceChoiceStored(pool,scope,botId) ? [] : null
 }
 
 const optionId = (deviceId:string,model:string) => 'device:'+deviceId+':'+model

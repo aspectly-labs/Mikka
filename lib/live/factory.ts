@@ -17,7 +17,7 @@ type Database = Pick<PoolClient, 'query'>
 
 /** Factory, its task/thread and its Bot stay inside the same immutable tenant. */
 export async function factoryLiveScopes(database: Database, workspaceDatabase: Database, taskId: string, ownerId: string | null) {
-  const query = dialect.sqlToQuery(sql`SELECT t."userId",t."issueId",t."botId",
+  const query = dialect.sqlToQuery(sql`SELECT t."userId",t."issueId",t."botId",th.id AS "threadId",
         CASE WHEN t."issueId" IS NOT NULL THEN i."workspaceId" ELSE th.workspace_id END AS "workspaceId",
         b."workspaceId" AS "botWorkspaceId"
       FROM ${factoryTasks} t
@@ -29,13 +29,13 @@ export async function factoryLiveScopes(database: Database, workspaceDatabase: D
       WHERE t.id=${taskId}
         AND (i.id IS NOT NULL OR (t."issueId" IS NULL AND th.id IS NOT NULL))
         AND (${ownerId}::text IS NULL OR t."userId"=${ownerId})`)
-  const { rows: [source] } = await database.query<{ userId: string; issueId: string | null; botId: string | null; workspaceId: string | null; botWorkspaceId: string | null }>(
+  const { rows: [source] } = await database.query<{ userId: string; issueId: string | null; threadId: string | null; botId: string | null; workspaceId: string | null; botWorkspaceId: string | null }>(
     query.sql,
     query.params,
   )
   if (!source?.workspaceId || (source.botId && source.botWorkspaceId !== source.workspaceId)) return null
   const [scope] = await workspaceScopes(workspaceDatabase, source.workspaceId, [source.userId])
-  return scope ? { task: scope, issue: source.issueId ? scope : null, issueId: source.issueId } : null
+  return scope ? { task: scope, issue: source.issueId ? scope : null, issueId: source.issueId, threadId: source.threadId } : null
 }
 
 export async function factoryLiveTargets(database: Database, workspaceDatabase: Database, taskId: string, ownerId: string | null) {
@@ -44,6 +44,8 @@ export async function factoryLiveTargets(database: Database, workspaceDatabase: 
   const events: LiveInvalidation[] = scopes.issueId
     ? [{ kind: 'factory_task', id: taskId }, { kind: 'factory_issue', id: scopes.issueId }]
     : [{ kind: 'factory_task', id: taskId }]
+  // A Foreman can ask a question before there is a run to emit a panel event.
+  if (!scopes.issueId && scopes.threadId) events.push({ kind: 'thread', id: scopes.threadId })
   return [{ scope: scopes.task, events }]
 }
 

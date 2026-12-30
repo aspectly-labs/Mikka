@@ -17,6 +17,7 @@ import {
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
+import { workForemanForTask } from '../threads/foreman-directory'
 import { foremanFlowSubquery } from './foreman'
 import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
@@ -81,8 +82,8 @@ WITH latest_tasks AS (
   ORDER BY "issueId", CASE WHEN "issueId" IS NULL THEN "threadId" END, "updatedAt" DESC, id DESC
 ),
 authorized AS (
-  SELECT t.id, t."userId", t."workspaceId", t."botId", t."issueId", t."threadId", t."attemptId",
-    t."sourceEventId", i.status AS "issueStatus",
+  SELECT t.id, t."userId", t."workspaceId", t."botId", coalesce(t."issueId",fm.issue_id) AS "issueId", t."threadId", t."attemptId",
+    t."sourceEventId", CASE WHEN t."issueId" IS NOT NULL THEN i.status END AS "issueStatus",
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
     t.outcome, t.entrypoint, t.delegated, t."issueId" IS NULL AS "threadOnly",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
@@ -94,9 +95,10 @@ authorized AS (
     ${sql.raw(factoryCompletionFacts)}
   FROM latest_tasks t
   ${sql.raw(issueFactoryTurn)}
-  LEFT JOIN ${issues} i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
+  ${sql.raw(workForemanForTask)}
+  LEFT JOIN ${issues} i ON i.id=coalesce(t."issueId",fm.issue_id) AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   LEFT JOIN ${threads} th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
-    AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
+    AND th.issue_id IS NOT DISTINCT FROM coalesce(t."issueId",fm.issue_id) AND th.bot_id IS NOT DISTINCT FROM t."botId"
     AND (th.kind='work' OR (th.kind='bot_home' AND t.reason='foreman')) AND th.archived_at IS NULL
   ${sql.raw(factoryCandidateEvidence)}
   WHERE t.status NOT IN ('cancelled', 'revoked')
@@ -111,8 +113,8 @@ authorized AS (
       AND mikka_resource_acl_allowed('account',t."userId",i."workspaceId",'task',i.id,'canReadContent')
       AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=t."botId" AND b."archivedAt" IS NULL))
     ))
-    AND CASE WHEN t.reason='foreman' THEN
-      ${foremanFlowSubquery(ownerId, sql`t."threadId"`, 'overview')} IS NOT NULL
+    AND CASE WHEN fm.id IS NOT NULL THEN fm.task_id=t.id AND fm.hidden_at IS NULL
+      WHEN t.reason='foreman' THEN th.kind='bot_home' AND ${foremanFlowSubquery(ownerId, sql`t."threadId"`, 'overview')} IS NOT NULL
       ELSE ${sql.raw(factorySourceAllowed)} END
 ),
 scoped_tasks AS (

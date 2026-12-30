@@ -12,6 +12,7 @@ import { tokenWorkspace } from './tokens/principal'
 import { factorySourceAllowed, readFactoryFlowStates } from './factory/public-flow'
 import { issueFactorySubject } from './factory/issue-subject-sql'
 import { visibleDirectAttempt } from './tenant-data/thread-bindings'
+import { workForemanForTask } from './threads/foreman-directory'
 
 /**
  * One needs-you projection over the live sources (issue #2935): questions from
@@ -65,15 +66,19 @@ async function currentNeedsYou(tx: PoolClient, userId: string, workspaceIds: str
         SELECT 1 FROM ${bots} b WHERE b.id=${row}."botId" AND b."ownerId"=${row}."userId"
           AND b."workspaceId"=${row}."workspaceId" AND b."archivedAt" IS NULL))`
   }
+  // A private clarification belongs to the thread. Its linked issue can
+  // already be complete and must not provide another card for the same turn.
   const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
-    sql`SELECT t.id, t."issueId", t.stage, t.status, th.id AS "threadId"
+    sql`SELECT t.id, coalesce(t."issueId",fm.issue_id) AS "issueId", t.stage, t.status, th.id AS "threadId"
      FROM factory_tasks t
      ${sql.raw(issueFactorySubject)}
+     ${sql.raw(workForemanForTask)}
      LEFT JOIN ${threads} th ON th.id=coalesce(t."threadId",CASE WHEN subject."attemptId" IS NOT NULL THEN subject.thread_id END)
        AND th.workspace_id=t."workspaceId" AND th.owner_id=t."userId" AND th.kind='work'
-       AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
+       AND th.issue_id IS NOT DISTINCT FROM coalesce(t."issueId",fm.issue_id) AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.archived_at IS NULL
      WHERE t."userId"=${userId} AND t."workspaceId"=ANY(${sql.param(workspaceIds)}::uuid[]) AND t.status NOT IN ('cancelled', 'revoked')
-       AND ${sql.raw(factorySourceAllowed)}
+       AND CASE WHEN fm.id IS NOT NULL THEN fm.task_id=t.id AND fm.hidden_at IS NULL
+         ELSE t.reason IS DISTINCT FROM 'foreman' AND ${sql.raw(factorySourceAllowed)} END
        AND (t."issueId" IS NOT NULL OR (th.id IS NOT NULL AND (t.reason IS DISTINCT FROM 'direct_turn' OR ${directVisible})))
        AND ${visibleSubject('t')}`)
   const { rows: paused } = await db.execute<{ runId: string; threadId: string; issueId: string | null; updatedAt: string | Date; directTaskId: string | null }>(

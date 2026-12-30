@@ -1,13 +1,20 @@
 import { sql } from 'drizzle-orm'
-import { bots, factoryTasks, threads } from '../db/schema'
+import { agentRuns, bots, factoryAttempts, factoryTasks, issues, threads } from '../db/schema'
 import { currentForemanAttempt, foremanSnapshot } from '../factory/foreman'
+import { taskDeletedAt } from '../task-deletion'
 import { pgStatement } from '../tenant-data/pg-statement'
-import { threadBeforeExecution } from '../tenant-data/work-thread-state'
+import { threadExecutionScope } from '../tenant-data/work-thread-state'
+import { isThreadRootSql } from './history-sql'
 
-// Runs are the directory's work stream. Their stable address is the thread,
-// even when the Foreman can answer before a worker execution exists.
-const [directory] = pgStatement(sql`SELECT t.id,t.title,t.bot_id,t.pinned_at,t.hidden_at,t.restored_at,
-     ${threadBeforeExecution} AS unassigned,
+// The private Foreman task is always issue-less, even after a Worker has
+// delivered on a linked issue. Read the actual thread and its frozen predecessor.
+// Callers bind the owner and authorized workspace and choose whether to show hidden rows.
+export const [currentWorkForeman] = pgStatement(sql`SELECT t.id,t.title,t.bot_id,t.pinned_at,t.restored_at,
+     t.owner_id,t.workspace_id,t.issue_id,f.attempt_id,f.outcome,
+     CASE WHEN f.outcome='question' THEN f.response END AS response,
+     fm_t.id AS task_id,fm_t.revision,fm_t.stage,fm_t.status,
+     previous.id AS previous_run_id,previous.id IS NULL AS unassigned,
+     CASE WHEN previous.id IS NULL THEN t.hidden_at ELSE previous.hidden_at END AS hidden_at,
      coalesce(f.finished_at,f.created_at) AS touched,
      CASE WHEN f.outcome IS NULL THEN 'working' WHEN f.outcome='failed' THEN 'failed'
           WHEN f.outcome='question' THEN 'waiting' ELSE 'idle' END AS state,
@@ -20,11 +27,33 @@ const [directory] = pgStatement(sql`SELECT t.id,t.title,t.bot_id,t.pinned_at,t.h
    JOIN factory_thread_turns f ON f.thread_id=t.id AND f.bot_id=t.bot_id AND f.owner_id=t.owner_id
      AND f.workspace_id=t.workspace_id AND f.environment_id=t.environment_id
      AND f.attempt_id::text=fm_a.output->>'foremanEventId' AND f.outcome IS DISTINCT FROM 'execution'
-   WHERE t.kind='work' AND t.archived_at IS NULL AND t.issue_id IS NULL`.inlineParams())
+     AND f.outcome IS NOT DISTINCT FROM fm_a.output->>'foremanOutcome'
+   JOIN ${factoryAttempts} entry ON entry.id=f.attempt_id AND entry."taskId"=fm_t.id
+   LEFT JOIN LATERAL (
+     SELECT r.id,r."botId",r."issueId",r."finishedAt",
+       max(r."conversationArchivedAt") OVER () AS hidden_at,
+       bool_and(r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL) OVER () AS visible
+     FROM ${agentRuns} r WHERE ${threadExecutionScope}
+     ORDER BY ${sql.raw(isThreadRootSql('r'))},r."createdAt" DESC,r.id DESC LIMIT 1
+   ) previous ON true
+   WHERE t.kind='work' AND t.archived_at IS NULL
+     AND ((previous.id IS NULL AND t.issue_id IS NULL AND entry.output->'continuation' IS NULL)
+       OR (previous.id::text=entry.output#>>'{continuation,runId}' AND previous."botId"=t.bot_id
+         AND previous."issueId" IS NOT DISTINCT FROM t.issue_id AND previous."finishedAt" IS NOT NULL AND previous.visible))
+     AND (t.issue_id IS NULL OR EXISTS (
+       SELECT 1 FROM ${issues} i WHERE i.id=t.issue_id AND i."workspaceId"=t.workspace_id
+         AND i."ownershipState"='bound' AND ${taskDeletedAt(sql`i.content`)} IS NULL
+         AND mikka_resource_acl_allowed('account',t.owner_id,t.workspace_id,'task',i.id,'canReadContent')))`.inlineParams())
+
+// Task readers use issueFactorySubject to locate the actual Worker thread
+// when the issue task has no explicit threadId. A sibling cannot claim its question.
+export const workForemanForTask = `LEFT JOIN (${currentWorkForeman}) fm
+  ON fm.id=coalesce(t."threadId",subject.thread_id) AND fm.owner_id=t."userId"
+    AND fm.workspace_id=t."workspaceId" AND fm.bot_id=t."botId"`
 
 // These are bind slots from the parent directory query, shared by its other CTEs.
 export function foremanDirectorySql(owner: string, workspace: string) {
-  return `${directory} AND t.owner_id=${owner} AND t.workspace_id=${workspace}`
+  return `${currentWorkForeman} AND t.owner_id=${owner} AND t.workspace_id=${workspace}`
 }
 
 export const unassignedForemanRoots = `SELECT 'run'::text, '[]'::jsonb, fm.id,false,fm.title,NULL::text,

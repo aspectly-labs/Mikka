@@ -77,9 +77,9 @@ function accountOf(definition: Run['agentDefinition']) {
   if (entry.source.kind === 'subscription' && definition.subscription?.bindingId) return entry.source
 }
 
-function sameProviderAccount(before: Run['agentDefinition'], after: Run['agentDefinition']) {
+function sameProviderBinding(before: Run['agentDefinition'], after: Run['agentDefinition']) {
   const original = accountOf(before), current = accountOf(after)
-  return original && current && sameModelSource(original, current)
+  return original && current && before?.harness === after?.harness && sameModelSource(original, current)
 }
 
 /** Factory accepts changed models only with the committed host receipt and an
@@ -89,7 +89,7 @@ export function providerContinuationMatches(prior: Run, next: Run): boolean {
   if (prior.stopReason !== 'provider_failure' || prior.stopRequestedAt || !before || !after || before.modelDispatch?.mode !== 'preference' ||
     receipt?.state !== 'switched' || receipt.retryRunId !== next.id || receipt.nextDefinitionDigest !== after.definitionDigest ||
     next.retryOf !== prior.id || next.userId !== prior.userId || next.botId !== prior.botId || next.issueId !== prior.issueId ||
-    !sameProviderAccount(before, after) || !after.modelDispatch?.entry || !isDeepStrictEqual(receipt.to, choice(after.modelDispatch.entry)) ||
+    !sameProviderBinding(before, after) || !after.modelDispatch?.entry || !isDeepStrictEqual(receipt.to, choice(after.modelDispatch.entry)) ||
     (before.pinnedDeviceId && before.pinnedDeviceId !== next.deviceId) || after.modelDispatch.mode !== 'preference') return false
   const first = executionIdentitySchema.safeParse(before.executionIdentity), second = executionIdentitySchema.safeParse(after.executionIdentity)
   if (!first.success || !second.success || !isDeepStrictEqual(standingIdentity(first.data), standingIdentity(second.data))) return false
@@ -208,7 +208,7 @@ async function createProviderContinuationRun(
   if (queued.baseBranch !== resourceBaseBranch) throw new ActionFailureError('projectRepositoryDenied')
   const copied = providerContinuationPrompt(source)
   const definition = providerContinuationDefinition(source.agentDefinition!, queued.agentDefinition, copied.prompt, policyCeiling)
-  if (!sameProviderAccount(source.agentDefinition, definition)) throw new ActionFailureError('executionAccountUnavailable')
+  if (!sameProviderBinding(source.agentDefinition, definition)) throw new ActionFailureError('executionAccountUnavailable')
   const identity = await freezeExecutionIdentity(client, { ...queued, agentDefinition: definition }, undefined, source.agentDefinition!.executionIdentity?.workspaceId)
   const previous = executionIdentitySchema.parse(source.agentDefinition!.executionIdentity)
   if (!isDeepStrictEqual(standingIdentity(previous), standingIdentity(identity))) throw new ActionFailureError('executionAccountUnavailable')

@@ -8,8 +8,7 @@ type Home = Owner & { botId: string }
 
 // Both the directory and an organization change must see the same first worker.
 // Alias t is the authenticated work thread in each query.
-export const threadBeforeExecution = sql`NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.thread_id=t.id
-  AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id)`
+export const threadExecutionScope = sql`r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id`
 
 export function organizeWorkThread(scope: Owner, threadId: string, change: ConversationOrganizationChange) {
   const assignment = change.field === 'pinned'
@@ -21,7 +20,7 @@ export function organizeWorkThread(scope: Owner, threadId: string, change: Conve
       AND kind='work' AND archived_at IS NULL
       AND EXISTS (SELECT 1 FROM factory_thread_turns f WHERE f.thread_id=t.id
         AND f.owner_id=t.owner_id AND f.workspace_id=t.workspace_id)
-      AND ${threadBeforeExecution} RETURNING id`)
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE ${threadExecutionScope}) RETURNING id`)
 }
 
 export function copyThreadOrganization(scope: Home & { threadId: string }, runId: string) {

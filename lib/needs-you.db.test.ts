@@ -27,7 +27,7 @@ before(async () => {
   await admin.query(`CREATE SCHEMA ${schema}`)
   await run(async () => {
     for (const table of ['resource_access_policies', 'resource_access_grants', 'factory_candidates', 'factory_merges', 'devices',
-      'factory_deliverable_acceptances', 'factory_questions']) {
+      'factory_deliverable_acceptances', 'factory_questions', 'factory_thread_turns']) {
       await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS)`)
     }
     const acl = await admin.query<{ definition: string }>(`
@@ -39,16 +39,17 @@ before(async () => {
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,
       thread_id uuid,kind text,status text,outcome text,"pauseReason" text,"stopReason" text,"failureDetails" jsonb,"updatedAt" timestamptz,"botId" uuid,"deletedAt" timestamptz,
       "threadRelation" text,"threadReplacedBy" uuid,"createdAt" timestamptz DEFAULT now(),"deviceId" uuid,
-      "deviceRepoId" uuid,"agentDefinition" jsonb,"dispatchKey" text,"dispatchFingerprint" text,"conversationArchivedAt" timestamptz);
+      "deviceRepoId" uuid,"agentDefinition" jsonb,"dispatchKey" text,"dispatchFingerprint" text,"conversationArchivedAt" timestamptz,"finishedAt" timestamptz,
+      "retryOf" uuid,"continuesRunId" uuid,"questionContinuation" jsonb);
     CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,workspace_id uuid,issue_id uuid,bot_id uuid,kind text DEFAULT 'work',
-      archived_at timestamptz,environment_id uuid);
+      archived_at timestamptz,environment_id uuid,title text,pinned_at timestamptz,hidden_at timestamptz,restored_at timestamptz);
     CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz,"environmentId" uuid);
     CREATE TABLE issues (id uuid PRIMARY KEY,"workspaceId" uuid,"ownershipState" text,status text,content jsonb);
     CREATE TABLE coordinator_events (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,kind text,"botId" uuid);
     CREATE TABLE factory_attempts (id uuid PRIMARY KEY, "taskId" uuid, "runId" uuid, stage text, position integer,
-      "createdAt" timestamptz DEFAULT now(), "finishedAt" timestamptz);
+      "createdAt" timestamptz DEFAULT now(), "finishedAt" timestamptz,status text,output jsonb,"candidateId" uuid);
     CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"threadId" uuid,"workspaceId" uuid,"attemptId" uuid,
-      stage text,status text,"botId" uuid,"sourceEventId" uuid,route jsonb,"candidateId" uuid,reason text)`)
+      stage text,status text,"botId" uuid,"sourceEventId" uuid,route jsonb,"candidateId" uuid,reason text,revision int)`)
   })
 })
 after(async () => { mock.restoreAll(); await scope.close(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })

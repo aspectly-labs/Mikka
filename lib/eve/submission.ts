@@ -28,7 +28,7 @@ const notes = z.array(z.object({ n: z.number().int().positive(), kind: z.enum(['
 export const eveProductContext = z.object({
   quote: quote.nullish(), notes: notes.nullish(), taskDestination: taskDestinationSchema.optional(),
   profileId: agentProfileReferenceSchema.optional(), taskTitle: taskTitleInputSchema.optional(),
-  expectedModelId: z.string().min(1).max(1000).optional(),
+  expectedModelId: z.string().min(1).max(1000).optional(), expectedQuestionId: z.uuid().nullish(),
   expectedOwnerId: z.string().min(1).max(256).optional(), expectedWorkspaceId: z.uuid().transform(value => value.toLowerCase()).optional(), retryOf: z.number().int().positive().optional(), botId: z.uuid().nullish(),
   retryLatest: z.literal(true).optional(), mentions: structuredMentionsSchema.optional(),
 }).strict()
@@ -105,10 +105,10 @@ async function validateTaskSubmissionTargets(scope: EveScope, product: ProductCo
 
 /** Caller owns the Bot chat lock and the newly inserted personal event. */
 export async function admitHostedBotMessage(tx: Pick<NodePgDatabase, 'select' | 'insert' | 'execute'>,
-  scope: Pick<EveScope, 'ownerId' | 'botId' | 'workspaceId'>, eventId: string) {
+  scope: Pick<EveScope, 'ownerId' | 'botId' | 'workspaceId'>, eventId: string, expectedQuestionId?: string | null) {
   const home = await ensureBotHomeThread(tx, scope)
   if (!home) throw new ActionFailureError('botNotFound')
-  await admitForemanTurn(tx, { ...scope, threadId: home.id }, eventId)
+  await admitForemanTurn(tx, { ...scope, threadId: home.id, expectedQuestionId }, eventId)
 }
 
 async function validateHostedSender(scope: EveScope, product: ProductContext) {
@@ -169,7 +169,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const retryModel = retry && storedRunSettings(retry.payload.threadRunSettings, retry.id).model
   const options: PersonalSubmissionOptions = {
     turnPolicy, botId: scope.botId, submissionId: input.submissionId, images: input.images,
-    expectedModelId,
+    expectedModelId, expectedQuestionId: product.expectedQuestionId,
     taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand,
     ...(planMode ? { planMode: true as const, planSessionId: sessionId } : {}),
     ...(product.mentions?.length ? { mentions: product.mentions } : {}),
@@ -220,7 +220,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     return withDatabaseTransaction(tx, async () => {
       const { eventId, duplicate } = await recordMessage()
-      if (!duplicate && scope.surface === 'web') await admitHostedBotMessage(tx, scope, eventId)
+      if (!duplicate && scope.surface === 'web') await admitHostedBotMessage(tx, scope, eventId, product.expectedQuestionId)
       if (planMode && sessionId && scope.surface === 'web') {
         const receipt = duplicate ? await readPlanReceipt(tx, scope, eventId, sessionId) : null
         if (receipt) return { eventId, planReceipt: receipt, goalStart: null }

@@ -187,7 +187,7 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
     await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, 'Version fixture', ${`${owner}@example.invalid`}, false, now(), now())`)
     await db.insert(schema.bots).values([{ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Version bot' }, { id: otherBot, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Other bot' }])
     const empty = await store.chatVersion(owner, 200, botId)
-    assert.deepEqual({ ...empty, version: undefined }, { version: undefined, cursor: 0, working: false, error: null })
+    assert.deepEqual({ ...empty, version: undefined }, { version: undefined, expectedQuestionId: null, cursor: 0, working: false, error: null })
 
     await t.test('the compact read owns the live deadline and agrees with the full chat state', async () => {
       const leaseUntil = new Date(Date.now() + 300_000), wakeLeaseUntil = new Date(Date.now() + 120_000)

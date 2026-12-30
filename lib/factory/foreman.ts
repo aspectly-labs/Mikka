@@ -4,6 +4,7 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { agentRuns, bots, factoryAttempts, factoryEvents, factoryTasks, threads } from '../db/schema'
+import { ActionFailureError } from '../action-error'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { directTaskChanged } from '../live/factory'
 import { blueprintEntry, blueprintStart, foremanResultPath } from './blueprint-engine'
@@ -31,7 +32,7 @@ function writer(tx: Transaction) {
 // Lock in Bot → Thread → Factory order, including the very first turn. A
 // detached Task or a Thread moved to another Bot cannot acquire this receipt.
 async function lockThread(db: Pick<NodePgDatabase, 'execute'>, scope: ForemanScope) {
-  const { rows } = await db.execute(sql`SELECT th.id FROM ${bots} b JOIN ${threads} th
+  const { rows } = await db.execute<{ kind: string }>(sql`SELECT th.kind FROM ${bots} b JOIN ${threads} th
     ON th.bot_id=b.id AND th.workspace_id=b."workspaceId" AND th.owner_id=b."ownerId" AND th.environment_id=b."environmentId"
     WHERE b."ownerId"=${scope.ownerId} AND b.id=${scope.botId} AND b."workspaceId"=${scope.workspaceId}
       AND b."archivedAt" IS NULL AND th.id=${scope.threadId} AND th.archived_at IS NULL
@@ -54,20 +55,26 @@ async function lockThread(db: Pick<NodePgDatabase, 'execute'>, scope: ForemanSco
     FOR UPDATE OF t,a`)
   if (task && (task.status === 'revoked' || !['foreman', 'direct_turn'].includes(task.reason)))
     throw new FactoryError('factoryStale')
-  return task
+  return { task, kind: rows[0].kind }
 }
 
 /** A source UUID identifies its immutable triage attempt even after a handoff.
  * The caller owns the transaction and the message. Neither is copied here. */
-export async function admitForemanTurn(tx: Transaction, scope: ForemanScope, eventId: string, continuation?: Awaited<ReturnType<typeof import('../tenant-data/foreman-work').boundWorkerContext>>): Promise<{ taskId: string; attemptId: string }> {
+export async function admitForemanTurn(tx: Transaction, scope: ForemanScope & { expectedQuestionId?: string | null }, eventId: string, continuation?: Awaited<ReturnType<typeof import('../tenant-data/foreman-work').boundWorkerContext>>): Promise<{ taskId: string; attemptId: string }> {
   if (!z.uuid().safeParse(eventId).success) throw new FactoryError('factoryInvalid')
   const db = writer(tx)
-  const task = await lockThread(db, scope)
+  const { task, kind } = await lockThread(db, scope)
   const { rows: [prior] } = await db.execute<{ taskId: string; source: string }>(sql`
     SELECT "taskId", output->>'foremanEventId' AS source FROM ${factoryAttempts} WHERE id=${eventId}`)
   if (prior) {
     if (prior.taskId !== task?.taskId || prior.source !== eventId) throw new FactoryError('factorySourceMismatch')
     return { taskId: prior.taskId, attemptId: eventId }
+  }
+  // A Bot has one ongoing transcript. A stale tab or an unaddressed
+  // submission must never answer or supersede another pending question.
+  if (kind === 'bot_home') {
+    const questionId = task?.status === 'waiting' ? assertEntry(task, task.attemptId).eventId : null
+    if (questionId !== (scope.expectedQuestionId ?? null)) throw new ActionFailureError('threadReplaced')
   }
   if (task?.reason === 'direct_turn') {
     if (!task.runId || !task.runFinished) throw new FactoryError('factoryStale')
@@ -110,14 +117,14 @@ function assertEntry(task:Task|undefined,eventId:string) {
 }
 
 export async function assertActiveForeman(tx:Transaction,scope:ForemanScope,eventId:string) {
-  assertEntry(await lockThread(writer(tx),scope),eventId)
+  assertEntry((await lockThread(writer(tx),scope)).task,eventId)
 }
 
 // Reserve the transition before any tool can construct a Worker. A subsequent
 // callback can consume only this exact choice, never select a new path.
 export async function authorizeForemanDelegation(tx:Transaction,scope:ForemanScope,eventId:string,facts:DelegationFacts) {
   const db=writer(tx)
-  const task=assertEntry(await lockThread(db,scope),eventId)
+  const task=assertEntry((await lockThread(db,scope)).task,eventId)
   const decision=foremanDelegation(task.continuation ? {...facts, continuation:task.continuation} : facts)
   if(task.delegation) {
     const saved=verifiedDelegation(task.delegation)
@@ -134,7 +141,7 @@ export async function authorizeForemanDelegation(tx:Transaction,scope:ForemanSco
  * resumed answer, stop, or failure can still settle that exact source. */
 export async function waitForForemanAnswer(tx: Transaction, scope: ForemanScope, eventId: string) {
   const db = writer(tx)
-  const task = await lockThread(db, scope)
+  const { task } = await lockThread(db, scope)
   if (!task || task.attemptId !== eventId || task.reason !== 'foreman' || task.eventId !== eventId || task.status !== 'running') return
   assertEntry(task,eventId)
   const { status } = foremanResultPath(blueprint, 'question')
@@ -147,7 +154,7 @@ export async function waitForForemanAnswer(tx: Transaction, scope: ForemanScope,
  * approval or publication. Only an execution can subsequently bind a worker. */
 export async function settleForemanTurn(tx: Transaction, scope: ForemanScope, eventId: string, outcome: ForemanOutcome): Promise<void> {
   const db = writer(tx)
-  const task = await lockThread(db, scope)
+  const { task } = await lockThread(db, scope)
   if (!task) throw new FactoryError('factoryNotFound')
   const { taskId } = task
   const { rows: [receipt] } = await db.execute<{ outcome: ForemanOutcome }>(sql`
@@ -181,6 +188,7 @@ export async function settleForemanTurn(tx: Transaction, scope: ForemanScope, ev
 }
 
 export type ForemanSnapshot = {
+  questionId: string | null
   stage: 'clarify' | 'approval'; status: FactoryStatus; outcome?: ForemanOutcome
   visited: ('clarify' | 'approval')[]
   createdAt: string; finishedAt: string | null
@@ -193,6 +201,7 @@ export const currentForemanAttempt = sql`JOIN ${factoryAttempts} fm_a ON fm_a."t
       AND fm_a.output#>>'{blueprint,digest}'=${blueprintReceipt([]).digest}`
 
 export const foremanSnapshot = sql<ForemanSnapshot>`jsonb_build_object('stage',fm_t.stage,'status',fm_t.status,
+      'questionId',CASE WHEN fm_t.status='waiting' THEN fm_a.output->>'foremanEventId' END,
       'visited',ARRAY(
         SELECT visit.stage FROM ${factoryAttempts} visit
         WHERE visit."taskId"=fm_t.id AND visit.stage IN ('clarify','approval')

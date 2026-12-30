@@ -345,14 +345,10 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         const actor = {ownerId:a.id,workspaceId:a.workspaceId,deviceId:randomUUID(),tokenId:randomUUID()}
         await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,$2,'Local','local')`,[actor.deviceId,a.id])
         await relayForeman(actor,{action:'configure',model:'device-eve'})
-        try {
-          const host = await threadForemanHost(actor,a.botId,done.thread_id)
-          const local = await deviceModelMenu(actor,a.botId,{host})
-          assert.deepEqual(local?.groups, [], 'a cloud Worker does not offer a mismatched local machine')
-          assert.equal(local?.current.available,false)
-        } finally {
-          await relayForeman(actor,{action:'configure',model:null})
-        }
+        step.after(async()=>{await relayForeman(actor,{action:'configure',model:null})})
+        const host = await threadForemanHost(actor,a.botId,done.thread_id)
+        assert.equal(await deviceModelMenu(actor,a.botId,{host}),null,
+          'unrelated registrations cannot replace or block a first hosted choice')
       }
       const next = await resumeHostedWorker(step, pool, {
         ownerId: a.id, workspaceId: a.workspaceId, botId: a.botId, runId: previous, text, modelId: a.binding,
@@ -1631,20 +1627,76 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }))
     assert.equal(accepted.status, 'accepted')
     assert.deepEqual([(await current()).stage, (await current()).status], ['approval', 'passed'])
+    await recordNativeExit(review.runId)
+    const { submitHostedWorker, resumeHostedWorker } = await import('./support/hosted-thread')
+    const { conversationDirectory } = await import('../lib/conversation-directory')
+    const { conversationOrganization } = await import('../lib/conversation-organization')
+    const { inbox } = await import('../lib/inbox/runtime')
+    const { listNeedsYou } = await import('../lib/needs-you')
+    const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
+    const { id: ownerId, workspaceId, botId, binding: modelId } = personState
+    const { threadId } = chain!
+    const directory = async () => (await conversationDirectory(pool, ownerId, workspaceId, { botId })).items
+      .filter(row => row.threadId === threadId)
+    const needs = async () => (await listNeedsYou({ id: ownerId })).filter(row => row.threadId === threadId)
+    const pendingItems = async () => (await inbox().list(ownerId, workspaceId, 'pending', 50, undefined, botId)).items
+      .filter(row => row.threadId === threadId)
+    const graph = () => readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })
+    const target = { ownerId, workspaceId, botId, runId: review.runId, modelId }
+    await t.test('a private clarification supersedes the accepted delivery on its own Thread', async step => {
+      // A continuation still follows its root even when their clocks differ.
+      if (parentState === 'running') await pool.query(`UPDATE agent_runs review
+        SET "createdAt"=producer."createdAt"-interval '1 second' FROM agent_runs producer
+        WHERE review.id=$1 AND producer.id=$2`, [review.runId, result.runId])
+      const [done] = await directory()
+      assert.equal(done.workStatus, 'done')
+      const question = await submitHostedWorker(step, pool, { ...target, text: 'Explain the desktop delivery.' },
+        { kind: 'question', text: 'Which section?' })
+      assert.equal(question.outcome, 'question')
+      const waiting = await directory()
+      assert.deepEqual(waiting.map(row => [row.id, row.issueId, row.state, row.workStatus, row.attentionKind]),
+        [[result.runId, issueId, 'waiting', 'needs_you', 'question']])
+      assert.ok(waiting[0].at > done.at)
+      assert.deepEqual((await needs()).map(row => [row.issueId, row.kind, row.detail]), [[issueId, 'question', 'question']])
+      assert.deepEqual((await pendingItems()).map(row => [row.id, row.source, row.reason, row.canReply]),
+        [[question.attempt_id, 'foreman', 'needsReply', true]])
+      const view = await graph()
+      assert.deepEqual(view.recentRuns.filter(row => row.threadId === threadId).map(row => [row.issueId, row.stage, row.workStatus]),
+        [[issueId, 'triage', 'needs_you']])
+      assert.equal(view.needsYouCount, 1)
+      const visibility = (hidden: boolean) => parentState === 'running'
+        ? conversationOrganization(pool, ownerId, workspaceId, review.runId, { field: 'archived', value: hidden })
+        : pool.query("UPDATE resource_access_policies SET visibility=$2 WHERE kind='task' AND id=$1", [issueId, hidden ? 'quarantined' : 'private'])
+      await visibility(true)
+      try {
+        assert.deepEqual(await directory(), [])
+        assert.deepEqual(await needs(), [])
+        assert.deepEqual(await pendingItems(), [])
+        assert.equal((await graph()).needsYouCount, 0)
+      } finally { await visibility(false) }
+      assert.equal((await needs()).length, 1)
+    })
     if (parentState === 'sleeping') {
-      await recordNativeExit(review.runId)
       const placement = await machinePlacement(review.runId)
-      const next = await (await import('./support/hosted-thread')).resumeHostedWorker(t, pool, {
-        ownerId: personState.id, workspaceId: personState.workspaceId, botId: personState.botId, runId: review.runId,
-        text: 'Update the desktop delivery with another section.', modelId: personState.binding,
-      })
+      const next = await resumeHostedWorker(t, pool, { ...target, text: 'Update the desktop delivery with another section.' })
       assert.partialDeepStrictEqual(await current(), { id: pending.id, stage: 'execute', runId: next.runId })
       assert.deepEqual(await machinePlacement(next.runId), placement)
       const { rows: [continued] } = await pool.query(`SELECT n."continuesRunId",n."deviceRepoId"=p."deviceRepoId" AS workspace,
         n."agentDefinition"->'subscription'=p."agentDefinition"->'subscription' AS account
         FROM agent_runs n JOIN agent_runs p ON p.id=$2 WHERE n.id=$1`, [next.runId, result.runId])
       assert.deepEqual(continued, { continuesRunId: result.runId, workspace: true, account: true })
+    } else {
+      const answer = await submitHostedWorker(t, pool, { ...target, text: 'The introduction.' },
+        { kind: 'answer', text: 'It describes the desktop setup.' })
+      assert.equal(answer.outcome, 'answer')
+      assert.equal((await directory())[0].workStatus, 'done')
     }
+    assert.deepEqual(await needs(), [])
+    assert.deepEqual(await pendingItems(), [])
+    assert.deepEqual((await directory()).map(row => row.attentionKind), [null])
+    const view = await graph()
+    assert.equal(view.needsYouCount, 0)
+    assert.equal(view.recentRuns.filter(row => row.threadId === threadId).length, 1)
   })
 
   // These regressions drive the ordinary cloud entry points. The real PG

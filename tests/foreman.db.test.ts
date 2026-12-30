@@ -23,9 +23,11 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   const answer = { stage: 'completed', workStatus: 'done', stages: ['triage', 'handoff', 'completed'], completion: 'answered' }
   const prompt = 'private prompt ' + randomUUID(), response = 'private answer ' + randomUUID()
   const assistant = [{ role: 'assistant', content: [{ type: 'text', text: response }] }]
-  const homeFlow = async () => {
+  const homeFlow = async (expectedQuestionId: string | null = null) => {
     const full = await chatView(ownerId, 200, botId, { versionLimit: 200 })
     const compact = await chatVersion(ownerId, 200, botId)
+    assert.equal(full.expectedQuestionId,expectedQuestionId)
+    assert.equal(compact.expectedQuestionId,expectedQuestionId)
     assert.deepEqual(full.factoryFlow, compact.factoryFlow)
     assert.equal(full.version, compact.version)
     return compact.factoryFlow
@@ -52,7 +54,7 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   assert.equal((await task('bot_home')).attemptId, first.eventId)
   assert.deepEqual(await homeFlow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
   await waitForBotAnswer(scope, first.eventId)
-  assert.equal((await homeFlow())?.needsYou?.kind, 'question')
+  assert.equal((await homeFlow(first.eventId))?.needsYou?.kind, 'question')
   await Promise.all([first.finish(assistant), first.finish(assistant)])
   assert.deepEqual(await homeFlow(), answer)
   const answered = await task('bot_home')
@@ -63,6 +65,39 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   assert.deepEqual(answered.output.blueprint.transitionIds, ['start', 'start:work', 'triage:0', 'work:2', 'handoff:1'])
   assert.equal((await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })).stageCounts.handoff.total, 1)
   assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1', [ownerId])).rowCount, 0)
+  await t.test('hosted Bot answers require the still-waiting source under the chat lock', async () => {
+    const first = await admit()
+    await waitForBotAnswer(scope,first.eventId)
+    const post = async (expectedQuestionId?: string | null, id:string=randomUUID()) => {
+      const request = new Request('http://localhost/eve', { headers: { 'x-mikka-submission-id': id } })
+      const { eventId } = await acceptEveMessage(scope, 'Ship the preview', expectedQuestionId === undefined ? {} : { expectedQuestionId }, request)
+      await commitEveIngress(request)
+      return eventId
+    }
+    const count = async () => (await pool.query('SELECT count(*) FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2',[ownerId,botId])).rows[0].count
+    const before = await count()
+    await assert.rejects(post(),{code:'threadReplaced'})
+    await assert.rejects(post(null),{code:'threadReplaced'})
+    await assert.rejects(post(randomUUID()),{code:'threadReplaced'})
+    assert.equal(await count(),before)
+    const id = randomUUID()
+    const second = await post(first.eventId,id)
+    await waitForBotAnswer(scope,second)
+    assert.equal((await homeFlow(second))?.needsYou?.kind,'question')
+    const accepted = await count()
+    await assert.rejects(post(first.eventId),{code:'threadReplaced'})
+    assert.equal(await post(first.eventId,id),second)
+    await assert.rejects(post(second,id),{message:'submissionConflict'})
+    assert.equal(await count(),accepted)
+    const race = await Promise.allSettled([post(second), post(second)])
+    const winner = race.find(outcome => outcome.status === 'fulfilled')
+    const stale = race.find(outcome => outcome.status === 'rejected')
+    assert.ok(winner && stale)
+    assert.equal(stale.reason.code, 'threadReplaced')
+    assert.equal((await task('bot_home')).attemptId, winner.value)
+    await assert.rejects(post(second),{code:'threadReplaced'})
+    await homeFlow()
+  })
   const old = await admit(), current = await admit()
   await old.finish(assistant)
   assert.equal((await task('bot_home')).attemptId, current.eventId)
@@ -412,9 +447,9 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     const receipt = async () => (await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [eventId])).rows[0].output
     return { eventId, turnId, invoke, intake, receipt }
   }
-  async function admit() {
+  async function admit(expectedQuestionId?:string) {
     const request = new Request('http://localhost/eve', { headers: { 'x-mikka-submission-id': randomUUID() } })
-    const { eventId } = await acceptEveMessage(scope, '/task Write a specification before implementation.', {}, request)
+    const { eventId } = await acceptEveMessage(scope, '/task Write a specification before implementation.', { expectedQuestionId }, request)
     await commitEveIngress(request)
     return bind(eventId)
   }
@@ -440,7 +475,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
   assert.equal((await waiting.receipt()).delegation, undefined)
   await finishEveTurn(scope, { sessionId, turnId: waiting.turnId, outcome: 'completed', messages: [] })
   assert.equal((await waiting.receipt()).foremanOutcome, 'question')
-  const current = await admit()
+  const current = await admit(waiting.eventId)
   assert.equal((await current.invoke('start_web_subagent', { task: 'Read a page.' })).status, 404)
   assert.equal((await current.invoke('intake_factory_request', current.intake, 'approval')).status, 200)
   assert.equal((await current.receipt()).delegation, undefined)
@@ -566,7 +601,10 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         assert.deepEqual(menu.groups.flatMap(group => group.options.map(option => option.id)),[foremanModel.id])
         await assert.rejects(replyFactoryThread(scope,{...request,foremanModel:{id:'device:'+other.deviceId+':device-eve'}}),
           {code:'threadModelUnavailable'})
-        await Promise.all([replyFactoryThread(scope,request),replyFactoryThread(scope,request)])
+        const admitted=await Promise.all(Array.from({length:4},()=>replyFactoryThread(scope,request)))
+        assert.equal(admitted.filter(receipt=>!receipt.duplicate).length,1)
+        assert.ok(admitted.every(receipt=>receipt.threadId===threadId))
+        await assert.rejects(replyFactoryThread(scope,{...request,text:'Different request'}),{code:'submissionConflict'})
         const claimed=await relayForeman(actor,{action:'next'})
         assert.ok('job' in claimed && claimed.job)
         const {attemptId,leaseId,previousWork}=claimed.job

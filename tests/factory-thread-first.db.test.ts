@@ -8,6 +8,10 @@ import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { cleanAllowedModels, seedAllowedModel } from './support/allowed-model'
+import { seedNativeThread } from './support/native-thread'
+import { syncDirectTurn } from '../lib/factory/direct-turn-store'
+import { writeTransaction } from '../lib/operations/write-transaction'
 import { inRequest, threadActionSession } from './support/thread-action-request'
 import { AgentProfileStore } from '../lib/factory/agent-profile-store'
 import { readWorkspaceBlueprints } from '../lib/factory/blueprint-http'
@@ -436,29 +440,37 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     await pool.query('UPDATE threads SET archived_at = NULL WHERE id = $1', [thread.id])
   })
 
-  await t.test('7. adoptProviderContinuation enforces custody guards and issue scanners/request-epoch ignore thread-only tasks', async () => {
-    const thread = await createThread(db, {
-      workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: envA, title: 'Fallback thread',
+  await t.test('7. adoptProviderContinuation enforces custody guards and issue scanners/request-epoch ignore thread-only tasks', async step => {
+    // Provider recovery resumes a real delegated Worker, including its Blueprint receipt.
+    const priorByos = process.env.MIKKA_BYOS_ENABLED
+    process.env.MIKKA_BYOS_ENABLED = '1'
+    step.after(async () => {
+      if (priorByos === undefined) delete process.env.MIKKA_BYOS_ENABLED
+      else process.env.MIKKA_BYOS_ENABLED = priorByos
+      await cleanAllowedModels(pool, [ownerId])
+      await pool.query('UPDATE agents SET "deviceId"=NULL WHERE id=$1', [agentId])
     })
-    const priorRunId = await seedRun(pool, {
-      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
-      status: 'failed', stopReason: 'provider_failure', error: 'Upstream 503',
+    const deviceId = randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType") VALUES ($1,$2,'Fixture','local','laptop')`, [deviceId, ownerId])
+    await pool.query('UPDATE agents SET "deviceId"=$1 WHERE id=$2', [deviceId, agentId])
+    await seedAllowedModel(pool, ownerId, { workspaceId: wsA.id, deviceIds: [deviceId] })
+    const { threadId } = await seedNativeThread({ id: ownerId }, wsA.id, {
+      expectedOwnerId: ownerId, expectedWorkspaceId: wsA.id, requestId: randomUUID(), message: 'Inspect the workspace',
+      botId: botA, environmentId: envA, machine: { kind: 'device', deviceId },
     })
-    const retryRunId = await seedRun(pool, {
-      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
-      status: 'queued', retryOf: priorRunId,
+    const { rows: [{ id: priorRunId }] } = await pool.query<{ id: string }>('SELECT id FROM agent_runs WHERE thread_id=$1', [threadId])
+    await writeTransaction(pool, async tx => {
+      await tx.query(`UPDATE agent_runs SET status='running' WHERE id=$1 AND status='queued'`, [priorRunId])
+      await syncDirectTurn(tx, priorRunId, ownerId)
+      await tx.query(`UPDATE agent_runs SET status='failed', "finishedAt"=now(), "stopReason"='provider_failure',
+        error='Upstream 503' WHERE id=$1`, [priorRunId])
     })
-    const wrongBotRetryId = await seedRun(pool, {
-      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA2, threadId: thread.id, issueId: null,
-      status: 'queued', retryOf: priorRunId,
-    })
-    const runningRetryId = await seedRun(pool, {
-      userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId: thread.id, issueId: null,
-      status: 'running', retryOf: priorRunId,
-    })
-    const task = await withPoolTransaction(pool, tx => insertThreadTask(tx, {
-      userId: ownerId, threadId: thread.id, botId: botA, runId: priorRunId, stage: 'execute', status: 'running',
-    }))
+    const { rows: [task] } = await pool.query<{ id: string; revision: number; attemptId: string }>(
+      'SELECT id, revision, "attemptId" FROM factory_tasks WHERE "threadId"=$1 AND "issueId" IS NULL', [threadId])
+    const retry = { userId: ownerId, workspaceId: wsA.id, agentId, botId: botA, threadId, status: 'queued', retryOf: priorRunId }
+    const retryRunId = await seedRun(pool, retry)
+    const wrongBotRetryId = await seedRun(pool, { ...retry, botId: botA2 })
+    const runningRetryId = await seedRun(pool, { ...retry, status: 'running' })
 
     // Issue-only scanners and active request-epoch continuation must ignore thread-only tasks.
     assert.equal(await continueActiveFactoryRequest(pool, ownerId, priorRunId, 'Follow-up on thread-only run'), false)
@@ -514,12 +526,15 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
       'SELECT revision, "attemptId", status FROM factory_tasks WHERE id = $1',
       [task.id],
     )
-    assert.equal(updated.revision, 2)
+    assert.equal(updated.revision, task.revision + 1)
     assert.equal(updated.status, 'running')
     assert.notEqual(updated.attemptId, task.attemptId)
 
-    const { rows: attempts } = await pool.query<{ id: string; runId: string | null; status: string; output: Record<string, unknown> }>(
-      'SELECT id, "runId", status, output FROM factory_attempts WHERE "taskId" = $1 ORDER BY position ASC',
+    const { rows: attempts } = await pool.query<{
+      id: string; runId: string; status: string
+      output: { recovery?: string; foremanEventId: string; delegation: unknown; blueprint: { digest: string; transitionIds: string[] } }
+    }>(
+      'SELECT id, "runId", status, output FROM factory_attempts WHERE "taskId" = $1 AND "runId" IS NOT NULL ORDER BY position ASC',
       [task.id],
     )
     assert.equal(attempts.length, 2)
@@ -529,7 +544,11 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal(attempts[1].id, updated.attemptId)
     assert.equal(attempts[1].runId, retryRunId)
     assert.equal(attempts[1].status, 'running')
-    assert.deepEqual(attempts[1].output, {})
+    const { foremanEventId, delegation, blueprint } = attempts[0].output
+    assert.deepEqual(attempts[1].output, {
+      foremanEventId, delegation,
+      blueprint: { digest: blueprint.digest, transitionIds: [], resumedVia: blueprint.transitionIds.at(-1) },
+    })
 
     // Replaying adoption against the superseded sourceRunId fails closed with factoryStale.
     await assert.rejects(

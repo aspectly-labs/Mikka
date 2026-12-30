@@ -36,7 +36,7 @@ import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-se
 import { nativePendingForChat } from '../eve/pending'
 import type { ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { botChatFactoryFlow, chatWindowProof, chatSnapshotVersion, storedChatDigest, latestBotTurnSubquery } from './chat-version-store'
+import { botChatFactoryFlow, botQuestionId, chatWindowProof, chatSnapshotVersion, storedChatDigest, latestBotTurnSubquery } from './chat-version-store'
 
 export { editMemory, sendRetryOf } from './triage-store'
 export { chatVersion, chatVersionState } from './chat-version-store'
@@ -64,6 +64,7 @@ export interface ChatView {
   failureDetails?: RunFailure
   /** Warp Factory flow projection for the chat's latest turn. */
   factoryFlow?: ThreadFactoryFlow
+  expectedQuestionId: string | null
   /** The issues and runs the replies cite, by id, that this person can see. */
   sources: Record<string, CitationSource>
   /** The artifacts shown as cards, by id. */
@@ -252,8 +253,10 @@ async function readChatWindow(userId: string, limit: number, botId: string, wind
       latestTurn: snapshot.latestTurn, pendingAt: pending.at(-1)?.createdAt,
     })
     : undefined
+  const expectedQuestionId = botQuestionId(snapshot.latestTurn)
   const chat: ChatView = {
-    ...(window.versionLimit ? { version: chatSnapshotVersion(window.versionLimit, snapshot.versionDigest ?? snapshot.storedDigest, snapshot.failureVersion, waiting, factoryFlow) } : {}),
+    expectedQuestionId,
+    ...(window.versionLimit ? { version: chatSnapshotVersion(window.versionLimit, snapshot.versionDigest ?? snapshot.storedDigest, snapshot.failureVersion, waiting, expectedQuestionId, factoryFlow) } : {}),
     items,
     cursor: last,
     persistedStreamIds: [...new Set(rows.flatMap(({ message }) => message.role === 'assistant' && typeof message.mikkaStreamId === 'string' ? [message.mikkaStreamId] : []))],

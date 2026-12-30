@@ -101,8 +101,7 @@ test("run completion enters review without the Coordinator; replays do not advan
     const providerRepoId = randomUUID(), alternateAgentId = randomUUID(), providerWorkspaceId = workspaceId;
     await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Provider fixture','claude_code',$2)`, [alternateAgentId, deviceId]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/provider-fixture','https://github.com/acme/provider-fixture.git')`, [providerRepoId, deviceId]);
-    const providerDefinition = (harness: 'codex' | 'claude_code', prompt: string, targetDevice = deviceId) => {
-      const keyId = randomUUID(), model = `fixture-${keyId.slice(0, 8)}`;
+    const providerDefinition = (harness: 'codex' | 'claude_code', prompt: string, targetDevice = deviceId, keyId = randomUUID(), model = `fixture-${randomUUID()}`) => {
       const definition = freezeWorkerDefinition({ harness, instructions: 'Fixture standing permissions', prompt, parent: null, executionId: null,
         model, apiKey: { keyId, model }, readOnly: true,
         modelDispatch: { mode: 'preference', location: 'local', entry: { id: keyId, harness, model, source: { kind: 'api_key', keyId } } } });
@@ -119,15 +118,17 @@ test("run completion enters review without the Coordinator; replays do not advan
       return created;
     };
     const providerChild = async (query: Pick<Pool | PoolClient, 'query'>, sourceId: string,
-      target?: { agentId: string; deviceId: string; deviceRepoId: string }) => {
+      target?: { agentId: string; deviceId: string; deviceRepoId: string }, fault?: string) => {
       const prior = (await query.query('SELECT * FROM agent_runs WHERE id=$1', [sourceId])).rows[0];
-      const harness = prior.agentDefinition.harness === 'codex' ? 'claude_code' : 'codex';
-      const admitted = providerDefinition(harness, prior.prompt, target?.deviceId ?? prior.deviceId);
+      // A model retry remains on the original billing account and harness.
+      const harness = fault === 'harness' ? 'claude_code' : 'codex';
+      const admitted = providerDefinition(harness, prior.prompt, target?.deviceId ?? prior.deviceId,
+        fault === 'account' ? randomUUID() : prior.agentDefinition.apiKey.keyId, fault === 'account' ? prior.agentDefinition.model : undefined);
       const prompt = providerContinuationPrompt(prior.prompt);
       const definition = { ...providerContinuationDefinition(prior.agentDefinition, admitted, prompt), executionIdentity: admitted.executionIdentity };
       const childId = randomUUID();
-      await query.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",attempt)
-        SELECT $2,"userId","issueId",$3,$4,$5,"botId",kind,'queued',$7,"baseBranch",$6,id,attempt FROM agent_runs WHERE id=$1`,
+      await query.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",attempt,"workspaceId",thread_id)
+        SELECT $2,"userId","issueId",$3,$4,$5,"botId",kind,'queued',$7,"baseBranch",$6,id,attempt,"workspaceId",thread_id FROM agent_runs WHERE id=$1`,
         [sourceId, childId, target?.agentId ?? (harness === 'codex' ? agentId : alternateAgentId), target?.deviceId ?? prior.deviceId, target?.deviceRepoId ?? prior.deviceRepoId, JSON.stringify(definition), prompt]);
       const fallback = { state: 'switched', fallback: 'balance',
         from: { harness: prior.agentDefinition.harness, model: prior.agentDefinition.model, source: 'api_key' },
@@ -625,9 +626,10 @@ test("run completion enters review without the Coordinator; replays do not advan
       const ready = await currentStore.read('owner', old.task.id);
       assert.equal(ready.task.stage, 'approval');
       assert.equal(ready.task.status, 'pending');
-      const receipt = (id: string) => ready.attempts.find(a => a.id === id)?.output.blueprint as {transitionIds:string[]}
+      const receipt = (id: string) => ready.attempts.find(a => a.id === id)?.output.blueprint as {digest:string;transitionIds:string[]}
       assert.deepEqual(receipt(after.task.attemptId).transitionIds, ['implement:3'])
-      assert.equal(receipt(reviewer.id), undefined, 'retrying the same review is not a second transition')
+      assert.deepEqual(receipt(reviewer.id), { digest: receipt(after.task.attemptId).digest, transitionIds: [], resumedVia: 'implement:3' },
+        'the retry retains the original review authority without taking a second transition')
       assert.deepEqual(receipt(ready.task.attemptId).transitionIds, ['review:1', 'work:2'])
       assert.equal(ready.task.candidateId, after.task.candidateId);
       assert.equal(ready.attempts.find(attempt => attempt.id === reviewer.id)!.status, 'passed');
@@ -1059,7 +1061,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(after.attempts.length, 2);
     });
 
-    await t.test('provider review handoff keeps the exact candidate and independent check policy across harnesses and owned devices', async () => {
+    await t.test('provider review handoff keeps the exact candidate and independent check policy across models and owned devices on the same account', async () => {
       const f = await providerSource();
       await succeed(f.runId);
       await pool.query(`UPDATE agent_runs SET report=report || $2::jsonb WHERE id=$1`, [f.runId, JSON.stringify({ sourceCommit: 'b'.repeat(40) })]);
@@ -1068,6 +1070,9 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(pending.stage, 'review');
       const reviewDispatch = createFactoryDispatch(pool, store, queue, defaultFactoryDispatchAdapters);
       const review = await reviewDispatch('owner', { binding: factoryBinding(pending), agentId, deviceRepoId: providerRepoId });
+      const reviewThread = randomUUID();
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`,[reviewThread,workspaceId,pending.issueId]);
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1',[review.runId,reviewThread]);
       const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [review.runId])).rows[0];
       const profileApi = await import('./agent-profile');
       const profileId = randomUUID();
@@ -1087,8 +1092,8 @@ test("run completion enters review without the Coordinator; replays do not advan
       await pool.query('UPDATE factory_agent_profiles SET version=2,definition=$2,digest=$3 WHERE id=$1', [profileId, JSON.stringify(editedRole), profileApi.agentProfileDigest(editedRole, [])]);
       const checkBefore = (await store.read('owner', f.task.id)).attempts.at(-1)!.output.check;
       const nextDevice = randomUUID(), nextAgent = randomUUID(), nextRepo = randomUUID();
-      await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Next provider device',now(),'[{"harness":"claude_code","installed":true}]',now())`, [nextDevice]);
-      await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Next provider agent','claude_code',$2)`, [nextAgent, nextDevice]);
+      await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Next provider device',now(),'[{"harness":"codex","installed":true}]',now())`, [nextDevice]);
+      await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Next provider agent','codex',$2)`, [nextAgent, nextDevice]);
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/provider-fixture','https://github.com/acme/provider-fixture.git')`, [nextRepo, nextDevice]);
       const tx = await pool.connect();
       let childId: string;
@@ -1116,6 +1121,10 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(providerContinuationMatches(prior, queued), false, 'an independent check is deliberately not a native-session retry');
       assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'the current check and exact host receipt authorize its launch');
       await checkProfileUnderRunLock(pool, childId!);
+      assert.equal(queued.thread_id, reviewThread);
+      assert.equal(queued.agentDefinition.harness, original.agentDefinition.harness);
+      assert.equal(queued.agentDefinition.apiKey.keyId, beforeDefinition.apiKey!.keyId);
+      assert.notEqual(queued.agentDefinition.model, beforeDefinition.model);
       assert.equal(queued.agentDefinition.agentProfile.version, 1);
       assert.equal(queued.agentDefinition.agentProfile.instructions, role.instructions);
       assert.equal(await providerContinuationLaunchMatches(pool, prior, { ...queued, sessionId: prior.sessionId }), false, 'a check cannot inherit the failed native session');
@@ -1182,7 +1191,7 @@ test("run completion enters review without the Coordinator; replays do not advan
     await t.test('provider handoff rejects changed scope, permissions, repository, epoch or a retired monitor retry without orphaning the child', async () => {
       const otherRepoId = randomUUID();
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/other-provider-fixture','https://github.com/acme/other-provider-fixture.git')`, [otherRepoId, deviceId]);
-      for (const fault of ['scope', 'permissions', 'repository', 'epoch', 'monitor']) {
+      for (const fault of ['account', 'harness', 'scope', 'permissions', 'repository', 'epoch', 'monitor']) {
         const f = await providerSource();
         const tx = await pool.connect();
         let childId: string | undefined;
@@ -1192,7 +1201,7 @@ test("run completion enters review without the Coordinator; replays do not advan
             await tx.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [f.task.id]);
             await tx.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [f.task.attemptId]);
           }
-          childId = await providerChild(tx, f.runId);
+          childId = await providerChild(tx, f.runId, undefined, fault);
           if (fault === 'scope') {
             await assert.rejects(tx.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) WHERE id=$1`, [childId, randomUUID()]),
               { code: '23514', message: 'taskWorkspaceMismatch' }, 'a frozen identity cannot move the child into another workspace');

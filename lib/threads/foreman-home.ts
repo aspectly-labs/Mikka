@@ -29,7 +29,7 @@ async function changed(client:PoolClient, {ownerId,botId}:Home) {
 
 /** Bot and New Thread share admission. The Bot additionally owns its Home
  * transcript and the personal event that the rest of the UI observes. */
-export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:string, message:string, machine:TaskDestination) {
+export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:string, message:string, machine:TaskDestination, expectedQuestionId?:string|null) {
   const {ownerId,botId,workspaceId}=scope
   await lockChat(client,scope)
   const tx=drizzle(client)
@@ -38,17 +38,18 @@ export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:s
   const active=await client.query(`SELECT 1 FROM factory_thread_turns
     WHERE thread_id=$1 AND owner_id=$2 AND workspace_id=$3 AND outcome IS NULL`,[home.id,ownerId,workspaceId])
   if(active.rowCount)throw new ActionFailureError('threadCannotContinue')
-  const recorded=await recordPersonalSubmission(tx,ownerId,message,{botId,submissionId:requestId,taskDestination:machine},
+  const recorded=await recordPersonalSubmission(tx,ownerId,message,{botId,submissionId:requestId,taskDestination:machine,expectedQuestionId},
     async()=>{ throw new ActionFailureError('messageRequired') })
   if(recorded.duplicate)throw new ActionFailureError('submissionConflict')
   const {eventId}=recorded
+  const {attemptId}=await admitForemanTurn(client,{...scope,threadId:home.id,expectedQuestionId},eventId)
   const {rows:[event]}=await client.query(`UPDATE coordinator_events SET "deliveredAt"=clock_timestamp()
     WHERE id=$1 AND "userId"=$2 AND "botId"=$3 AND kind='user_message' AND "deliveredAt" IS NULL
     RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`,[eventId,ownerId,botId])
   if(!event)throw new ActionFailureError('submissionConflict')
   await projectEventMessage(tx,scope,event)
   await changed(client,scope)
-  return {threadId:home.id,eventId}
+  return {threadId:home.id,eventId,attemptId}
 }
 
 export function threadTitle(message:string) {

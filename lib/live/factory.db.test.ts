@@ -57,12 +57,12 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
       assert.equal((await factoryLiveScopes(pool, pool, team.id, 'owner'))?.task.workspaceId, a)
     })
 
-    await t.test('thread-only tasks emit only factory_task invalidations and fail closed when archived', async () => {
+    await t.test('thread-only tasks refresh both the Factory and the owning thread and fail closed when archived', async () => {
       const threadId = randomUUID(), threadTaskId = randomUUID()
       await pool.query('INSERT INTO threads VALUES ($1,$2,$3,$4,NULL)', [threadId, 'owner', a, one.botId])
       await pool.query(`INSERT INTO factory_tasks VALUES ($1,'owner',NULL,$2,$3,$4,'running')`, [threadTaskId, threadId, one.botId, a])
       assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [
-        { scope: { ownerId: 'owner', workspaceId: a }, events: [{ kind: 'factory_task', id: threadTaskId }] },
+        { scope: { ownerId: 'owner', workspaceId: a }, events: [{ kind: 'factory_task', id: threadTaskId }, { kind: 'thread', id: threadId }] },
       ])
       await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [one.botId])
       assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [])

@@ -6,6 +6,7 @@ import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql
 import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
+import { currentWorkForeman } from '../threads/foreman-directory'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
@@ -199,6 +200,14 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
           WHEN r.turn IS NOT NULL AND r.status='succeeded' AND (r.outcome='idle'
             OR r.turn->>'finished'='false' OR coalesce(r.turn->>'outcome','') NOT IN ('answer','deliverable')) THEN 'blocked'
         END) END AS reason) request
+      UNION ALL
+      -- Snooze, dismissal and replies are scoped to this question, never to a
+      -- previous Worker run or the next turn of the same thread.
+      SELECT fm.attempt_id,'conversation','foreman',coalesce(nullif(fm.title,''),fm.response,''),NULL::uuid,fm.owner_id,fm.touched,
+        true,true,NULL::timestamptz,NULL::text,NULL::uuid,'needsReply',1,
+        fm.id,fm.bot_id,NULL::uuid,NULL::integer,NULL::jsonb
+      FROM (${currentWorkForeman}) fm
+      WHERE fm.owner_id=$1 AND fm.workspace_id=$2 AND fm.hidden_at IS NULL AND fm.outcome='question' AND fm.status='waiting'
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,
         (s."dismissedAt" IS NULL AND s."createdAt">now()-interval '7 days'),s."rejectedAt",s."rejectedBy",NULL::uuid,NULL::text,0,

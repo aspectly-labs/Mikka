@@ -13,6 +13,7 @@ import type { ThreadForemanInput } from '../eve/foreman/contract'
 import { admitForemanTurn, type ForemanScope } from '../factory/foreman'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
 import { unavailableReferences } from '../message-references'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
 import { admitDeviceHome, threadTitle } from './foreman-home'
@@ -109,7 +110,7 @@ async function prepare(req: Request, botId: string, settings: ForemanSettings, h
 }
 
 async function admit(req: Request, settings: ForemanSettings, selection:{runtime:HostedRuntimeSnapshot;deviceId?:string},
-  target: { botId: string; surface?:'bot'; environmentId?: string | null; threadId?: string; expectedTurnId?: string | null; expectedLatestRunId?: string }): Promise<Receipt> {
+  target: { botId: string; surface?:'bot'; expectedQuestionId?: string | null; environmentId?: string | null; threadId?: string; expectedTurnId?: string | null; expectedLatestRunId?: string }): Promise<Receipt> {
   const { ownerId, workspaceId } = req.owner
   return withProjectResourceLease(ownerId, workspaceId, () => writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [ownerId + ':foreman:' + req.requestId])
@@ -134,7 +135,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
     if (target.surface && (!deviceId || settings.machine?.kind !== 'device')) throw new ActionFailureError('threadModelUnavailable')
     const home = target.surface && settings.machine
-      ? await admitDeviceHome(client,binding,req.requestId,req.message,settings.machine) : null
+      ? await admitDeviceHome(client,binding,req.requestId,req.message,settings.machine,target.expectedQuestionId) : null
     const threadId = home?.threadId ?? target.threadId ?? (await createThread(drizzle(client), {
       ...binding, title: threadTitle(req.message),
     })).id
@@ -154,7 +155,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       }
     }
     const scope = { ...binding, threadId }
-    const { attemptId } = await admitForemanTurn(client, scope, home?.eventId ?? randomUUID(), continuation)
+    const { attemptId } = home ?? await admitForemanTurn(client, scope, randomUUID(), continuation)
     await client.query(`INSERT INTO factory_thread_turns (
       attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,request_id,request_hash,message,settings,runtime,execution_device_id,home_event_id,created_at
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,clock_timestamp())`,
@@ -185,7 +186,18 @@ export async function startFactoryThread(owner: Owner, input: unknown, reference
   if (existing) return deliver(existing)
   const settings: ForemanSettings = { machine, delivery, repositoryKey, foremanModel, reference }
   const runtime = await prepare(req, botId, settings)
-  return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface }))
+  return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface, expectedQuestionId:parsed.data.expectedQuestionId }))
+}
+
+// A parallel retry can commit the first private turn between the receipt and
+// the worker-anchor lookup. Read them together, release the snapshot before
+// model resolution, then let admit serialize and recheck the request.
+function replySource(req: Request, threadId: string, runId?: string) {
+  return withPoolTransaction(pool, async client => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    const existing = await replay(client, req)
+    return existing ? { existing } : { previous: await latest(client, req.owner, threadId, runId) }
+  })
 }
 
 /** A queued owner message waits for the current worker to finish. The queue
@@ -195,9 +207,8 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   const input = {expectedOwnerId:owner.ownerId, expectedWorkspaceId:owner.workspaceId,
     requestId,threadId,runId,text,source:'queue'}
   const req = request(owner, input, text)
-  const existing = await replay(pool, req)
+  const { existing, previous: prior } = await replySource(req,threadId,runId)
   if (existing) return deliver(existing)
-  const prior = await latest(pool,owner,threadId,runId)
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
   if (settings.delivery === 'plan') settings.delivery = 'pull_request'
@@ -228,9 +239,8 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel } = parsed.data
   const req = request(owner, parsed.data, text)
-  const existing = await replay(pool, req)
+  const { existing, previous } = await replySource(req,threadId,expectedLatestRunId)
   if (existing) return deliver(existing)
-  const previous = await latest(pool, owner, threadId, expectedLatestRunId)
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference

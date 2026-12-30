@@ -132,6 +132,57 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.deepEqual(await complete(follow,'answer','late'),{accepted:false})
   assert.equal((await outcomes()).at(-1).outcome,'cancelled')
 
+  await t.test('a pre-dispatch question belongs to the current turn in Inbox, Needs You and the directory',async()=>{
+    const {InboxStore}=await import('../lib/inbox/store')
+    const {createInboxGuard}=await import('../lib/inbox/workspace')
+    const {listNeedsYou}=await import('../lib/needs-you')
+    const inbox=new InboxStore(pool,createInboxGuard(),async()=>{},async()=>{})
+    const opened=await startFactoryThread(owner,{...submission,requestId:randomUUID(),message:'Prepare a release'})
+    const threadId=opened.threadId
+    const item=async(tab:'pending'|'done'|'snoozed'='pending')=>
+      (await inbox.list(p.id,workspaceId,tab,10,undefined,botId)).items.filter(row=>row.threadId===threadId)
+    const count=async()=> (await inbox.pendingCounts(p.id,workspaceId,botId)).count
+    const needs=async()=> (await listNeedsYou({id:p.id})).filter(row=>row.threadId===threadId)
+    const reply=(expectedTurnId:string)=>replyFactoryThread(owner,{...identity,threadId,expectedTurnId,requestId:randomUUID(),text:'Preview'})
+    const ask=async(text:string)=>{
+      const job=(await next())!
+      assert.equal(job.threadId,threadId)
+      assert.deepEqual(await complete(job,'question',text),{accepted:true})
+      return job.attemptId
+    }
+    assert.equal(await count(),0)
+    const first=await ask('Preview or stable?')
+    assert.equal(await count(),1)
+    const [question]=await item()
+    assert.deepEqual([question.id,question.type,question.source,question.canReply,question.runId,question.attentionKind,question.needsYouKind],
+      [first,'conversation','foreman',true,null,'question','question'])
+    assert.ok(question.actions.includes('reply'))
+    assert.deepEqual((await needs()).map(row=>row.kind),['question'])
+    assert.equal((await conversationDirectory(pool,p.id,workspaceId,{botId})).items.find(row=>row.threadId===threadId)?.state,'waiting')
+    const command={workspaceId,type:'conversation' as const,id:first}
+    await assert.rejects(inbox.command(other.id,{...command,action:'dismiss'}),{code:'workspaceAccessDenied'})
+    await inbox.command(p.id,{...command,action:'snooze',until:new Date(Date.now()+60_000).toISOString()})
+    assert.equal(await count(),0)
+    assert.deepEqual((await item('snoozed')).map(row=>row.id),[first])
+    await inbox.command(p.id,{...command,action:'dismiss'})
+    assert.deepEqual((await item('done')).map(row=>row.id),[first])
+    await reply(first)
+    assert.deepEqual(await needs(),[])
+    const second=await ask('Which platform?')
+    assert.notEqual(first,second)
+    await assert.rejects(reply(first),{code:'threadReplaced'})
+    await assert.rejects(inbox.command(p.id,{...command,action:'dismiss'}),{code:'inboxNotFound'})
+    assert.deepEqual((await item()).map(row=>row.id),[second])
+    assert.equal(await count(),1)
+    await reply(second)
+    const done=(await next())!
+    assert.equal(done.threadId,threadId)
+    assert.deepEqual(await complete(done,'answer','Preview ready.'),{accepted:true})
+    assert.equal(await count(),0)
+    assert.deepEqual(await needs(),[])
+    assert.deepEqual(await item(),[])
+  })
+
   const bot=async(message:string)=>startFactoryThread(owner,{...submission,surface:'bot',requestId:randomUUID(),message})
   const home=await bot('Help me prioritize')
   assert.notEqual(home.threadId,threadId)
@@ -146,9 +197,27 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(answered.working,false)
   assert.equal(answered.items.at(-1)?.text,'Which user?')
   assert.equal(answered.items.at(-1)?.modelLabel,'qwen')
-  assert.equal((await bot('For new users')).threadId,home.threadId)
+  assert.equal(answered.expectedQuestionId,first.attemptId)
+  const reply = (expectedQuestionId:string|null,requestId:string=randomUUID())=>
+    startFactoryThread(owner,{...submission,surface:'bot',requestId,message:'For new users',expectedQuestionId})
+  await assert.rejects(bot('Unbound answer'),{code:'threadReplaced'})
+  await assert.rejects(reply(null),{code:'threadReplaced'})
+  await assert.rejects(reply(randomUUID()),{code:'threadReplaced'})
+  assert.equal(await next(),null)
+  assert.deepEqual((await chat()).items,answered.items)
+  const acceptedId = randomUUID()
+  assert.equal((await reply(first.attemptId,acceptedId)).threadId,home.threadId)
+  const followup=(await next())!
+  await complete(followup,'question','Preview or stable?')
+  assert.equal((await chat()).expectedQuestionId,followup.attemptId)
+  await assert.rejects(reply(first.attemptId),{code:'threadReplaced'})
+  assert.equal((await reply(first.attemptId,acceptedId)).duplicate,true)
+  assert.equal(await next(),null)
+  assert.equal((await reply(followup.attemptId)).threadId,home.threadId)
   await complete((await next())!,'answer','Start with sign-in.')
   assert.equal((await chat()).items.at(-1)?.text,'Start with sign-in.')
+  assert.equal((await chat()).expectedQuestionId,null)
+  await assert.rejects(reply(followup.attemptId),{code:'threadReplaced'})
   assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "userId"=$1',[p.id])).rowCount,0)
   // A device model handles triage, but only an independently configured
   // execution profile can run the work.
@@ -381,7 +450,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(picked.threadId,explicit.threadId)
   await complete(picked,'answer','Done')
   assert.deepEqual((await chat()).items.filter(item => item.modelLabel).map(item => [item.text,item.modelLabel]),
-    [['Which user?','qwen'],['Start with sign-in.','qwen'],['Done','llama']])
+    [['Which user?','qwen'],['Preview or stable?','qwen'],['Start with sign-in.','qwen'],['Done','llama']])
 
   await t.test('page earlier answers by their real Factory turns, including the opening exchange', async () => {
     const { getIssueThread, getOlderIssueThread } = await import('../app/actions/agents')

@@ -165,15 +165,22 @@ export function storedChatDigest(userId: string, botId: string, limit: number, t
   return sql<string>`(select ${storedDigest(latest)} from ${latest})`
 }
 
+// A native Eve question can suspend a turn before it has a final outcome.
+// Both reads must identify the same waiting event as the visible chat snapshot.
+export function botQuestionId(turn: ForemanSnapshot | BotChatLatestTurn | null) {
+  return turn && 'questionId' in turn ? turn.questionId : null
+}
+
 export function chatSnapshotVersion(limit: number, hash: string, failureVersion: string | null,
-  waiting: readonly { id: string; payloadVersion: string }[], flow?: ThreadFactoryFlow) {
-  return chatProjectionHash(`${limit}|${hash}|${failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${JSON.stringify(flow ?? null)}`)
+  waiting: readonly { id: string; payloadVersion: string }[], expectedQuestionId: string | null, flow?: ThreadFactoryFlow) {
+  return chatProjectionHash(`${limit}|${hash}|${failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${expectedQuestionId ?? ''}|${JSON.stringify(flow ?? null)}`)
 }
 
 /** What a chat poll needs to know without reading the conversation: its version and live state. */
 interface ChatVersionRecord {
   /** Changes whenever the chat's stored messages (the latest `limit`), waiting inbox, or live factoryFlow change. */
   version: string
+  expectedQuestionId: string | null
   cursor: number
   streamRunId?: string
   working: boolean
@@ -262,8 +269,10 @@ export async function chatVersionState(
     enabled, state, session: snapshot, waiting, now, lastMessage,
     latestTurn: snapshot.latestTurn, pendingAt: waiting.findLast(event => event.pendingPerson)?.createdAt,
   })
+  const expectedQuestionId = botQuestionId(snapshot.latestTurn)
   return {
-    version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, factoryFlow),
+    expectedQuestionId,
+    version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, expectedQuestionId, factoryFlow),
     cursor: stored.last,
     ...(active && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
     ...state,

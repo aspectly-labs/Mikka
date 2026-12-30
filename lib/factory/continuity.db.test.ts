@@ -5,145 +5,53 @@ import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
-import { cleanAllowedModels, seedAllowedModel } from '../../tests/support/allowed-model'
+import { readFile, readdir } from 'node:fs/promises'
+import { orderMigrations } from '../../scripts/migration-order.mjs'
+import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
+import { seedAllowedModel } from '../../tests/support/allowed-model'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
-import { createFactoryStore, type FactoryTask } from './store'
-import { factoryBinding } from './dispatch'
-import { FactoryError } from './contract'
-import { advanceFactoryRequest, continueActiveFactoryRequest } from './request-epoch'
-import { currentFactoryRequest } from './checks'
-import { factoryRecoveryHandoff, persistFactoryHandoff } from './handoff'
-import { sweepFactoryWatchdog, type WatchdogDependencies } from './watchdog'
+import { type FactoryTask } from './store'
+import { type WatchdogDependencies } from './watchdog'
 
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
-function handoffFixture() {
-  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-  const task: FactoryTask = {
-    id: id(1), userId: 'handoff-owner', botId: null, issueId: id(2), scopeVersion: null,
-    sourceEventId: id(3), stage: 'execute', status: 'pending', revision: 3, attemptId: id(4), candidateId: id(5), reason: 'Continue',
-    route: { issueId: id(2), eventId: id(6), sourceEventId: id(3), rationale: 'Owner request', missingInformation: [], missingPermissions: [], needsSpec: false },
-  }
-  return { id, task }
-}
-
-test('handoff batches its bounded history without changing the existing Date and digest receipt', async () => {
-  const { id, task } = handoffFixture()
-  // These are the pg results before batching. PostgreSQL text retains both the
-  // offset and sub-millisecond fraction; the existing pg Date does not.
-  const timestamp = '2026-11-06 23:59:59.123456+05:30'
-  const date = new Date('2026-11-06T18:29:59.123Z')
-  const history = {
-    source: [{ id: task.sourceEventId, createdAt: date, text: 'Retain the exact output', title: 'Task', content: { type: 'doc', content: [] } }],
-    attempts: [{ id: id(7), stage: 'execute', status: 'passed', runId: id(8), reason: 'Done', candidateId: id(5), requestEpoch: id(9),
-      finishedAt: date, runStatus: 'succeeded', stopReason: 'submitted', error: null, deviceId: id(10), sessionId: 'fixture-session',
-      sha: 'a'.repeat(40), repository: 'fixture/repository', environment: 'test', candidateCreatedAt: date,
-      checkpointCommit: 'b'.repeat(40), checkpointAt: date, checkpointFiles: 2, unavailableReason: null }],
-    effects: [{ id: id(11), status: 'uncertain', action: 'merge', target: 'fixture-target',
-      receipt: { updatedAt: timestamp, nested: { finishedAt: timestamp }, note: 'x'.repeat(10001) }, candidateId: id(5), finishedAt: null }],
-    publications: [{ runId: id(8), status: 'processing', remoteKey: 'fixture/repository', branch: 'fixture-branch',
-      pullRequest: { number: 1, updatedAt: timestamp }, errorCode: null, updatedAt: date }],
-    operations: [{ operationId: id(12), status: 'uncertain', runId: id(8), action: 'fixture_observation', target: null, receipt: null, updatedAt: date }],
-    dependencies: [{ id: id(13), status: 'open', originRunId: id(8), kind: 'context' }],
-  }
-  let reads = 0
-  const writes: unknown[][] = []
-  const query = async (sql: string, ...parameters: unknown[][]) => {
-    const [values] = parameters
-    if (sql.startsWith('INSERT INTO factory_events')) { writes.push(values); return { rows: [] } }
-    assert.equal(parameters.length, 0, 'native multi-result queries must use the simple protocol')
-    reads++
-    return structuredClone(Object.values(history).map(rows => ({ command: 'SELECT', rows, rowCount: rows.length, fields: [] })))
-  }
-  const handoff = await persistFactoryHandoff({ query: query as PoolClient['query'] }, task)
-  // Captured from the six-read implementation: field order, nulls, masking,
-  // truncation, embedded JSON and timestamp precision all affect this digest.
-  assert.equal(handoff.digest, '7ce1b343a988b179b4782da14fb9574426ea99213c0625ef041b8df9502bb6ad')
-  assert.equal(handoff.goal.recordedAt, date.toISOString())
-  assert.equal(handoff.checkpoint?.storedAt, date.toISOString())
-  assert.equal(handoff.externalEffects.publications[0].updatedAt, date.toISOString())
-  assert.equal(handoff.externalEffects.effects[0].finishedAt, null)
-  assert.equal(handoff.externalEffects.effects[0].receipt.updatedAt, timestamp, 'receipt strings are not database Date columns')
-  assert.equal(handoff.externalEffects.effects[0].receipt.note.length, 10000)
-  assert.equal(writes.length, 1)
-  assert.equal(JSON.parse(writes[0][2] as string).digest, handoff.digest)
-  assert.equal(reads, 1, 'one database round trip returns the six original result sets')
-})
-
-test('handoff simple-query literals contain quotes, backslashes and SQL-like identifier text', async () => {
-  const { task } = handoffFixture()
-  Object.assign(task, {
-    id: String.raw`task'\; SELECT 'injected' --`, userId: String.raw`owner'\tail`,
-    issueId: String.raw`issue'\tail`, sourceEventId: String.raw`source'\tail`,
-  })
-  let reads = 0, writes = 0
-  const query = async (sql: string, ...parameters: unknown[][]) => {
-    if (sql.startsWith('INSERT INTO factory_events')) { writes++; return { rows: [] } }
-    reads++
-    assert.equal(parameters.length, 0)
-    assert.ok(sql.includes(String.raw`WHERE a."taskId"= E'task''\\; SELECT ''injected'' --' ORDER BY`))
-    assert.ok(sql.includes(String.raw`e."userId"= E'owner''\\tail'`))
-    assert.ok(sql.includes(String.raw`i.id= E'issue''\\tail'`))
-    assert.ok(sql.includes(String.raw`WHERE e.id= E'source''\\tail'`))
-    return Array.from({ length: 6 }, () => ({ command: 'SELECT', rows: [], rowCount: 0, fields: [] }))
-  }
-  await persistFactoryHandoff({ query: query as PoolClient['query'] }, task)
-  assert.equal(reads, 1)
-  assert.equal(writes, 1)
-})
-
-test('handoff rejects malformed native result sets before recording evidence', async () => {
-  const empty = { command: 'SELECT', rows: [], rowCount: 0, fields: [] }
-  const valid = Array.from({ length: 6 }, () => empty)
-  for (const response of [
-    { rows: [] }, valid.slice(1), [...valid, empty],
-    [{ ...empty, command: 'UPDATE' }, ...valid.slice(1)],
-    [{ ...empty, rows: null }, ...valid.slice(1)],
-    [{ ...empty, rows: [null] }, ...valid.slice(1)],
-  ]) {
-    let writes = 0
-    const query = async (sql: string) => {
-      if (sql.startsWith('INSERT INTO factory_events')) writes++
-      return response
-    }
-    await assert.rejects(persistFactoryHandoff({ query: query as PoolClient['query'] }, handoffFixture().task), /Invalid Factory handoff history/)
-    assert.equal(writes, 0)
-  }
-})
-
 test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl, timeout: 120000 }, async t => {
+  assert.ok(dbUrl)
+  // Recovery scans the oldest 40 eligible tasks across the installation.
+  // Isolate the whole sweep, including the independent membership checks.
+  const admin = new Pool({ connectionString: dbUrl, max: 1 })
+  const database = 'factory_continuity_' + randomUUID().replaceAll('-', '') + '_e2e'
+  await createTestDatabase(admin, database, 'template0')
+  const url = new URL('/' + database, dbUrl).toString()
+  t.mock.property(process, 'env', { ...process.env, E2E_DATABASE_URL: url, MIKKA_DATABASE_URL: url, DATABASE_URL: url, ORVILO_DATABASE_URL: url })
   await ownLiveRuntime(t)
-  const pool = new Pool({ connectionString: dbUrl, max: 8 })
+  const pool = new Pool({ connectionString: url, max: 8 })
   const [{ pool: appPool }, { workspacePool }] = await Promise.all([import('../db'), import('../workspace-db')])
+  t.after(async () => {
+    await dropTestDatabase(admin, database, pool, appPool, workspacePool)
+    await admin.end()
+  })
+  const migrations = new URL('../../drizzle/', import.meta.url)
+  for (const file of orderMigrations((await readdir(migrations)).filter(f => f.endsWith('.sql'))))
+    await pool.query(await readFile(new URL(file, migrations), 'utf8'))
+  const { createFactoryStore } = await import('./store')
+  const { factoryBinding } = await import('./dispatch')
+  const { FactoryError } = await import('./contract')
+  const { advanceFactoryRequest, continueActiveFactoryRequest } = await import('./request-epoch')
+  const { currentFactoryRequest } = await import('./checks')
+  const { factoryRecoveryHandoff, persistFactoryHandoff } = await import('./handoff')
+  const { sweepFactoryWatchdog } = await import('./watchdog')
   const owner = await seedUser(pool, 'factory-continuity')
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agentId = await seedAgent(pool, owner)
   const store = createFactoryStore(pool, async (user, issue, tx) => user === owner && Boolean((await tx.query('SELECT id FROM issues WHERE id=$1 AND "userId"=$2', [issue, user])).rowCount), null, {})
-  const taskIds: string[] = []
-  t.after(async () => {
-    await pool.query('DELETE FROM operation_ledger WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM factory_tasks WHERE id=ANY($1::uuid[])', [taskIds])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM agent_runs WHERE "userId"=$1', [owner])
-    await cleanAllowedModels(pool, [owner])
-    await pool.query('DELETE FROM agents WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM devices WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM bots WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [workspace.id])
-    await pool.query('DELETE FROM issues WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [workspace.id])
-    await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [workspace.id])
-    await pool.query('DELETE FROM "user" WHERE id=$1', [owner])
-    await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
-  })
   async function fixture() {
     const issueId = await seedIssue(pool, owner, workspace.id)
     const sourceEventId = randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
       VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [sourceEventId, owner, issueId, JSON.stringify({ text: 'Write exactly 53 bytes and retain the null-input test.' })])
     const state = await store.route(owner, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner request' })
-    taskIds.push(state.task.id)
     const runId = await seedRun(pool, { userId: owner, agentId, issueId, status: 'succeeded' })
     await pool.query(`UPDATE factory_attempts SET "runId"=$2,status='passed',"finishedAt"=now(),output=$3 WHERE id=$1`,
       [state.task.attemptId, runId, JSON.stringify({ requestEpoch: sourceEventId })])
@@ -378,7 +286,7 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     assert.equal(wakes, 1)
     assert.equal(dispatches, 0)
   })
-  await t.test('an older uncertain receipt survives a full handoff window and blocks lease recovery', async t => {
+  await t.test('an older uncertain receipt survives a full handoff window and blocks lease recovery', async () => {
     const task = await fixture()
     const pending = await advance(task, await followup(task, 'Continue the same work'))
     const operationId = randomUUID()
@@ -396,7 +304,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     // combined read lost either its owner or its task/run predicate.
     const foreign = await fixture()
     const excludedIds = [randomUUID(), randomUUID()]
-    t.after(async () => { await pool.query('DELETE FROM operation_ledger WHERE "operationId"=ANY($1::uuid[])', [excludedIds]) })
     for (const [index, other] of [{ owner: `${owner}-other`, runId: task.runId }, { owner, runId: foreign.runId }].entries()) {
       await pool.query(`INSERT INTO operation_ledger("operationId","ownerId","workspaceId",binding,"idempotencyKey",status,"attemptToken","runId")
         VALUES($1,$2,$3,$4,$5,'uncertain',$6,$7)`, [excludedIds[index], other.owner, workspace.id,

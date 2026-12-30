@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, type TestContext } from 'node:test'
 import type { Pool } from 'pg'
+import type { ThreadForemanResult } from '@mikka/protocol/eve-foreman'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../../lib/db/schema'
@@ -10,7 +11,8 @@ type HostedWorker = { ownerId: string; workspaceId: string; botId: string; runId
 
 /** Replace only the hosted model. Exercise the signed-in reply, Blueprint
  * decision, Worker admission, machine handoff and lifecycle wake. */
-export async function submitHostedWorker(t: TestContext, pool: Pool, input: HostedWorker) {
+export async function submitHostedWorker(t: TestContext, pool: Pool, input: HostedWorker,
+  result: ThreadForemanResult = { kind: 'execution', text: input.text }) {
   const driver = mock.module('../../lib/eve/foreman/driver', { namedExports: { driveThreadForeman: async () => {} } })
   t.after(() => driver.restore())
   const { replyFactoryThread } = await import('../../lib/threads/foreman-intake')
@@ -32,7 +34,7 @@ export async function submitHostedWorker(t: TestContext, pool: Pool, input: Host
   const turn = { ownerId, workspaceId, threadId: thread.id, botId, attemptId: (await active()).attempt_id }
   const session = randomUUID()
   await bindForemanSession(turn, session)
-  await finishForemanTurn(turn, session, { kind: 'execution', text })
+  await finishForemanTurn(turn, session, result)
   return active()
 }
 
