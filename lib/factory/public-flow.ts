@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { ReviewVerdict } from '@mikka/protocol/run';
 import type { FactoryTask } from './store';
 import { factoryOutcome, type FactoryOutcome } from './contract';
-import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
+import type { UserWorkStatus } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
 // These fragments operate on the same latest, reader- and tenant-bound Factory
@@ -79,16 +79,17 @@ export function factoryWorkStatus(
   task: Pick<FactoryTask, 'stage' | 'status'>,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
 ): UserWorkStatus {
-  const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
-  const run: UserWorkStatusRun | null = terminal
-    ? null
-    : task.status === 'running'
-      ? { status: 'running', outcome: null }
-      : task.status === 'pending'
-        ? { status: 'queued', outcome: null }
-        : null;
-  const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
-  return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
+  if (flow.stage === 'completed' || flow.stage === 'cancelled') return 'done';
+  switch (flow.needsYou?.kind) {
+    case 'question':
+    case 'spec_review':
+    case 'pr_review':
+      return 'needs_you';
+    case 'blocked':
+    case 'failed':
+      return 'blocked';
+  }
+  return task.status === 'running' ? 'working' : 'waiting';
 }
 
 /** Full detail and batched summaries use the same task state and attention rules. */
