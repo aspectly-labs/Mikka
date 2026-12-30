@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { execFile } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,6 +61,9 @@ test('Git status, history, safe revert, Undo and checkpoint restore on PostgreSQ
     mock.module('../../device-gateway-notify', { namedExports: { ...gateway, wakeDeviceWorkNow: async () => {} } })
     const { resolveRunWorktree } = await import('../identity')
     const { pendingWorkspaceReads, finishWorkspaceRead } = await import('../requests')
+    const { cleanupWorkspaceEphemera } = await import('../retention')
+    const { writeRunFile } = await import('../files/write')
+    const { isWorkspaceMutation } = await import('./ops')
     const { subscribeShared, DEVICE_WORK_CHANNEL } = await import('../../db/listen')
     const { captureDiffSnapshot, diffFile } = await import('../diff/service')
     const { getRunGitStatus, listRunGitHistory, listRunCheckpoints } = await import('./service')
@@ -143,7 +146,7 @@ test('Git status, history, safe revert, Undo and checkpoint restore on PostgreSQ
       } finally { controller.abort(); subscription.close(); await outcome.catch(() => {}) }
     }
     async function answer(f: Fixture, command: WorkspaceReadCommand) {
-      const receipt = command.request.kind.startsWith('git_')
+      const receipt = command.request.kind.startsWith('git_') || isWorkspaceMutation(command.request)
         ? await handleWorkspaceGitRequest(command, f.entry, f.repository)
         : await readWorkspaceDiffReceipt(command, f.entry, f.repository)
       const saved = await finishWorkspaceRead(pool, pool, f.caller, f.deviceId, command.id, receipt)
@@ -189,6 +192,119 @@ test('Git status, history, safe revert, Undo and checkpoint restore on PostgreSQ
         { operationId: randomUUID(), undoOf: operationId }, signal))
       assert.equal(undone.undoOf, operationId)
       assert.equal(await readFile(join(f.worktree, 'src/example.ts'), 'utf8'), 'export const answer = 43\n')
+    })
+
+    await t.test('explicit write and Undo survive a lost commit response without duplicate dispatch', async () => {
+      const f = await fixture(), path = 'src/example.ts'
+      const before = await readFile(join(f.worktree, path), 'utf8')
+      const save = { kind: 'save' as const, operationId: randomUUID(), path, encoding: 'utf8' as const, content: 'changed once\n',
+        expected: { exists: true, mode: '100644', contentSha256: createHash('sha256').update(before).digest('hex'), workingVersion: null } }
+      const lost = new Error('lost COMMIT acknowledgement')
+      // Intervene after actual PostgreSQL statements, retaining the
+      // transaction observer on the private checkout, not on the shared pool.
+      function failAt(operationId: string, abort?: AbortController): Pool {
+        return new Proxy(pool, { get(target, key) {
+          if (key !== 'connect') {
+            const value = Reflect.get(target, key, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+          return async () => {
+            const client = await target.connect()
+            const local = new Map<PropertyKey, unknown>()
+            let inserted = false
+            const query = async (sql: unknown, values?: unknown[]) => {
+              const response = await Reflect.apply(client.query, client, [sql, values])
+              if (typeof sql === 'string' && sql.includes('INSERT INTO coding_workspace_requests') &&
+                (values?.[8] as { operationId?: string } | undefined)?.operationId === operationId) {
+                inserted = true
+                abort?.abort()
+              }
+              if (inserted && !abort && sql === 'COMMIT') throw lost
+              return response
+            }
+            return new Proxy(client, { get(target, member) {
+              if (local.has(member)) return local.get(member)
+              if (member === 'query') return query
+              const value = Reflect.get(target, member, target)
+              return typeof value === 'function' ? value.bind(target) : value
+            }, set(_target, member, value) { local.set(member, value); return true } })
+          }
+        } })
+      }
+      const pending = () => pendingWorkspaceReads(pool, pool, f.caller, f.deviceId, [], { git: true })
+      async function finishOriginal(operationId: string, expected: string, unknown = false) {
+        const commands = await pending()
+        assert.equal(commands.length, 1)
+        const [command] = commands
+        assert.ok('operationId' in command.request)
+        assert.equal(command.request.operationId, operationId)
+        const receipt = await handleWorkspaceGitRequest(command, f.entry, f.repository)
+        assert.ok(receipt.result.ok, JSON.stringify(receipt.result))
+        assert.equal(await readFile(join(f.worktree, path), 'utf8'), expected)
+        await pool.query('UPDATE coding_workspace_requests SET "expiresAt"=now()-$2::interval WHERE id=$1',
+          [command.id, unknown ? '3 minutes' : '1 second'])
+        await cleanupWorkspaceEphemera(pool)
+        assert.deepEqual(await pending(), [])
+        assert.equal(await finishWorkspaceRead(pool, pool, { userId: owner, tokenId: randomUUID() }, f.deviceId, command.id, receipt), false)
+        assert.equal(await finishWorkspaceRead(pool, pool, f.caller, f.deviceId, command.id, receipt), !unknown)
+        assert.equal(await finishWorkspaceRead(pool, pool, f.caller, f.deviceId, command.id, receipt), false)
+      }
+
+      const early = new AbortController()
+      await assert.rejects(writeRunFile({ ...dependencies, database: failAt(save.operationId, early) },
+        actor(), f.runId, f.repoId, save, early.signal), { name: 'AbortError' })
+      assert.equal((await pool.query('SELECT state FROM coding_workspace_git_operations WHERE "operationId"=$1', [save.operationId])).rowCount, 0)
+      assert.deepEqual(await pending(), [])
+      assert.equal(await readFile(join(f.worktree, path), 'utf8'), before)
+      await assert.rejects(writeRunFile({ ...dependencies, database: failAt(save.operationId) },
+        actor(), f.runId, f.repoId, save), error => error === lost)
+      await assert.rejects(writeRunFile(dependencies, actor(), f.runId, f.repoId, save), code('workspace_git_operation_conflict'))
+      await finishOriginal(save.operationId, save.content)
+      assert.equal((await writeRunFile(dependencies, actor(), f.runId, f.repoId, save)).undoAvailable, true)
+
+      const undo = { operationId: randomUUID(), undoOf: save.operationId }, earlyUndo = new AbortController()
+      await assert.rejects(undoLastOperation({ ...dependencies, database: failAt(undo.operationId, earlyUndo) },
+        actor(), f.runId, f.repoId, undo, earlyUndo.signal), { name: 'AbortError' })
+      const { rows: [operation] } = await pool.query('SELECT "undoClaimedAt","undoAvailable" FROM coding_workspace_git_operations WHERE "operationId"=$1', [save.operationId])
+      assert.deepEqual(operation, { undoClaimedAt: null, undoAvailable: true })
+      assert.deepEqual(await pending(), [])
+      await assert.rejects(undoLastOperation({ ...dependencies, database: failAt(undo.operationId) },
+        actor(), f.runId, f.repoId, undo), error => error === lost)
+      await finishOriginal(undo.operationId, before)
+      assert.equal((await undoLastOperation(dependencies, actor(), f.runId, f.repoId, undo)).operationId, undo.operationId)
+      await assert.rejects(undoLastOperation(dependencies, actor(), f.runId, f.repoId, { ...undo, operationId: randomUUID() }),
+        code('workspace_git_undo_unavailable'))
+
+      const uncertain = { ...save, operationId: randomUUID() }
+      await assert.rejects(writeRunFile({ ...dependencies, database: failAt(uncertain.operationId) },
+        actor(), f.runId, f.repoId, uncertain), error => error === lost)
+      await finishOriginal(uncertain.operationId, uncertain.content, true)
+      await assert.rejects(writeRunFile(dependencies, actor(), f.runId, f.repoId, uncertain), code('workspace_git_operation_expired'))
+      assert.deepEqual(await pending(), [])
+    })
+
+    await t.test('authenticated concurrent writes use the held APP connection for secret masking', async () => {
+      const { createRequestDatabaseScope, currentDatabasePool } = await import('../../db/request-scope')
+      const { workspaceSecretsConfigured } = await import('../../secrets/flag')
+      assert.ok(workspaceSecretsConfigured(process.env), 'the isolated, generated test key must enable secret reads')
+      const scope = createRequestDatabaseScope(target.toString())
+      try {
+        await scope.run(async () => {
+          const app = currentDatabasePool()
+          app.options.max = 1
+          app.options.connectionTimeoutMillis = 1_000
+          const fixtures = [await fixture(), await fixture()]
+          await Promise.all(fixtures.map(async f => {
+            const path = 'src/example.ts', content = 'content through a full APP pool\n'
+            const before = await readFile(join(f.worktree, path), 'utf8')
+            const result = await exchange(f, signal => writeRunFile({ database: app, membership: pool }, actor(), f.runId, f.repoId,
+              { kind: 'save', operationId: randomUUID(), path, encoding: 'utf8', content,
+                expected: { exists: true, mode: '100644', contentSha256: createHash('sha256').update(before).digest('hex'), workingVersion: null } }, signal))
+            assert.equal(result.kind, 'file_saved')
+            assert.equal(await readFile(join(f.worktree, path), 'utf8'), content)
+          }))
+        })
+      } finally { await scope.close() }
     })
 
     await t.test('a changed file or HEAD between preview and apply is refused and the newer bytes remain', async () => {
