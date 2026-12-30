@@ -6,7 +6,7 @@ import { afterEach, expect, it } from 'vitest'
 import { skillMarkdown, type SkillAssignmentReceipt } from '@mikka/protocol/skill'
 import { defaultRunPolicy, runPolicyDigestInput } from '@mikka/protocol/agent-policy'
 import { emptyRunReport, type RunCompletion } from '@mikka/protocol/run'
-import type { AgentAdapter, AgentReport, SessionOptions, StartOptions } from '../src/adapters/types'
+import type { AgentAdapter, SessionOptions, StartOptions } from '../src/adapters/types'
 import { endedSession } from '../src/agents/child'
 import { RunContext, runPaths } from '../src/agents/run-context'
 import { createLogger } from '../src/log'
@@ -101,7 +101,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
           await delayedGate
         }
         yield { type: 'exit' as const, outcome: 'succeeded' as const, stopReason: 'turn_ended' as const,
-        report: { summary: 'test', execution: { observedModel: 'model-fake' }, sourceCommit: 'f'.repeat(40), skillMount: { ...priorMount, sessionId: 'model-lie' } } as AgentReport } } }
+        report: { summary: 'test', execution: { observedModel: 'model-fake' }, sourceCommit: 'f'.repeat(40), skillMount: { ...priorMount, sessionId: 'model-lie' } } } } }
   }
   let startOptions: StartOptions | undefined, revalidations=0
   const adapter: AgentAdapter = { harness: 'codex', capabilities: { supportsResume: true, supportsInterject: false }, envAllow: [],

@@ -11,7 +11,7 @@ const pullUrl = z
   .string()
   .max(500)
   .regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d{0,9}\/?$/i);
-export const pullPinsInput = z.strictObject({
+const pullPinsInput = z.strictObject({
   workspaceId: z.uuid(),
   urls: z.array(pullUrl).min(1).max(100),
   pinned: z.boolean(),
@@ -30,13 +30,15 @@ export async function listPullPins(
   return rows.map((row) => row.pullKey);
 }
 
-/** Pins or unpins PRs; 'pinLimit' when pinning would pass MAX_PULL_PINS. Returns the pins after the change. */
+/** Rejects malformed batches before taking the owner lock. Returns the pins after a successful change. */
 export async function setPullPins(
   database: Pick<Pool, "connect">,
   userId: string,
   raw: z.input<typeof pullPinsInput>,
-): Promise<string[] | "pinLimit"> {
-  const input = pullPinsInput.parse(raw);
+): Promise<string[] | "invalidInput" | "pinLimit"> {
+  const parsed = pullPinsInput.safeParse(raw);
+  if (!parsed.success) return "invalidInput";
+  const input = parsed.data;
   const keys = [...new Set(input.urls.map(githubPullRequestKey))];
   // The limit is counted under the person's own lock: two tabs pinning at once cannot both pass it.
   return withListOwnerLock(database, ["pull_pins", userId, input.workspaceId], async (tx) => {

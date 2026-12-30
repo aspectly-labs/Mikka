@@ -20,7 +20,7 @@ import { requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import type { ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import type { ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
 import { canReadThread, type IssueThread } from '@/lib/issue-threads'
-import { executionBotName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
+import { runAgentName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
 import { headers } from '@/lib/server-runtime/headers'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryPage } from '@/lib/thread-history'
@@ -71,7 +71,7 @@ export interface IssueThreadDetail {
   /** Authorized scopes for every attempt; browser state never guesses them. */
   live?: { viewerId?: string; runs: import('@/lib/live/panels').ThreadLiveReference[]; issueWorkspaceId: string | null; questionDeadline: ThreadQuestionDeadline | null; revisions?: Record<string, number> }
   /** The owner sees the stop deadline too, so a reload does not reset the timeout. */
-  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
+  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
@@ -177,7 +177,7 @@ export async function readDevices(userId: string) {
 
 export async function readAgents(userId: string): Promise<AgentView[]> {
   return db.select({
-    id: agents.id, name: executionBotName, description: agents.description, instructions: agents.instructions,
+    id: agents.id, name: runAgentName, description: agents.description, instructions: agents.instructions,
     harness: agents.harness, deviceId: agents.deviceId, deviceName: devices.name,
   }).from(agents).leftJoin(devices, eq(devices.id, agents.deviceId))
     .where(and(eq(agents.userId, userId), sql`not exists (select 1 from bot_cloud_runtimes bcr where bcr."agentId" = ${agents.id})`)).orderBy(asc(agents.name))

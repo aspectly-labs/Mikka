@@ -140,7 +140,7 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       }
       if (subscriptionBindingId) await client.query('INSERT INTO byos_native_runs ("runId","bindingId") VALUES ($1,$2)', [runId, subscriptionBindingId])
       await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
-      advanceTaskAfterRunStart(client, runId)
+      if (run.issueId) advanceTaskAfterRunStart(client, { ...actor, id: runId, issueId: run.issueId })
       // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
       armDueTimerAfterCommit(client, 'run-recovery')
       await runListChanged(client, runId)

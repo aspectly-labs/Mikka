@@ -205,7 +205,7 @@ export class SubscriptionService {
     if (refresh && row.modelCatalog?.webSearchVersion !== 1 && !row.modelCatalog?.webSearchSupport) {
       const [{ pool }, { ExecutionSettings }] = await Promise.all([import('./db'), import('./execution-settings')])
       try {
-        await new ExecutionSettings(pool).refreshBotModels({ ownerId: use.ownerId, workspaceId: use.workspaceId }, row.id,
+        await new ExecutionSettings(pool).refreshSubscriptionCatalogue(use.ownerId, row.id,
           (ownerId, connectionId) => this.models(ownerId, connectionId, AbortSignal.timeout(8000)))
       } catch (error) { await logWarning('subscription_search_catalogue_refresh_failed', error); return }
       return this.modelSearchBackend(use)

@@ -3,6 +3,8 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, runCheckpoints, runChunks, runPublications } from '../db/schema'
+import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
+import { currentTaskThreadRunSql } from '../task-thread-run'
 
 export type FactoryProgress = {
   runId: string | null
@@ -15,6 +17,38 @@ export type FactoryProgress = {
 }
 
 const dialect = new PgDialect()
+export type TaskRunScope = Pick<typeof agentRuns.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'issueId'>
+
+// Even a replaced attempt or one without a frozen envelope belongs to its answer.
+export const notAnswerAttemptSql = sql`NOT EXISTS (
+  SELECT 1 FROM ${factoryAttempts} a JOIN ${factoryTasks} t ON t.id=a."taskId"
+  WHERE a."runId"=r.id AND t."userId"=r."userId" AND t."issueId"=r."issueId"
+    AND t."workspaceId"=r."workspaceId" AND ${jsonbText(sql`t.route`, 'outcome')}='answer')`
+
+/** After the claim commits the run may have been requeued, clearing startedAt. */
+export async function readStartedTaskRun(tx: Pick<PoolClient, 'query'>, claim: TaskRunScope) {
+  const query = dialect.sqlToQuery(sql`SELECT r."issueId", r."createdAt" FROM ${agentRuns} r
+    WHERE r.id=${claim.id} AND r."userId"=${claim.userId} AND r."workspaceId"=${claim.workspaceId}
+      AND r."issueId"=${claim.issueId} AND r."startedAt" IS NOT NULL
+      AND ${jsonbText(jsonbPath(sql`r."agentDefinition"`, 'factoryExecution'), 'outcome')} IS DISTINCT FROM 'answer'
+      AND ${notAnswerAttemptSql}`)
+  return (await tx.query<{ issueId: string; createdAt: Date }>(query.sql, query.params)).rows[0]
+}
+
+/** Only the owner's primary attempt can finish the issue. Other members' work also blocks it. */
+export async function readAnswerIssueStart(tx: PoolClient, task: { id: string; userId: string; workspaceId?: string | null; issueId: string }, runId: string) {
+  const query = dialect.sqlToQuery(sql`WITH primary_runs AS (
+    SELECT r.id, r."userId" FROM ${agentRuns} r WHERE r."issueId"=${task.issueId} AND r."workspaceId"=${task.workspaceId}
+      AND ${sql.raw(currentTaskThreadRunSql)} AND r."threadRelation" IS DISTINCT FROM 'subagent'
+  )
+  SELECT t."createdAt" FROM ${factoryTasks} t WHERE t.id=${task.id} AND t."userId"=${task.userId}
+    AND t."workspaceId"=${task.workspaceId} AND t."issueId"=${task.issueId}
+    AND EXISTS (SELECT 1 FROM primary_runs WHERE id=${runId} AND "userId"=t."userId")
+    AND NOT EXISTS (SELECT 1 FROM ${factoryTasks} sibling WHERE sibling."issueId"=t."issueId" AND sibling.id<>t.id)
+    AND NOT EXISTS (SELECT id FROM primary_runs EXCEPT SELECT "runId" FROM ${factoryAttempts} WHERE "taskId"=t.id)`)
+  return (await tx.query<{ createdAt: Date }>(query.sql, query.params)).rows[0]?.createdAt
+}
+
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
 

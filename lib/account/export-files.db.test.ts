@@ -19,9 +19,16 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 
 test('portable account files preserve owned bytes/versions and abort missing, altered, revoked or cancelled exports', { skip: !dbUrl, timeout: 30000 }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 4 })
-  const owner = await seedUser(database, 'portable-owner'), peer = await seedUser(database, 'portable-peer')
-  const ownerPersonal = await seedPersonalWorkspace(database, owner)
-  const peerPersonal = await seedPersonalWorkspace(database, peer)
+  const userIds: string[] = [], workspaceIds: string[] = []
+  async function seedAccount(label: string) {
+    const user = await seedUser(database, `portable-${label}`)
+    userIds.push(user)
+    const personal = await seedPersonalWorkspace(database, user)
+    workspaceIds.push(personal)
+    return { user, personal }
+  }
+  const { user: owner, personal: ownerPersonal } = await seedAccount('owner')
+  const { user: peer, personal: peerPersonal } = await seedAccount('peer')
   const ownerAgent = await seedAgent(database, owner), peerAgent = await seedAgent(database, peer)
   const ownerRun = await seedRun(database, { userId: owner, agentId: ownerAgent }), peerRun = await seedRun(database, { userId: peer, agentId: peerAgent })
   const objects = new Map<string, Buffer>(), fetched: string[] = []
@@ -54,12 +61,11 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   const { workspacePool } = await import('../workspace-db')
   const artifactIds: string[] = []
   t.after(async () => {
-    await database.query('DELETE FROM artifacts WHERE "userId" LIKE $1', ['portable-%'])
-    await database.query('DELETE FROM agent_runs WHERE "userId" LIKE $1', ['portable-%'])
+    await database.query('DELETE FROM artifacts WHERE id=ANY($1::uuid[])', [artifactIds])
     await database.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[ownerAgent, peerAgent]])
-    await database.query('DELETE FROM mikka_workspace_members WHERE "userId" LIKE $1', ['portable-%'])
-    await database.query('DELETE FROM mikka_workspaces WHERE "userId" LIKE $1', ['portable-%'])
-    await database.query('DELETE FROM "user" WHERE id LIKE $1', ['portable-%'])
+    await database.query('DELETE FROM mikka_workspace_members WHERE "userId"=ANY($1::text[])', [userIds])
+    await database.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [workspaceIds])
+    await database.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [userIds])
     await Promise.all([database.end(), pool.end(), workspacePool.end()])
     server.closeAllConnections(); server.close()
   })
@@ -100,8 +106,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     assert.equal(await isExportCurrent(owner, grant.token, later), false)
   })
   await t.test('disconnect closes immediately and holds admission until the pending export pull drains', async () => {
-    const user = await seedUser(database, 'portable-drain')
-    await seedPersonalWorkspace(database, user)
+    const { user } = await seedAccount('drain')
     const first = await reserveExport(user, new Date(Date.now() - 61 * 60_000))
     const second = await reserveExport(user)
     assert.ok(first.ok && second.ok)
@@ -148,8 +153,9 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     }
   })
   async function artifact(userId: string, personal: string, versions: Buffer[], remote = false) {
-    const id = randomUUID(); artifactIds.push(id)
+    const id = randomUUID()
     await database.query(`INSERT INTO artifacts(id,"userId","workspaceId",kind,title,"latestVersion") VALUES($1,$2,$3,'markdown','Portable document',$4)`, [id, userId, personal, versions.length])
+    artifactIds.push(id)
     const versionIds = []
     for (let index = 0; index < versions.length; index++) {
       const versionId = randomUUID(), key = `owned-object-${versionId}`, bytes = versions[index]
@@ -303,8 +309,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     objects.set(key, saved)
   })
   await t.test('canonical access is checked again after storage I/O; revoked access never finishes the file', async () => {
-    const solo = await seedUser(database, 'portable-solo')
-    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    const { user: solo, personal: soloPersonal } = await seedAccount('solo')
     const soloArtifact = await artifact(solo, soloPersonal, [Buffer.from('solo bytes')], true)
     const key = `owned-object-${soloArtifact.versionIds[0]}`
     await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
@@ -315,8 +320,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   })
 
   await t.test('the final manifest waits for its last authorization checkpoint', async t => {
-    const solo = await seedUser(database, 'portable-manifest')
-    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    const { user: solo, personal: soloPersonal } = await seedAccount('manifest')
     const bytes = Buffer.from('manifest-protected-bytes')
     await artifact(solo, soloPersonal, [bytes], true)
     const grant = await reserveExport(solo)
@@ -369,8 +373,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   })
 
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
-    const solo = await seedUser(database, 'portable-large')
-    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    const { user: solo, personal: soloPersonal } = await seedAccount('large')
     const largeBytes = Buffer.alloc(2 * 1024 * 1024 + 7, 97)
     await artifact(solo, soloPersonal, [largeBytes], true)
     let fullExportChecks = 0

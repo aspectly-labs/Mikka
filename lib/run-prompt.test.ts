@@ -2,12 +2,12 @@ import { personalRunMessageText } from './personal-run-message'
 import { runMessagePrompt } from './run-message-prompt'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { runPrompt } from './run-prompt'
+import { runPromptParts } from './run-prompt'
 import { runInstructions } from '@mikka/daemon/run-context'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 
 test('a queued GitHub task does not contradict the authenticated agent delivery rules', () => {
-  const brief = runPrompt('Update README', 'Append the requested line and open a PR.', '')
+  const brief = runPromptParts('Update README', 'Append the requested line and open a PR.', '').prompt
   const policy = defaultRunPolicy(); policy.permissions.git_push = 'allow'
   const instructions = runInstructions('/repository', policy, { repository: 'owner/repo', branch: 'task', issueId: 'task', endpoint: 'https://example.com/api/runs/github-token', runToken: 'synthetic' })
   assert.match(instructions, /You own delivery/)
@@ -20,7 +20,7 @@ test('a queued GitHub task does not contradict the authenticated agent delivery 
 test('a long issue never removes the current run note, standing instructions or delivery rules', () => {
   const note = 'Fix the timeout rather than repeating the earlier completed work.'
   const instructions = 'Use the existing isolated acceptance environment.'
-  const brief = runPrompt('Continue investigation', 'Issue context.\n'.repeat(10_000), instructions, note)
+  const brief = runPromptParts('Continue investigation', 'Issue context.\n'.repeat(10_000), instructions, note).prompt
   assert.ok(brief.length <= 100_000)
   assert.ok(brief.includes(note))
   assert.ok(brief.includes(instructions))
@@ -50,10 +50,8 @@ test('interjections carry their host source id while preserving body bytes and p
 })
 
 test('the prompt records where its task ends, and the thread shows only the task', async () => {
-  const { runPromptParts } = await import('./run-prompt')
   const { threadPromptView } = await import('./thread-prompt')
   const { prompt, taskLength } = runPromptParts('测试派发流程：新建测试文件 🧪', '任务正文', 'Use the shared environment.', 'Run once.')
-  assert.equal(prompt, runPrompt('测试派发流程：新建测试文件 🧪', '任务正文', 'Use the shared environment.', 'Run once.'))
   const view = threadPromptView(prompt, 0, taskLength)
   assert.equal(view.task, '# 测试派发流程：新建测试文件 🧪\n\n任务正文\n\n## Notes for this run\n\nRun once.')
   assert.equal(view.hasInstructions, true)

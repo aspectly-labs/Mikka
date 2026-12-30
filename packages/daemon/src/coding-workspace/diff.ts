@@ -9,7 +9,7 @@ import {
   type WorkspaceReadCommand, type WorkspaceReadReceipt,
 } from '@mikka/protocol/coding-workspace'
 import {
-  WORKSPACE_DIFF_MAX_BLOB_BYTES, WORKSPACE_DIFF_MAX_FILES, diffFileVersionMaterial,
+  WORKSPACE_DIFF_MAX_BLOB_BYTES, WORKSPACE_DIFF_MAX_FILES,
   type DiffFileMetadata, type DiffRevision, type WorkspaceDiffReadRequest,
 } from '@mikka/protocol/coding-workspace-review'
 import type { GitWorkingFence, WorkspaceGitRevertPreviewResult } from '@mikka/protocol/coding-workspace-git'
@@ -17,6 +17,7 @@ import { remoteKey } from '@mikka/protocol/repository'
 import { worktreeGitDir } from '../agents/publish'
 import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
+import { diffFiles, versionedRevision, type ObjectFile } from './changes'
 import { mountId, safeFile, type WorkspaceRoot } from './files'
 import { cleanAction, GitTextStats, CRLFCleaner, type CleanAction, type CleanAttributes } from './eol'
 
@@ -27,8 +28,6 @@ const fenceMode = (mode: string | null | undefined): GitWorkingFence['mode'] =>
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 const MAX_SCAN_BYTES = 64 * 1024 * 1024
 const MAX_MANIFEST_BYTES = 1536 * 1024
-type ObjectFile = { path: string; blob: string | null; mode: string; size: number | null; binary?: boolean; workingVersion?: string;
-  rawBlob?: string; rawSize?: number; unavailableReason?: DiffFileMetadata['unavailableReason'] }
 type Git = ((args: string[], maximum?: number) => Promise<Buffer>) & { commonDir: string; config: (key: string, type: 'bool' | 'bool-or-str' | 'path', fallback: string) => Promise<string> }
 type WorkingConversion = { index: Map<string, ObjectFile>; unmerged: Set<string>; actions: Map<string, CleanAction>; fileMode: boolean;
   fence: string; paths: string[]; rawIndex: string; attributeFences: Map<string, string>; indexCRLF: Map<string, boolean | null> }
@@ -325,17 +324,6 @@ async function currentFence(root: WorkspaceRoot, path: string): Promise<string> 
   }
 }
 
-function metadata(repoId: string, revision: DiffRevision, old: ObjectFile | undefined, next: ObjectFile | undefined): DiffFileMetadata {
-  const path = next?.path ?? old!.path, previousPath = old && next && old.path !== next.path ? old.path : null
-  const file = { path, previousPath, status: next?.mode === '000000' ? 'unavailable' as const : !old ? 'added' as const : !next ? 'deleted' as const : previousPath ? 'renamed' as const : 'modified' as const,
-    oldBlob: old?.blob ?? null, newBlob: next?.blob ?? null, oldMode: old?.mode ?? null, newMode: next?.mode ?? null,
-    oldSize: old?.size ?? null, newSize: next?.size ?? null, ...(next?.workingVersion ? { workingVersion: next.workingVersion } : {}),
-    ...(next?.rawBlob ? { rawBlob: next.rawBlob, rawSize: next.rawSize } : {}),
-    ...(next?.unavailableReason ? { unavailableReason: next.unavailableReason } : {}) }
-  return { ...file, binary: next?.binary ?? false, additions: 0, deletions: 0,
-    fileVersion: digest(diffFileVersionMaterial(repoId, revision, file)) }
-}
-
 async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, request: Extract<WorkspaceDiffReadRequest, { kind: 'diff_snapshot' }>, signal: AbortSignal): Promise<Snapshot> {
   const currentHead = (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim()
   if (!oid.test(currentHead)) throw new CodingWorkspaceError('workspace_checkout_unavailable')
@@ -346,8 +334,8 @@ async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, requ
     await git(['merge-base', '--is-ancestor', baseSha, headSha])
   }
   const old = await treeFiles(git, baseSha), head = await treeFiles(git, headSha)
-  const revision: DiffRevision = { source: request.source, baseSha, headSha, treeSha: request.source === 'commit'
-    ? (await git(['rev-parse', `${headSha}^{tree}`])).toString().trim() : null, version: '0'.repeat(64) }
+  const source = { source: request.source, baseSha, headSha, treeSha: request.source === 'commit'
+    ? (await git(['rev-parse', `${headSha}^{tree}`])).toString().trim() : null }
   let next = head
   const fences = new Map<string, string>()
   let inventory: string | undefined
@@ -367,24 +355,8 @@ async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, requ
       fences.set(path, value?.fence ?? 'missing')
     }
   }
-  const deleted = [...old.values()].filter(file => !next.has(file.path))
-  const added = [...next.values()].filter(file => !old.has(file.path))
-  // Exact-content renames are unambiguous. Edited moves remain an add/delete
-  // pair rather than guessing a line mapping and attaching comments wrongly.
-  const renames = new Map<string, ObjectFile>(), claimed = new Set<string>()
-  for (const file of added) {
-    if (!file.blob) continue
-    const candidates = deleted.filter(item => item.blob === file.blob && item.mode === file.mode && !claimed.has(item.path))
-    if (candidates.length === 1) { renames.set(file.path, candidates[0]!); claimed.add(candidates[0]!.path) }
-  }
-  const files: DiffFileMetadata[] = []
-  for (const path of [...new Set([...old.keys(), ...next.keys()])].sort()) {
-    if (claimed.has(path)) continue
-    const previous = renames.get(path) ?? old.get(path), current = next.get(path)
-    if (previous && current && previous.path === current.path && previous.blob !== null && previous.blob === current.blob && previous.mode === current.mode) continue
-    files.push(metadata(entry.assignment.repoId, revision, previous, current))
-  }
-  revision.version = digest(JSON.stringify([revision.source, baseSha, headSha, revision.treeSha, files.map(file => file.fileVersion)]))
+  const files = diffFiles(entry.assignment.repoId, source, old, next)
+  const revision = versionedRevision(source, files)
   if (Buffer.byteLength(JSON.stringify(files)) > MAX_MANIFEST_BYTES) throw new CodingWorkspaceError('workspace_limit_exceeded')
   for (const [path, expected] of fences) {
     signal.throwIfAborted()

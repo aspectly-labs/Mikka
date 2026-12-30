@@ -10,7 +10,4 @@ export default createApiHandler(routes, beginRequestTrace, createWebTransport({
     const { auth } = await import('../../../lib/auth')
     return auth.api.getSession({ headers, query: { disableCookieCache: true } })
   },
-  // Handlers retain their normal authentication/RPC scope. Supplying only a
-  // verified identity here must not synthesize Better Auth returnHeaders modes.
-  scope: (_identity, work) => work(),
 }))

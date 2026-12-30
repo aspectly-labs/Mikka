@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import pg from 'pg'
 import { runtimeEnv } from '../../../lib/env/runtime.mjs'
 
@@ -120,9 +119,7 @@ export async function prepareDevelopment({ root, env = runtimeEnv(), log = () =>
       MIKKA_DATABASE_URL: databaseUrl,
       DATABASE_URL: databaseUrl,
       E2E_DATABASE_URL: env.E2E_DATABASE_URL ?? databaseUrl,
-      // A loopback database is this machine's own; the raised sign-up limit and
-      // the prepared account exist so a developer can get into the app without
-      // tripping the production abuse limits while working on UI.
+      // Local test mode checks every database URL before raising signup limits.
       ...(isLoopback(databaseUrl) ? { MIKKA_LOCAL_TEST_ACCOUNTS: env.MIKKA_LOCAL_TEST_ACCOUNTS ?? '1' } : {}),
       ...(overlayDirectory ? { MIKKA_UI_OVERLAY_DIR: overlayDirectory } : {}),
     },
@@ -154,55 +151,3 @@ export function overlayStatus(root, directory) {
 export function installOverlay(absolute) {
   execFileSync('pnpm', ['install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile'], { cwd: absolute, stdio: 'inherit' })
 }
-
-/**
- * The local account. Its password is generated on this machine and kept in a
- * gitignored file, never in the source: a literal password in a commit is a
- * secret finding (GitGuardian flags one), and a shared default would also mean
- * every checkout of this repository had the same working credential.
- */
-export const DEVELOPMENT_ACCOUNT_EMAIL = 'dev@mikka.local'
-
-export function developmentAccountFile(root) {
-  return join(root, '.cache/dev-runtime/dev-account.json')
-}
-
-export function readDevelopmentAccount(root) {
-  const file = developmentAccountFile(root)
-  try { return { ...JSON.parse(readFileSync(file, 'utf8')), file } } catch { return null }
-}
-
-function writeDevelopmentAccount(root, account) {
-  const file = developmentAccountFile(root)
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify({ email: account.email, password: account.password }, null, 1)}\n`, { mode: 0o600 })
-  return file
-}
-
-/**
- * Creates the local account once, so a person opening the app does not have to
- * sign up (and is not held by the sign-up rate limit). Only a loopback server
- * gets this; the account is an ordinary row in the local database.
- */
-export async function provisionDevelopmentAccount(root, origin, log = () => {}) {
-  const base = origin.replace(/\/$/, '')
-  const stored = readDevelopmentAccount(root)
-  const account = stored ?? { email: DEVELOPMENT_ACCOUNT_EMAIL, password: randomBytes(24).toString('base64url') }
-  const response = await fetch(`${base}/api/auth/sign-up/email`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: '本地开发者', email: account.email, password: account.password }),
-  }).catch(() => null)
-  if (!response) return { created: false, reason: 'unreachable' }
-  if (response.ok) {
-    const file = stored ? stored.file : writeDevelopmentAccount(root, account)
-    log(`[dev] local account created: ${account.email} / ${account.password} (kept in ${file})`)
-    return { created: true, ...account }
-  }
-  if (stored) {
-    log(`[dev] local account exists: ${account.email}; its password is in ${stored.file}`)
-    return { created: false, reason: String(response.status), ...account }
-  }
-  log(`[dev] ${account.email} already exists in this database with a password this script does not know. Delete that row, or set MIKKA_DEV_PASSWORD and re-run.`)
-  return { created: false, reason: String(response.status) }
-}
-

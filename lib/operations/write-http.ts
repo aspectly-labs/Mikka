@@ -7,11 +7,7 @@ import type { WriteRequestContext } from './write-transaction'
 import { discoveryInput, type createApprovedWriteDiscovery } from './write-discovery'
 import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 
-// Reads only: a person no longer proposes or approves a write here (ADR
-// 2026-11-27-1615). `decide` still parses for one release, because the official
-// UI still sends it, and is always answered `pendingActionUnavailable`.
 const requestSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('decide'), action: z.enum(WRITE_ACTIONS), id: z.uuid(), approve: z.boolean() }).strict(),
   z.object({ op: z.literal('view'), action: z.enum(WRITE_ACTIONS), id: z.uuid() }).strict(),
   discoveryInput.extend({ op: z.literal('list') }).strict(),
 ])
@@ -33,13 +29,14 @@ export function approvedWriteHandler(auth: { api: { getSession: (args: { headers
       const parsed = requestSchema.safeParse(raw)
       if (!parsed.success) return json({ error: 'invalidWriteRequest' }, 400)
       const body = parsed.data
+      const actor = { userId: session.user.id, sessionId: session.session.id }
       if (body.op === 'list') {
         if (!discovery) return json({ error: 'approvedWriteDiscoveryUnavailable' }, 503)
-        return json({ ...await discovery.list({ userId: session.user.id, sessionId: session.session.id }, { cursor: body.cursor, limit: body.limit, unresolvedOnly: body.unresolvedOnly }, { signal: request.signal }), viewerId: session.user.id, observedAt: new Date().toISOString() })
+        const page = await discovery.list(actor, body, { signal: request.signal })
+        return json({ ...page, viewerId: actor.userId, observedAt: new Date().toISOString() })
       }
-      if (body.op === 'decide') return json({ error: 'pendingActionUnavailable' }, 409)
-      const service = operations(body.action, { signal: request.signal, actor: { userId: session.user.id, sessionId: session.session.id } })
-      const result = await service.view({ userId: session.user.id, sessionId: session.session.id }, body.id)
+      const service = operations(body.action, { signal: request.signal, actor })
+      const result = await service.view(actor, body.id)
       return json({ ...result, observedAt: new Date().toISOString() })
     } catch (error) {
       if (error instanceof MailboxError) return json({ error: error.commitState === 'unconfirmed' ? 'writeCommitUnconfirmed' : error.commitState === 'committed' ? 'writeCommitFinalizationFailed' : error.message === 'writeTransactionCleanupUncertain' ? 'writeTransactionCleanupUncertain' : 'writeTransactionCancelled', ...(error.commitState ? { commitState: error.commitState } : {}) }, error.status)

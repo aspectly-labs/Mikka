@@ -11,7 +11,7 @@ import { capturePosterBinary, POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST,
 
 const exec = promisify(execFile)
 
-test('Node bundles extract the verified real ffmpeg once and preserve its licensing files', { timeout: 120_000 }, async t => {
+test('Node bundles ship production E2B scripts, preserve ffmpeg licenses and extract verified ffmpeg once', { timeout: 120_000 }, async t => {
   const root = process.cwd(), cache = join(root, 'node_modules/.cache')
   await mkdir(cache, { recursive: true })
   const directory = await mkdtemp(join(cache, 'mikka-runtime-resources-'))
@@ -35,6 +35,13 @@ test('Node bundles extract the verified real ffmpeg once and preserve its licens
     // fake executable or a source-path assertion. A lost mode bit must fail.
     const evidence = await finalizeBuild({ root, output: packaged, preset,
       revision: process.env.MIKKA_TEST_DEPLOYMENT_SHA || 'a'.repeat(40) })
+    const { resources } = JSON.parse(await readFile(join(packaged, 'mikka-build.json'), 'utf8'))
+    const listed = resources.map(({ path }) => path).filter(path => path.startsWith('scripts/e2b/'))
+    const shipped = await readdir(join(packaged, 'scripts/e2b'))
+    assert.deepEqual(listed.sort(), shipped.map(name => `scripts/e2b/${name}`).sort())
+    for (const name of ['terminal-gateway.py', 'subagent-cdp.mjs', 'screen-capture.sh']) assert.ok(shipped.includes(name), name)
+    assert.deepEqual(shipped.filter(name => /\.test\.[^.]+$/.test(name)), [])
+
     assert.equal(evidence.tracingSha256, hash(await compileTracing(root, evidence.revision)), 'packaged telemetry uses the recorded artifact revision')
     for (const { path, source } of licenses) {
       assert.deepEqual(evidence.resources.find(item => item.path === path), { path, bytes: source.length, sha256: hash(source) })

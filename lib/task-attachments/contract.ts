@@ -24,21 +24,6 @@ export type TaskFileList = { files: TaskFile[]; canEdit: boolean }
 /** What an upload answers; `placement` is present on servers that support inline files. */
 export type SavedTaskFile = TaskFile & { placement?: TaskFilePlacement }
 
-/** Canonical authenticated bytes, relative to the selected installation's mount. */
-export function taskFileDownloadPath(taskId: string, fileId: string) {
-  return `/api/tasks/${encodeURIComponent(taskId)}/attachments?id=${encodeURIComponent(fileId)}`
-}
-
-/** An image's bytes for an `<img>`, with the task's own access; any other file downloads as from taskFileDownloadPath. */
-export function taskFileDisplayPath(taskId: string, fileId: string) {
-  return `${taskFileDownloadPath(taskId, fileId)}&disposition=inline`
-}
-
-/** Where an inline upload goes: `POST` multipart with one `file` field. */
-export function taskInlineFileUploadPath(taskId: string, fileId: string) {
-  return `${taskFileDownloadPath(taskId, fileId)}&placement=inline`
-}
-
 /** The image type the bytes start with (magic numbers), or null. The file's name and the client's type are not trusted. */
 export function sniffTaskFileMediaType(bytes: Uint8Array): TaskFileImageType | null {
   if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&

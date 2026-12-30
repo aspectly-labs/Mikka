@@ -3,7 +3,6 @@ import { TrieRouter } from 'hono/router/trie-router'
 import { H3, onDispose } from 'h3'
 import { hostedApiUpgradeRequired, UPDATE_REQUIRED_STATUS } from '@mikka/protocol/version'
 import { RouteRequest } from '@/lib/server-runtime/server'
-import { NavigationResponse } from '../../../lib/server-runtime/navigation'
 import { allowedMethods, routeMatcher, routerPath, type ApiRoute, type RouteMatch } from './routes'
 import { createRequestScope, requireRequestScope, runRequestScope } from './context'
 import { trailingSlashRedirect } from '@mikka/protocol/http-policy'
@@ -21,10 +20,10 @@ const SERVICE_INTEROP_ROUTES: ReadonlySet<string> = new Set([
   '/api/v1/drive/volumes', '/api/v1/drive/volumes/[volumeId]/files', '/api/v1/bots', '/api/v1/bots/[botId]/messages',
 ])
 
-async function dispatchRoute(original: Request, matched: RouteMatch | undefined): Promise<Response> {
+async function dispatchRoute(original: Request, matched: RouteMatch | undefined, prepared?: RouteRequest): Promise<Response> {
   if (!matched) return failure(404)
   const { route, params } = matched
-  const method = original.method.toUpperCase()
+  const method = (prepared ?? original).method.toUpperCase()
   if (method === 'OPTIONS' && !route.methods.includes('OPTIONS')) {
     return new Response(null, { status: 204, headers: { allow: allowedMethods(route).join(', ') } })
   }
@@ -33,7 +32,7 @@ async function dispatchRoute(original: Request, matched: RouteMatch | undefined)
   const module = await route.load()
   const handler = module[selected]
   if (typeof handler !== 'function') throw new Error('API_ROUTE_EXPORT_MISSING')
-  const response: unknown = await handler(new RouteRequest(original), { params: Promise.resolve(params) })
+  const response: unknown = await handler(prepared ?? new RouteRequest(original), { params: Promise.resolve(params) })
   if (!(response instanceof Response)) throw new TypeError('API_ROUTE_RESPONSE_REQUIRED')
   if (method !== 'HEAD') return response
   await response.body?.cancel()
@@ -93,23 +92,18 @@ export function createApiHandler(routes: ApiRoute[], beginTrace: TraceFactory = 
       // registration order: end its trace, then drain after work and nested after().
       event.waitUntil(scope.after.lifetime)
       onDispose(event, () => scope.after.finish())
-      const dispatch = () => runRequestScope(scope, async () => {
-        try { result = await dispatchRoute(request, matched) }
+      return runRequestScope(scope, async () => {
+        try { result = await dispatchRoute(original, matched, transport?.request) }
         catch (error) {
-          if (error instanceof NavigationResponse) {
-            result = error.location ? new Response(null, { status: error.status, headers: { location: error.location } }) : failure(error.status)
-          } else {
-            caught = error
-            console.error('api_route_failed', { name: error instanceof Error ? error.name : 'UnknownError', route: template })
-            result = failure(500)
-          }
+          caught = error
+          console.error('api_route_failed', { name: error instanceof Error ? error.name : 'UnknownError', route: template })
+          result = failure(500)
         }
         const headers = new Headers(result.headers)
         requireRequestScope().cookies.commit(headers)
         const response = new Response(result.body, { status: result.status, statusText: result.statusText, headers })
         return transport ? transport.response(response) : response
       })
-      return transport ? transport.run(dispatch) : dispatch()
     })
     return trace.response?.(response) ?? response
   })

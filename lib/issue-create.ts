@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { issueVersions, issues } from '@/lib/db/schema'
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
 import { readIssueMetadata, withNewIssueMetadata } from '@/lib/issue-metadata'
-import { issueView, syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
+import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import type { ActivityActor } from '@/lib/activity-actor'
 import { readableIssueContentOnServer as readableIssueContent } from '@/lib/issue-editor-schema-snapshot'
 import { ISSUE_PRIORITY_CODES, ISSUE_STATUS_CODES } from '@/lib/issue-meta'
@@ -23,14 +23,14 @@ const createIssueSchema = z.object({
 })
 
 /** `actor` is who issue history records as creating it, decided by the caller on the server. */
-export async function createIssueForUserInTransaction(tx: Transaction, userId: string, input: unknown, actor: ActivityActor, options: { workspaceId: string; id?: string; linearSyncBlocked?: boolean }) {
+export async function createIssueForUserInTransaction(tx: Transaction, userId: string, input: unknown, actor: ActivityActor, options: { workspaceId: string; id?: string }) {
   const parsed = createIssueSchema.safeParse(input)
   if (!parsed.success) return null
   const workspace = await requireTaskWorkspace(userId, options.workspaceId)
   // Keep the issued-identifier prefix mirror current even if a settings sync
   // was missed; allocator reads only the APP counter row.
   if (workspace.kind !== 'personal') await syncWorkspaceTaskPrefix(workspace.id, tx)
-  const id = options?.id ?? crypto.randomUUID()
+  const id = options.id ?? crypto.randomUUID()
   const number = await allocateIssueNumbers(tx, userId)
   const metadata = { ...readIssueMetadata({ type: 'doc' }), number, delegateSelection: 'dispatch' as const }
   const [issue] = await tx.insert(issues).values({
@@ -44,7 +44,7 @@ export async function createIssueForUserInTransaction(tx: Transaction, userId: s
     scopeSetBy: 'user',
     linearSyncPolicy: 'disabled',
     revision: 1,
-    linearSyncBlocked: options.linearSyncBlocked ?? true,
+    linearSyncBlocked: true,
   }).returning()
   await registerTaskResourceAccess(tx, { id, ownerId: userId, workspaceId: workspace.id, workspaceKind: workspace.kind })
   await tx.insert(issueVersions).values({
@@ -59,5 +59,5 @@ export async function createIssueForUserInTransaction(tx: Transaction, userId: s
     ...actor,
   })
   await issueListChanged(tx, id)
-  return issueView(issue, tx)
+  return issue
 }

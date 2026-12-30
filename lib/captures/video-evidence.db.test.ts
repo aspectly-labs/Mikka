@@ -10,6 +10,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { insertHistoricalCaptureShare } from '../../tests/helpers/capture-share-fixture'
 import { processCaptureVideo } from '@mikka/daemon/capture-video'
 
 const databaseUrl = process.env.E2E_DATABASE_URL
@@ -70,10 +71,10 @@ test('PG17 + real FFmpeg: oversized video is trimmed, compressed and stored once
     assert.equal(stored.durationMs,processed.durationMs)
     const timeline = await captures.recordingSteps(slot.id)
     assert.deepEqual(timeline.map(step => [step.atMs,step.durationMs]), [[1500,1000],[5000,1000]])
-    const share = await captures.createCaptureShare(userId,slot.id); assert.ok(share)
-    assert.deepEqual(Buffer.from((await captures.sharedCapture(share.token))!.bytes),bytes)
-    await captures.revokeCaptureShares(userId,slot.id)
-    assert.equal(await captures.sharedCapture(share.token),null)
+    const token = await insertHistoricalCaptureShare(pool, slot.id, userId)
+    assert.deepEqual(Buffer.from((await captures.sharedCapture(token))!.bytes),bytes)
+    await pool.query('UPDATE run_capture_shares SET "revokedAt"=now() WHERE "captureId"=$1',[slot.id])
+    assert.equal(await captures.sharedCapture(token),null)
     assert.equal((await captures.runEvidence(userId,runId))?.captures.length,1)
 
     // The request scope has five connections. Every finalizer must retain

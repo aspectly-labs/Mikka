@@ -3,10 +3,10 @@
 > **Since [ADR 2026-11-27-1615](../design/decisions/2026-11-27-1615-no-permission-approvals.md)
 > nothing waits for approval.** A run's write goes straight through
 > `writeFromRun` (receipt inserted `running`, then the ledger's single
-> invocation). The browser endpoint only reads receipts (`list`, `view`);
-> `propose` is gone and `decide` is answered `409 pendingActionUnavailable`
-> for one release while the official UI still sends it. A receipt still
-> `running` after its run ended is read back by the reconcile sweep
+> invocation). The browser endpoint only reads receipts (`list`, `view`).
+> After authentication, the handler rejects `propose` and `decide` with
+> `400 invalidWriteRequest`. A receipt still `running` after its run ended
+> is read back by the reconcile sweep
 > (`lib/operations/write-receipt-sweep.ts`, read/reconcile phases only, never a
 > resend); one whose invoke gate never committed is closed `failed`
 > (`writeRunEnded`). The sweep also closes any late `pending` row as

@@ -78,15 +78,13 @@ function own(value: unknown, key: PropertyKey): unknown {
 function string(value: unknown, max = MAX_MESSAGE): string | undefined {
   return typeof value === "string" && value.length <= max ? value : undefined
 }
-function array(value: unknown, limit: number): unknown[] {
-  try {
-    if (!Array.isArray(value)) return []
-    const length = own(value, "length")
-    if (typeof length !== "number" || !Number.isSafeInteger(length)) return []
-    const result: unknown[] = []
-    for (let i = 0; i < Math.min(length, limit); i++) result.push(own(value, String(i)))
-    return result
-  } catch { return [] }
+function snapshotArray(value: unknown, limit: number, overflow: "reject" | "truncate" = "reject"): unknown[] | null {
+  // Array.isArray throws for revoked proxies.
+  try { if (!Array.isArray(value)) return null } catch { return null }
+  const length = own(value, "length")
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0) return null
+  if (length > limit && overflow === "reject") return null
+  return Array.from({ length: Math.min(length, limit) }, (_, index) => own(value, index))
 }
 function provider(value: unknown): RunFailure["provider"] {
   const raw = string(value, 64)?.toLowerCase().replaceAll("_", "-")
@@ -135,7 +133,7 @@ function nodes(error: unknown): unknown[] {
       const child = own(value, key)
       if (child && typeof child === "object") queue.push({ value: child, depth: depth + 1 })
     }
-    for (const child of array(own(value, "errors"), 3)) queue.push({ value: child, depth: depth + 1 })
+    for (const child of snapshotArray(own(value, "errors"), 3, "truncate") ?? []) queue.push({ value: child, depth: depth + 1 })
   }
   return result
 }
@@ -156,12 +154,9 @@ function sensitiveTexts(errorNodes: unknown[], context: RunFailureContext): { te
   }
   const contextText = own(context, "sensitiveText")
   if (contextText !== undefined) {
-    const length = own(contextText, "length")
-    if (typeof length !== "number" || length > 2_048) incomplete = true
-    for (const value of array(contextText, 2_048)) {
-      if (typeof value === "string") add(value)
-      else incomplete = true
-    }
+    const values = snapshotArray(contextText, 2_048)
+    if (!values || !values.every((value) => typeof value === "string")) incomplete = true
+    else values.forEach(add)
   }
   const walk = (value: unknown, depth: number) => {
     if (++inspected > 8_192 || depth > 8) { incomplete = true; return }
@@ -279,10 +274,9 @@ function snapshot(value: unknown, keys: Set<string>): Record<string, unknown> | 
 export function readRunFailure(value: unknown): RunFailure | null {
   const record = snapshot(value, recordKeys)
   if (!record) return null
-  const length = own(record.causes, "length")
-  try { if (!Array.isArray(record.causes)) return null } catch { return null }
-  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0 || length > 8) return null
-  const causes = array(record.causes, 8).map((cause) => snapshot(cause, new Set(["name", "code", "detail"])))
+  const entries = snapshotArray(record.causes, 8)
+  if (!entries) return null
+  const causes = entries.map((cause) => snapshot(cause, new Set(["name", "code", "detail"])))
   try {
     const parsed = runFailureSchema.safeParse({ ...record, causes })
     if (!parsed.success) return null

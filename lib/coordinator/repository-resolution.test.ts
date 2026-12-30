@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { findRepository, resolveRepository, withResolvedRepository, type RepositoryLister } from './repository-resolution'
-import { GITHUB_APP_INSTALL_URL } from '@/lib/github/repository-match'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -69,7 +68,6 @@ test('no match returns the GitHub install option and dispatches nothing', async 
     card: { title: '已授权的仓库里没有叫 nothing-here 的', options: [{ value: 'githubInstall', label: '在 GitHub 上授权更多仓库', action: 'githubInstall' }] },
   })
   assert.equal(dispatch.mock.callCount(), 0)
-  assert.match(GITHUB_APP_INSTALL_URL, /\/api\/integrations\/github\/install$/)
 })
 
 test('another user\'s repositories are never matched', async () => {

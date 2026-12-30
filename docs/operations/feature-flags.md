@@ -28,7 +28,6 @@ No release flags.
 | `mikka-computer-tab-off` | `false` |
 | `mikka-proactive-profile` | `false` |
 | `mikka-proactive-research` | `false` |
-| `mikka-track-owner-clicks` | `false` |
 | `mikka-upcoming-product-features` | `false` |
 | `mikka-upcoming-integrations` | `false` |
 | `mikka-upcoming-administration` | `false` |

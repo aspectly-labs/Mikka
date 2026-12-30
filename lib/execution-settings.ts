@@ -96,7 +96,7 @@ export class ExecutionSettings {
     const results = await Promise.all(candidates.filter(row => !requirements.deferOptional || row.missing).map(connection =>
       singleFlight(['subscription-catalogue', scope.ownerId, scope.workspaceId, connection.id, connection.epoch, timeoutMs], async () => {
         try {
-          await this.refreshBotModels(scope, connection.id, discover, AbortSignal.timeout(timeoutMs));
+          await this.refreshSubscriptionCatalogue(scope.ownerId, connection.id, discover, AbortSignal.timeout(timeoutMs));
           return true;
         } catch (error: unknown) {
           // The reason only, never the provider response or its credential.
@@ -110,11 +110,16 @@ export class ExecutionSettings {
     return results.some(Boolean);
   }
   async refreshBotModels(scope: ExecutionSettingsScope, connectionId: string, discover?: DiscoverModels, signal?: AbortSignal) {
+    const discovered = new Set(await this.refreshSubscriptionCatalogue(scope.ownerId, connectionId, discover, signal));
+    return (await this.botModels(scope)).filter(row => row.connectionId === connectionId && discovered.has(row.modelId));
+  }
+  /** Return the account's distinct IDs in reported order. Each caller reads its own workspace-authorized options. */
+  async refreshSubscriptionCatalogue(ownerId: string, connectionId: string, discover?: DiscoverModels, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!z.uuid().safeParse(connectionId).success) throw new ActionFailureError("executionAccountUnavailable");
     const connection = (await this.pool.query(
-      `SELECT id,epoch,provider,"workspaceId" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND state='connected' AND paused=false AND "removedAt" IS NULL`,
-      [connectionId, scope.ownerId])).rows[0];
+      `SELECT epoch,provider,"workspaceId" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND state='connected' AND paused=false AND "removedAt" IS NULL`,
+      [connectionId, ownerId])).rows[0];
     if (!connection) throw new ActionFailureError("executionAccountUnavailable");
     let models: SubscriptionCatalogueModel[];
     try {
@@ -122,7 +127,8 @@ export class ExecutionSettings {
         kind: SpanKind.CLIENT, attributes: { 'mikka.catalogue.provider': connection.provider === 'codex' ? 'codex' : 'claude', 'mikka.catalogue.refresh_count': 1 },
       }, async span => {
         try {
-          const readModels = () => (discover ?? (async (ownerId, id, signal) => (await import("./subscription-runtime")).subscriptionRuntime().models(ownerId, id, signal)))(scope.ownerId, connectionId, signal);
+          const readModels = async () => discover ? discover(ownerId, connectionId, signal)
+            : (await import("./subscription-runtime")).subscriptionRuntime().models(ownerId, connectionId, signal);
           return signal ? await abortable(readModels, signal) : await readModels();
         } catch (error) {
           span.setAttributes(safeErrorAttributes(error));
@@ -133,20 +139,25 @@ export class ExecutionSettings {
     } catch (error) { throw new ActionFailureError("executionAccountUnavailable", undefined, undefined, { cause: error }); }
     signal?.throwIfAborted();
     const unique = [...new Map(models.map(model => [model.id, model])).values()];
+    const modelIds = unique.map(model => model.id);
     const route = connection.provider === 'codex' ? 'codex_cpa' : 'claude_cpa';
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       signal?.throwIfAborted();
-      const current = await client.query(`SELECT id,"modelSettings" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND epoch=$3 AND state='connected' AND paused=false AND "removedAt" IS NULL FOR UPDATE`, [connectionId,scope.ownerId,connection.epoch]);
-      if (!current.rowCount) throw new ActionFailureError("executionAccountUnavailable");
-      for (const model of unique) {
-        signal?.throwIfAborted();
-        if (!subscriptionModelId.safeParse(model.id).success) throw new ActionFailureError("executionModelUnknown");
-        // Account-level catalogue: the id leaves out the workspace, and the row keeps the connection's own workspace.
-        const { id } = stableIdentity(JSON.stringify([scope.ownerId, connectionId, connection.epoch, model.id]));
-        await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`, [id,scope.ownerId,connection.workspaceId,id,connectionId,connection.epoch,route,model.id]);
-      }
+      const { rows: [current] } = await client.query<{ modelSettings: ModelSettings | null }>(
+        `SELECT "modelSettings" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND epoch=$3 AND state='connected' AND paused=false AND "removedAt" IS NULL FOR UPDATE`,
+        [connectionId, ownerId, connection.epoch]);
+      if (!current) throw new ActionFailureError("executionAccountUnavailable");
+      signal?.throwIfAborted();
+      // Bindings keep the account's workspace, even when refreshed from another workspace.
+      const bindingIds = modelIds.map(modelId => {
+        if (!subscriptionModelId.safeParse(modelId).success) throw new ActionFailureError("executionModelUnknown");
+        return stableIdentity(JSON.stringify([ownerId, connectionId, connection.epoch, modelId])).id;
+      });
+      await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        SELECT id,$3,$4,id::text,$5,$6,$7,model FROM unnest($1::uuid[],$2::text[]) AS binding(id,model)
+        ON CONFLICT (id) DO NOTHING`, [bindingIds, modelIds, ownerId, connection.workspaceId, connectionId, connection.epoch, route]);
       const codexUltrafast = connection.provider === 'codex'
         ? Object.fromEntries(unique.filter(model => typeof model.ultrafastSupported === 'boolean').map(model => [model.id, model.ultrafastSupported]))
         : null;
@@ -156,7 +167,7 @@ export class ExecutionSettings {
       const webSearchSupport = Object.fromEntries(unique.filter(model => typeof model.webSearchSupported === 'boolean').map(model => [model.id, model.webSearchSupported]));
       const catalogPayload = {
         revision: String(connection.epoch),
-        models: unique.map(model => model.id),
+        models: modelIds,
         webSearchVersion: 1,
         ...(connection.provider === 'codex' ? {
           priorityVersion: 1,
@@ -172,12 +183,13 @@ export class ExecutionSettings {
         ...(unique.some(model => model.daybreak?.length) ? { daybreakSupport: Object.fromEntries(unique.filter(model => model.daybreak?.length).map(model => [model.id, model.daybreak])) } : {}),
       };
       signal?.throwIfAborted();
-      await client.query(`UPDATE byos_connections SET "modelCatalog"=$2::jsonb,"modelSettings"=$3::jsonb WHERE id=$1`, [connectionId, JSON.stringify(catalogPayload), JSON.stringify({ ...reconcileSubscriptionModels(unique.map(model => model.id), current.rows[0].modelSettings as ModelSettings | null), refreshedAt: new Date().toISOString() })]);
+      const settings = reconcileSubscriptionModels(modelIds, current.modelSettings);
+      await client.query(`UPDATE byos_connections SET "modelCatalog"=$2::jsonb,"modelSettings"=$3::jsonb WHERE id=$1`,
+        [connectionId, JSON.stringify(catalogPayload), JSON.stringify({ ...settings, refreshedAt: new Date().toISOString() })]);
       signal?.throwIfAborted();
       await client.query('COMMIT');
     } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
-    const options = (await this.botModels(scope)).filter(row => row.connectionId === connectionId && unique.some(model => model.id === row.modelId));
-    return options;
+    return modelIds;
   }
   async setBotModel(
     scope: ExecutionSettingsScope,

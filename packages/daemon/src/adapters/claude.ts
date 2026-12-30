@@ -681,10 +681,11 @@ export class ClaudeAdapter implements AgentAdapter {
     })
     const openQuery = () => {
       const prompt = new ClaudePrompts(sessionId)
+      const session = query({ prompt, options: sdkOptions(ctx, ctx.instructions()) })
       return {
-        query: query({ prompt, options: sdkOptions(ctx, ctx.instructions()) }),
+        query: session,
         send: prompt.push.bind(prompt),
-        close: () => prompt.close(),
+        close() { prompt.close(); session.close() },
       }
     }
     let transport
@@ -741,7 +742,7 @@ export class ClaudeAdapter implements AgentAdapter {
         }
       } catch (error) { await Promise.all([prepared.cancel(), preparedMikka?.close()]); throw error }
     } else transport = openQuery()
-    const { query: session, send, close: closeInput } = transport
+    const { query: session, send, close: closeTransport } = transport
 
     /** The CLI and everything it started are gone before the exit is told. */
     let ended: Promise<void> | undefined
@@ -751,13 +752,12 @@ export class ClaudeAdapter implements AgentAdapter {
       ending = true
       if (revokeRunGate) options.toolApproval?.revoke()
       clearTimeout(graceTimer)
-      const inputClosed = Promise.resolve(closeInput())
+      const transportClosed = Promise.resolve(closeTransport())
       // Keep cancellation observed until the SDK stream and native process settle.
-      void inputClosed.catch(() => undefined)
-      session.close()
+      void transportClosed.catch(() => undefined)
       await gone
       const processExited = await nativeExit
-      await Promise.all([inputClosed, preparedMikka?.close()])
+      await Promise.all([transportClosed, preparedMikka?.close()])
       wipeRunCredentials(runDir)
       if (event) {
         const { failureDetails: supplied, ...terminal } = event

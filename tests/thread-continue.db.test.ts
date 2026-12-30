@@ -196,8 +196,111 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
       WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
     await start(run)
-    return { id, run, deviceId, start, finish, chain, enqueue, messages }
+    return { id, ws, threadId, run, deviceId, start, finish, chain, enqueue, messages }
   }
+
+  await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunEventBatch } = await import('../lib/secrets/run-events')
+    const { identityMasker } = await import('../lib/secrets/mask')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getIssueThread } = await import('../app/actions/agents')
+    const { id, ws, threadId, run, deviceId, start, finish } = await standaloneQueue()
+    const session = await threadActionSession(id, ws.id)
+    const detail = () => session.run(() => getIssueThread(null, threadId, { kind: 'history' }))
+    const flow = async () => (await detail()).thread.factoryFlow
+    const answered = { stage: 'completed', stages: ['triage', 'completed'], workStatus: 'done', completion: 'answered' }
+    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
+    await persistRunEventBatch(run, 0, [
+      { type: 'tool-input-start', toolCallId: 'read', toolName: 'read_file' },
+      { type: 'tool-output-available', toolCallId: 'read', output: 'Read only' },
+      { type: 'text-delta', id: 'answer', delta: 'The workspace is empty.' },
+    ], identityMasker)
+    await persistRunCompletion(id, run, { stopReason: 'turn_ended', report: emptyRunReport() }, deviceId)
+    const first = await detail()
+    assert.equal(first.thread.factoryTaskId, null)
+    assert.deepEqual(first.thread.factoryFlow, answered)
+    assert.equal((await readRunChain(pool, a.id, run)), null)
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'waiting' })
+    await start(next.runId)
+    await finish(next.runId)
+    assert.deepEqual(await flow(), answered)
+    const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
+    await start(change.runId)
+    await persistRunCompletion(id, change.runId, { stopReason: 'turn_ended',
+      report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
+    await finish(change.runId)
+    assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+    const silent = await sendThreadMessage(id, change.runId, 'Continue', 'user', randomUUID())
+    await start(silent.runId)
+    await persistRunEventBatch(silent.runId, 0, [{ type: 'text-delta', id: 'blank', delta: ' ' }], identityMasker)
+    const forged = { ...emptyRunReport(), factoryOutcome: 'answer' }
+    await persistRunCompletion(id, silent.runId, { stopReason: 'turn_ended', report: forged }, deviceId)
+    const missing = await flow()
+    assert.equal(missing?.completion, undefined)
+    assert.equal(missing?.workStatus, 'blocked')
+  })
+
+  for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, run, deviceId, chain } = await standaloneQueue()
+    const report = { ...emptyRunReport(summary), verificationCommand: { command: 'pnpm test', basis: 'package.json' } }
+    await persistRunCompletion(id, run, { stopReason: 'turn_ended', report }, deviceId)
+    const flow = (await chain()).factoryFlow
+    assert.deepEqual(flow?.stages, summary ? ['triage', 'completed'] : ['triage'])
+    assert.equal(flow?.workStatus, summary ? 'done' : 'blocked')
+    assert.equal(flow?.completion, summary ? 'answered' : undefined)
+  })
+
+  await t.test('Factory preserves a read-only follow-up and does not count its review request as output', async () => {
+    const { buildFactoryExecutionEnvelope } = await import('../lib/factory/execution-envelope')
+    const { id, run, start, finish, chain } = await standaloneQueue()
+    const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', readOnly: true })
+    const workspaceReview = { batchId: randomUUID(), fingerprint: 'a'.repeat(64), sourceRunId: randomUUID() }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"="agentDefinition" || $2::jsonb WHERE id=$1',
+      [run, { factoryExecution, workspaceReview }])
+    await finish(run)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const { rows: [child] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])
+    assert.equal(child.agentDefinition.readOnly, true)
+    assert.deepEqual(child.agentDefinition.factoryExecution, factoryExecution)
+    await start(next.runId)
+    await finish(next.runId)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+  })
+
+  await t.test('Factory distinguishes a submitted artifact from a text answer without relying on changed paths', async t => {
+    const { submitArtifact } = await import('../lib/artifacts/store')
+    const { id, run, finish, chain } = await standaloneQueue()
+    const artifact = await submitArtifact({ userId: id, runId: run, issueId: null, authorName: 'Worker' },
+      { title: 'Notes', kind: 'markdown', content: 'Delivery notes' })
+    assert.ok('artifactId' in artifact)
+    t.after(async () => { await pool.query('DELETE FROM artifacts WHERE id=$1', [artifact.artifactId]) })
+    await finish(run)
+    assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+  })
+
+  await t.test('Factory withholds an answer on failed checks, a blocker or an outstanding question', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    for (const [reason, expected, kind] of [
+      ['turn_ended', 'blocked', 'failed'], ['blocked', 'blocked', 'blocked'], ['asked_human', 'needs_you', 'question'],
+    ] as const) {
+      const { id, run, deviceId, chain } = await standaloneQueue()
+      const report = emptyRunReport('Partial output')
+      if (reason === 'turn_ended') report.verify.status = 'failed'
+      await persistRunCompletion(id, run, { stopReason: reason, report }, deviceId)
+      const flow = (await chain()).factoryFlow
+      assert.deepEqual(flow?.stages, ['triage'])
+      assert.equal(flow?.workStatus, expected)
+      assert.equal(flow?.needsYou?.kind, kind)
+      assert.equal(flow?.completion, undefined)
+    }
+  })
 
   await t.test('an ordinary standalone reply drains queued input once without submitting a task', async () => {
     const { run, finish, chain, enqueue, messages } = await standaloneQueue()
@@ -219,6 +322,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const stopped = await chain()
     assert.equal(stopped.latestRunId, run)
     assert.equal(stopped.attempts.at(-1)?.status, 'cancelled')
+    assert.deepEqual(stopped.factoryFlow, { stage: 'cancelled', stages: ['triage', 'cancelled'], workStatus: 'done' })
     assert.deepEqual(await messages(), [{ text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null }])
     await assert.rejects(enqueue('Late queue'), { code: 'threadDeliveryUnavailable' })
     const restart = await sendThreadMessage(id, run, 'Restart explicitly', 'user', randomUUID())

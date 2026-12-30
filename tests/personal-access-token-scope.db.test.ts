@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
+import { measured } from './helpers/read-metrics'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** Tokens pin a workspace; browser requests select an active workspace. Both
@@ -153,6 +154,31 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [[bare, personalTask, bound]])
       await pool.query('DELETE FROM issues WHERE id=$1', [personalIssue])
     }
+  })
+
+  await t.test('a browser selection checks MFA only for the requested workspace', async t => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { getApiSession } = await import('../lib/api-auth')
+    const { effectiveRequestWorkspace } = await import('../lib/request-workspace')
+    browser = true
+    t.after(async () => {
+      browser = false
+      await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=null WHERE id=$1', [other.id])
+    })
+    const session = await getApiSession({ headers: new Headers() })
+    assert.ok(session)
+    const resolve = (id: string) => {
+      const request = new Request(origin, { headers: { 'x-mikka-workspace-id': id } })
+      return measured(() => runRequestScope(createRequestScope(request), () => effectiveRequestWorkspace(session.user)))
+    }
+    await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=now() WHERE id=$1', [other.id])
+    const selected = await resolve(personal.id.toUpperCase())
+    const missing = await resolve(randomUUID())
+    assert.equal(selected.value, personal.id)
+    assert.equal(missing.value, null)
+    assert.equal((await resolve(other.id)).value, null, 'active membership cannot bypass MFA')
+    assert.equal(selected.statements, 1, 'selecting a personal workspace must skip unrelated MFA checks')
+    assert.equal(missing.resultBytes, 0, 'an unknown selection must not load unrelated memberships')
   })
 
   await t.test('cookie-less browser evidence defaults to a freshly authorized personal workspace even when teams were created first', async () => {

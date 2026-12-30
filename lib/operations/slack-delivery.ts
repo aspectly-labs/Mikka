@@ -16,21 +16,20 @@ function metadata(input: { idempotencyKey: string; payload: Record<string, unkno
 function receipt(input: { accountId: string; payload: Record<string, unknown>; idempotencyKey: string }, ts: string): OperationReceipt {
   return { providerObjectId: ts, evidenceDigest: snapshotDigest([input.accountId, 'send_slack_message', input.payload, input.idempotencyKey, ts]) }
 }
-export type SlackDelivery = {
+type SlackDelivery = {
   send: WriteProvider['execute']
   lookup: WriteProvider['lookup']
 }
 
-/** Owner/account are supplied by the existing approved-write binding. The host
- * rechecks that binding and current connection before invoking either method. */
-export function composioSlackDelivery(client: ComposioActionClient | null): SlackDelivery | undefined {
-  if (!client) return undefined
+/** The provider verifies the recorded account before lookup and rechecks
+ * authority, connection and target in the final beforeSend callback. */
+export function composioSlackDelivery(client: ComposioActionClient): SlackDelivery {
   async function observedReceipt(input: Parameters<WriteProvider['lookup']>[0], ts: string): Promise<OperationReceipt> {
     const effect = receipt(input, ts)
     // A failed link lookup does not turn a confirmed post into a failed write.
     // Only the provider's real permalink is returned; never invent a URL.
     try {
-      const result = await client!.tools.proxyExecute({
+      const result = await client.tools.proxyExecute({
         endpoint: '/chat.getPermalink', method: 'GET', userId: input.ownerId, connectedAccountId: input.accountId,
         parameters: [{ in: 'query', name: 'channel', value: String(input.payload.channel) }, { in: 'query', name: 'message_ts', value: ts }],
       }, { signal: input.signal })
@@ -44,6 +43,7 @@ export function composioSlackDelivery(client: ComposioActionClient | null): Slac
   return {
     async send(input) {
       input.signal.throwIfAborted()
+      if (input.version !== SLACK_DELIVERY_CONTRACT) throw new OperationError('integrationActionVersionUnavailable')
       await input.beforeSend()
       input.signal.throwIfAborted()
       const result = await client.tools.proxyExecute({

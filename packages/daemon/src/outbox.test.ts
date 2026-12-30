@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { DaemonError, ServerUnreachableError } from "./errors"
 import { createLogger } from "./log"
@@ -121,6 +121,33 @@ describe("outbox torn lines", () => {
 })
 
 describe("outbox delivery", () => {
+  it.each([false, true])("resumes after the ACK in one pass on restart (torn tail: %s)", async torn => {
+    const dir = tempDir()
+    const file = join(dir, "run-1.jsonl")
+    const ack = join(dir, "run-1.ack.json")
+    const lines = [chunk(1), chunk(2), COMPLETE].map(item => JSON.stringify(item))
+    writeFileSync(file, `${lines.join("\n")}\n${torn ? '{"kind":"chu' : ""}`)
+    writeFileSync(ack, JSON.stringify({ lines: 1, offset: "1" }))
+    const link = new MemoryServer("d").link()
+    const append = vi.spyOn(link, "appendRunChunks")
+    const complete = vi.spyOn(link, "completeRun")
+    const outbox = new Outbox(dir, link, log)
+    const parse = vi.spyOn(JSON, "parse")
+    try {
+      await outbox.flushAll()
+      const parsed = parse.mock.calls.map(([line]) => line)
+      expect(parsed.filter(line => lines.includes(line))).toEqual(lines)
+    } finally {
+      parse.mockRestore()
+      await outbox.close()
+    }
+    expect(append).toHaveBeenCalledExactlyOnceWith("run-1", { fromSeq: 2, chunks: [chunk(2).chunk] })
+    expect(complete).toHaveBeenCalledExactlyOnceWith("run-1", COMPLETE.completion)
+    expect(append).toHaveBeenCalledBefore(complete)
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(ack)).toBe(false)
+  })
+
   it("drops refused chunk batches, surfaces a refused completion, and finishes", async () => {
     const dir = tempDir()
     const refused: string[] = []

@@ -174,73 +174,102 @@ func TestModelOptionPriorityJSON(t *testing.T) {
 	}
 }
 
-func TestCodexPrioritySupportedRequiresAdvertisedTier(t *testing.T) {
+func TestModelsProjectProviderCapabilities(t *testing.T) {
+	yes, no := true, false
 	for _, tc := range []struct {
-		name  string
-		tiers string
-		want  string
+		provider string
+		body     string
+		want     []ModelOption
 	}{
-		{"missing", "", ""},
-		{"null", "null", ""},
-		{"empty array", "[]", "false"},
-		{"another tier", `[{"id":"standard"}]`, "false"},
-		{"priority", `[{"id":"priority","name":"Fast","description":"provider-only"}]`, "true"},
-		{"priority among tiers", `[{"id":"standard"},{"id":"priority"},{"id":"flex"}]`, "true"},
-		{"legacy fast is not priority", `[{"id":"fast"}]`, "false"},
-		{"case must match", `[{"id":"Priority"}]`, "false"},
-		{"no value coercion", `[{"id":" priority "}]`, "false"},
-		{"string is not an array", `"priority"`, ""},
-		{"object is not an array", `{"id":"priority"}`, ""},
-		{"boolean is not an array", "true", ""},
-		{"null entry", "[null]", ""},
-		{"string entry", `["priority"]`, ""},
-		{"missing id", `[{"name":"priority"}]`, ""},
-		{"wrong id key", `[{"ID":"priority"}]`, ""},
-		{"null id", `[{"id":null}]`, ""},
-		{"numeric id", `[{"id":1}]`, ""},
-		{"empty id", `[{"id":""}]`, ""},
-		{"malformed after priority", `[{"id":"priority"},null]`, ""},
-		{"malformed before priority", `[{"name":"Fast"},{"id":"priority"}]`, ""},
-		{"invalid JSON", `[{"id":"priority"}`, ""},
+		{
+			provider: "codex",
+			body: `{"models":[
+				{"slug":"empty","service_tiers":[]},
+				{"slug":"standard","service_tiers":[{"id":"standard"},{"id":"fast"}]},
+				{"slug":"priority","service_tiers":[{"id":"standard"},{"id":"priority"},{"id":"flex"}]},
+				{"slug":"ultrafast","service_tiers":[{"id":"ultrafast"}]},
+				{"slug":"both","service_tiers":[{"id":"priority"},{"id":"ultrafast"}]},
+				{"slug":"case","service_tiers":[{"id":"Priority"},{"id":"Ultrafast"}]},
+				{"slug":"spaces","service_tiers":[{"id":" priority "},{"id":" ultrafast "}]},
+				{"slug":"null","service_tiers":null},
+				{"slug":"string","service_tiers":"priority"},
+				{"slug":"object","service_tiers":{"id":"priority"}},
+				{"slug":"boolean","service_tiers":true},
+				{"slug":"string-entry","service_tiers":["priority"]},
+				{"slug":"wrong-key","service_tiers":[{"ID":"priority"}]},
+				{"slug":"null-id","service_tiers":[{"id":null}]},
+				{"slug":"number-id","service_tiers":[{"id":1}]},
+				{"slug":"empty-id","service_tiers":[{"id":""}]},
+				{"slug":"bad-first","service_tiers":[{"name":"priority"},{"id":"priority"}]},
+				{"slug":"bad-last","service_tiers":[{"id":"priority"},{"id":"ultrafast"},null],
+				 "supported_reasoning_levels":["high"],"default_reasoning_level":"high","supports_search_tool":true}
+			]}`,
+			want: []ModelOption{
+				{ID: "empty", PrioritySupported: &no, UltrafastSupported: &no},
+				{ID: "standard", PrioritySupported: &no, UltrafastSupported: &no},
+				{ID: "priority", PrioritySupported: &yes, UltrafastSupported: &no},
+				{ID: "ultrafast", PrioritySupported: &no, UltrafastSupported: &yes},
+				{ID: "both", PrioritySupported: &yes, UltrafastSupported: &yes},
+				{ID: "case", PrioritySupported: &no, UltrafastSupported: &no},
+				{ID: "spaces", PrioritySupported: &no, UltrafastSupported: &no},
+				{ID: "null"}, {ID: "string"}, {ID: "object"}, {ID: "boolean"},
+				{ID: "string-entry"}, {ID: "wrong-key"}, {ID: "null-id"}, {ID: "number-id"},
+				{ID: "empty-id"}, {ID: "bad-first"},
+				{ID: "bad-last", Efforts: []string{"high"}, DefaultEffort: "high", WebSearchSupported: &yes},
+			},
+		},
+		{
+			provider: "claude",
+			body: `{"data":[
+				{"id":"missing"},
+				{"id":"empty","capabilities":{}},
+				{"id":"explicit","supports_fast_mode":true,"capabilities":false},
+				{"id":"override","supports_fast_mode":false,"capabilities":{"fast_mode":{"supported":true},"effort":{"supported":false}}},
+				{"id":"fast","capabilities":{"fast_mode":{"supported":true}}},
+				{"id":"bad-fast","capabilities":{
+					"fast_mode":{"supported":"yes"},"server_tools":{"web_search":{"supported":true}},
+					"effort":{"max":{"supported":true},"low":{"supported":true}}}},
+				{"id":"bad-search","capabilities":{
+					"fast_mode":{"supported":false},"server_tools":{"web_search":{"supported":1}},
+					"effort":{"supported":true,"high":{"supported":true},"low":{"supported":true},
+						"xhigh":{"supported":false},"max":{"supported":true},"medium":{"supported":true}}}},
+				{"id":"bad-effort","capabilities":{
+					"fast_mode":{"supported":true},"server_tools":{"web_search":{"supported":false}},"effort":[]}},
+				{"id":"bad-level","capabilities":{"effort":{"low":{}}}},
+				{"id":"empty-effort","capabilities":{"effort":{}}}
+			]}`,
+			want: []ModelOption{
+				{ID: "missing"}, {ID: "empty"},
+				{ID: "explicit", FastSupported: &yes},
+				{ID: "override", FastSupported: &no, Efforts: []string{}},
+				{ID: "fast", FastSupported: &yes},
+				{ID: "bad-fast", WebSearchSupported: &yes, Efforts: []string{"low", "max"}},
+				{ID: "bad-search", FastSupported: &no, Efforts: []string{"low", "medium", "high", "max"}},
+				{ID: "bad-effort", FastSupported: &yes, WebSearchSupported: &no},
+				{ID: "bad-level"}, {ID: "empty-effort"},
+			},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			supported := codexPrioritySupported(json.RawMessage(tc.tiers))
-			if tc.want == "" {
-				if supported != nil {
-					t.Fatalf("unknown capability became %v", *supported)
-				}
-				return
+		t.Run(tc.provider, func(t *testing.T) {
+			w, _, _ := fixtureWorker(t, tc.provider)
+			initial := mustAcquire(t, w)
+			w.Use = nil
+			w.ModelsClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			models, err := w.Models(context.Background(), initial.Revision)
+			if err != nil || len(models) != len(tc.want) {
+				t.Fatalf("got %d models, %v; want %d", len(models), err, len(tc.want))
 			}
-			if supported == nil || *supported != (tc.want == "true") {
-				t.Fatalf("priority capability = %v; want %s", supported, tc.want)
+			for i, want := range tc.want {
+				want.Name = want.ID
+				got := models[i]
+				if !reflect.DeepEqual(got, want) {
+					actual, _ := json.Marshal(got)
+					expected, _ := json.Marshal(want)
+					t.Errorf("got %s (efforts %#v), want %s (efforts %#v)", actual, got.Efforts, expected, want.Efforts)
+				}
 			}
 		})
-	}
-}
-
-func TestCodexUltrafastAndClaudeFastCapabilities(t *testing.T) {
-	u := codexUltrafastSupported(json.RawMessage(`[{"id":"priority"},{"id":"ultrafast"}]`))
-	if u == nil || !*u {
-		t.Fatalf("advertised ultrafast capability = %v; want true", u)
-	}
-	uFalse := codexUltrafastSupported(json.RawMessage(`[{"id":"priority"}]`))
-	if uFalse == nil || *uFalse {
-		t.Fatalf("absent ultrafast capability = %v; want false", uFalse)
-	}
-	if codexUltrafastSupported(json.RawMessage(`null`)) != nil {
-		t.Fatal("null service_tiers must remain unknown for ultrafast")
-	}
-	yes, no := true, false
-	if got := claudeFastSupported(&yes, nil); got == nil || !*got {
-		t.Fatalf("explicit Claude supports_fast_mode = %v; want true", got)
-	}
-	if got := claudeFastSupported(&no, nil); got == nil || *got {
-		t.Fatalf("explicit Claude supports_fast_mode false = %v; want false", got)
-	}
-	if got := claudeFastSupported(nil, json.RawMessage(`{"fast_mode":{"supported":true}}`)); got == nil || !*got {
-		t.Fatalf("Claude capabilities.fast_mode.supported = %v; want true", got)
-	}
-	if got := claudeFastSupported(nil, nil); got != nil {
-		t.Fatalf("absent Claude fast capability = %v; want nil", got)
 	}
 }

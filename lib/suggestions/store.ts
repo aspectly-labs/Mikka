@@ -34,8 +34,8 @@ export async function keepEnabledSources<T extends { userId: string; source: str
 }
 
 /**
- * Rates each new notification once with the attention model (R-20) and
- * stores it; repeats are skipped before any model call. Every level the
+ * Skips stored notifications before any model call and rates each new
+ * notification with the attention model (R-20). Every level the
  * Decisions API gives but low shows in 建议; what it says to hand over goes on
  * its matter, which the person's Coordinator is handed (lib/attention/store.ts).
  * Each stored item is then
@@ -44,18 +44,28 @@ export async function keepEnabledSources<T extends { userId: string; source: str
  * Notifications from a Composio app the person turned off as a source are dropped first.
  */
 export async function ingestNotifications(incoming: readonly ExternalNotification[], { route = true } = {}) {
-  // One batch shares its admission/billing reads (decisionBatchCache): a webhook
-  // delivery judges every notification it carries against the same workspace.
+  const notifications = await keepEnabledSources(incoming)
+  if (!notifications.length) return
+  // Match stored positions only. Duplicate new items still compete at the unique insert.
+  const { rows: matches } = await db.execute<{ idx: number }>(sql`
+    SELECT (n.ord - 1)::int AS idx
+    FROM unnest(
+      ${sql.param(notifications.map(n => n.userId))}::text[],
+      ${sql.param(notifications.map(n => n.source))}::text[],
+      ${sql.param(notifications.map(n => n.externalId))}::text[]
+    ) WITH ORDINALITY AS n("userId", source, "externalId", ord)
+    JOIN ${suggestions} USING ("userId", source, "externalId")
+  `)
+  const seen = new Set(matches.map(row => row.idx))
+
+  // A webhook can span recipients. Admission and billing reads are cached by workspace.
   const { decisionBatchCache } = await import('@/lib/abuse/context')
   return decisionBatchCache.run(new Map(), async () => {
   const woken = new Set<string>()
   const actionItems = new Map<string, ActionTitleInput[]>()
   let unresolved = false
-  const notifications = await keepEnabledSources(incoming)
-  await Promise.all(notifications.map(async notification => {
-    const [seen] = await db.select({ id: suggestions.id }).from(suggestions)
-      .where(and(eq(suggestions.userId, notification.userId), eq(suggestions.source, notification.source), eq(suggestions.externalId, notification.externalId))).limit(1)
-    if (seen) return
+  await Promise.all(notifications.map(async (notification, index) => {
+    if (seen.has(index)) return
     const now = new Date()
     const { same, matters, ids } = await judgmentContext(notification.userId, notification.matterKey, now)
     const score = await scoreNotification(notification, matters, same, now)

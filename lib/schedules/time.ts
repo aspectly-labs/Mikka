@@ -2,7 +2,7 @@ import { ScheduleError, type Definition } from './contract'
 import { nextCron } from './cron'
 import { resolveLocal, timezone, wall } from './wall-time'
 
-export { dailyTimeRepeats, resolveLocal, timezone } from './wall-time'
+export { resolveLocal, timezone } from './wall-time'
 
 export function nextTime(def: Definition, after: Date, creating = false): Date | null {
   const zone = timezone(def.timezone)
@@ -30,10 +30,7 @@ export function nextTime(def: Definition, after: Date, creating = false): Date |
   throw new ScheduleError('noNextExecution', 400)
 }
 
-/**
- * Whether a daily time occurs twice on some day of the coming year in this zone (the hour repeated when clocks go
- * back), so the person must choose the earlier or the later one: the editor never chooses for them.
- */
+/** Manual schedules only run on command. */
 export function runsOnSchedule(def: Pick<Definition, 'timing'>): boolean {
   return def.timing.kind !== 'manual'
 }

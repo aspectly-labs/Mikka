@@ -101,7 +101,7 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
     assert.equal((await call(token.token, other.id)).status, 403)
   })
   await t.test('workspace resolver uses token workspace over cookie and refuses explicit mismatch', async () => {
-    const result = await fetch(`${origin}/api/workspace?`, { headers: { authorization: `Bearer ${token.token}`, cookie: 'mikka-workspace=elsewhere' } })
+    const result = await fetch(`${origin}/api/workspace?`, { headers: { authorization: `BeArEr ${token.token}`, cookie: 'mikka-workspace=elsewhere' } })
     assert.equal(result.status, 200)
     const data = await result.json()
     assert.equal(data.workspace.id, ws.id)

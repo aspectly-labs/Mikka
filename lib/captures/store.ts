@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { causeFields } from '@mikka/protocol/coded-error'
 import {
   CAPTURE_EXTENSIONS, CAPTURE_MAX_BYTES, RECORDING_MAX_SECONDS, captureKind, captureProblem, cleanCaptureTitle, recordingStep, sniffCaptureType,
@@ -16,13 +16,11 @@ import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, headArti
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
 import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
-import { captureView, configuredSkillRefs, createCaptureReads, createCaptureShare, loadedSkillRefs, profileWithMark, revokeCaptureShares, type RunAgentProfileMarkRow } from './capture-reads'
+import { captureView, captureViewColumns, configuredSkillRefs, loadedSkillRefs, profileWithMark, type RunAgentProfileMarkRow } from './capture-reads'
 import { currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, runRecordings, type CaptureOwner } from './recording-store'
 
-export { createCaptureShare, currentRecording, failRecording, markRecordingStarted, openRecording, recordStep, recordingSteps, revokeCaptureShares, runRecordings, type CaptureOwner }
-export const { readCapture, sharedCapture } = createCaptureReads({
-  getObjectBytes: getArtifactObjectBytes,
-})
+export { currentRecording, failRecording, markRecordingStarted, openRecording, recordStep, recordingSteps, runRecordings, type CaptureOwner }
+export { readCapture, sharedCapture } from './capture-reads'
 
 // Screenshots and screen recordings in Neon (whose, which run, share links)
 // with their files in the artifacts bucket. Every read is scoped to the run's
@@ -77,7 +75,7 @@ async function writableSaveCapture(owner: CaptureOwner, input: { bytes: Uint8Arr
   const [row] = await db.insert(runCaptures).values({
     id, userId: owner.userId, runId: owner.runId, issueId: owner.issueId, botId: owner.botId,
     kind: captureKind(contentType), contentType, source: input.source, status: 'ready', title, durationMs: input.durationMs ?? null, ...file,
-  }).returning()
+  }).returning(captureViewColumns)
   taskActivityChanged(db, owner.runId)
   return captureView(row)
 }
@@ -146,7 +144,10 @@ async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequ
 }
 
 async function openUpload(owner: CaptureOwner, captureId: string) {
-  const [row] = await db.select().from(runCaptures).where(and(
+  const [row] = await db.select({
+    id: runCaptures.id, source: runCaptures.source, storageKey: runCaptures.storageKey,
+    contentType: runCaptures.contentType, size: runCaptures.size, expiresAt: runCaptures.expiresAt,
+  }).from(runCaptures).where(and(
     eq(runCaptures.id, captureId), eq(runCaptures.runId, owner.runId), eq(runCaptures.userId, owner.userId), eq(runCaptures.status, 'uploading'),
   )).limit(1)
   return row && row.expiresAt && row.expiresAt.getTime() > Date.now() ? row : null
@@ -192,7 +193,11 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const ownedUpload = and(eq(runCaptures.id, captureId), eq(runCaptures.runId, owner.runId),
     eq(runCaptures.userId, owner.userId), eq(runCaptures.source, 'local'))
   const unexpired = sql`${runCaptures.expiresAt} > now()`
-  const [row] = await db.select().from(runCaptures).where(and(ownedUpload, unexpired,
+  const [row] = await db.select({
+    ...captureViewColumns, status: runCaptures.status, storageKey: runCaptures.storageKey,
+    expiresAt: runCaptures.expiresAt, sha256: runCaptures.sha256,
+    inlineContent: sql<Row['inlineContent']>`case when ${runCaptures.status} = 'uploading' then ${runCaptures.inlineContent} end`,
+  }).from(runCaptures).where(and(ownedUpload, unexpired,
     inArray(runCaptures.status, ['uploading', 'ready']))).limit(1)
   if (row?.status === 'ready') return captureView(row)
   if (!row?.storageKey || !row.expiresAt || row.expiresAt.getTime() <= Date.now() || !row.size) {
@@ -201,7 +206,7 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const stagingKey = row.storageKey
 
   // Only a lost conditional update needs a fresh read of the other writer's result.
-  const readyUpload = async () => (await db.select().from(runCaptures).where(and(
+  const readyUpload = async () => (await db.select(captureViewColumns).from(runCaptures).where(and(
     ownedUpload, unexpired, eq(runCaptures.status, 'ready'),
   )).limit(1))[0]
   const storage = artifactStorage()
@@ -253,7 +258,7 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const verifiedKey = storage === 'r2' ? storageKey(owner, crypto.randomUUID(), row.contentType) : row.storageKey
   if (storage === 'r2') await putArtifactObject(verifiedKey, new Uint8Array(bytes), row.contentType)
   const [ready] = await db.update(runCaptures).set({ status: 'ready', storageKey: verifiedKey, inlineContent: storage === 'inline' ? Buffer.from(bytes) : null, updatedAt: new Date() })
-    .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning()
+    .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning(captureViewColumns)
   if (storage === 'r2') {
     // The upload URL may still recreate its staging object until it expires.
     // Its eventual cleanup requires an object-storage lifecycle rule.
@@ -280,7 +285,10 @@ export async function withRecordingFinalization(row: Row, finalize: (current: Ro
       await client.query("SET LOCAL statement_timeout = '110s'")
       await client.query("SET LOCAL idle_in_transaction_session_timeout = '120s'")
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`capture-finalize:${row.id}`])
-      const [current] = await db.select().from(runCaptures).where(and(eq(runCaptures.id, row.id), eq(runCaptures.userId, row.userId))).limit(1)
+      const [current] = await db.select({
+        ...getTableColumns(runCaptures),
+        inlineContent: sql<Row['inlineContent']>`case when ${runCaptures.status} = 'recording' then ${runCaptures.inlineContent} end`,
+      }).from(runCaptures).where(and(eq(runCaptures.id, row.id), eq(runCaptures.userId, row.userId))).limit(1)
       if (current?.status === 'ready') return captureView(current)
       if (!current || current.status !== 'recording') return { error: 'conflict' as const, message: 'The recording already ended.' }
       try { return await finalize(current) }
@@ -313,20 +321,20 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   const cleanup = () => artifactStorage() === 'r2'
     ? deleteCaptureObject(storageKey(row, fileId, 'video/mp4'), 'recording orphan', AbortSignal.timeout(5_000))
     : Promise.resolve()
-  let ready: Row | null
+  let ready: CaptureView | null
   try {
     const file = await place(row, fileId, input.bytes, 'video/mp4', signal)
     ready = await db.transaction(async tx => {
       signal?.throwIfAborted()
       const [saved] = await tx.update(runCaptures).set({ status: 'ready', ...file, durationMs: input.durationMs, expiresAt: null, updatedAt: new Date() })
-        .where(and(eq(runCaptures.id, row.id), eq(runCaptures.userId, row.userId), eq(runCaptures.status, 'recording'))).returning()
+        .where(and(eq(runCaptures.id, row.id), eq(runCaptures.userId, row.userId), eq(runCaptures.status, 'recording'))).returning(captureViewColumns)
       if (!saved) return null
       if (input.steps !== undefined) {
         await tx.delete(runCaptureSteps).where(and(eq(runCaptureSteps.captureId, row.id), eq(runCaptureSteps.userId, row.userId)))
         if (input.steps.length) await tx.insert(runCaptureSteps).values(stepRows(row.id, row.userId, input.steps))
       }
       signal?.throwIfAborted()
-      return saved
+      return captureView(saved)
     })
   } catch (error) {
     await cleanup()
@@ -334,7 +342,7 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   }
   if (!ready) await cleanup()
   if (ready) taskActivityChanged(db, row.runId)
-  return ready ? captureView(ready) : { error: 'conflict', message: 'The recording already ended.' }
+  return ready ?? { error: 'conflict', message: 'The recording already ended.' }
 }
 
 // --- Evidence reads -----------------------------------------------------------
@@ -382,10 +390,7 @@ export async function runEvidence(userId: string, runId: string) {
   const routing = modelRoutingEvidenceSchema.safeParse(run.modelRouting)
   // Names for the identity's references, so the owner reads people and machines, not IDs.
   const labels = identity.success ? await (await import('@/lib/execution-identity-labels')).executionIdentityLabels(pool, (await import('@/lib/workspace-db')).workspacePool, userId, identity.data) : null
-  const captures = await db.select({
-    id: runCaptures.id, kind: runCaptures.kind, contentType: runCaptures.contentType, title: runCaptures.title,
-    size: runCaptures.size, durationMs: runCaptures.durationMs, source: runCaptures.source, createdAt: runCaptures.createdAt,
-  }).from(runCaptures)
+  const captures = await db.select(captureViewColumns).from(runCaptures)
     .where(and(eq(runCaptures.runId, runId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).orderBy(asc(runCaptures.createdAt))
   const documents = await runArtifactSubmissions(pool, userId, [runId])
   const recording = await db.select({ id: runCaptures.id }).from(runCaptures)

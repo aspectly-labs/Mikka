@@ -1,4 +1,4 @@
-import type { FactoryStage } from './contract';
+import type { FactoryOutcome, FactoryStage } from './contract';
 import { maskFactoryNote } from './note-mask';
 import { publicFactoryStage, type FactoryPublicStage } from './public-flow';
 
@@ -58,6 +58,7 @@ const REPAIR_FAILURES = new Set(['run_failed', 'factoryEvidenceMismatch']);
 export function projectFactoryAttempts(
   attempts: readonly FactoryAttemptViewSource[],
   transitions: readonly FactoryAttemptTransitionSource[] = [],
+  outcome?: FactoryOutcome,
 ): Map<string, FactoryAttemptPresentation> {
   const ordered = [...attempts].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
   const byId = new Map(ordered.map(attempt => [attempt.id, attempt]));
@@ -78,8 +79,9 @@ export function projectFactoryAttempts(
     const sameEpoch = Boolean(parent && (parent.requestEpoch ?? null) === (attempt.requestEpoch ?? null));
     const inherited = sameEpoch && parent ? result.get(parent.id) : undefined;
     const epoch = attempt.requestEpoch ?? null;
-    let role = roleForStage(attempt.stage), revisionOf: string | null = null;
-    if (attempt.stage === 'execute' && transition?.kind !== 'request_epoch') {
+    const stage = publicFactoryStage(attempt.stage, 'pending', false, outcome);
+    let role = stage === 'triage' ? null : roleForStage(attempt.stage), revisionOf: string | null = null;
+    if (role === 'implement' && transition?.kind !== 'request_epoch') {
       const repair = sameEpoch && (transition?.action === 'repair' ||
         (transition?.action === 'retry' && REPAIR_FAILURES.has(parent?.reasonCode ?? '')));
       if (repair) {
@@ -92,7 +94,7 @@ export function projectFactoryAttempts(
     }
     result.set(attempt.id, {
       // A cancelled attempt still ran its original stage; status is a separate field.
-      stage: publicFactoryStage(attempt.stage, 'pending', false), role,
+      stage, role,
       title: factoryAttemptTitle(attempt.summary, attempt.completionSummary, attempt.reason), revisionOf,
     });
     if (attempt.stage === 'execute' && attempt.runId) executions.set(epoch, attempt.id);

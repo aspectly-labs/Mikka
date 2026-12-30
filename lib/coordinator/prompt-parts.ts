@@ -34,18 +34,10 @@ export function cachedContextLines(...parts: string[]): string {
   return parts.filter(Boolean).join('\n')
 }
 
-/**
- * Keep a rules breakpoint before the repository/model context: a repository push or a newly used repository
- * can change that context between turns, while the rules and tool definitions remain reusable.
- *
- * `profile` is what Mikka has learnt about the person; it rides with the memory
- * rather than in `tail`, so it is part of the system digest and the provider
- * caches it from one turn to the next instead of paying for it every turn.
- * The person's own notes outrank Mikka's deductions. Keep them first, in their own section.
- */
-export function promptWithCachedContext(rules: string, github: string, memory: string, tail: string, profile = ''): { instructions: string; stable: number; stableRules: number } {
+/** The person's own notes outrank Mikka's deductions. Keep them first, in their own section. */
+export function promptWithCachedContext(rules: string, github: string, memory: string, tail: string, profile = ''): { instructions: string } {
   const prefix = github ? `${rules}\n${github}` : rules
   const notes = memory ? `${prefix}\n\n## What the person asked you to remember\n${memory}` : prefix
   const context = profile ? `${notes}\n\n${profile}` : notes
-  return { stableRules: rules.length, stable: prefix.length, instructions: context + tail }
+  return { instructions: context + tail }
 }
