@@ -201,9 +201,14 @@ it.each(['codex', 'claude_code'] as const)('%s stops its actual CLI immediately 
   const finished = collect(session)
   const file = join(f.config, 'fixture-process.json')
   const receipt = await waitFor(() => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')) as { pid: number; prompts: number })
-  const began = Date.now(); f.gate.revoke()
-  await finished
-  expect(Date.now() - began).toBeLessThan(5000)
+  const kill = vi.spyOn(process, 'kill')
+  try {
+    const began = Date.now(); f.gate.revoke()
+    await finished
+    expect(Date.now() - began).toBeLessThan(5000)
+    expect(kill.mock.calls.filter(([pid]) => pid === -receipt.pid).map(([, signal]) => signal))
+      .toEqual(['SIGTERM', 'SIGKILL'])
+  } finally { kill.mockRestore() }
   expect(() => process.kill(receipt.pid, 0)).toThrow()
   expect(f.never).not.toHaveBeenCalled()
   await expect(session.send('must never be delivered')).rejects.toThrow()
