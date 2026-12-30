@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import * as Y from 'yjs'
 import { prosemirrorJSONToYDoc, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
-import { readIssueContent, WARNED_ISSUE_LIMIT, warnedIssueCount } from './issue-document-seed'
+import { readIssueContent } from './issue-document-seed'
 import { issueEditorSchemaSpec, readableIssueContentOnServer, serverIssueSchema } from './issue-editor-schema-snapshot'
 
 const readableIssueContent = (content: unknown, issueId?: string) => readableIssueContentOnServer(content, issueId)
@@ -54,10 +54,23 @@ test('a 3000-deep blockquote nest is refused without throwing', (t) => {
   assert.equal(readableIssueContent(nested(3000), 'issue-deep'), null)
 })
 
-test('the warn-dedupe set is bounded', (t) => {
-  t.mock.method(console, 'warn', () => {})
-  for (let i = 0; i < WARNED_ISSUE_LIMIT * 3; i++) readableIssueContent(null, `bulk-${i}`)
-  assert.equal(warnedIssueCount(), WARNED_ISSUE_LIMIT)
+test('invalid document warnings dedupe until the oldest of 200 issue IDs is evicted', (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const warnFor = (id: string) => assert.equal(readableIssueContentOnServer(null, `eviction-${id}`), null)
+  warnFor('oldest')
+  for (let i = 1; i < 200; i++) warnFor(String(i))
+  assert.equal(warn.mock.callCount(), 200)
+
+  warnFor('oldest')
+  assert.equal(warn.mock.callCount(), 200)
+  warnFor('newest')
+  assert.equal(warn.mock.callCount(), 201)
+  warnFor('newest')
+  assert.equal(warn.mock.callCount(), 201)
+
+  warnFor('oldest')
+  assert.equal(warn.mock.callCount(), 202)
+  assert.deepEqual(warn.mock.calls[201].arguments, ['Issue eviction-oldest has invalid content; opened read-only'])
 })
 
 test('task creation validates content with the server schema snapshot', () => {

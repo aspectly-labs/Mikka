@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { beforeEach, test } from 'node:test'
 import {
-  clearRuntimeConfigOverrides,
   ensureRuntimeConfigLoaded,
   evaluateRuntimeConfigDefinition,
   evaluateRuntimeConfigPayload,
   getRuntimeConfig,
   operationalCapsPayloadSchema,
-  overrideRuntimeConfig,
   resetRuntimeConfig,
   RUNTIME_CONFIG_DEFINITIONS,
   RUNTIME_CONFIG_FLAG_PATTERN,
@@ -34,10 +31,7 @@ const VALID_OFFER = {
   endAt: '2026-12-01T00:00:00Z',
 }
 
-beforeEach(() => {
-  resetRuntimeConfig()
-  clearRuntimeConfigOverrides()
-})
+beforeEach(resetRuntimeConfig)
 
 test('every RUNTIME_CONFIG_DEFINITIONS entry has unique flag key, metadata, and schema-valid fallback', () => {
   const seenFlags = new Set<string>()
@@ -412,235 +406,39 @@ test('PostHog refresh reads v2 payloads, keeps cached values on outages and clea
   )
 })
 
-test('overrideRuntimeConfig wins over remote, supports explicit null, clears cleanly, validates schema, and is unreachable in production', async () => {
-  const now = Date.parse('2026-11-26T12:00:00Z')
-  setRuntimeConfigAdapter({
-    name: 'fixture',
-    async fetchPayloads() {
-      return {
-        'mikka-config-operational-caps': { maxWorkspaceBudgets: 300, maxConcurrentRunsOverride: 5 },
-        'mikka-config-billing-active-offer': VALID_OFFER,
-      }
-    },
-  })
-  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now }), true)
-
-  overrideRuntimeConfig('operationalCaps', { maxWorkspaceBudgets: 50, maxConcurrentRunsOverride: 2 })
-  overrideRuntimeConfig('billingActiveOffer', null)
-
-  assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {}, now }), {
-    maxWorkspaceBudgets: 50,
-    maxConcurrentRunsOverride: 2,
-  })
-  // Explicit null override must win over cached remote non-null offer
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now }), null)
-
-  // Stored on the well-known globalThis symbol
-  const symbolMap = (globalThis as Record<symbol, Map<string, unknown> | undefined>)[
-    Symbol.for('mikka.runtimeConfigOverrides')
-  ]
-  assert.ok(symbolMap instanceof Map)
-  assert.equal(symbolMap.has('operationalCaps'), true)
-  assert.equal(symbolMap.has('billingActiveOffer'), true)
-
-  // Invalid override value throws ZodError
-  assert.throws(() => {
-    overrideRuntimeConfig('operationalCaps', {
-      maxWorkspaceBudgets: -5,
-      maxConcurrentRunsOverride: null,
-    })
-  })
-
-  // Clearing single key restores remote value
-  overrideRuntimeConfig('operationalCaps', undefined)
-  assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {}, now }), {
-    maxWorkspaceBudgets: 300,
-    maxConcurrentRunsOverride: 5,
-  })
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now }), null)
-
-  // Clearing all overrides restores remaining remote values
-  clearRuntimeConfigOverrides()
-  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env: {}, now }), VALID_OFFER)
-
-  // Production / deployment / malformed-stage guards throw and leave overrides untouched
-  const blockedEnvs = [
-    { NODE_ENV: 'production' },
-    { MIKKA_DEPLOYMENT_STAGE: 'production' },
-    { MIKKA_DEPLOYMENT_STAGE: 'preview' },
-    { MIKKA_DEPLOYMENT_STAGE: 'development' },
-    { MIKKA_DEPLOYMENT_STAGE: 'staging' },
-  ]
-  for (const env of blockedEnvs) {
-    assert.throws(
-      () => overrideRuntimeConfig('operationalCaps', { maxWorkspaceBudgets: 1, maxConcurrentRunsOverride: 1 }, env),
-      /overrideRuntimeConfig is for tests only/,
-      JSON.stringify(env),
-    )
-    assert.throws(
-      () => clearRuntimeConfigOverrides(env),
-      /overrideRuntimeConfig is for tests only/,
-      JSON.stringify(env),
-    )
+test('runtime config validates replacement payloads and evaluates cached validity windows', async () => {
+  const start = Date.parse(VALID_OFFER.startAt)
+  const end = Date.parse(VALID_OFFER.endAt)
+  const env = {}
+  const offerFlag = RUNTIME_CONFIG_DEFINITIONS.billingActiveOffer.flag
+  const capsFlag = RUNTIME_CONFIG_DEFINITIONS.operationalCaps.flag
+  const bannerFlag = RUNTIME_CONFIG_DEFINITIONS.announcementBanner.flag
+  const banner = {
+    enabled: true, id: 'timed-banner', message: 'Limited time notice',
+    startAt: VALID_OFFER.startAt, endAt: VALID_OFFER.endAt,
   }
-  assert.equal(getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets, 300)
-
-  // Even when an override exists in tests, getRuntimeConfig never returns it for production/deployed/malformed env
-  overrideRuntimeConfig('operationalCaps', { maxWorkspaceBudgets: 77, maxConcurrentRunsOverride: 3 })
-  assert.equal(getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets, 77)
-  for (const env of blockedEnvs) {
-    assert.equal(
-      getRuntimeConfig('operationalCaps', { env, now }).maxWorkspaceBudgets,
-      300,
-      `getRuntimeConfig must ignore test overrides for ${JSON.stringify(env)}`,
-    )
+  let reply: Record<string, unknown> | null = {
+    [offerFlag]: VALID_OFFER, [bannerFlag]: banner, [capsFlag]: { maxWorkspaceBudgets: 300, maxConcurrentRunsOverride: 5 },
   }
-  clearRuntimeConfigOverrides()
+  setRuntimeConfigAdapter({ name: 'fixture', async fetchPayloads() { return reply } })
+  assert.equal(await ensureRuntimeConfigLoaded({ env, now: start }), true)
+  assert.equal(getRuntimeConfig('billingActiveOffer', { env, now: start - 1 }), null)
+  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env, now: start }), VALID_OFFER)
+  assert.equal(getRuntimeConfig('billingActiveOffer', { env, now: end }), null)
+  assert.deepEqual(getRuntimeConfig('announcementBanner', { env, now: start }), { ...banner, tone: 'info' })
+  assert.deepEqual(getRuntimeConfig('announcementBanner', { env, now: end }), RUNTIME_CONFIG_DEFINITIONS.announcementBanner.fallback)
 
-  // Verify no production file imports or references overrideRuntimeConfig
-  const files = execFileSync(
-    'git',
-    ['grep', '-l', '--untracked', 'overrideRuntimeConfig', '--', '.', ':!docs'],
-    { encoding: 'utf8' },
-  )
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-  const productionFiles = files.filter(
-    file =>
-      file !== 'lib/runtime-config/index.ts'
-      && file !== 'scripts/knip-production-baseline.json'
-      && !/(\.test|\.db)\.(ts|mts|mjs)$/.test(file)
-      && !file.startsWith('tests/'),
-  )
-  assert.deepEqual(productionFiles, [])
-})
+  let now = start + REFRESH_INTERVAL_MS
+  reply = null
+  assert.equal(await ensureRuntimeConfigLoaded({ env, now }), false)
+  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env, now }), VALID_OFFER)
 
-test('overrideRuntimeConfig enforces live runtimeEnv guards even when empty env is passed and ignores overrides in getRuntimeConfig', () => {
-  const moduleUrl = new URL('./index.ts', import.meta.url).href
-  const liveBlockedCases: Array<Record<string, string>> = [
-    { NODE_ENV: 'production' },
-    { MIKKA_DEPLOYMENT_STAGE: 'production' },
-    { MIKKA_DEPLOYMENT_STAGE: 'preview' },
-    { MIKKA_DEPLOYMENT_STAGE: 'development' },
-    { MIKKA_DEPLOYMENT_STAGE: 'staging' },
-  ]
-
-  const baseEnv: Record<string, string | undefined> = { ...process.env }
-  delete baseEnv.NODE_ENV
-  delete baseEnv.MIKKA_DEPLOYMENT_STAGE
-  delete baseEnv.MIKKA_DEPLOYMENT_ENVIRONMENT
-
-  const script = `
-    import assert from 'node:assert/strict'
-    import {
-      clearRuntimeConfigOverrides,
-      evaluateRuntimeConfigDefinition,
-      getRuntimeConfig,
-      operationalCapsPayloadSchema,
-      overrideRuntimeConfig,
-      RUNTIME_CONFIG_DEFINITIONS,
-    } from ${JSON.stringify(moduleUrl)}
-
-    assert.throws(
-      () => overrideRuntimeConfig('operationalCaps', { maxWorkspaceBudgets: 1, maxConcurrentRunsOverride: 1 }, {}),
-      /overrideRuntimeConfig is for tests only/,
-    )
-    assert.throws(
-      () => clearRuntimeConfigOverrides({}),
-      /overrideRuntimeConfig is for tests only/,
-    )
-
-    // Even if the globalThis override map is tampered with directly, getRuntimeConfig must ignore it
-    globalThis[Symbol.for('mikka.runtimeConfigOverrides')] = new Map([
-      ['operationalCaps', { maxWorkspaceBudgets: 1, maxConcurrentRunsOverride: 1 }],
-    ])
-    assert.deepEqual(getRuntimeConfig('operationalCaps'), RUNTIME_CONFIG_DEFINITIONS.operationalCaps.fallback)
-    assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {} }), RUNTIME_CONFIG_DEFINITIONS.operationalCaps.fallback)
-
-    if (process.env.MIKKA_DEPLOYMENT_STAGE === 'staging') {
-      const localOnly = {
-        key: 'localOnly',
-        flag: 'mikka-config-local-only',
-        owner: 'platform-ops',
-        description: 'Local-only test def',
-        environments: ['local'],
-        schema: operationalCapsPayloadSchema,
-        fallback: { maxWorkspaceBudgets: 200, maxConcurrentRunsOverride: null },
-      }
-      assert.deepEqual(
-        evaluateRuntimeConfigDefinition(localOnly, { maxWorkspaceBudgets: 999, maxConcurrentRunsOverride: 5 }),
-        localOnly.fallback,
-      )
-    }
-  `
-
-  for (const extraEnv of liveBlockedCases) {
-    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-      env: { ...baseEnv, ...extraEnv },
-      stdio: 'pipe',
-    })
-  }
-})
-
-test('overrideRuntimeConfig respects [startAt, endAt) windows and falls back to definition.fallback when expired or future', async () => {
-  const start = Date.parse('2026-11-20T00:00:00Z')
-  const mid = Date.parse('2026-11-25T12:00:00Z')
-  const end = Date.parse('2026-12-01T00:00:00Z')
-
-  // Seed cached remote payloads to verify expired overrides fall back to definition.fallback (not stale remote cache)
-  setRuntimeConfigAdapter({
-    name: 'fixture',
-    async fetchPayloads() {
-      return {
-        'mikka-config-announcement-banner': {
-          enabled: true,
-          id: 'remote-banner',
-          message: 'Cached remote banner',
-          tone: 'info',
-        },
-        'mikka-config-billing-active-offer': VALID_OFFER,
-      }
-    },
-  })
-  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: mid }), true)
-
-  overrideRuntimeConfig('billingActiveOffer', VALID_OFFER)
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now: start - 1 }), null)
-  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env: {}, now: start }), VALID_OFFER)
-  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env: {}, now: mid }), VALID_OFFER)
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now: end }), null)
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now: end + 60_000 }), null)
-
-  overrideRuntimeConfig('announcementBanner', {
-    enabled: true,
-    id: 'timed-override-banner',
-    message: 'Limited time notice',
-    startAt: '2026-11-20T00:00:00Z',
-    endAt: '2026-11-21T00:00:00Z',
-  })
-  assert.equal(getRuntimeConfig('announcementBanner', { env: {}, now: Date.parse('2026-11-20T12:00:00Z') }).enabled, true)
-  assert.deepEqual(
-    getRuntimeConfig('announcementBanner', { env: {}, now: Date.parse('2026-11-21T00:00:00Z') }),
-    RUNTIME_CONFIG_DEFINITIONS.announcementBanner.fallback,
-  )
-  assert.deepEqual(
-    getRuntimeConfig('announcementBanner', { env: {}, now: Date.parse('2026-11-22T00:00:00Z') }),
-    RUNTIME_CONFIG_DEFINITIONS.announcementBanner.fallback,
-  )
-
-  // Inverted window override also falls back cleanly
-  overrideRuntimeConfig('announcementBanner', {
-    enabled: true,
-    id: 'inverted-override',
-    message: 'Invalid window',
-    startAt: '2026-12-01T00:00:00Z',
-    endAt: '2026-11-01T00:00:00Z',
-  })
-  assert.deepEqual(
-    getRuntimeConfig('announcementBanner', { env: {}, now: mid }),
-    RUNTIME_CONFIG_DEFINITIONS.announcementBanner.fallback,
-  )
+  now += REFRESH_INTERVAL_MS
+  reply = { [offerFlag]: null, [capsFlag]: { maxWorkspaceBudgets: -5 }, [bannerFlag]: { ...banner, endAt: '2026-11-01T00:00:00Z' } }
+  assert.equal(await ensureRuntimeConfigLoaded({ env, now }), true)
+  assert.equal(getRuntimeConfig('billingActiveOffer', { env, now }), null)
+  assert.deepEqual(getRuntimeConfig('operationalCaps', { env, now }), RUNTIME_CONFIG_DEFINITIONS.operationalCaps.fallback)
+  assert.deepEqual(getRuntimeConfig('announcementBanner', { env, now }), RUNTIME_CONFIG_DEFINITIONS.announcementBanner.fallback)
 })
 
 test('getRuntimeConfig schedules throttled background refresh only for default runtimeEnv without blocking', async () => {

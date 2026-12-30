@@ -3,11 +3,9 @@
  *
  * Reads are synchronous, never throw, and never block on network I/O.
  * Precedence order:
- * 1. Test-only overrides set via `overrideRuntimeConfig` (rejected in
- *    deployments and production builds);
- * 2. Cached remote payload validated against its strict Zod schema,
+ * 1. Cached remote payload validated against its strict Zod schema,
  *    environment scope, and active `[startAt, endAt)` time window;
- * 3. The definition's schema-validated fallback.
+ * 2. The definition's schema-validated fallback.
  *
  * Remote refreshes are triggered lazily on reads using the default runtime
  * environment and throttled by `RUNTIME_CONFIG_REFRESH_MS` (no background
@@ -25,7 +23,6 @@ import {
   RUNTIME_CONFIG_DEFINITIONS,
   type RuntimeConfigDefinition,
   type RuntimeConfigEnvironment,
-  type RuntimeConfigInput,
   type RuntimeConfigKey,
   type RuntimeConfigValue,
 } from './schema'
@@ -34,10 +31,6 @@ export * from './schema'
 export * from './adapters'
 
 const RUNTIME_CONFIG_REFRESH_MS = 60_000
-
-const OVERRIDES = Symbol.for('mikka.runtimeConfigOverrides')
-
-type OverridesMap = Map<RuntimeConfigKey, unknown>
 
 interface RuntimeConfigState {
   payloads: Record<string, unknown> | null
@@ -68,16 +61,6 @@ function resolveRuntimeEnvironmentName(env: EnvMap): RuntimeConfigEnvironment | 
     return runtimeConfigEnvironment(env)
   } catch {
     return null
-  }
-}
-
-function isProductionOrDeploymentEnv(env: EnvMap): boolean {
-  if (env.NODE_ENV === 'production') return true
-  try {
-    return Boolean(deploymentStage(env))
-  } catch {
-    // Malformed MIKKA_DEPLOYMENT_STAGE fails closed as deployed.
-    return true
   }
 }
 
@@ -139,44 +122,6 @@ export function evaluateRuntimeConfigPayload<K extends RuntimeConfigKey>(
   return evaluateRuntimeConfigDefinition(definition, raw, options) as RuntimeConfigValue<K>
 }
 
-function testOverrides(): OverridesMap | undefined {
-  return (globalThis as { [OVERRIDES]?: OverridesMap })[OVERRIDES]
-}
-
-function assertTestOnlyOverrides(env: EnvMap = runtimeEnv()): void {
-  const liveEnv = runtimeEnv()
-  if (isProductionOrDeploymentEnv(liveEnv) || (env !== liveEnv && isProductionOrDeploymentEnv(env))) {
-    throw new Error('overrideRuntimeConfig is for tests only')
-  }
-}
-
-/**
- * Tests only: sets a typed runtime-config override (`undefined` clears it)
- * ahead of remote payloads. Throws in deployments and production builds;
- * only test files may import it (`runtime-config.test.ts` checks both).
- */
-export function overrideRuntimeConfig<K extends RuntimeConfigKey>(
-  key: K,
-  value: RuntimeConfigInput<K> | undefined,
-  env: EnvMap = runtimeEnv(),
-): void {
-  assertTestOnlyOverrides(env)
-  const holder = globalThis as { [OVERRIDES]?: OverridesMap }
-  const map = holder[OVERRIDES] ??= new Map<RuntimeConfigKey, unknown>()
-  if (value === undefined) {
-    map.delete(key)
-    return
-  }
-  const parsed = RUNTIME_CONFIG_DEFINITIONS[key].schema.parse(value)
-  map.set(key, parsed)
-}
-
-/** Tests only: clears all runtime-config overrides. */
-export function clearRuntimeConfigOverrides(env: EnvMap = runtimeEnv()): void {
-  assertTestOnlyOverrides(env)
-  testOverrides()?.clear()
-}
-
 /** Lazy reads and async callers share the same request and retry window. */
 function refreshIfDue(env: EnvMap, now: number, environment = resolveRuntimeEnvironmentName(env)): boolean | Promise<boolean> {
   if (state.pending) return state.pending
@@ -227,15 +172,6 @@ export function getRuntimeConfig<K extends RuntimeConfigKey>(
   const now = options.now ?? Date.now()
   const environment = resolveRuntimeEnvironmentName(env)
   if (env === defaultEnv) void refreshIfDue(env, now, environment)
-
-  const allowOverrides = !isProductionOrDeploymentEnv(defaultEnv)
-    && (env === defaultEnv || !isProductionOrDeploymentEnv(env))
-  if (allowOverrides) {
-    const overrides = testOverrides()
-    if (overrides?.has(key)) {
-      return evaluateRuntimeConfigPayload(key, overrides.get(key), { now, environment })
-    }
-  }
 
   const raw = state.payloads && Object.hasOwn(state.payloads, definition.flag) ? state.payloads[definition.flag] : undefined
   return evaluateRuntimeConfigPayload(key, raw, { now, environment })

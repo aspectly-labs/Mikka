@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import {
-  clearRuntimeConfigOverrides,
+  ensureRuntimeConfigLoaded,
   getRuntimeConfig,
-  overrideRuntimeConfig,
   resetRuntimeConfig,
+  RUNTIME_CONFIG_DEFINITIONS,
+  setRuntimeConfigAdapter,
 } from '@/lib/runtime-config'
 import { deploymentMode } from './edition'
 import {
@@ -225,16 +226,23 @@ test('WorkspaceCapabilities resolves consistently across every edition, deployme
   })
 })
 
-test('WorkspaceCapabilities honors active planEntitlementOverrides from runtime-config and ignores expired windows', () => {
+test('WorkspaceCapabilities honors active planEntitlementOverrides from runtime-config and ignores expired windows', async () => {
   const now = new Date('2026-11-20T12:00:00Z')
   const env = { NODE_ENV: 'test' }
+  let configLoads = 0
   try {
-    overrideRuntimeConfig('planEntitlementOverrides', {
-      approvalTemplateLimit: { free: 5, pro: 250, enterprise: 2000, community: 150 },
-      hostedMaxInFlight: { free: 12, pro: 48, enterprise: 256 },
-      startAt: '2026-11-20T00:00:00Z',
-      endAt: '2026-11-21T00:00:00Z',
-    }, env)
+    resetRuntimeConfig()
+    setRuntimeConfigAdapter({ name: 'governance-fixture', async fetchPayloads() {
+      configLoads++
+      return { [RUNTIME_CONFIG_DEFINITIONS.planEntitlementOverrides.flag]: {
+        approvalTemplateLimit: { free: 5, pro: 250, enterprise: 2000, community: 150 },
+        hostedMaxInFlight: { free: 12, pro: 48, enterprise: 256 },
+        startAt: '2026-11-20T00:00:00Z',
+        endAt: '2026-11-21T00:00:00Z',
+      } }
+    } })
+    assert.equal(await ensureRuntimeConfigLoaded({ env, now: now.getTime() }), true)
+    assert.equal(configLoads, 1)
     const activeOverride = getRuntimeConfig('planEntitlementOverrides', { env, now: now.getTime() })
     assert.ok(activeOverride)
 
@@ -270,7 +278,6 @@ test('WorkspaceCapabilities honors active planEntitlementOverrides from runtime-
     assert.equal(expired.approvalTemplateLimit, 100)
     assert.equal(expired.hostedMaxInFlight, 32)
   } finally {
-    clearRuntimeConfigOverrides(env)
     resetRuntimeConfig()
   }
 })
@@ -283,13 +290,17 @@ test('readGovernanceLease applies active planEntitlementOverrides from runtime-c
   process.env.NODE_ENV = 'test'
   const startAt = new Date(Date.now() - 60_000).toISOString()
   const endAt = new Date(Date.now() + 60_000).toISOString()
+  let configLoads = 0
   try {
-    overrideRuntimeConfig('planEntitlementOverrides', {
-      approvalTemplateLimit: { free: 7 },
-      hostedMaxInFlight: { free: 19 },
-      startAt,
-      endAt,
-    })
+    resetRuntimeConfig()
+    setRuntimeConfigAdapter({ name: 'governance-lease-fixture', async fetchPayloads() {
+      configLoads++
+      return { [RUNTIME_CONFIG_DEFINITIONS.planEntitlementOverrides.flag]: {
+        approvalTemplateLimit: { free: 7 }, hostedMaxInFlight: { free: 19 }, startAt, endAt,
+      } }
+    } })
+    assert.equal(await ensureRuntimeConfigLoaded(), true)
+    assert.equal(configLoads, 1)
     const client = {
       query: async (sql: string) => {
         if (sql.includes('from mikka_workspaces')) return { rows: [{ kind: 'team', role: 'admin' }] }
@@ -304,7 +315,6 @@ test('readGovernanceLease applies active planEntitlementOverrides from runtime-c
     assert.equal(lease.entitlements.hostedMaxInFlight, 19)
     assert.equal(lease.entitlements.capabilities.hostedMaxInFlight, 19)
   } finally {
-    clearRuntimeConfigOverrides()
     resetRuntimeConfig()
     if (previousEdition === undefined) delete process.env.MIKKA_EDITION
     else process.env.MIKKA_EDITION = previousEdition

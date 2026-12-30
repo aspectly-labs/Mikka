@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
-import { readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
+import { factoryTaskNotDeletedSql, readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
@@ -80,6 +80,13 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   }
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
+  // Keep the deletion check outside an OR so PostgreSQL can plan it as an anti-join.
+  const candidateFilter = completed?.userId == null
+    ? sql`t."updatedAt" < ${now}::timestamptz - interval '1 minute'
+        AND ${sql.raw(factoryTaskNotDeletedSql)}
+        AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
+          AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz)`
+    : sql`t."userId"=${completed.userId} AND a."runId"=${completed.runId ?? null}::uuid`
   const { rows: candidates } = await drizzle(pool).execute<{
     id: string; userId: string; botId: string | null; runId: string
     questionPending: boolean; providerPending: boolean; providerRunId: string
@@ -105,10 +112,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       AND t.stage IN ('spec','execute','review','verify','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
-      AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
-        AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
-          AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz))
-        OR (t."userId"=${completed?.userId ?? null} AND a."runId"=${completed?.runId ?? null}::uuid))
+      AND ${candidateFilter}
       ORDER BY t."updatedAt",t.id LIMIT 40`)
   for (const candidate of candidates) {
     if (Date.now() >= deadline) { counts.deferred++; continue }

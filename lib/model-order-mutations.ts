@@ -89,7 +89,7 @@ export async function changeOrder(
       await client.query('COMMIT')
       return
     }
-    const candidates = await orderCandidates(client, scope)
+    const candidates = change.kind === 'add' || change.kind === 'harness' ? await orderCandidates(client, scope) : undefined
     const current = await readOrder(client, scope, candidates)
     let entries = current.entries
     if (!current.customized) {
@@ -100,7 +100,7 @@ export async function changeOrder(
       if (change.kind === 'reorder') change = { ...change, ids: change.ids.map(id => ids.get(id) ?? id) }
     }
     if (change.kind === 'add') {
-      const available = new Map(candidates.map(candidate => [entryKey(candidate), candidate]))
+      const available = new Set(candidates?.map(entryKey))
       const have = new Set(entries.map(entryKey))
       const added: StoredEntry[] = []
       for (const raw of z.array(candidateInput).min(1).max(100).parse(change.entries)) {
@@ -116,7 +116,7 @@ export async function changeOrder(
       const entry = entries.find(item => item.id === id)
       if (!entry) throw new ActionFailureError('executionRuleNotFound')
       const next = { ...entry, harness }
-      if (!candidates.some(candidate => entryKey(candidate) === entryKey(next))) throw new ActionFailureError('executionModelUnknown')
+      if (!candidates?.some(candidate => entryKey(candidate) === entryKey(next))) throw new ActionFailureError('executionModelUnknown')
       if (entries.some(item => item.id !== id && entryKey(item) === entryKey(next))) throw new ActionFailureError('executionRuleOrderInvalid')
       entries = entries.map(item => item.id === id ? next : item)
     } else if (change.kind === 'remove') {
@@ -136,9 +136,14 @@ export async function changeOrder(
       entries = whole ? next : entries.map(entry => moved.has(entry.id) ? next.shift()! : entry)
     }
     await client.query('DELETE FROM model_order_entries WHERE "ownerId"=$1 AND "workspaceId"=$2', [scope.ownerId, scope.workspaceId])
-    for (const [position, entry] of entries.entries()) {
-      await client.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",position,harness,model,"sourceKind","sourceId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [entry.id, scope.ownerId, scope.workspaceId, position, entry.harness, entry.model, entry.source.kind, entrySourceId(entry.source)])
+    if (entries.length) {
+      const rows = entries.map(({ id, harness, model, source }, position) => ({
+        id, position, harness, model, sourceKind: source.kind, sourceId: entrySourceId(source),
+      }))
+      await client.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",position,harness,model,"sourceKind","sourceId")
+        SELECT e.id,$1,$2,e.position,e.harness,e.model,e."sourceKind",e."sourceId"
+        FROM jsonb_to_recordset($3::jsonb) AS e(id uuid,position integer,harness text,model text,"sourceKind" text,"sourceId" uuid)`,
+        [scope.ownerId, scope.workspaceId, JSON.stringify(rows)])
     }
     await client.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized) VALUES ($1,$2,true)
       ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"updatedAt"=now()`, [scope.ownerId, scope.workspaceId])

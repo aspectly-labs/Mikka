@@ -37,9 +37,3 @@ export async function dispatchSlackAutomations(
   try { return Response.json({ queued: await fireSlackAutomations(payload as Record<string, unknown>) }, { headers: noStore }) }
   catch { return Response.json({ error: 'Could not queue automations' }, { status: 503, headers: noStore }) }
 }
-
-export async function handleSlackAutomations(request: Request, env: EnvMap = runtimeEnv()): Promise<Response> {
-  const verified = await verifySlackAutomations(request, env)
-  if (verified instanceof Response) return verified
-  return dispatchSlackAutomations(verified.payload, env)
-}

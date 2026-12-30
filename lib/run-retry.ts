@@ -122,8 +122,6 @@ export function lostRunOutcome(run: { attempt: number; stopRequestedAt: Date | n
 /** The error on a run whose machine went offline when no other machine can continue it. */
 export const DEVICE_STAYED_OFFLINE = 'The machine went offline and no other machine can continue the run.'
 
-export { remoteKey } from '@mikka/protocol/repository'
-
 export interface TakeoverCandidate {
   deviceId: string
   harnesses: readonly { harness: string; installed: boolean }[]
