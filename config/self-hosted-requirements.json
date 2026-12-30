@@ -3980,7 +3980,7 @@
     "environment": [
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "Expose the inlined build and check the minimum desktop version. A removed action stops same-origin application requests while leaving the public version endpoint available.",
+    "behavior": "Expose the inlined build and check the minimum desktop version.",
     "test": "lib/app-build.test.ts",
     "suite": "test:platform"
   },
