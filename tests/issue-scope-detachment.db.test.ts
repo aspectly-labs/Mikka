@@ -649,6 +649,9 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,events)
       assert.deepEqual((await pool.query('select status,"pullRequest","errorCode" from run_publications where "runId"=$1',[fixture.run])).rows[0],{status:'blocked',pullRequest:null,errorCode:'issue_unavailable'})
     } finally {await setMembership(owner,'active')}
+    assert.deepEqual(await publishRunResult(fixture.run, async () => {
+      throw new Error('Restoration must not re-send work that was terminally refused while suspended')
+    }), { done: true })
   })
   await scopeSubtest(t, 'membership suspension waits for an admitted provider write and its late result only records a receipt',async()=>{
     const fixture=await pendingPublicationFixture()

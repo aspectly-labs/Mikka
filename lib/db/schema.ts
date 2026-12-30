@@ -673,7 +673,8 @@ export const runPublications = pgTable('run_publications', {
   runId: uuid('runId').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
   /** Historical actor, as on agent_runs; deleting an account cannot erase a kept task's publication receipt. */
   userId: text('userId').notNull(),
-  issueId: uuid('issueId').notNull().references(() => issues.id, { onDelete: 'cascade' }),
+  /** Frozen publication subject; live Task access is derived from the Run/Thread. */
+  issueId: uuid('issueId').notNull(),
   scopeVersion: integer('scopeVersion'), issueTitle: text('issueTitle'),
   remoteUrl: text('remoteUrl').notNull(), remoteKey: text('remoteKey').notNull(),
   identifier: text('identifier'), branch: text('branch'), baseBranch: text('baseBranch'),

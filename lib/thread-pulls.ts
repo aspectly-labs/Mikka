@@ -7,8 +7,14 @@ import { GitHubAccessError } from './github/user-access-error'
 import { publishedThreadPull } from './tenant-data/thread-bindings'
 import { threadChanged } from './live/panels'
 import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from './pull-directory-mutations'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, runPublications, threads } from './db/schema'
+import { jsonbSafeUuidSql } from './primitives/jsonb-predicates'
 import { withRunWorkspace } from './run-completion'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
+
+const dialect = new PgDialect()
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -48,25 +54,43 @@ function repoNumber(url: string): { repo: string; number: number } | null {
   return m ? { repo: m[1]!, number: Number(m[2]) } : null
 }
 
-/** Pull requests published by any run of a thread's chain, newest chain run
- * first, with one merge choice per pull across all turns. */
-export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string, runIds: readonly string[]): Promise<ThreadPullRef[]> {
-  if (!runIds.length) return []
+/** Read the original PR receipts through the user's current durable Thread,
+ * never using a historical Task UUID or a list of caller-supplied Runs as authority. */
+export async function listThreadPulls(database: Pick<Pool, 'query'>, scope: {
+  ownerId: string; workspaceId: string; threadId: string; runId: string; issueId: string | null
+}): Promise<ThreadPullRef[]> {
+  return await withRunWorkspace(scope.ownerId, scope.workspaceId, () => readThreadPulls(database, scope)) ?? []
+}
+
+async function readThreadPulls(database: Pick<Pool, 'query'>, { ownerId, workspaceId, threadId, runId, issueId }: {
+  ownerId: string; workspaceId: string; threadId: string; runId: string; issueId: string | null
+}) {
+  const query = dialect.sqlToQuery(sql`SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState",
+      (r."issueId" IS NOT NULL AND r."threadReplacedBy" IS NULL AND t.archived_at IS NULL) AS "liveTask"
+     FROM ${threads} t
+     JOIN ${agentRuns} r ON r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id
+     JOIN ${runPublications} p ON p."runId"=r.id AND p."userId"=r."userId"
+     LEFT JOIN LATERAL (
+       SELECT i.state FROM thread_pull_merge_intents i JOIN ${agentRuns} x ON x.id=i."runId" AND x.thread_id=t.id
+       WHERE i."ownerId"=t.owner_id AND i."workspaceId"=t.workspace_id AND i."taskId"=r."issueId"
+         AND lower(rtrim(p."pullRequest"->>'url','/'))=lower('https://github.com/'||i.repo||'/pull/'||i.number)
+       ORDER BY (i.state='armed') DESC,i."updatedAt" DESC LIMIT 1
+     ) i ON true
+     WHERE t.id=${threadId}::uuid AND t.owner_id=${ownerId} AND t.workspace_id=${workspaceId}::uuid AND t.issue_id IS NOT DISTINCT FROM ${issueId}::uuid
+       AND EXISTS (SELECT 1 FROM ${agentRuns} seed WHERE seed.id=${runId}::uuid AND seed.thread_id=t.id AND seed."userId"=t.owner_id AND seed."workspaceId"=t.workspace_id AND seed."deletedAt" IS NULL)
+       AND (SELECT count(*) FROM ${agentRuns} m WHERE m.thread_id=t.id AND m."userId"=t.owner_id AND m."workspaceId"=t.workspace_id
+         AND m."issueId" IS NOT DISTINCT FROM t.issue_id AND m.kind<>'group_chat'
+         AND NOT EXISTS (SELECT 1 FROM ${agentRuns} parent WHERE parent.thread_id=t.id AND parent."userId"=m."userId"
+           AND parent."workspaceId"=m."workspaceId" AND parent."issueId" IS NOT DISTINCT FROM m."issueId" AND parent.kind<>'group_chat'
+           AND parent.id IN (${sql.raw(jsonbSafeUuidSql('m."questionContinuation"', 'originRunId'))}, m."retryOf", m."continuesRunId"))) = 1
+       AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND (t.issue_id IS NULL OR p."issueId"=t.issue_id)
+       AND r."deletedAt" IS NULL AND r.kind<>'group_chat' AND p."pullRequest"->>'url' IS NOT NULL
+       AND (p.status='published' OR (r."issueId" IS NULL AND p.status IN ('pending','processing')))
+     ORDER BY p."updatedAt" DESC,p."runId" LIMIT ${THREAD_PULL_PAGE_SIZE}`)
   const { rows } = await database.query<{
     runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
-    intentState: string | null
-  }>(
-    `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
-     FROM run_publications p
-     LEFT JOIN LATERAL (
-       SELECT state FROM thread_pull_merge_intents i
-       WHERE i."runId"=ANY($1::uuid[]) AND i."ownerId"=$2
-         AND lower(rtrim(p."pullRequest"->>'url','/'))=lower('https://github.com/'||i.repo||'/pull/'||i.number)
-       ORDER BY (state='armed') DESC,"updatedAt" DESC LIMIT 1
-     ) i ON true
-     WHERE p."runId"=ANY($1::uuid[]) AND p."userId"=$2 AND p.status='published' AND p."pullRequest"->>'url' IS NOT NULL
-     ORDER BY p."updatedAt" DESC,p."runId" LIMIT $3`,
-    [[...runIds], ownerId, THREAD_PULL_PAGE_SIZE])
+    intentState: string | null; liveTask: boolean
+  }>(query.sql, query.params)
   const pulls: ThreadPullRef[] = []
   for (const row of rows) {
     const url = typeof row.pullRequest?.url === 'string' ? row.pullRequest.url : null
@@ -77,9 +101,9 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
       runId: row.runId, issueId: row.issueId, repo: key.repo, number: key.number, url,
       title: typeof row.pullRequest?.title === 'string' ? row.pullRequest.title : null,
       state: raw === 'merged' || raw === 'closed' || raw === 'draft' ? raw : 'open',
-      headSha: typeof row.pullRequest?.headSha === 'string' ? row.pullRequest.headSha : null,
-      autoMerge: row.intentState === 'armed',
-      mergeIntentState: (row.intentState as ThreadPullRef['mergeIntentState']) ?? null,
+      headSha: row.liveTask && typeof row.pullRequest?.headSha === 'string' ? row.pullRequest.headSha : null,
+      autoMerge: row.liveTask && row.intentState === 'armed',
+      mergeIntentState: row.liveTask ? (row.intentState as ThreadPullRef['mergeIntentState']) ?? null : null,
     })
   }
   return pulls

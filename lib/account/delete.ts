@@ -1,6 +1,7 @@
 import { readBotsKeptAfterDeletion, lockRunsKeptAfterDeletion, releaseRetainedWorkThreads } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import type { PoolClient } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { getTableName, type Table } from 'drizzle-orm'
 import { workspaceDb } from '@/lib/workspace-db'
@@ -313,6 +314,8 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
     await client.query('delete from resource_access_grants where "subjectKind"=\'account\' and "subjectId"=$1', [userId])
     await client.query('delete from resource_access_policies where kind=\'project\' and "ownerId"=$1 and not (id=any($2::uuid[]))', [userId, plan.keptProjectIds])
   }
+  const { deleteWorkspaceRows, workspacePublicationErasure } = await import('@/lib/workspace-rows')
+  for (const workspaceId of plan.solo) await drizzle(client).execute(workspacePublicationErasure(workspaceId))
   const statements = await deletionStatements(client, userId, plan, kept)
   // Complete child deletes before attempting their execution/task parents.
   const parentOrder = ['factory_tasks', 'agent_runs', 'agents', 'bots', 'device_repos', 'devices', 'issues']
@@ -322,7 +325,6 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
   // As when a member leaves (releaseDepartingMember): paused until an admin takes the bot over, now with no owner (「待接管」).
   if (kept.bots.length) await client.query('update bots set "ownerId" = null, "archivedAt" = coalesce("archivedAt", now()), "updatedAt" = now() where id = any($1::uuid[])', [kept.bots])
   // A workspace only they belong to goes with them: every row keyed by it, whoever wrote it.
-  const { deleteWorkspaceRows } = await import('@/lib/workspace-rows')
   for (const workspaceId of plan.solo) await deleteWorkspaceRows(client, workspaceId)
   await client.query('delete from "user" where id=$1', [userId])
   for (const workspaceId of plan.shared) await workspaceListChanged(client, workspaceId, ['workspace_settings', 'issue_list', 'bot_list', 'group_list'])
