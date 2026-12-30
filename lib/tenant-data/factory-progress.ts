@@ -2,8 +2,9 @@ import { inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, runCheckpoints, runChunks, runPublications } from '../db/schema'
+import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCheckpoints, runChunks, runPublications } from '../db/schema'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
+import { taskDeletedAt } from '../task-deletion'
 import { currentTaskThreadRunSql } from '../task-thread-run'
 
 export type FactoryProgress = {
@@ -51,6 +52,11 @@ export async function readAnswerIssueStart(tx: PoolClient, task: { id: string; u
 
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
+
+// Periodic discovery skips only known deletions. Authorization still runs under the Workspace lease.
+export const factoryTaskNotDeletedSql = dialect.sqlToQuery(sql`NOT EXISTS (
+  SELECT 1 FROM ${issues} WHERE ${issues.id}=t."issueId" AND ${issues.workspaceId}=t."workspaceId"
+    AND ${taskDeletedAt(issues.content)} IS NOT NULL)`).sql
 
 export async function readFactoryProgress(tx: PoolClient, task: { id: string; userId: string; issueId: string }) {
   const query = dialect.sqlToQuery(sql`
