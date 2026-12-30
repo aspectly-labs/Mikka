@@ -7,7 +7,7 @@ import type { WorkspaceQuery } from './identity'
 export async function cleanupWorkspaceEphemera(database: WorkspaceQuery) {
   const requests = await database.query<{ count: number }>(`WITH removed AS (
     DELETE FROM coding_workspace_requests WHERE "expiresAt"<=clock_timestamp()
-      AND (result IS NOT NULL OR NOT(request->>'kind'=ANY($1::text[]))
+      AND (result IS NOT NULL OR NOT coalesce(request->>'kind'=ANY($1::text[]), false)
         OR "expiresAt"+${workspaceReceiptGrace}<=clock_timestamp())
     RETURNING "ownerId","workspaceId","runId","repoId",request,result
   ), uncertain AS (
