@@ -219,6 +219,10 @@ async function runTurn(text) {
   }
   // `PLAN` sends Codex's plan updates (`turn/plan/updated`), first the plan, then a revision.
   if (text.includes('PLAN')) {
+    const draft = { type: 'plan', id: 'proposed', text: '' }
+    item('started', draft)
+    notify('item/plan/delta', { threadId, turnId: open, itemId: draft.id, delta: 'A draft' })
+    item('completed', { ...draft, text: 'A revised plan' })
     notify('turn/plan/updated', { threadId, turnId: open, explanation: 'Small steps', plan: [{ step: 'Read the brief', status: 'inProgress' }, { step: 'Write NOTES.md', status: 'pending' }] })
     notify('turn/plan/updated', { threadId: 'foreign-thread', turnId: open, explanation: null, plan: [{ step: 'Foreign', status: 'pending' }] })
     notify('turn/plan/updated', { threadId, turnId: open, explanation: null, plan: [{ step: 'Read the brief', status: 'completed' }, { step: 'Write NOTES.md', status: 'inProgress' }] })

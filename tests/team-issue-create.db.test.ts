@@ -576,6 +576,15 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     await app.query('update team184_app_controls set "failCreate"=false where title=$1',[value.title])
     await assertTeamTask(await query(owner,value))
   })
+  await scopeSubtest(t, 'an existing team receipt cannot be replayed by another signed-in account',async()=>{
+    const value=input(teamId)
+    const saved=await query(owner,value)
+    const id=await assertTeamTask(saved)
+    assert.deepEqual(await query(stranger,value),{error:'teamIssueAccessDenied',requestId:value.requestId})
+    assert.deepEqual(await query(owner,value),saved)
+    const receipt=await app.query('select "issueId","ownerId" from team_issue_create_requests where "requestId"=$1',[value.requestId])
+    assert.deepEqual(receipt.rows,[{issueId:id,ownerId:owner}])
+  })
   await scopeSubtest(t, 'unauthorized team is rejected before an issue or request is created',async()=>{
     const value=input(teamId)
     assert.deepEqual(await query(stranger,value),{error:'teamIssueAccessDenied',requestId:value.requestId})

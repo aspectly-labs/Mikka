@@ -141,7 +141,9 @@ export function chainChunks<T extends { runId: string; chunk: Record<string, unk
   return rows.map(({ runId, chunk, at, seq }) => {
     const index = seen.get(runId) ?? 0
     seen.set(runId, index + 1)
-    const scoped: Record<string, unknown> = { ...chunk }
+    const scoped: Record<string, unknown> = chunk.type === 'data-plan-delta'
+      ? { type: chunk.type, id: chunk.id, delta: chunk.data }
+      : { ...chunk }
     if (chunk.toolCallId !== undefined) scoped.toolCallId = runScoped(runId, String(chunk.toolCallId))
     if (chunk.id !== undefined) scoped.id = runScoped(runId, String(chunk.id))
     else if (chunk.toolCallId === undefined) scoped.id = runScoped(runId, `#${seq ?? index}`)

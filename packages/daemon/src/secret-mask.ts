@@ -24,10 +24,12 @@ type Chunk = Record<string, unknown>
 
 const DELTAS: Record<string, { prefix: string; idField: string; textField: string }> = {
   "text-delta": { prefix: "text", idField: "id", textField: "delta" },
+  "data-plan-delta": { prefix: "plan", idField: "id", textField: "data" },
   "reasoning-delta": { prefix: "reasoning", idField: "id", textField: "delta" },
   "tool-input-delta": { prefix: "tool", idField: "toolCallId", textField: "inputTextDelta" },
 }
 const ENDS: Record<string, { prefix: string; idField: string; deltaType: string }> = {
+  "text-start": { prefix: "plan", idField: "id", deltaType: "data-plan-delta" },
   "text-end": { prefix: "text", idField: "id", deltaType: "text-delta" },
   "reasoning-end": { prefix: "reasoning", idField: "id", deltaType: "reasoning-delta" },
   "tool-input-available": { prefix: "tool", idField: "toolCallId", deltaType: "tool-input-delta" },
@@ -154,6 +156,7 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
     const sep = key.indexOf(":")
     const prefix = key.slice(0, sep), id = key.slice(sep + 1)
     const masked = text(held)
+    if (prefix === "plan") return { type: "data-plan-delta", id, data: masked, transient: true }
     return (prefix === "tool"
       ? { type: "tool-input-delta", toolCallId: id, inputTextDelta: masked }
       : { type: DELTA_FOR_PREFIX[prefix], id, delta: masked }) as RunChunk

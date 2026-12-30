@@ -185,6 +185,14 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       await started(daemon, runId)
       await ended(daemon, runId)
       const chunks = server.chunksFor(runId)
+      if (harness === "codex") {
+        expect(chunks.filter(c => "id" in c && c.id === "proposed")).toEqual([
+          { type: "data-plan-delta", id: "proposed", data: "A draft", transient: true },
+          { type: "text-start", id: "proposed" },
+          { type: "text-delta", id: "proposed", delta: "A revised plan" },
+          { type: "text-end", id: "proposed" },
+        ])
+      }
       const calls = chunks.flatMap(c => c.type === "tool-input-available" && ["todowrite", "update_plan"].includes(c.toolName.toLowerCase()) ? [c] : [])
       const lists = calls.map(c => {
         const input = c.input as { todos?: { content: string; status: string }[]; plan?: { step: string; status: string }[] }

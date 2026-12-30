@@ -14,7 +14,7 @@ The reviewed [core definition](../../../lib/factory/core-blueprint.json) supplie
 
 A blueprint transition that needs a plan binds to the specific document the person reviewed. The authenticated preview and approval use the same run, session and request epoch. The approved, masked text is stored in `factory_spec_approvals.specification` and sent to implementation, review and repair independently of the activity history. Each accepted condition has a stable ID. See [the plan approval contract](../../factory/flow.md#what-a-plan-approval-covers).
 
-An attempt can be pending after a human retry and before the Bot asks a device to run it. A current Worker preference could otherwise replace the original subscription during that interval. Before binding work, the host compares the new source to the most recent binding in the same task, request epoch and stage. A failed or never-started attempt still owns its choice. A different key or subscription aborts the transaction. Moving to another device with a new per-agent binding requires the same authorized connection and revision. The initial choice of a different role remains independent.
+An attempt can be pending after a human retry and before the Bot asks a device to run it. A current Worker preference could otherwise replace the original subscription during that interval. Before binding work, the host compares the new source to the most recent binding in the same task, request epoch and stage. A failed or never-started attempt still owns its choice. A different key or subscription aborts the transaction. A local attempt remains on the admitted device. Changing a default or losing the device never moves the attempt. The initial choice of a different role remains independent.
 
 ## Identity at each stage
 
@@ -32,7 +32,7 @@ A removed or deconfigured device leaves its saved choice unavailable. New chat c
 
 A direct reply finishes at handoff. Inspecting files on the user's behalf requires a Worker with a read-only assignment. Its submitted report completes the answer without a candidate, a pull request or a human approval. Retain both the authorized arrival and the exact completion edges. Never reissue a completed grant.
 
-A new inspection or an amendment after acceptance requires a new, verified owner request. Reopen the board only if the completed attempt itself closed that exact revision. Record who requested the new work. Preserve the previous answer or accepted artifact, use the producer's account and working directory, and keep the normal startup checks. An explanation, a retry, or a delayed completion cannot reopen the task. If the person has since closed, cancelled or marked the issue as a duplicate, leave that decision intact.
+A requested revision before acceptance stays with the producer under the admitted outcome. After acceptance, a new request for work creates a linked task and thread through [fresh intake](../../../lib/factory/foreman-decision.ts). The same fresh admission applies when crossing between read-only inspection and implementation. Keep prior results and charges, and leave earlier grants and approvals behind. An explanation, a retry or a delayed completion cannot reopen the task. See [native conversations](2026-12-30-1919-native-conversations.md).
 
 ## Rationale and evidence
 

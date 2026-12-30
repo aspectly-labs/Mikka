@@ -145,7 +145,7 @@ export function codexItemChunks(
             { type: "text-delta", id: item.id, delta: message.text },
             { type: "text-end", id: item.id },
           ]
-        : []
+        : item.type === "plan" ? [{ type: "text-start", id: item.id }, { type: "text-end", id: item.id }] : []
     }
     case "reasoning":
       return phase === "completed" && streamed.has(item.id)
@@ -651,6 +651,14 @@ export class CodexAdapter implements AgentAdapter {
           if (progress.threadId === sessionId && progress.turnId === activeTurn && typeof progress.delta === 'string' && progress.delta.length > 0) queue.progress()
           return
         }
+        // Codex may revise a proposed plan on completion. Its draft must
+        // never enter the answer, exports or the next turn's input.
+        case "item/plan/delta": {
+          const { threadId, itemId, delta } = params as DeltaNotification
+          if (threadId === sessionId && typeof delta === "string" && delta)
+            queue.chunk({ type: "data-plan-delta", id: itemId, data: delta, transient: true })
+          return
+        }
         case "item/agentMessage/delta": {
           const { itemId, delta } = params as DeltaNotification
           // An empty delta must not hide the completed item's full message.
@@ -975,8 +983,9 @@ export class CodexAdapter implements AgentAdapter {
         cwd: ctx.worktree,
         // Apply the same read-only boundary to the thread and the plan turn.
         approvalPolicy: "never",
-        sandbox: planTask ? "read-only" : "danger-full-access",
-        developerInstructions: ctx.instructions(planTask ? 'plan' : goal ? 'goal' : undefined),
+        ...(planTask
+          ? { sandbox: "read-only", developerInstructions: ctx.instructions('plan') }
+          : { sandbox: "danger-full-access", developerInstructions: ctx.instructions(goal ? 'goal' : undefined) }),
         ...(options.model ? { model: options.model } : {}),
         ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
       }

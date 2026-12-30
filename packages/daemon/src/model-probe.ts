@@ -89,7 +89,7 @@ export function installedBinary(harness: ProbedHarness, override?: string) {
   return candidates.find(file => {
     if (!isAbsolute(file)) return false
     const info = statSync(file, { throwIfNoEntry: false })
-    return info?.isFile() && Boolean(info.mode & 0o111)
+    return info?.isFile() && (process.platform === "win32" || Boolean(info.mode & 0o111))
   })
 }
 

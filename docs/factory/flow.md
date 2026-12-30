@@ -29,7 +29,7 @@ Direct answers and files finish within their thread. An issue with a candidate u
 
 ## Conversation and history
 
-Use the originating thread for continuations. The root retains the original request. Current status, stop requests and failure come from the latest execution. The host binds an attempt to its request epoch. A new request cannot reuse the previous request's completion or a decision on another candidate.
+Use the originating thread for [native continuations](../design/decisions/2026-12-30-1919-native-conversations.md). A new assignment after acceptance or across the read-only boundary enters the Blueprint afresh. Route an interactive harness reply to its original callback. The Factory question endpoint below applies only to questions created by Factory. The root retains the original request. Current status, stop requests and failure come from the latest execution. The host binds an attempt to its request epoch. A new request cannot reuse the previous request's completion or a decision on another candidate.
 
 [Thread history](../../lib/thread-history-read.ts) groups output by its producing run. A checkpoint records the turn's patch separately from the cumulative workspace recovery data. A history read returns a bounded summary and references to the exact document versions. A detail read checks access to the same thread and run before returning the patch. Large or unavailable diffs have an explicit state. Never substitute the latest workspace diff for a previous turn. Reopening a document after a later edit should show the version that was delivered then.
 

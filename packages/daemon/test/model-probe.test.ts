@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { runCli } from "../src/cli"
 import { Daemon } from "../src/main"
-import { parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
+import { installedBinary, parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
 import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
@@ -88,6 +88,20 @@ process.stdin.on("data", chunk => {
 }
 
 describe("probing a CLI", () => {
+  it("discovers Windows CLI programs without Unix execute bits and still excludes directories", () => {
+    const bin = tempDir()
+    const cli = join(bin, "codex.exe")
+    writeFileSync(cli, "", { mode: 0o600 })
+    if (process.platform !== "win32") expect(installedBinary("codex", cli)).toBeUndefined()
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }))
+    try {
+      expect(installedBinary("codex", cli)).toBe(cli)
+      expect(installedBinary("claude_code", bin)).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("uses a direct kill for a PID-less spawn fixture and does not signal the daemon's process group", async () => {
     const scratch = tempDir()
     const events = new EventEmitter()

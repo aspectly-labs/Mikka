@@ -39,11 +39,13 @@ export async function queueLocalFactoryEntry(input: Admission, workspaceId: stri
     // without allowing it to create a second run if its row disappeared.
     return await acceptLocalRun({ ...input, replayRunId: result.runId }, existing)
   } catch (error) {
-    if (error instanceof FactoryError && error.code === 'factoryReplayMismatch') throw new ActionFailureError('runDispatchKeyConflict')
+    if (error instanceof FactoryError && error.code === 'factoryReplayMismatch')
+      throw new ActionFailureError('runDispatchKeyConflict', undefined, undefined, { cause: error })
     if (error instanceof FactoryError && error.code === 'factorySourceMismatch') {
       if (input.dispatch && (await (existing ?? pool).query(...pgStatement(sql`SELECT id FROM ${agentRuns}
-        WHERE "userId"=${userId} AND "workspaceId"=${workspaceId} AND "dispatchKey"=${input.dispatch.requestKey}`))).rowCount) throw new ActionFailureError('runDispatchKeyConflict')
-      throw new ActionFailureError('runInvalid')
+        WHERE "userId"=${userId} AND "workspaceId"=${workspaceId} AND "dispatchKey"=${input.dispatch.requestKey}`))).rowCount)
+        throw new ActionFailureError('runDispatchKeyConflict', undefined, undefined, { cause: error })
+      throw new ActionFailureError('runInvalid', undefined, undefined, { cause: error })
     }
     throw error
   }

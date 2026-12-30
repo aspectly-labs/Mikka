@@ -313,7 +313,8 @@ async function continueThread(
   // A late steer must not turn into a fresh worker dispatch after the old
   // session ended. The owner UI resubmits against the exact Foreman turn.
   assertPlanSelection(planSelection)
-  if (isOwnerSource(source) && !systemEvent && !codexGoal &&
+  // An explicitly selected, still-enabled plan is the same command as /plan.
+  if (isOwnerSource(source) && !systemEvent && !codexGoal && planSelection?.expected !== true &&
       (!control || control.kind === 'client_composed')) {
     const { factoryReplyTarget } = await import('./tenant-data/standalone-replies')
     if (await factoryReplyTarget(pool, userId, chain.threadId, latest.runId)) throw new ActionFailureError('threadReplaced')

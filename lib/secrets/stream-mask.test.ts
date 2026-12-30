@@ -12,6 +12,14 @@ const ENDS = ['text-end', 'reasoning-end', 'finish', 'error', 'abort', null] as 
 
 type Chunk = Record<string, unknown>
 
+test('a proposed plan is masked separately from its authoritative body', () => {
+  const parts = ['review ' + SECRET.slice(0, 9), SECRET.slice(9) + ' today']
+    .map(data => ({ type:'data-plan-delta', id:'plan', data, transient:true }))
+  const out = maskStreamedChunks([...parts, {type:'text-start', id:'plan'}], mask)
+  assert.equal(out.slice(0, 2).map(part => part.data).join(''), mask('review ' + SECRET + ' today'))
+  assert.deepEqual(out[2], {type:'text-start', id:'plan'})
+})
+
 test('a value split over deltas of one batch is masked whole, for every end kind and delta size', () => {
   let combos = 0
   for (const text of TEXTS) for (const end of ENDS) for (const size of [1, 2, 5, text.length]) {

@@ -117,6 +117,7 @@ before(async () => {
   stub('../lib/thread-lifecycle-owner.ts', { readOwnedThread: async (_db: unknown, owner: { ownerId: string; threadId: string; workspaceId: string }) =>
     owner.ownerId === OWNER && owner.threadId === THREAD && owner.workspaceId === WORKSPACE ? fixtureChain() : null })
   stub('../lib/thread-submission.ts', { threadReplyTarget: async () => CHILD })
+  stub('../lib/thread-delivery-queue.ts', { threadDeliveryView: async () => ({ modes: [], queued: [] }) })
   stub('../lib/thread-chunks.ts', { readThreadChunks: async () => ({ chunks: [], cursor: null, append: false }), threadChunkCursor: z.unknown() })
   const questionStates = () => questionState ? new Map([[ORIGIN, questionState]]) : new Map()
   stub('../lib/issue-thread-questions.ts', {

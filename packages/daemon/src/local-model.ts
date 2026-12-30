@@ -32,9 +32,9 @@ export async function verifyLocalModel(model: string, port: number, signal: Abor
     })
     if (!response.ok) throw new Error('localModelUnavailable')
     listing = await response.json() as { data?: { id?: unknown }[] } | null
-  } catch {
+  } catch (error) {
     signal.throwIfAborted()
-    throw new Error('localModelUnavailable')
+    throw new Error('localModelUnavailable', { cause: error })
   }
   if (!Array.isArray(listing?.data) || !listing.data.some(row => row?.id === model))
     throw new Error('localModelNotListed')

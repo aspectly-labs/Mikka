@@ -26,6 +26,10 @@ Scope account data by the canonical server URL including its base path, the auth
 
 A new device registration cannot relocate a previous turn. Resolve the thread's Foreman separately from the machine that runs an assigned Worker. Display only models available to that Foreman. Removing an idle device retires its registration in the same transaction. Keep the selected identity unavailable until its owner explicitly replaces it. Active turns must finish or be stopped first.
 
+## Factory history on a personal device
+
+A local transcript belongs to the device's harness. Mikka shows only Bot conversations, tasks and history that the signed-in account can open in its selected Factory. Joining the same Factory does not grant access to private messages. On sign-out every Mikka window returns to sign-in, discarding its open tabs, drafts and live subscriptions. Closing a window discards that window's temporary tabs. Leave the local harness installation, files and provider login alone. See [native conversations](2026-12-30-1919-native-conversations.md).
+
 ## Acceptance
 
 - Sign in to the official service, change a model, sign out and use a self-hosted account with the same account ID. Before the self-hosted configuration arrives, no cloud preferences, keys, tabs or running jobs are visible. Afterward only the self-hosted configuration is active. Disconnect the server and verify zero requests to Mikka Cloud.
