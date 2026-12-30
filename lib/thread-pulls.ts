@@ -7,8 +7,13 @@ import { GitHubAccessError } from './github/user-access-error'
 import { publishedThreadPull } from './tenant-data/thread-bindings'
 import { threadChanged } from './live/panels'
 import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from './pull-directory-mutations'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, runPublications, threads } from './db/schema'
 import { withRunWorkspace } from './run-completion'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
+
+const dialect = new PgDialect()
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -59,28 +64,27 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, scope: {
 async function readThreadPulls(database: Pick<Pool, 'query'>, { ownerId, workspaceId, threadId, runId, issueId }: {
   ownerId: string; workspaceId: string; threadId: string; runId: string; issueId: string | null
 }) {
-  const { rows } = await database.query<{
-    runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
-    intentState: string | null; liveTask: boolean
-  }>(
-    `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState",
+  const query = dialect.sqlToQuery(sql`SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState",
       (r."issueId" IS NOT NULL AND r."threadReplacedBy" IS NULL AND t.archived_at IS NULL) AS "liveTask"
-     FROM threads t
-     JOIN agent_runs r ON r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id
-     JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId"
+     FROM ${threads} t
+     JOIN ${agentRuns} r ON r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id
+     JOIN ${runPublications} p ON p."runId"=r.id AND p."userId"=r."userId"
      LEFT JOIN LATERAL (
-       SELECT i.state FROM thread_pull_merge_intents i JOIN agent_runs x ON x.id=i."runId" AND x.thread_id=t.id
+       SELECT i.state FROM thread_pull_merge_intents i JOIN ${agentRuns} x ON x.id=i."runId" AND x.thread_id=t.id
        WHERE i."ownerId"=t.owner_id AND i."workspaceId"=t.workspace_id AND i."taskId"=r."issueId"
          AND lower(rtrim(p."pullRequest"->>'url','/'))=lower('https://github.com/'||i.repo||'/pull/'||i.number)
        ORDER BY (i.state='armed') DESC,i."updatedAt" DESC LIMIT 1
      ) i ON true
-     WHERE t.id=$3 AND t.owner_id=$2 AND t.workspace_id=$4 AND t.issue_id IS NOT DISTINCT FROM $5::uuid
-       AND EXISTS (SELECT 1 FROM agent_runs seed WHERE seed.id=$1 AND seed.thread_id=t.id AND seed."userId"=t.owner_id AND seed."workspaceId"=t.workspace_id AND seed."deletedAt" IS NULL)
+     WHERE t.id=${threadId}::uuid AND t.owner_id=${ownerId} AND t.workspace_id=${workspaceId}::uuid AND t.issue_id IS NOT DISTINCT FROM ${issueId}::uuid
+       AND EXISTS (SELECT 1 FROM ${agentRuns} seed WHERE seed.id=${runId}::uuid AND seed.thread_id=t.id AND seed."userId"=t.owner_id AND seed."workspaceId"=t.workspace_id AND seed."deletedAt" IS NULL)
        AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND (t.issue_id IS NULL OR p."issueId"=t.issue_id)
        AND r."deletedAt" IS NULL AND r.kind<>'group_chat' AND p."pullRequest"->>'url' IS NOT NULL
        AND (p.status='published' OR (r."issueId" IS NULL AND p.status IN ('pending','processing')))
-     ORDER BY p."updatedAt" DESC,p."runId" LIMIT $6`,
-    [runId, ownerId, threadId, workspaceId, issueId, THREAD_PULL_PAGE_SIZE])
+     ORDER BY p."updatedAt" DESC,p."runId" LIMIT ${THREAD_PULL_PAGE_SIZE}`)
+  const { rows } = await database.query<{
+    runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
+    intentState: string | null; liveTask: boolean
+  }>(query.sql, query.params)
   const pulls: ThreadPullRef[] = []
   for (const row of rows) {
     const url = typeof row.pullRequest?.url === 'string' ? row.pullRequest.url : null
