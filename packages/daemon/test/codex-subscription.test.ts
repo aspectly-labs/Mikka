@@ -120,6 +120,45 @@ it('retains only the JSON-RPC library numeric rejection code when the wire code 
   expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture-secret');expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture-access');
 });
 
+it("warns with the outer RPC code while the run and provider use the structured turn error", async () => {
+  const { adapter, options } = await fixture()
+  const logger = options.log.child<string>({})
+  const warn = vi.spyOn(logger, "warn")
+  vi.spyOn(options.log, "child").mockReturnValue(logger)
+  const rpc = {
+    code: -32603, message: "fixture-secret-outer",
+    data: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } },
+  }
+  await expect(adapter.start({ ...options, prompt: "DIAGNOSTIC " + JSON.stringify({ rpc }) })).rejects.toMatchObject({
+    name: "ProviderFailureError",
+    providerFailure: { kind: "auth", status: 401 },
+    failureDetails: { runId: options.runId, category: "subscription", status: 401 },
+    cause: { code: -32603 },
+  })
+  expect(warn).toHaveBeenCalledWith({
+    event: "codex_subscription_turn_failed", phase: "turn_start", category: "rpc_refused", rpcCode: -32603,
+  }, "Codex subscription turn failed")
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("fixture-secret")
+})
+
+it.each([
+  { error: { codexErrorInfo: "contextWindowExceeded", message: "fixture-secret" }, owner: "contextWindowExceeded", run: { category: "context_length" }, kind: "auth" },
+  { error: { message: "unexpected status 403" }, owner: "unauthorized", run: { category: "access_denied", status: 403 }, kind: "auth" },
+  { error: { codexErrorInfo: "serverOverloaded", message: "fixture-secret" }, owner: "serverOverloaded", run: { category: "provider" }, kind: "unavailable" },
+])("uses the final $run.category diagnosis and retains only missing notification fields", async ({ error, owner, run, kind }) => {
+  const { adapter, options } = await fixture()
+  const notification = { codexErrorInfo: "unauthorized", message: "fixture-secret-notification" }
+  const session = await adapter.start({ ...options, prompt: "DIAGNOSTIC " + JSON.stringify({ notification, error }) })
+  const events = []
+  for await (const event of session.events()) events.push(event)
+  expect(events.at(-1)).toMatchObject({
+    type: "exit", outcome: "failed", error: `Codex subscription execution failed (turn_completed: ${owner})`,
+    failureDetails: run, providerFailure: { kind },
+  })
+  expect(events.at(-1)).not.toHaveProperty("providerFailure.status")
+  expect(JSON.stringify(events)).not.toContain("fixture-secret")
+})
+
 it("keeps notification-only provider details when the failed turn omits its error", async () => {
   const { adapter, options } = await fixture()
   const session = await adapter.start({ ...options, prompt: "DIAGNOSTIC " + JSON.stringify({ notification: { message: 'unexpected status 401: {"error":{"type":"authentication_error","message":"Session expired"}}', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } } }) })
