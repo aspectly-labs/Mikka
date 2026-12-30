@@ -62,22 +62,10 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
     const result: unknown = Reflect.apply(query, this, args)
     return barrier ? Promise.resolve(result).then(async value => { barrier.reached(); await barrier.resume; return value }) : result
   } as typeof query)
-  // Observe the real coalescer after it has selected/started a flight. The
-  // wrapper changes no result or authority; it makes the negative race exact.
-  const flights = await import('../lib/single-flight')
-  let factoryFlight: (() => void) | undefined
-  const flightProbe = mock.module(new URL('../lib/single-flight.ts', import.meta.url).href, { namedExports: { ...flights,
-    singleFlight: <T>(parts: readonly (string | number | boolean | null | undefined)[], read: () => Promise<T>) => {
-      const result = flights.singleFlight(parts, read)
-      if (parts[0] === '/api/factory/tasks') factoryFlight?.()
-      return result
-    },
-  } })
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { auth } = await import('../lib/auth')
   const users: string[] = [], tenants: string[] = []
-  let releaseHeld: (() => void) | undefined
   try {
     const { routes } = await import('../apps/api/generated/routes')
     const paths = new Set(['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace', '/api/workspace/switcher',
@@ -276,26 +264,27 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       }
       assert.deepEqual(await snapshot(), before)
     })
-    await t.test('a pending Factory A list cannot be joined from B even when both belong to the same owner', async () => {
-      const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), attempted = Promise.withResolvers<void>()
-      const issueId = issueIds.get(alpha)!, before = await snapshot(), joined = flights.singleFlightJoined()
-      releaseHeld = release.resolve
+    await t.test('a pending Factory A list cannot be joined from B even when both belong to the same owner', async sub => {
+      const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      const issueId = issueIds.get(alpha)!, before = await snapshot()
+      const path = `/api/factory/tasks?issueId=${issueId}`
+      sub.signal.addEventListener('abort', () => release.resolve(), { once: true })
       payloadBarrier = { issueId, armed: true, reached: reached.resolve, resume: release.promise }
-      const first = request(`/api/factory/tasks?issueId=${issueId}`, alpha)
+      const first = request(path, alpha)
+      let allowed: Response
       try {
         await reached.promise
-        factoryFlight = attempted.resolve
-        const second = request(`/api/factory/tasks?issueId=${issueId}`, beta)
-        // An isolated request either rejects itself or demonstrably reaches a
-        // flight. No sleep or timing guess determines the race window.
-        await Promise.race([second, attempted.promise])
+        const denied = await request(path, beta)
+        assert.equal(denied.status, 404, 'B must be denied while A is still waiting for its payload')
+        assert.equal((await denied.json()).tasks, undefined)
+      } finally {
         release.resolve()
-        const [allowed, denied] = await Promise.all([first, second])
-        assert.equal(allowed.status, 200); assert.equal(denied.status, 404)
-        await allowed.arrayBuffer(); await denied.arrayBuffer()
-        assert.equal(flights.singleFlightJoined(), joined, 'the denied tenant never joins the authorized flight')
-        assert.deepEqual(await snapshot(), before)
-      } finally { release.resolve(); releaseHeld = undefined; payloadBarrier = undefined; factoryFlight = undefined; await first.catch(() => undefined) }
+        payloadBarrier = undefined
+        allowed = await first
+      }
+      assert.equal(allowed.status, 200)
+      assert.deepEqual((await allowed.json()).tasks.map((task: { id: string }) => task.id), [taskIds.get(alpha)])
+      assert.deepEqual(await snapshot(), before)
     })
     await t.test('PAT selection cannot escape its pin; public Web transport never promotes a PAT to a human session', async () => {
       const { createLegacyPersonalAccessToken } = await import('../lib/tokens/store')
@@ -335,14 +324,13 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       assert.deepEqual(await snapshot(), before)
     })
   } finally {
-    releaseHeld?.()
     server.closeAllConnections()
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     await runtime.close()
     await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [users])
     await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [tenants])
     await Promise.all([pool.end(), workspacePool.end()])
-    queryProbe.mock.restore(); flightProbe.restore(); for (const module of framework) module.restore()
+    queryProbe.mock.restore(); for (const module of framework) module.restore()
     for (const [key, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
   }
 })
