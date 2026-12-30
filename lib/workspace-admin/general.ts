@@ -16,7 +16,7 @@ import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import { updateWorkspaceInput, type UpdateWorkspaceInput } from './general-input'
 import { isReservedWorkspaceSlug } from '@/lib/workspace-slug'
-import { ownerListChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '../live/lists'
+import { ownerListChanged, workspaceListChanged, workspaceListScopeChanged } from '../live/lists'
 import { markReviewSessionsRevoked, drainRevokedReviewSessions } from '../coding-workspace/review-sessions'
 
 export type MainTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -276,7 +276,6 @@ async function deleteWorkspaceRecords(actorId: string, workspaceId: string, conf
     // Every account keeps its one personal workspace (decision 2026-11-01-2310); only a team workspace is deleted.
     if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonalDelete')
     if (typed !== workspace.name) throw new WorkspaceError('workspaceDeleteNameMismatch')
-    const before = await workspaceListScopesBeforeChange(tx, workspaceId)
     const teamRows = await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId)).for('update')
     const teamIds = teamRows.map(row => row.id)
     const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
@@ -302,16 +301,18 @@ async function deleteWorkspaceRecords(actorId: string, workspaceId: string, conf
     if (teamIds.length) await tx.delete(teamMembers).where(inArray(teamMembers.teamId, teamIds))
     const deletedTeams = (await tx.delete(teams).where(eq(teams.workspaceId, workspaceId)).returning({ id: teams.id })).length
     const invitations = (await tx.delete(workspaceInvitations).where(eq(workspaceInvitations.workspaceId, workspaceId)).returning({ id: workspaceInvitations.id })).length
-    const members = (await tx.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)).returning({ id: workspaceMembers.userId })).length
+    const members = await tx.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId))
+      .returning({ ownerId: workspaceMembers.userId, status: workspaceMembers.status })
     await tx.delete(workspaceSlugRedirects).where(eq(workspaceSlugRedirects.workspaceId, workspaceId))
     await tx.delete(workspaces).where(eq(workspaces.id, workspaceId))
-    await workspaceListScopeChanged(tx, workspaceId, before)
+    const before = members.filter(member => member.status === 'active').map(({ ownerId }) => ({ ownerId, workspaceId: workspace.id }))
+    await workspaceListScopeChanged(tx, workspace.id, before, 'deleted')
 
     const [next] = await tx.select({ id: workspaces.id }).from(workspaces)
       .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
       .where(and(eq(workspaceMembers.userId, actorId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaces.createdAt)).limit(1)
     return {
-      deleted: { ...app, projects: deletedProjects, teams: deletedTeams, invitations, members },
+      deleted: { ...app, projects: deletedProjects, teams: deletedTeams, invitations, members: members.length },
       nextWorkspaceId: next?.id ?? null,
     }
   }) } finally { await drainRevokedReviewSessions(pool, reviewIds) }
