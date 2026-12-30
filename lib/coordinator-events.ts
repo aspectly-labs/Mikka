@@ -118,8 +118,8 @@ export function runCredentialSwitchedEvent(run: { id: string; userId: string; bo
   }
 }
 
-/** A subscription's quota ran out mid-run and nothing could go on with it: the run is paused for the person. */
-export function runQuotaPausedEvent(run: { id: string; userId: string; botId?: string | null; issueId: string | null }, from: QuotaSubscription, resetsAt: string | null, why: 'apiKeyAfterQuotaOff' | 'noApiKey'): CoordinatorEventInput {
+/** The run is paused on its original subscription until the owner decides. */
+export function runQuotaPausedEvent(run: { id: string; userId: string; botId?: string | null; issueId: string | null }, from: QuotaSubscription, resetsAt: string | null): CoordinatorEventInput {
   return {
     userId: run.userId,
     botId: run.botId ?? null,
@@ -128,8 +128,8 @@ export function runQuotaPausedEvent(run: { id: string; userId: string; botId?: s
     issueId: run.issueId,
     runId: run.id,
     payload: {
-      reason: 'quota_exhausted', provider: from.provider, connectionId: from.connectionId, resetsAt, why,
-      actions: [{ action: 'addApiKey' }, { action: 'retryAfterReset', at: resetsAt }],
+      reason: 'quota_exhausted', provider: from.provider, connectionId: from.connectionId, resetsAt, why: 'ownerChoiceRequired',
+      actions: [{ action: 'chooseApiKey' }, { action: 'retryAfterReset', at: resetsAt }],
     },
   }
 }

@@ -54,13 +54,14 @@ test('domain acceptance rejects every non-default lease recovery request before 
 })
 
 test('automatic review permits only fixed selected subscription sources before payment', () => {
-  const state = { keys: { apiKeyAfterQuota: false, keys: [] }, management: { profiles: CASES.map(item => ({ enabled: true, harness: item.harness, model: fixed(item) })) } }
+  const state = { keys: { quotaRecovery: 'owner_choice', keys: [] }, management: { profiles: CASES.map(item => ({ enabled: true, harness: item.harness, model: fixed(item) })) } }
   assert.doesNotThrow(() => reviewGuard(state, { ...scope(), cases: CASES }))
   for (const model of [{ mode: 'inherit' }, { ...fixed(CASES[0]), model: 'claude-opus-4-8' },
     { ...fixed(CASES[0]), source: { kind: 'api_key', keyId: id(45) } },
     { ...fixed(CASES[0]), source: { kind: 'subscription', connectionId: id(99) } }])
     assert.throws(() => reviewGuard({ ...state, management: { profiles: [{ enabled: true, model }] } }, { ...scope(), cases: CASES }), { code: 'review_model_unbounded' })
-  assert.throws(() => reviewGuard({ ...state, keys: { apiKeyAfterQuota: true, keys: [apiKey([CASES[0].model], 'anthropic')] } }, { ...scope(), cases: CASES }), { code: 'paid_fallback_enabled' })
+  for (const keys of [undefined, {}, { keys: [] }, { quotaRecovery: false, keys: [] }, { quotaRecovery: 'unknown', keys: [apiKey()] }])
+    assert.throws(() => reviewGuard({ ...state, keys }, { ...scope(), cases: CASES }), { code: 'quota_recovery_unverified' })
 })
 
 test('useful titles remain clean while deterministic internal metadata binds SHA, scope and model', () => {
@@ -74,7 +75,7 @@ test('useful titles remain clean while deterministic internal metadata binds SHA
   assert.notEqual(a.fingerprint, caseFingerprint(options, CASES[1]))
 })
 
-function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback = false,
+function fixture({ badEnvironment = false, unsafeProfile = false, quotaRecovery = 'owner_choice',
   quotaCase, refuseCase, wrongRunModel = false, failMachine = false, changedBuild = false,
   uncertainDispatch, keyCatalog, catalog = CASES, entries = [], settledBusinessStatus = 'todo',
   missingSource, chatModel = 'claude', foreignRun = false, foreignEpoch = false, changedEpoch = false,
@@ -231,8 +232,8 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       if (action === 'workspace.switchWorkspace') { workspace = args[0]; return rpc({ ok: true, data: { workspaceId: workspace } }) }
       if (action === 'project-resources.listProjectResources') return rpc(resources())
       if (action === 'bots.listBots') return rpc([{ id: botId, name: 'PRIVATE_BOT_NAME' }])
-      if (action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback,
-        keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
+      if (action === 'model-api-keys.getApiKeys') return rpc({ quotaRecovery: typeof quotaRecovery === 'function' ? quotaRecovery() : quotaRecovery,
+        keys: keyCatalog ?? [{ ...apiKey(), token: 'PRIVATE_API_KEY' }] })
       if (action === 'model-order.getModelOrder') return rpc({ candidates: catalog.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
         source: fixed(item).source, credentialOwnerId: ownerId })), entries })
       if (action === 'execution-settings.getBotModelMenu') return rpc({ current: { kind: 'subscription', chosen: true,
@@ -433,7 +434,6 @@ test('workflow rerun detects retained internal fingerprints and never submits or
 })
 
 for (const [name, options, code] of [['inherited review Profile', { unsafeProfile: true }, 'review_model_unbounded'],
-  ['API key fallback', { paidFallback: true }, 'paid_fallback_enabled'],
   ['Environment harness mismatch', { badEnvironment: true }, 'environment_incompatible']]) {
   test(name + ' blocks before any paid submission without editing existing configuration', async () => {
     const f = fixture(options), report = await f.run()
@@ -450,35 +450,45 @@ test('one quota-blocked subscription does not prevent the other real path', asyn
   assert.equal(f.runs.length, 1); assert.equal(f.runs[0].item.id, 'codex')
 })
 
-test('enabled quota fallback with unrelated owner keys cannot reroute fixed small subscription paths', async () => {
-  const f = fixture({ paidFallback: true, keyCatalog: [apiKey()] }), report = await f.run()
-  assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
-  assert.equal(report.preflight.apiKeyFallbackDisabled, false)
-  assert.equal(report.preflight.ownChatKeyFallbackReachable, false)
-  assert.equal(f.runs.length, 2)
-  assert.deepEqual([...new Set(f.calls.map(call => call.body?.action).filter(action => /Fallback|ApiKey|chooseBotModel/i.test(action)))], ['model-api-keys.getApiKeys'])
-})
-
-test('same-model owner chat keys block before payment while a custom Anthropic-only key has no chat fallback path', async () => {
-  for (const item of CASES) {
-    const f = fixture({ paidFallback: true, chatModel: item.id, keyCatalog: [apiKey([item.model], 'custom')] }), report = await f.run()
-    assert.ok(report.cases.every(row => row.failure?.code === 'paid_fallback_enabled'), JSON.stringify(report))
-    assert.equal(f.issues.length, 0); assert.equal(f.runs.length, 0)
+test('unverified quota recovery stops before any setup or payment regardless of the key catalog', async () => {
+  for (const quotaRecovery of [null, false, 'unknown']) for (const keyCatalog of [[], [apiKey()], [apiKey([CASES[0].model], 'custom')]]) {
+    const f = fixture({ quotaRecovery, keyCatalog }), report = await f.run()
+    assert.equal(report.failure?.code, 'quota_recovery_unverified', JSON.stringify(report))
+    assert.equal(f.issues.length, 0); assert.equal(f.profiles.length, 0); assert.equal(f.runs.length, 0)
+    assert.ok(!f.calls.some(call => call.method === 'PATCH' || call.path === '/api/agents/eve/v1/session' && !!call.body?.message))
   }
-  const f = fixture({ paidFallback: true, keyCatalog: [apiKey([CASES[0].model], 'custom', 'anthropic')] }), report = await f.run()
-  assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
 })
 
-test('fallback reachability follows the actual Coordinator model, never the other fixed producer model', async () => {
-  const f = fixture({ paidFallback: true, chatModel: 'claude', keyCatalog: [apiKey([CASES[1].model], 'openai')] }), report = await f.run()
-  assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
-  assert.equal(report.preflight.selection.coordinatorModel, CASES[0].model)
-  assert.equal(report.preflight.ownChatKeyFallbackReachable, false)
+test('losing the owner-choice guarantee between inventory reads stops every following case', async () => {
+  for (const unreadable of [false, true]) {
+    let reads = 0
+    const f = fixture({ quotaRecovery: () => {
+      if (++reads !== 2) return 'owner_choice'
+      if (unreadable) throw Error('PRIVATE_READ_ERROR')
+      return null
+    } })
+    const report = await f.run()
+    assert.equal(report.cases.length, 1)
+    assert.equal(report.cases[0].failure.code, 'quota_recovery_unverified')
+    assert.equal(reads, 2)
+    assert.equal(f.issues.length, 0); assert.equal(f.profiles.length, 0); assert.equal(f.runs.length, 0)
+  }
 })
 
-test('missing or unknown owner API key catalog fields are never treated as proof that fallback is absent', async () => {
+test('an owner choice capability allows the pinned subscription even beside a key that serves its exact model', async () => {
+  for (const item of CASES) {
+    const f = fixture({ chatModel: item.id, keyCatalog: [apiKey([item.model], 'custom')] }), report = await f.run()
+    assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
+    assert.equal(report.preflight.quotaRecovery, 'owner_choice')
+    assert.equal(report.preflight.selection.coordinatorModel, item.model)
+    assert.equal(f.runs.length, 2)
+    assert.deepEqual([...new Set(f.calls.map(call => call.body?.action).filter(action => /ApiKey|chooseBotModel/i.test(action)))], ['model-api-keys.getApiKeys'])
+  }
+})
+
+test('an invalid API key catalog still blocks an owner choice server', async () => {
   for (const keyCatalog of [{}, [{ id: id(44), models: [] }], [{ ...apiKey(), provider: 'unknown' }], [{ ...apiKey(), models: null }]]) {
-    const f = fixture({ paidFallback: true, keyCatalog }), report = await f.run()
+    const f = fixture({ keyCatalog }), report = await f.run()
     assert.equal(report.failure?.code, 'response_invalid', JSON.stringify(report))
     assert.equal(report.failure?.detail, 'api_key_catalog')
     assert.equal(f.issues.length, 0); assert.equal(f.profiles.length, 0); assert.equal(f.runs.length, 0)

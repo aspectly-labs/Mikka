@@ -38,6 +38,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       CREATE TABLE bots (id uuid PRIMARY KEY, "workspaceId" uuid NOT NULL, "ownerId" text);
       CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,kind text NOT NULL CHECK (kind IN ('personal','team')), "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,status text);
+      CREATE TABLE bot_device_models (device_id uuid);
       CREATE TABLE bot_model_choices ("ownerId" text NOT NULL, "workspaceId" uuid NOT NULL, "botKey" text NOT NULL, "bindingId" uuid, PRIMARY KEY ("ownerId","workspaceId","botKey"));
       CREATE TABLE agent_runs (id uuid PRIMARY KEY, "userId" text NOT NULL, "botId" uuid, "workspaceId" uuid, "deviceId" uuid, "agentDefinition" jsonb, status text NOT NULL, "stopRequestedAt" timestamptz, "leaseExpiresAt" timestamptz, "updatedAt" timestamptz)`)
     await pool.query(await readFile(new URL('../drizzle/20261101020201_workspace_personal_policies.sql', import.meta.url), 'utf8'))
@@ -52,6 +53,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     const choiceMigration = await readFile(new URL('../drizzle/20261101021100_bot_api_key_choice.sql', import.meta.url), 'utf8')
     await pool.query(choiceMigration)
     await pool.query(choiceMigration)
+    await pool.query(await readFile(new URL('../drizzle/20261230043322_preserve_bot_model_choices.sql', import.meta.url), 'utf8'))
     const errorMigration = await readFile(new URL('../drizzle/20261102120000_model_api_key_models_error.sql', import.meta.url), 'utf8')
     await pool.query(errorMigration)
     await pool.query(errorMigration)
@@ -100,7 +102,6 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       [{ ownerId: 'bob', apiKeyId: legacyKey }, { ownerId: 'carol', apiKeyId: null }], 'only a choice naming another person\'s key is cleared')
     assert.deepEqual((await pool.query('SELECT "ownerId" FROM model_order_entries WHERE "sourceId"=$1', [legacyKey])).rows, [{ ownerId: 'bob' }])
     await pool.query('DELETE FROM agent_runs; DELETE FROM bot_model_choices; DELETE FROM model_order_entries; DELETE FROM model_api_keys')
-    assert.equal(await store.apiKeyAfterQuota(pool, 'alice'), true, 'on by default')
 
     const personal = { id: randomUUID(), kind: 'personal' as const, name: 'Personal' }
     const team = { id: randomUUID(), kind: 'team' as const, name: 'Team workspace' }
@@ -128,20 +129,23 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
 
     // A preset key: checked, listed, sealed, last four only.
     const secret = firstKey
-    const anthropic = await store.addApiKey(pool, 'alice', { provider: 'anthropic', apiKey: secret }, { env, fetch: fetchWith(() => models(['claude-opus-5-5', 'claude-sonnet-5-5'])) })
+    let anthropic = await store.addApiKey(pool, 'alice', { provider: 'anthropic', apiKey: secret }, { env, fetch: fetchWith(() => models(['claude-opus-5-5', 'claude-sonnet-5-5'])) })
     assert.equal(calls.at(-1)!.headers['x-api-key'], secret)
     assert.deepEqual({ ...anthropic, id: undefined }, { id: undefined, provider: 'anthropic', name: null, baseUrl: null, protocol: 'anthropic', last4: firstKey.slice(-4), models: ['claude-opus-5-5', 'claude-sonnet-5-5'], modelsError: null, responsesApi: true })
     const raw = (await pool.query('SELECT * FROM model_api_keys WHERE id=$1', [anthropic.id])).rows[0]
     assert.ok(!JSON.stringify(raw).includes(secret), 'stored sealed')
-    // Adding the same preset again creates a distinct key; replaceId updates an owned key in place.
+    // Additional keys and explicit replacements both get their own authorization id.
     const secondAnthropic = await store.addApiKey(pool, 'alice', { provider: 'anthropic', name: 'Secondary', apiKey: newKey }, { env, fetch: fetchWith(() => models(['claude-opus-5-5'])) })
     assert.notEqual(secondAnthropic.id, anthropic.id)
     assert.equal(secondAnthropic.name, 'Secondary')
     await store.removeApiKey(pool, 'alice', secondAnthropic.id)
     const replaced = await store.addApiKey(pool, 'alice', { provider: 'anthropic', apiKey: newKey, replaceId: anthropic.id }, { env, fetch: fetchWith(() => models(['claude-opus-5-5'])) })
-    assert.equal(replaced.id, anthropic.id)
+    assert.notEqual(replaced.id, anthropic.id)
+    await assert.rejects(store.openGatewayApiKey(pool, anthropic.id, env), { code: 'apiKeyNotFound' })
     assert.equal(replaced.last4, newKey.slice(-4))
+    anthropic = replaced
     const renamed = await store.updateApiKey(pool, 'alice', anthropic.id, { name: 'Primary Anthropic' }, { env })
+    assert.equal(renamed.id, anthropic.id)
     assert.equal(renamed.name, 'Primary Anthropic')
     assert.equal(renamed.last4, newKey.slice(-4))
     await store.updateApiKey(pool, 'alice', anthropic.id, { name: null }, { env })
@@ -168,6 +172,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
 
     // 重新获取模型 (decision 2026-11-02-1200): the stored key asks the provider again; its answer is the list.
     const refetched = await store.refreshApiKeyModels(pool, 'alice', anthropic.id, { env, fetch: fetchWith(() => models(['claude-opus-5-5', 'claude-haiku-5-5'])) })
+    assert.equal(refetched.id, anthropic.id)
     assert.deepEqual([calls.at(-1)!.url, calls.at(-1)!.headers['x-api-key']], ['https://api.anthropic.com/v1/models?limit=1000', newKey])
     assert.deepEqual([refetched.models, refetched.modelsError], [['claude-opus-5-5', 'claude-haiku-5-5'], null])
     // Detection (#2938) reads the provider's model list only: connecting, replacing and re-reading a key never sends a paid request.
@@ -379,7 +384,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       probes.push(`${init?.method ?? 'GET'} ${String(input)}`)
       return models(['chat-1'])
     }) as typeof fetch
-    const chatOnly = await store.addApiKey(pool, 'alice', { provider: 'custom', name: 'Chat only', baseUrl: 'https://chat.example.com/v1', protocol: 'openai', apiKey: chatKey }, { env, fetch: chatFetch, resolve: async () => ['93.184.216.34'] })
+    let chatOnly = await store.addApiKey(pool, 'alice', { provider: 'custom', name: 'Chat only', baseUrl: 'https://chat.example.com/v1', protocol: 'openai', apiKey: chatKey }, { env, fetch: chatFetch, resolve: async () => ['93.184.216.34'] })
     assert.deepEqual(probes, ['GET https://chat.example.com/v1/models'])
     assert.deepEqual([chatOnly.responsesApi, chatOnly.models], [true, ['chat-1']])
     assert.deepEqual((await store.setBotApiKeyChoice(pool, scope, null, chatOnly.id, 'chat-1')).harnesses, ['claude_code', 'codex'])
@@ -396,18 +401,34 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     }
     // While one endpoint edit waits on provider IO, rotate the secret and
     // start a run using the new credential. The stale edit must stop nothing.
+    const originalChat = chatOnly.id
+    await store.setBotApiKeyChoice(pool, scope, null, originalChat, 'chat-1')
+    const preferenceId = randomUUID(), unclaimed = randomUUID(), unrelatedRun = randomUUID()
+    await pool.query(`INSERT INTO model_order_entries VALUES ($1,'alice',$2,0,'codex','chat-1','api_key',$3)`, [preferenceId, team.id, originalChat])
+    await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"agentDefinition") VALUES
+      ($1,'alice',$3,'queued',$4),($2,'bob',$3,'queued',$4)`,
+    [unclaimed, unrelatedRun, team.id, { apiKey: { keyId: originalChat, model: 'chat-1' } }])
     const chatRun = randomUUID(), rotatedKey = fakeKey('new-chat')
     const lease = new Date(Date.now() + 60_000)
     await assert.rejects(store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, {
       ...discovery,
       fetch: async () => {
-        await store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: rotatedKey }, discovery)
+        chatOnly = await store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: rotatedKey }, discovery)
         await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status,"leaseExpiresAt")
           VALUES ($1,'alice',$2,'running',$3)`, [chatRun, teamBot, lease])
         assert.deepEqual(await store.validateRunApiKey(pool, chatRun, chatOnly.id), { ownerId: 'alice', workspaceId: team.id })
         return models(['stale'])
       },
     }), { code: 'apiKeyNotFound' })
+    assert.notEqual(chatOnly.id, originalChat)
+    await assert.rejects(store.validateRunApiKey(pool, unclaimed, originalChat), { code: 'apiKeyNotFound' })
+    await assert.rejects(store.validateRunApiKey(pool, unclaimed, chatOnly.id), { code: 'apiKeyNotFound' })
+    assert.equal(await stopped(unclaimed), false, 'claim will terminate with the missing frozen credential')
+    assert.equal(await stopped(unrelatedRun), false)
+    await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, originalChat, env), { code: 'apiKeyNotFound' })
+    assert.equal((await savedChoice('coordinator')).apiKeyId, originalChat)
+    assert.equal((await pool.query('SELECT "sourceId" FROM model_order_entries WHERE id=$1', [preferenceId])).rows[0].sourceId, originalChat)
+    await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5')
     const assertStillRunning = async () => {
       const { rows } = await pool.query('SELECT "stopRequestedAt","leaseExpiresAt" FROM agent_runs WHERE id=$1', [chatRun])
       assert.deepEqual(rows, [{ stopRequestedAt: null, leaseExpiresAt: lease }])
@@ -436,17 +457,34 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     }, discovery), { code: 'P0001' })
     await assertStillRunning()
     await pool.query('DROP TRIGGER reject_stop ON agent_runs')
-    await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, discovery)
+    const previousTarget = chatOnly.id
+    chatOnly = await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, discovery)
+    assert.notEqual(chatOnly.id, previousTarget)
+    await assert.rejects(store.openGatewayApiKey(pool, previousTarget, env), { code: 'apiKeyNotFound' })
     assert.equal(await stopped(chatRun), true)
     assert.equal(calls.at(-1)!.headers['X-Route'], 'test')
     const beforeReorder = calls.length
-    await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-A': 'a', 'X-Route': 'test' } }, discovery)
+    const reordered = await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-A': 'a', 'X-Route': 'test' } }, discovery)
+    assert.equal(reordered.id, chatOnly.id)
     assert.equal(calls.length, beforeReorder)
     const opened = await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)
     assert.deepEqual(opened.customHeaders, customHeaders)
+    assert.ok(opened.apiKey === rotatedKey)
     assert.deepEqual(opened.modelSpeedModes, { 'chat-1': ['fast'] })
     await store.refreshApiKeyModels(pool, 'alice', chatOnly.id, { ...discovery, fetch: chatFetch })
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)).modelSpeedModes, undefined)
+    const previousUrl = chatOnly.id
+    chatOnly = await store.updateApiKey(pool, 'alice', previousUrl, { baseUrl: 'https://changed.example.com/v1' }, discovery)
+    assert.notEqual(chatOnly.id, previousUrl)
+    assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)).baseUrl, 'https://changed.example.com/v1')
+    await assert.rejects(store.openGatewayApiKey(pool, previousUrl, env), { code: 'apiKeyNotFound' })
+    const previousProtocol = chatOnly.id
+    chatOnly = await store.updateApiKey(pool, 'alice', previousProtocol, { protocol: 'openai_responses' }, discovery)
+    assert.notEqual(chatOnly.id, previousProtocol)
+    const reopened = await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)
+    assert.equal(reopened.protocol, 'openai_responses')
+    assert.ok(reopened.apiKey === rotatedKey)
+    await assert.rejects(store.openGatewayApiKey(pool, previousProtocol, env), { code: 'apiKeyNotFound' })
     // Pause the first transaction at COMMIT. The second must wait on it, not
     // on our barrier, even if revocation has already scanned the run mappings.
     const barrier = randomBytes(3).readUIntBE(0, 3)
@@ -484,7 +522,9 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status)
       VALUES ($1,'alice',$4,'queued'),($2,'alice',$4,'queued'),($3,'alice',$4,'queued')`, [queued, pending, metadata, teamBot])
     const claim = (id: string) => store.validateRunApiKey(pool, id, chatOnly.id)
-    const edit = (route: string) => store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-Route': route } }, discovery)
+    const edit = async (route: string) => {
+      chatOnly = await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-Route': route } }, discovery)
+    }
     try {
       assert.deepEqual(Object.keys((await store.apiKeyOwnerOf(pool, chatOnly.id))!).sort(), ['ownerId', 'workspaceId'])
       // Renaming and refreshing the same catalogue must not block a run.
@@ -493,8 +533,10 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       await interleave(() => refresh(chatFetch), () => claim(metadata))
       assert.equal((await pool.query('SELECT "keyId" FROM model_api_key_runs WHERE "runId"=$1', [metadata])).rows[0].keyId, chatOnly.id)
       assert.equal(await stopped(metadata), false)
-      await interleave(() => store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: fakeKey('rotated') }, discovery),
-        () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
+      await interleave(async () => {
+        chatOnly = await store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: fakeKey('rotated') }, discovery)
+      }, () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
+      assert.equal(await stopped(metadata), true, 'rotating only the secret stops the registered run')
       await interleave(() => refresh(fetchWith(() => new Response('', { status: 401 }))),
         () => assert.rejects(claim(pending), { code: 'apiKeyInvalid' }))
       await refresh(chatFetch)
@@ -504,12 +546,14 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
 
       // A retry of an already registered claim locks the run before checking
       // its profile's key FOR SHARE. Revocation must never invert that order.
-      await pool.query('UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1', [queued])
+      const repeat = randomUUID()
+      await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status) VALUES ($1,'alice',$2,'queued')`, [repeat, teamBot])
+      await claim(repeat)
       const retry = await pool.connect()
       let change: Promise<unknown> | undefined
       try {
         await retry.query('BEGIN')
-        const { rows: [{ pid }] } = await retry.query('SELECT pg_backend_pid() AS pid FROM agent_runs WHERE id=$1 FOR UPDATE', [queued])
+        const { rows: [{ pid }] } = await retry.query('SELECT pg_backend_pid() AS pid FROM agent_runs WHERE id=$1 FOR UPDATE', [repeat])
         change = edit('third')
         await waitForBlock(pid)
         await retry.query('SELECT id FROM model_api_keys WHERE id=$1 FOR SHARE NOWAIT', [chatOnly.id])
@@ -518,7 +562,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
         retry.release()
         await change
       }
-      assert.equal(await stopped(queued), true)
+      assert.equal(await stopped(repeat), true)
       await interleave(() => store.removeApiKey(pool, 'alice', chatOnly.id), () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
       assert.equal((await pool.query('SELECT 1 FROM model_api_key_runs WHERE "runId"=$1', [pending])).rowCount, 0)
     } finally {
@@ -531,24 +575,27 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual(await store.removeApiKey(pool, 'alice', local.id), { removed: false }, 'only the owner removes a key')
     assert.deepEqual(await store.removeApiKey(pool, 'bob', local.id), { removed: true })
     assert.equal(await stopped(loose), true, 'deleting a key stops the run that has it')
-    // Deleting a key deletes the bot choices on it; those bots fall back to the usual order.
+    // Deletion leaves only the unusable choice id. Recovery requires explicit selection.
     await store.removeApiKey(pool, 'alice', anthropic.id)
-    assert.equal(await savedChoice('coordinator'), undefined)
+    assert.equal((await savedChoice('coordinator')).apiKeyId, anthropic.id)
     assert.ok(await savedChoice(aliceBot), 'the workspace key choice stays')
     assert.equal(await stopped(run), true, 'removing her own Anthropic key stops its own run')
     assert.equal(await stopped(carolRun), false, 'other keys\' runs go on')
-    assert.deepEqual(await store.removeApiKey(pool, workspaceOwner, teamGateway.id), { removed: true })
-    assert.equal(await stopped(carolRun), true, 'removing the workspace key stops every member\'s run on it')
-    assert.equal(await savedChoice(aliceBot), undefined)
+    const replacement = await store.updateApiKey(pool, workspaceOwner, teamGateway.id, { apiKey: fakeKey('workspace') }, discovery)
+    assert.notEqual(replacement.id, teamGateway.id)
+    assert.deepEqual(await store.apiKeyOwnerOf(pool, replacement.id), { ownerId: null, workspaceId: team.id })
+    assert.equal(await stopped(carolRun), true, 'replacing the workspace key stops every member\'s run on it')
+    assert.deepEqual(await store.removeApiKey(pool, workspaceOwner, replacement.id), { removed: true })
+    assert.equal((await savedChoice(aliceBot)).apiKeyId, teamGateway.id)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_api_key_shares')).rows[0].n, 0)
 
-    await store.setApiKeyAfterQuota(pool, 'alice', false)
-    assert.equal((await store.listApiKeys(pool, 'alice', personal)).apiKeyAfterQuota, false)
+    assert.equal((await store.listApiKeys(pool, 'alice', personal)).quotaRecovery, 'owner_choice')
+    assert.equal((await store.listApiKeys(pool, 'alice', team, true)).quotaRecovery, 'owner_choice')
 
     // Daybreak grants belong to the exact key and come only from its catalogue.
     const openaiSecret = fakeKey('openai-daybreak')
     const opaqueId = `lab/${randomUUID()}`
-    const openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret },
+    let openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret },
       { env, fetch: async () => models([opaqueId, 'gpt-6-cyber', 'gpt-6.1-sol']) })
     assert.equal(openaiKey.daybreak, undefined)
 
@@ -601,44 +648,42 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, denied.access)
 
     // Even a failed refresh may only return grants for the current credential.
-    const interrupted = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+    const interrupted = store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       fetch: async () => {
-        await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated') },
+        openaiKey = await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated') },
           { env, fetch: async () => models(['gpt-6.1-sol']) })
         return new Response(null, { status: 503 })
       },
     })
-    assert.equal(interrupted.failure, 'unavailable')
-    assert.deepEqual(interrupted.access, { granted: [] })
-    assert.equal(interrupted.key.daybreak, undefined)
+    await assert.rejects(interrupted, { code: 'apiKeyNotFound' })
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, undefined)
 
     // Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
-    const staleRefresh = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+    const staleRefresh = store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       now: new Date('2026-11-26T12:15:00.000Z'),
       fetch: (async () => {
-        await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated-mid-refresh') }, { env, fetch: async () => models(['gpt-6-cyber']) })
+        openaiKey = await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated-mid-refresh') }, { env, fetch: async () => models(['gpt-6-cyber']) })
         return Response.json({
           data: [{ id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_red'] } }],
         })
       }) as typeof fetch,
     })
-    assert.deepEqual(staleRefresh.access, { granted: [] }, 'stale refresh must discard grants when key rotated concurrently')
-    assert.equal(staleRefresh.key.daybreak, undefined)
+    await assert.rejects(staleRefresh, { code: 'apiKeyNotFound' }, 'stale refresh must discard grants when key rotated concurrently')
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, undefined)
     // A model listing also belongs to the exact credential that made the request.
-    const current = await store.refreshApiKeyModels(pool, 'alice', openaiKey.id, {
+    const current = store.refreshApiKeyModels(pool, 'alice', openaiKey.id, {
       env,
       fetch: async () => {
-        await store.updateApiKey(pool, 'alice', openaiKey.id, {
+        openaiKey = await store.updateApiKey(pool, 'alice', openaiKey.id, {
           apiKey: fakeKey('rotated-during-list'),
         }, { env, fetch: async () => models(['current']) })
         return models(['retired'])
       },
     })
-    assert.deepEqual(current.models, ['current'], 'an old listing cannot replace a rotated credential’s models')
+    await assert.rejects(current, { code: 'apiKeyNotFound' })
+    assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id, openaiKey.id))[0].models, ['current'], 'an old listing cannot replace a rotated credential’s models')
     await assert.rejects(store.addApiKey(pool, 'alice', {
       provider: 'openai', apiKey: fakeKey('replacement'), replaceId: openaiKey.id,
     }, {

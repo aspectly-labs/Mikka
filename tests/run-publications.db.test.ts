@@ -1079,7 +1079,9 @@ test('run result publication commits one owner-scoped result through retries and
       // one-live-run gate; keep the original row without leaving it active.
       await pool.query('update agent_runs set status=\'succeeded\',"finishedAt"=clock_timestamp(),"leaseExpiresAt"=NULL where id=$1', [f.runId])
       await pool.query('update devices set "protocolVersion"=3 where id=$1', [f.deviceId])
-      const input = { issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, model: 'fixture-model' }
+      const { seedLocalRunKey } = await import('./support/local-run-fixture')
+      const key = await seedLocalRunKey(pool, f.userId, 'openai', ['fixture-model'])
+      const input = { issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, model: 'fixture-model', apiKeyId: key.id }
       const eventId = randomUUID()
       const coordinator = await (await import('../lib/coordinator/coordinator-bot')).chatBotId(f.userId, null, f.workspaceId)
       await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,"deliveredAt") values ($1,$2,$6,\'user_message\',$5,$3,$4,now())', [eventId, f.userId, f.issueId, JSON.stringify({ text: 'Synthetic owner task; no provider invocation', taskCommand: { run: { pin: true } }, taskDestination: { kind: 'device', deviceId: f.deviceId } }), 'admission:' + eventId, coordinator])

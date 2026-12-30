@@ -450,15 +450,15 @@ test('real Factory admission preserves host scope, policy and transaction owners
     })
 
     await t.test('destination, delivery and source identity cannot be discarded by an internal dispatch', async () => {
-      for (const options of [
-        { destination: { kind: 'device', deviceId: randomUUID() } },
-        { destination: { kind: 'cloud' } },
-        { destination: { kind: 'device' } },
-        { destination: 'selected', delivered: false },
-      ]) {
+      for (const [options, rejection] of [
+        [{ destination: { kind: 'device', deviceId: randomUUID() } }, /runInvalid/],
+        [{ destination: { kind: 'cloud' } }, /factorySourceMismatch/],
+        [{ destination: { kind: 'device' } }, /factorySourceMismatch/],
+        [{ destination: 'selected', delivered: false }, /runInvalid/],
+      ] as const) {
         const f = await fixture(options)
         const before = await rowsFor(f)
-        await assert.rejects(dispatch(f), /runInvalid/)
+        await assert.rejects(dispatch(f), rejection)
         assert.deepEqual(await rowsFor(f), before)
       }
       const f = await fixture()

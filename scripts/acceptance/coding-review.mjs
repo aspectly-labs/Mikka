@@ -119,7 +119,7 @@ async function quietAccount(client, workspaceId) {
   ])
   check(Array.isArray(threads?.items) && Array.isArray(tasks?.items), 'response')
   check([...threads.items, ...tasks.items].every(item => ENDED.has(item.status)), 'owner_busy')
-  check(keys.apiKeyAfterQuota === false && order.cloudReady === true, 'model')
+  check(keys?.quotaRecovery === 'owner_choice' && order.cloudReady === true, 'model')
   check(Array.isArray(profiles.profiles) && !profiles.profiles.some(item => item.enabled && !item.archivedAt), 'profiles_busy')
   check(github.connected === true && github.repositories?.some(item => item.fullName === REPOSITORY), 'github')
   return { order, github, visibleRunRows: threads.items.length + tasks.items.length }

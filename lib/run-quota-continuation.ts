@@ -4,20 +4,19 @@ import { ActionFailureError } from '@/lib/action-error'
 import type { agentRuns } from '@/lib/db/schema'
 import { quotaWorkerDefinition, retryWorkerDefinition, type WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
-import { runBlockedEvent, type QuotaApiKey } from '@/lib/coordinator-events'
+import type { QuotaApiKey } from '@/lib/coordinator-events'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, type ExecutionIdentity } from './execution-identity'
-import type { ProjectExecutionRefusal } from './project-resources/run-lease'
 import type { PoolClient } from 'pg'
 import type { CatalogModel } from './model-catalog'
 import type { OrderHarness } from './model-order-plan'
 import { creditsCapabilities } from './model-capabilities-server'
 import { hostedModelEnabled } from './enabled-models'
-import type { RunApiKey } from '@/lib/run-credential-source'
+import { quotaKeyOffers } from '@/lib/run-credential-source'
 import { AgentProfileError } from './factory/agent-profile-definition'
 
 type Run = typeof agentRuns.$inferSelect
 
-export type QuotaChoice = RunApiKey | { credits: CatalogModel | undefined } | null
+export type QuotaChoice = { keyId: string } | { model: string; credits: CatalogModel | undefined } | null
 
 function quotaKeyModel(source: WorkerDefinitionSnapshot) {
   const model = source.cliModelSelection === 'explicit' ? source.model : source.subscription?.modelId
@@ -27,32 +26,44 @@ function quotaKeyModel(source: WorkerDefinitionSnapshot) {
 
 type Scope = { harness: OrderHarness; workspaceId: string }
 
-/** Bind the requested source under the run lock. A cloud plan may recheck
- * its exact key here, but cannot select another key if that one disappeared. */
-export async function quotaTarget(query: Pick<PoolClient, 'query'>, run: Run, scope: Scope, choice: QuotaChoice | 'apiKey') {
+export async function quotaOffers(query: Pick<PoolClient, 'query'>, run: Run, scope: Scope) {
+  const source = run.agentDefinition!
+  return quotaKeyOffers(query, { ownerId: run.userId, ...scope, model: quotaKeyModel(source),
+    effort: source.agentProfile?.effort ?? source.modelDispatch?.effort })
+}
+
+/** Only the owner can select a new billing source. Resolve that id again under
+ * the run lock so revocation between rendering and submission cannot redirect it. */
+export async function quotaTarget(query: Pick<PoolClient, 'query'>, run: Run, scope: Scope, choice: QuotaChoice) {
   const source = run.agentDefinition!, effort = source.agentProfile?.effort
-  if (!choice) return { target: source, key: null }
+  if (!choice) {
+    if (source.subscription) {
+      const { nativeRunBinding } = await import('./computer/native-run-binding')
+      const binding = await nativeRunBinding(query, run.userId, run.agentId, scope.harness, scope.workspaceId, source.subscription.bindingId)
+      const original = source.modelDispatch?.entry?.source
+      if (!binding || binding.id !== source.subscription.bindingId || binding.modelId !== source.subscription.modelId ||
+          (original && (original.kind !== 'subscription' || original.connectionId !== binding.connectionId)))
+        throw new ActionFailureError('executionAccountUnavailable')
+    }
+    return { target: source, key: null }
+  }
   let key: QuotaApiKey | undefined, target: WorkerDefinitionSnapshot
-  if (choice === 'apiKey' || 'keyId' in choice) {
-    const pinned = choice === 'apiKey' ? undefined : choice, model = quotaKeyModel(source)
-    if (!model || pinned && pinned.model !== model) return
-    const { quotaFallbackApiKey } = await import('./run-credential-source')
-    key = await quotaFallbackApiKey(query, { ownerId: run.userId, ...scope, model, keyId: pinned?.keyId, effort })
+  if ('keyId' in choice) {
+    key = (await quotaOffers(query, run, scope)).find(offer => offer.keyId === choice.keyId)
     if (!key) return
     target = quotaWorkerDefinition(source, run.prompt, key)
   } else {
     const offer = choice.credits
-    if (!offer || !await hostedModelEnabled(query, run.userId, 'share') ||
+    if (!offer || offer.id !== choice.model || !await hostedModelEnabled(query, run.userId, 'share') ||
         (effort && !creditsCapabilities(offer).efforts.includes(effort))) throw new ActionFailureError('executionModelUnknown')
     target = quotaWorkerDefinition(source, run.prompt, { credits: offer.id })
   }
   if (target.agentProfile) {
-    if (!run.issueId) throw new ActionFailureError('runInvalid')
     const { assertProfileSelection } = await import('./factory/agent-profile')
     try { await assertProfileSelection(query, { ownerId: run.userId, workspaceId: scope.workspaceId }, target.agentProfile) }
     catch (error) {
       if (!key || !(error instanceof AgentProfileError)) throw error
-      // Automatic fallback must leave an incompatible role paused.
+      // A source change cannot override the Worker's configured routing policy.
       return undefined
     }
   }
@@ -101,21 +112,4 @@ export async function continuationDefinition(run: Run, prompt: string, target: W
   }
   definition.executionIdentity = current
   return definition
-}
-
-/** Coordinator event emitted when withdrawn project resources refuse a quota continuation. */
-export function buildQuotaResourcesBlockedEvent(
-  run: Run,
-  reasonCode: ProjectExecutionRefusal,
-  resetsAt: string | null,
-) {
-  const event = runBlockedEvent(
-    run,
-    `Quota continuation requires unchanged, currently authorized project resources (${reasonCode}). No continuation was created; review the project configuration before retrying.`,
-  )
-  return {
-    ...event,
-    dedupeKey: `quota_resources_blocked:${run.id}`,
-    payload: { ...event.payload, reasonCode, resetsAt },
-  }
 }

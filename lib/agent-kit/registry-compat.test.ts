@@ -58,6 +58,10 @@ test('native subscription requests retain the run snapshot after Agent harness/d
  }
  row={...row,agentDefinition:freezeWorkerDefinition({harness:'codex',instructions:'Review',prompt:'task',parent:null,executionId:null})}
  await assert.rejects(service.nativeRun(owner,device,run),{code:'binding_mismatch'})
+ for (const agentDefinition of [null, { ...snapshot, harness: undefined }, { ...snapshot, apiKey: { keyId: randomUUID(), model: binding.modelId } }]) {
+  Object.assign(row, { harness: 'codex', agentDefinition })
+  await assert.rejects(service.nativeRun(owner,device,run),{code:'binding_mismatch'})
+ }
 })
 
 test('registration and execution wrappers keep a readable display name for every enabled tool', () => {

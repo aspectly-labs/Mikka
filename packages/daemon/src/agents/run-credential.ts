@@ -17,6 +17,7 @@ export function credentialSource(access: ModelAccess) {
 }
 
 const KEY_ENV = "MIKKA_MODEL_API_KEY"
+
 function checked(credential: RunModelCredential) {
   if (credential.kind !== "provider") throw new Error("Run credential unavailable")
   if (!runModelCredentialSchema.safeParse(credential).success) throw new Error("Run credential unavailable")
@@ -28,6 +29,8 @@ export function claudeCredentialEnv(credential: RunModelCredential | undefined):
   const value = checked(credential)
   if (value.protocol !== "anthropic") throw new Error("Claude Code takes Anthropic-compatible providers only")
   return {
+    // User and repository settings can otherwise replace model routing.
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
     ANTHROPIC_API_KEY: value.key,
     ANTHROPIC_BASE_URL: value.baseUrl,
   }
@@ -44,6 +47,7 @@ export function codexCredential(credential: RunModelCredential | undefined): { a
       "-c", 'model_providers.mikka.name="Mikka"',
       "-c", `model_providers.mikka.base_url=${JSON.stringify(value.baseUrl)}`,
       "-c", `model_providers.mikka.env_key="${KEY_ENV}"`,
+      "-c", 'model_providers.mikka.requires_openai_auth=false',
       "-c", 'model_providers.mikka.wire_api="responses"',
     ],
     env: { [KEY_ENV]: value.key },

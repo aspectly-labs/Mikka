@@ -88,7 +88,7 @@ test(
       // Install the existing points fixture before the first model menu read.
       // Points admission has its own DB tests; resource authorization below remains real.
       mock.module(new URL("./points-fallback.ts", import.meta.url).href, {
-        namedExports: { hostedPointsRefusal: async () => null, pointsFallback: async () => null, hostedPointsHere: async () => ({ points: 98 }) },
+        namedExports: { hostedPointsRefusal: async () => null, initialBotKey: async () => null, hostedPointsHere: async () => ({ points: 98 }) },
       });
       await pool.query(`CREATE TABLE "user" (id text PRIMARY KEY); INSERT INTO "user" VALUES ('alice'),('bob');
       CREATE TABLE devices (id uuid PRIMARY KEY,"ownerId" text,kind text,"removedAt" timestamptz,"lastSeenAt" timestamptz,"sessionOpenedAt" timestamptz,"sessionClosedAt" timestamptz,enabled boolean,"autoSchedule" boolean,"deviceType" text,name text,harnesses jsonb,"createdAt" timestamptz DEFAULT now());
@@ -499,7 +499,7 @@ test(
           const frozen = await freezeBotModel({ ...alice, botId: secondBot }, dependencies);
           assert.equal(frozen.modelSelection?.type === "subscription" && frozen.modelSelection.bindingId, copiedBinding);
           await pool.query("UPDATE byos_connections SET paused=true WHERE id=$1", [connection]);
-          await assert.rejects(freezeBotModel({ ...alice, botId: secondBot }, dependencies), { code: "42703" });
+          await assert.rejects(freezeBotModel({ ...alice, botId: secondBot }, dependencies), { code: "executionModelUnknown" });
         } finally {
           await pool.query("UPDATE byos_connections SET paused=false WHERE id=$1", [connection]);
           await pool.query('ALTER TABLE byos_bindings RENAME COLUMN hidden TO "createdAt"; ALTER TABLE hidden_keys RENAME TO model_api_keys');

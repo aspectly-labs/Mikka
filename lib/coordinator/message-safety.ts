@@ -17,12 +17,7 @@ export interface EventSource {
   deliveredAt?: Date | string | null
   payload: Record<string, unknown>
 }
-/** 订阅额度用完后，自动改用 API Key: what the chat's notice line names. */
-interface QuotaSwitchNotice { kind: 'quotaSwitch'; subscription: 'claude' | 'codex'; plan: string | null; keyProvider: string; keyName: string | null }
-/** 点数不足时改用: Mikka 默认 had no points, so this turn runs on `model`. */
-interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
-export type SwitchNotice = QuotaSwitchNotice | PointsSwitchNotice
-interface EventProvenance { packet: string; eventKind: string; observedState: string | null; notice?: SwitchNotice }
+interface EventProvenance { packet: string; eventKind: string; observedState: string | null }
 export type SourcedMessage = ModelMessage & { mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
 const asTime = (value: Date | string | null | undefined) => value instanceof Date ? value.toISOString() : value ?? null
 
@@ -110,7 +105,8 @@ export function summaryMessage(summary: string, trust?: SummaryTrust): ModelMess
   // prompt projection is bounded. Omission is explicit, never completion.
   const stored = readSummary(summary, trust)
   const sources = stored?.sources ?? []
-  const shown = sources.slice(-SUMMARY_SOURCE_LIMIT)
+  // Keep presentation-only metadata out of model input, including historical key labels.
+  const shown = sources.slice(-SUMMARY_SOURCE_LIMIT).map(({ packet, eventKind, observedState }) => ({ packet, eventKind, observedState }))
   const omitted = sources.slice(0, Math.max(0, sources.length - shown.length))
   const retained = stored?.retainedUserRecord
   const retainedParts = retained?.role === 'user' && Array.isArray(retained.content) ? retained.content : []

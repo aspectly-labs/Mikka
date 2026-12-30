@@ -10,17 +10,23 @@ import { foremanAddress, foremanAuth, foremanIssuer, foremanResult, matchesForem
 type Session = NonNullable<Awaited<ReturnType<RouteHandlerArgs['resolveSession']>>>
 type Host = typeof import('./host').foremanHost
 
-// A terminal Eve turn can outlive a failed callback to the app. On explicit
-// retry only, recover its committed reply from this same bound session.
+// Binding establishes where to send. Only the original delivery for this
+// issuer proves admission. An ignored retry must not close a live turn.
 async function recover(session: Session, input: ThreadForemanInput, signal: AbortSignal, host: Host) {
   const events = []
   for await (const event of session.stream({ follow: false, signal })) events.push(event)
   signal.throwIfAborted()
   const view = foldEvents(emptySessionView(), events)
   const receipt = deliveries(view).find(item => matchesForemanDelivery(input, item))
-  if (!receipt?.turnId) return false
-  const outcome = turn(view, receipt.turnId)?.outcome
-  if (!outcome) return false
+  if (!receipt) return false
+  if (!receipt.turnId && receipt.status === 'settled') {
+    await host.finishForemanTurn(input, session.id, { kind: 'failed', text: '' })
+    return true
+  }
+  const outcome = receipt.turnId && turn(view, receipt.turnId)?.outcome
+  // The hosted hook will finish pending work. A one-job peer still needs
+  // the idempotent delivery handle to await its local commit.
+  if (!receipt.turnId || !outcome) return !deviceForeman()
   const results = parts(view, { turnId: receipt.turnId, kind: 'result' })
   const result = foremanResult(readSession(view).outcome === 'failed' ? 'failed' : outcome, results.map(part => part.value))
   await host.finishForemanTurn(input, session.id, result)
@@ -28,7 +34,7 @@ async function recover(session: Session, input: ThreadForemanInput, signal: Abor
 }
 
 // A delayed Stop must never cancel a later request in this same conversation.
-async function stop(session: Session, input: ThreadForemanInput, signal: AbortSignal) {
+async function stop(session: Session, input: ThreadForemanInput, signal: AbortSignal, host: Host) {
   let deliveryId: string | undefined, turnId: string | undefined
   for await (const event of session.stream({ follow: false, signal })) {
     if (event.type === 'delivery.admitted' && matchesForemanDelivery(input, event.data)) deliveryId ??= event.data.deliveryId
@@ -36,7 +42,14 @@ async function stop(session: Session, input: ThreadForemanInput, signal: AbortSi
       turnId = event.data.turnId
     if (event.type === 'turn.settled' && event.data.turnId === turnId) turnId = undefined
   }
-  if (turnId) await deliverAuthorizedSessionControl(session.id, () => session.cancel({ turnId, auth: foremanAuth(input) }))
+  signal.throwIfAborted()
+  if (turnId) {
+    await deliverAuthorizedSessionControl(session.id, () => session.cancel({ turnId, auth: foremanAuth(input) }))
+    return
+  }
+  // With no live turn there may be no callback. The host locks this
+  // attempt and ignores any later result, even if the send was in flight.
+  await host.finishForemanTurn(input, session.id, { kind: 'cancelled', text: '' })
 }
 
 /** The signed scope selects the principal. Only the application can supply
@@ -56,23 +69,36 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const current = await args.resolveSession(address)
     const turn = await host.readForemanTurn(input, current?.id ?? null)
     if (turn.sessionId && current?.id !== turn.sessionId) return new Response(null, { status: 409 })
-    if (operation === 'start' && current && turn.sessionId && await recover(current, input, request.signal, host))
+    if (operation === 'stop' || (turn.sessionId && turn.stopRequested)) {
+      if (!current || !turn.sessionId) return new Response(null, { status: 409 })
+      await stop(current, input, request.signal, host)
+      return new Response(null, { status: 202 })
+    }
+    if (current && turn.sessionId && await recover(current, input, request.signal, host))
       return new Response(null, { status: 202 })
     const auth = foremanAuth(input)
-    const session = current ?? (operation === 'start' ? (await args.from(address).create({ auth })).session : undefined)
-    if (session && operation === 'start') {
-      await host.bindForemanSession(input, session.id)
-      const message = turn.previousWork
-        ? JSON.stringify({ previousWork: turn.previousWork, userMessage: turn.message })
-        : turn.message
-      const delivery = await session.send(message, {
+    const session = current ?? (await args.from(address).create({ auth })).session
+    await host.bindForemanSession(input, session.id)
+    const message = turn.previousWork || turn.quote != null
+      ? JSON.stringify({ previousWork: turn.previousWork, quote: turn.quote, userMessage: turn.message })
+      : turn.message
+    let delivery
+    try {
+      delivery = await session.send(message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
-        outputSchema: z.toJSONSchema(foremanReply) as Parameters<Session['send']>[1]['outputSchema'],
+        outputSchema: z.toJSONSchema(turn.quote == null ? foremanReply : foremanReply.extend({
+          kind: foremanReply.shape.kind.exclude(['execution']),
+        })) as Parameters<Session['send']>[1]['outputSchema'],
       })
-      // A one-job peer shuts down after the final commit has reached its
-      // local Workflow store. The long-lived app service accepts asynchronously.
-      if (deviceForeman()) await delivery.result({ signal: request.signal })
-    } else if (session) await stop(session, input, request.signal)
+    } catch (error) {
+      if (deviceForeman()) throw error
+      if (await recover(session, input, request.signal, host)) return new Response(null, { status: 202 })
+      await host.finishForemanTurn(input, session.id, { kind: 'failed', text: '' })
+      throw error
+    }
+    // A one-job peer shuts down after the final commit has reached its
+    // local Workflow store. The long-lived app service accepts asynchronously.
+    if (deviceForeman()) await delivery.result({ signal: request.signal })
     return new Response(null, { status: 202 })
   } catch {
     // Neither the admissibility of a thread nor a service error is public.

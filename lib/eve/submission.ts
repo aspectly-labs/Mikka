@@ -28,6 +28,7 @@ const notes = z.array(z.object({ n: z.number().int().positive(), kind: z.enum(['
 export const eveProductContext = z.object({
   quote: quote.nullish(), notes: notes.nullish(), taskDestination: taskDestinationSchema.optional(),
   profileId: agentProfileReferenceSchema.optional(), taskTitle: taskTitleInputSchema.optional(),
+  expectedModelId: z.string().min(1).max(1000).optional(),
   expectedOwnerId: z.string().min(1).max(256).optional(), expectedWorkspaceId: z.uuid().transform(value => value.toLowerCase()).optional(), retryOf: z.number().int().positive().optional(), botId: z.uuid().nullish(),
   retryLatest: z.literal(true).optional(), mentions: structuredMentionsSchema.optional(),
 }).strict()
@@ -121,7 +122,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     (product.botId && product.botId !== scope.botId)) throw new Error('workspaceAccessDenied')
   // A device-bound Bot must never start a second, hosted Eve session in
   // response to stale renderer state or a replay of the old chat endpoint.
-  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId))
+  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId, scope.botId))
     throw new ActionFailureError('threadModelUnavailable')
   const rawText = typeof message === 'string' ? message : message.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   const images = typeof message === 'string' ? [] : message.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.data.startsWith('data:image/') ? [{ dataUrl: part.data }] : [])
@@ -160,9 +161,11 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
   if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
+  const expectedModelId = product.expectedModelId ?? (typeof retry?.payload.expectedModelId === 'string' ? retry.payload.expectedModelId : undefined)
   const retryModel = retry && storedRunSettings(retry.payload.threadRunSettings, retry.id).model
   const options = {
     turnPolicy, botId: scope.botId, submissionId: input.submissionId, images: input.images,
+    expectedModelId,
     taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand,
     ...(planMode ? { planMode: true as const, planSessionId: sessionId } : {}),
     ...(product.mentions?.length ? { mentions: product.mentions } : {}),
@@ -196,6 +199,14 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     if (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) throw new SubmissionConflictError()
     return record(db)
   }
+  // Validate the originating tab before acquiring a chat transaction.
+  // Delivery uses the persisted option even if a later submission changes it.
+  if (expectedModelId && (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId))) {
+    const [{ confirmBotModel }, { ExecutionSettings }, { pool }] = await Promise.all([
+      import('../bot-model-choice'), import('../execution-settings'), import('../db'),
+    ])
+    await confirmBotModel(new ExecutionSettings(pool), scope, expectedModelId)
+  }
   const { eventId, goalStart, planReceipt } = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     return withDatabaseTransaction(tx, async () => {
@@ -214,7 +225,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
   ingress.set(request, { scope, eventId, goalStart, planMode })
   const contextual = await buildSubmissionContext(scope, input.text, text, product, Boolean(retry))
-  return { eventId, context: contextual, planMode, ...(goalStart ? { goalStart } : {}) }
+  return { eventId, context: contextual, planMode, expectedModelId, ...(goalStart ? { goalStart } : {}) }
 }
 
 /**
@@ -298,7 +309,7 @@ export async function commitEveIngress(request: Request, sessionId?: string, res
 export async function deliverEveEvent(scope: EveScope, session: Session, eventId: string,
   savedGoal?: Awaited<ReturnType<typeof recoverEveGoalStart>>): Promise<EveEventDelivery> {
   await assertEveScope(scope)
-  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId))
+  if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId, scope.botId))
     throw new ActionFailureError('threadModelUnavailable')
   const goalStart = savedGoal === undefined ? await recoverEveGoalStart(scope, eventId) : savedGoal
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
@@ -354,8 +365,9 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
   const { event, planMode, submissionId } = claimed
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
+  const expectedModelId = typeof event.payload.expectedModelId === 'string' ? event.payload.expectedModelId : undefined
   const delivery = await session.send(eventPrompt(event), {
-    auth: goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, planMode),
+    auth: goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, planMode, expectedModelId),
     ...(context.length ? { context } : {}),
     idempotencyKey: goalStart?.authority.operationId ?? (planMode ? submissionId : undefined) ?? 'mikka-event:' + event.id, turnPolicy: 'queue',
   })

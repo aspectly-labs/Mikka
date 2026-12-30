@@ -17,12 +17,15 @@ import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
 import { admitDeviceHome, threadTitle } from './foreman-home'
 import { authorizeSubscriptionWorkspace, subscriptionRuntime } from '../subscription-runtime'
+import { saveDeviceModel } from '../tenant-data/device-turns'
 import { readOwnedBotEnvironment } from '../tenant-data/bot-ownership'
 import { readOwnedThread } from '../thread-lifecycle-owner'
 import { factoryThreadStart, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
 import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { deviceModelForTurn } from './device-models'
+import { frozenForemanModel } from './foreman-model'
+import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
 type Owner = { ownerId: string; workspaceId: string }
 type Request = {
@@ -56,13 +59,16 @@ async function replay(client: Pick<PoolClient,'query'>, req: Request): Promise<R
 }
 
 async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string, runId?: string, revalidate=false): Promise<Previous> {
-  const { rows: [row] } = await client.query<Previous>(`SELECT f.attempt_id AS "attemptId",f.bot_id AS "botId",f.thread_id AS "threadId",
-      f.environment_id AS "environmentId",f.settings,f.outcome
+  const { rows: [row] } = await client.query<Previous & { runtime: HostedRuntimeSnapshot; execution_device_id: string | null }>(`SELECT f.attempt_id AS "attemptId",f.bot_id AS "botId",f.thread_id AS "threadId",
+      f.environment_id AS "environmentId",f.settings,f.outcome,f.runtime,f.execution_device_id
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id
       AND t.workspace_id=f.workspace_id AND t.bot_id=f.bot_id AND t.environment_id=f.environment_id
     WHERE f.thread_id=$1 AND f.owner_id=$2 AND f.workspace_id=$3 AND t.archived_at IS NULL AND t.kind='work'
     ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1`, [threadId,owner.ownerId,owner.workspaceId])
-  if (row) return { ...row, ...owner }
+  if (row) {
+    row.settings.foremanModel ??= frozenForemanModel({ ...owner, botId: row.botId }, row.runtime, row.execution_device_id)
+    return { ...row, ...owner }
+  }
   const first = runId && await firstWorkerAnchor(client, owner.ownerId, threadId, runId)
   if (!first || first.workspaceId !== owner.workspaceId) throw new ActionFailureError(revalidate ? 'threadReplaced' : 'runNotFound')
   if (first.question) throw new ActionFailureError('factoryQuestionNeedsAnswerTool')
@@ -78,8 +84,13 @@ async function prepare(req: Request, botId: string, settings: ForemanSettings) {
   if(device) return { runtime: { harness: 'ai_sdk' as const, model:device.model }, deviceId:device.deviceId }
   const runtime = await freezeBotModel({ ownerId, workspaceId, botId }, {
     service: () => subscriptionRuntime(), workspace: authorizeSubscriptionWorkspace,
-  }, settings.foremanModel)
-  if (runtime.harness !== 'ai_sdk' || !runtime.model) throw new ActionFailureError('threadModelUnavailable')
+  }, settings.foremanModel).catch(error => {
+    if (error instanceof SubscriptionRefusal || (error instanceof ActionFailureError && error.code === 'executionModelUnknown'))
+      throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
+    throw error
+  })
+  settings.foremanModel ??= frozenForemanModel({ ownerId, workspaceId, botId }, runtime)
+  if (!settings.foremanModel || runtime.harness !== 'ai_sdk' || !runtime.model) throw new ActionFailureError('threadModelUnavailable')
   return { runtime,deviceId:undefined }
 }
 
@@ -101,6 +112,10 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
           AND d.enabled AND d."removedAt" IS NULL AND $3=ANY(f.models)
           AND f.seen_at > clock_timestamp()-interval '60 seconds' FOR SHARE OF f,d`,[deviceId,ownerId,runtime.model])
       if(!checked.rowCount)throw new ActionFailureError('threadModelUnavailable')
+      if (target.surface) {
+        const saved = await saveDeviceModel(client, req.owner, target.botId, deviceId, runtime.model!, true)
+        if (!saved.rowCount) throw new ActionFailureError('threadModelUnavailable')
+      }
     }
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
     if (target.surface && (!deviceId || settings.machine?.kind !== 'device')) throw new ActionFailureError('threadModelUnavailable')
@@ -145,14 +160,14 @@ async function deliver(receipt: Receipt) {
   return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
 }
 
-export async function startFactoryThread(owner: Owner, input: unknown) {
+export async function startFactoryThread(owner: Owner, input: unknown, reference?: ForemanSettings['reference']) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { message, botId, environmentId, machine, delivery, repositoryKey, foremanModel } = parsed.data
   const req = request(owner, parsed.data, message)
   const existing = await replay(pool, req)
   if (existing) return deliver(existing)
-  const settings = { machine, delivery, repositoryKey, foremanModel }
+  const settings: ForemanSettings = { machine, delivery, repositoryKey, foremanModel, reference }
   const runtime = await prepare(req, botId, settings)
   return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface }))
 }
@@ -171,6 +186,7 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   const settings = foremanSettings.parse(prior.settings)
   if (settings.delivery === 'plan') settings.delivery = 'pull_request'
   delete settings.workerModel
+  if (prior.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req,prior.botId,settings)
   return deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId:prior.attemptId, expectedLatestRunId:runId, botId:prior.botId, environmentId:prior.environmentId,
@@ -181,10 +197,10 @@ async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, cho
   const chain = await readOwnedThread(pool, {...owner,threadId})
   if (chain?.latestRunId !== runId) throw new ActionFailureError('threadReplaced')
   const { threadModelMenu } = await import('../thread-model-menu')
-  const { rows:[source] } = await pool.query<{issue_id:string}>(
+  const { rows:[source] } = await pool.query<{issue_id:string|null}>(
     'SELECT issue_id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 AND archived_at IS NULL',
     [threadId,owner.ownerId,owner.workspaceId])
-  if (!source?.issue_id) throw new ActionFailureError('threadCannotContinue')
+  if (!source) throw new ActionFailureError('threadCannotContinue')
   const menu = await threadModelMenu(owner.ownerId,owner.workspaceId,source.issue_id,runId)
   const offered = menu?.options.find(option => threadModelKey(option) === threadModelKey(choice))
   if (!offered || (choice.effort && !offered.efforts.includes(choice.effort)))
@@ -201,6 +217,7 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   const previous = await latest(pool, owner, threadId, expectedLatestRunId)
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
+  delete settings.reference
   // A follow-up cannot approve a pending plan or apply its gate twice.
   if (expectedLatestRunId && settings.delivery === 'plan') settings.delivery = 'pull_request'
   if (parsed.data.machine) {
@@ -212,7 +229,8 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   settings.workerModel = parsed.data.workerModel
   if (settings.workerModel && expectedLatestRunId)
     await assertWorkerOffer(owner,threadId,expectedLatestRunId,settings.workerModel)
-  if (foremanModel !== undefined) settings.foremanModel = foremanModel ?? undefined
+  if (foremanModel) settings.foremanModel = foremanModel
+  if (previous.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req, previous.botId, settings)
   return deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId, expectedLatestRunId, botId: previous.botId, environmentId: previous.environmentId,

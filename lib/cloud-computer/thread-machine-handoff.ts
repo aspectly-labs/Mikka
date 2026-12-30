@@ -180,6 +180,28 @@ type TransferMachine = ThreadSnapshotRow & {
 
 type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
 
+/** A new native session can keep the worktree only when this exact owner
+ * submission, execution grant and successor all name the same choice. */
+const ownerSelectedAccount = sql`n."agentDefinition"#>>'{modelDispatch,mode}'='picked'
+  AND n."sessionId" IS NULL AND n."questionContinuation" IS NULL
+  AND EXISTS (
+    SELECT 1 FROM factory_thread_turns f
+    JOIN factory_attempts handoff ON handoff.id=f.attempt_id AND handoff.stage='clarify' AND handoff.status='passed'
+      AND handoff.output->>'foremanOutcome'='execution'
+      AND handoff.output#>>'{delegation,continuation,runId}'=r.id::text
+    JOIN factory_attempts worker ON worker."runId"=n.id AND worker.stage='execute'
+      AND worker."taskId"=handoff."taskId" AND worker.output->>'foremanEventId'=handoff.id::text
+    JOIN factory_tasks task ON task.id=worker."taskId" AND task."attemptId"=worker.id AND task.status<>'revoked'
+      AND task."userId"=r."userId" AND task."workspaceId"=r."workspaceId" AND task."threadId"=r.thread_id
+      AND task."botId"=r."botId" AND task."issueId" IS NULL
+    WHERE f.worker_run_id=n.id AND f.thread_id=r.thread_id AND f.owner_id=r."userId" AND f.workspace_id=r."workspaceId"
+      AND f.bot_id=r."botId" AND f.outcome='execution' AND f.request_hash=n."dispatchFingerprint"
+      AND n."dispatchKey"='thread:' || r.id::text || ':' || f.attempt_id::text
+      AND f.settings#>>'{workerModel,model}'=n."agentDefinition"->>'model'
+      AND f.settings#>'{workerModel,source}'=n."agentDefinition"#>'{modelDispatch,entry,source}'
+      AND (f.settings#>>'{workerModel,effort}' IS NULL OR f.settings#>>'{workerModel,effort}'=
+        COALESCE(n."agentDefinition"#>>'{agentProfile,effort}',n."agentDefinition"#>>'{modelDispatch,effort}')))`
+
 /** Check the retained machine before queueing, then repeat under write locks
  * with the exact persisted successor before moving custody. A quota fallback
  * may change its model credential, never its placement or harness. */
@@ -214,7 +236,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
         AND n."issueId" IS NULL AND n."botId"=r."botId" AND n."deletedAt" IS NULL
-        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
+        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ((${sameModel}) OR (${ownerSelectedAccount})))
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
               OR (${exhausted} AND n.attempt=r.attempt AND ${exited})))))`

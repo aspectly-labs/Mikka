@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { sql } from 'drizzle-orm'
 import { dbUrl, seedAgent, seedBoundBot, seedUser, seedWorkRun } from './support/workspace-admin-db'
@@ -113,6 +113,100 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   const ledger = await pool.query(`SELECT t.route,a.output,e.request,e.result FROM factory_tasks t
     JOIN factory_attempts a ON a."taskId"=t.id LEFT JOIN factory_events e ON e."taskId"=t.id WHERE t."userId"=$1`, [ownerId])
   for (const privateText of [prompt, response, 'private reasoning']) assert.ok(!JSON.stringify(ledger.rows).includes(privateText))
+})
+
+test('a hosted Thread recovers after a rejected send and a Stop racing delivery', { skip: !dbUrl }, async t => {
+  const origin = 'http://127.0.0.1:3100'
+  t.mock.property(process, 'env', { ...process.env, BETTER_AUTH_SECRET: randomUUID(), BETTER_AUTH_URL: origin,
+    MIKKA_APP_ORIGIN: origin, MIKKA_EVE_ORIGIN: origin + '/mikka/api/agents', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
+  const { pool } = await import('../lib/db')
+  const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
+  const { startThread, replyToThread, stopThread } = await import('../app/actions/agents')
+  const { apiKeyOptionId } = await import('../lib/bot-model-menu-view')
+  const { localRunFixture } = await import('./support/local-run-fixture')
+  const { handleForemanRequest } = await import('../lib/eve/foreman/channel')
+  const { foremanHost } = await import('../lib/eve/foreman/host')
+  const { handleEveProductRequest } = await import('../lib/eve/product-gateway')
+  const ownerId = await seedUser(pool, 'foreman-delivery')
+  const { workspaceId, botId } = await seedCoordinator(ownerId)
+  t.after(async () => {
+    await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=$1', [ownerId])
+    await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+  })
+  const { addKey } = await localRunFixture(pool, [ownerId], 'foreman-delivery')
+  const key = await addKey(ownerId, 'anthropic', ['test-model'])
+  const identity = { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId }
+  const asOwner = <T>(work: () => Promise<T>) => withActivitySession(ownerId, () =>
+    withDesktopReadSession(activityFixtureSession(), { fresh: true, refresh: async () => activityFixtureSession() }, work), workspaceId)
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const session = {
+    id: randomUUID(), stream: () => [],
+    async send(message: string) {
+      if (message === 'Reject before admission') throw new Error('session unavailable')
+      if (message === 'Stop before admission') {
+        started.resolve()
+        await release.promise
+      }
+      return { deliveryId: randomUUID() }
+    },
+  }
+  const args = { resolveSession: async () => session } as unknown as import('eve/channels').RouteHandlerArgs
+  let beforeStop: (() => Promise<void>) | undefined
+  let loseResponse = false
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    const request = new Request(url, init)
+    if (url.pathname === '/mikka/api/internal/eve/tools') return handleEveProductRequest(request)
+    assert.equal(url.pathname, '/mikka/api/agents/eve/v1/mikka/thread-foreman')
+    if (JSON.parse(String(init.body)).operation === 'stop') await beforeStop?.()
+    const response = await handleForemanRequest(request, args, foremanHost)
+    if (loseResponse) throw new Error('connection closed after acceptance')
+    return response
+  })
+  const input = { ...identity, requestId: randomUUID(), botId, message: 'Reject before admission',
+    foremanModel: { id: apiKeyOptionId(key.id, 'test-model') } }
+  const { threadId } = await asOwner(() => startThread(input))
+  const state = async () => (await pool.query(`SELECT f.attempt_id, f.outcome, f.session_id, f.failure_code, f.response,
+      f.runtime#>>'{modelSelection,keyId}' AS account, a.output->>'foremanOutcome' AS decision
+    FROM factory_thread_turns f JOIN factory_attempts a ON a.id=f.attempt_id WHERE f.thread_id=$1 ORDER BY f.created_at DESC`, [threadId])).rows
+  const [first] = await state()
+  assert.equal(first.session_id, session.id)
+  assert.equal(first.outcome, 'failed')
+  assert.equal(first.failure_code, 'coordinatorUnavailable')
+  assert.deepEqual(await asOwner(() => startThread(input)), { threadId, duplicate: true })
+  const reply = (expectedTurnId: string, text: string) => asOwner(() => replyToThread({
+    ...identity, requestId: randomUUID(), threadId, expectedTurnId, text,
+  }))
+  const stop = (expectedTurnId: string) => asOwner(() => stopThread({ threadId, expectedTurnId }))
+  const pending = reply(first.attempt_id, 'Stop before admission')
+  assert.equal(await Promise.race([started.promise, pending]), undefined)
+  const [second] = await state()
+  try {
+    const stopped = await stop(second.attempt_id)
+    assert.deepEqual(stopped, { stoppedTurnId: second.attempt_id, stoppedRunIds: [] })
+    assert.equal((await state())[0].outcome, 'cancelled')
+  } finally { release.resolve() }
+  const accepted = { threadId, sent: true, duplicate: false }
+  assert.deepEqual(await pending, accepted)
+  loseResponse = true
+  assert.deepEqual(await reply(second.attempt_id, 'Still accepted'), accepted)
+  loseResponse = false
+  const [third] = await state()
+  assert.equal(third.outcome, null)
+  const finish = (attemptId: string, kind: 'execution' | 'answer') => foremanHost.finishForemanTurn(
+    { ownerId, workspaceId, botId, threadId, attemptId }, session.id, { kind, text: 'Only the answer belongs here' })
+  await finish(second.attempt_id, 'execution')
+  // The original callback can commit cancellation while Stop is in transit.
+  beforeStop = () => finish(third.attempt_id, 'execution')
+  assert.deepEqual(await stop(third.attempt_id), { stoppedTurnId: third.attempt_id, stoppedRunIds: [] })
+  assert.deepEqual(await reply(third.attempt_id, 'Follow up'), accepted)
+  await finish((await state())[0].attempt_id, 'answer')
+  assert.deepEqual((await state()).map(row => [row.outcome, row.decision, row.response, row.account]), [
+    ['answer', 'answer', 'Only the answer belongs here', key.id],
+    ['cancelled', 'cancelled', null, key.id],
+    ['cancelled', 'cancelled', null, key.id],
+    ['failed', 'failed', null, key.id],
+  ])
+  assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE thread_id=$1', [threadId])).rowCount, 0)
 })
 
 test('only the current Foreman execution can resume the latest finished native worker', { skip: !dbUrl }, async t => {
@@ -293,11 +387,12 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network') })
   const { agentId, repoId, deviceId } = await seedFactoryDevice(pool, ownerId, workspaceId)
   const { saveWorkerRoute } = await import('../lib/factory/worker-route')
-  await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||'{"effortSupport":{"gpt-5":["low","high"]}}'
-    WHERE "ownerId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId])
-  const route = { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null } as const
+  const { rows: [account] } = await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||'{"effortSupport":{"gpt-5":["low","high"]}}'
+    WHERE "ownerId"=$1 AND "workspaceId"=$2 RETURNING id`, [ownerId, workspaceId])
+  const route = { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null,
+    source: { kind: 'subscription', connectionId: account.id } } as const
   const claude = await (await import('./helpers/hosted-worker')).addClaudeWorker(pool, scope, deviceId)
-  await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model }))
+  await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model, source: { kind: 'subscription', connectionId: claude.connection } }))
   await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'implementer', { ...route, effort: 'low' }))
   const runDefinition = async (runId: string) => (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0].agentDefinition
   const sessionId = 'wrun_' + randomUUID()
@@ -431,7 +526,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
       harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'low' }, pinnedDeviceId: deviceId,
     })
 
-    await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model }))
+    await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model, source: { kind: 'subscription', connectionId: claude.connection } }))
     await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async () => {
       const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
       const { relayForeman } = await import('../lib/threads/device-relay')

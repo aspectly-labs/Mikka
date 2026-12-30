@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { modelCredentialSource } from '../thread-model-choice'
 import { AGENT_PROFILE_SKILL_ID } from './agent-profile-definition'
 import { PROFILE_COLORS, PROFILE_GLYPHS, profileMarkInputSchema } from './agent-profile-mark'
 import { blueprintIdentifierSchema, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
@@ -28,6 +29,7 @@ const workerRoutingSchema = z.strictObject({
   place: z.enum(WORKER_PLACES).default('inherit'),
   provider: providerIdSchema.nullable().default(null),
   model: z.string().trim().min(1).max(200).nullable().default(null),
+  source: modelCredentialSource.optional(),
   effort: z.enum(WORKER_EFFORTS).nullable().default(null),
 }).superRefine((routing, ctx) => {
   if (routing.harness === 'eve_factory' && routing.place === 'device') {
@@ -63,8 +65,8 @@ function validateWorkerInvariants(
  * owner, repository and credentials stay with the authorized request. */
 export function validWorkerRouting(routing: WorkerRouting): boolean {
   if (routing.place !== 'inherit' || routing.provider !== null) return false
-  if (routing.harness === 'inherit') return routing.model === null && routing.effort === null
-  return (routing.harness === 'codex' || routing.harness === 'claude_code') && routing.model !== null
+  if (routing.harness === 'inherit') return routing.model === null && routing.effort === null && routing.source === undefined
+  return (routing.harness === 'codex' || routing.harness === 'claude_code') && routing.model !== null && !!routing.source
 }
 export const savedWorkerRouting = workerRoutingSchema.refine(validWorkerRouting)
 
@@ -81,7 +83,7 @@ function validateCustomWorkerMutation(
   validateWorkerInvariants(input, ctx)
   const { routing } = input
   if (!validWorkerRouting(routing)) {
-    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Choose an available harness and model or inherit the task model' })
+    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Choose an available harness, model and account or inherit the task model' })
   }
   if (input.conversationMode !== 'isolated') {
     ctx.addIssue({ code: 'custom', path: ['conversationMode'], message: 'Custom workers use isolated conversation mode' })

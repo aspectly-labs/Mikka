@@ -1,0 +1,29 @@
+# The Blueprint controls dispatch and the owner controls the execution account
+
+- **Status:** Accepted
+- **Date:** 2026-12-30
+- **Scope:** Bot, new and existing threads, schedules, human decisions, queue, claim, device and hosted execution
+
+## Decision
+
+A person can ask the Bot to dispatch work or send a first message in New chat to create a separate thread. Both use the Factory. Eve interprets the request at intake. The Blueprint chooses the path, including a direct answer through handoff, a wait for missing input, or delegation. Answering and asking for clarification require neither a coding worker nor a delivery approval.
+
+The reviewed [core definition](../../../lib/factory/core-blueprint.json) supplies the stages, worker assignments, ordered transitions and gates. The [evaluator](../../../lib/factory/blueprint-engine.ts) consumes facts from the host. The host implements permissions, provider calls and durable effects. The [worker authorization check](../../../lib/factory/blueprint-authority.ts) verifies the definition digest, transition evidence, task, attempt, stage and worker against the current request. A retry resumes only the authorized stage. A new candidate needs its own approval. Missing evidence, a changed definition or a stale decision must stop execution. Clients display the same graph and actual visits. A status label cannot authorize a transition.
+
+## Identity at each stage
+
+1. Authenticate on the selected server under the [sign-in decision](2026-12-30-0158-sign-in-before-work.md). The human account, the computer and the inference account have distinct authority.
+2. Set the foreman's model separately from the work it delegates. Device Eve can answer without any coding CLI. Each assigned execution worker can use a supported harness, model, account and reasoning effort. An explicit worker route wins at its stage. An inheriting worker takes the admitted task selection. Only the first unbound admission may resolve an eligible default. A task can use a different configured reviewer from its implementer.
+3. Store the actual choice with the turn or run. An API key ID identifies a key. A subscription connection identifies its provider account and each consumer has a checked binding. Model name, display label, email, availability and list order cannot substitute for identity. A normal refresh can keep a connection. Replacing the key or manually reconnecting creates a new identity. Keep old selections unavailable until the owner chooses again.
+4. Recheck the exact source before use, including queued messages, claims, resumption, recovery and retries. A placement change cannot change the payer. For a preference-based provider failure, other allowed models on the same account and harness may be tried. An explicit model stays pinned. Do not carry a provider session, effort or paid options to a different identity without validating them for the new route.
+5. At quota exhaustion pause the affected run. Let the owner retry the original source or deliberately choose a compatible paid source for that run. Recheck ownership, current availability, the model and its requested capabilities inside the continuation transaction. Never charge another key or spend credits just because one is available. Delivery, cancellation and duplicate commands must not start another continuation.
+
+## Rationale and evidence
+
+Warp documents [ordered routes](https://docs.warp.dev/factories/blueprints/routes/), [per-worker configuration](https://docs.warp.dev/factories/factory-agents/configuration/) and [credentials for harnesses](https://docs.warp.dev/factories/harnesses/authentication/). Mikka requires explicit account changes to preserve consent, billing and session isolation. An ordered list alone would allow a retry to spend against a different source after a preference change.
+
+Verify by changing a route and checking the worker that actually receives the run, then testing a missing grant, a stale approval and two accounts that expose the same model. Revoke the selected account while work waits. No other account may receive that work. Select a new source explicitly, repeat the request and verify one continuation without the prior provider session.
+
+## Earlier decisions
+
+This updates [Agent profiles](2026-11-15-1630-agent-profile-is-a-role.md) and [one Agent per thread](2026-11-17-1800-one-agent-per-thread.md) for per-stage routing. It updates [model order](2026-11-02-1400-model-order-dispatch.md), [quota policy](2026-11-02-1700-preferred-agent.md) and [Agent preferences](2026-11-05-0400-per-agent-model-lists.md) for account changes. Personal subscription ownership and workspace policy still apply.

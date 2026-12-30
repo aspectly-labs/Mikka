@@ -206,7 +206,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
     async rpc(name, args) {
       calls.push(name)
       if (['task-runs.pollThreads', 'task-runs.pollTaskRuns'].includes(name)) return { items: [] }
-      if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { apiKeyAfterQuota: false } }
+      if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { quotaRecovery: 'owner_choice' } }
       if (name === 'model-order.getModelOrder') return { candidates: [{ harness: 'codex', model, source, credentialOwnerId: ownerId }] }
       if (name === 'bots.createBot') { bot = { ...args[0], id: botId }; return bot }
       const selected = { id: connectionId, provider: 'codex', modelId: model, route: { source: 'subscription', connectionId } }
@@ -706,7 +706,7 @@ test('workflow retains ordinary automatic mode and enables production canary onl
 })
 
 test('failures remain closed codes even when an exception carries a credential in message or cause', () => {
-  assert.equal(safeFailure(Error('task_secrets_paid_fallback_enabled')), 'task_secrets_paid_fallback_enabled')
+  assert.equal(safeFailure(Error('task_secrets_quota_recovery_unverified')), 'task_secrets_quota_recovery_unverified')
   assert.doesNotMatch(JSON.stringify(safeFailure(Error('PRIVATE_URL?token=PRIVATE_VALUE', { cause: Error('PRIVATE_CREDENTIAL') }))), /PRIVATE/)
 })
 

@@ -26,7 +26,7 @@ export async function handoffSuggestionToCoordinator(
       const claimed = await claimSuggestion(userId, id.data, tx)
       const item = claimed ?? (await readClaimedSuggestion(userId, id.data, tx))
       if (!item) throw new ActionFailureError('suggestionNotFound')
-      if (!item.botId || await (await import('@/lib/threads/device-models')).hasDeviceForeman(userId)
+      if (!item.botId || await (await import('@/lib/threads/device-models')).hasDeviceForeman(userId, item.botId)
         || !(await coordinatorEnabled(userId, item.botId))) {
         throw new ActionFailureError('coordinatorUnavailable')
       }

@@ -318,7 +318,7 @@ async function handleTelegramMessage(input: {
     }
     if (!detail) return t('coordinatorMessageRequired')
     if (detail.length > 10_000) return t('coordinatorMessageTooLong')
-    if (!coordinator || await (await import('@/lib/threads/device-models')).hasDeviceForeman(link.userId)
+    if (!coordinator || await (await import('@/lib/threads/device-models')).hasDeviceForeman(link.userId, coordinator.botId)
       || !await coordinatorEnabled(link.userId, coordinator.botId)) return t('coordinatorUnavailable')
     if (input.messageId === null) return t('messageUnavailable')
     const { botChatLockSql, admitHostedBotMessage } = await import('@/lib/eve/submission')

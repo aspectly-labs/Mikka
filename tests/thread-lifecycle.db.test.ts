@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { threadBranchPlacement } from './support/thread-branch-fixture'
+import { bindBranchAccounts, threadBranchPlacement } from './support/thread-branch-fixture'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DatabaseError, Pool } from 'pg'
@@ -485,6 +485,7 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2,"baseBranch"=$3 WHERE id=$1`,
     [queuedId, { harness: 'codex', model: 'original', projectExecution }, projectExecution.baseBranch])
   await pool.query(`UPDATE devices SET enabled=true,harnesses='[{"harness":"codex","installed":true,"toolApproval":true}]' WHERE id=$1`, [deviceId])
+  await bindBranchAccounts(pool,owner.id,[queuedId])
   const input = { relation: 'fork' as const, idempotencyKey: randomUUID() }
   const fork = await spawnThread(owner, queuedId, input)
   assert.ok(fork && fork.agentId === agentId)
@@ -524,7 +525,11 @@ test('a side question uses the selected device Foreman and returns a private ans
   const device = { ownerId: owner.id, deviceId, tokenId: randomUUID() }
   assert.deepEqual(await relayForeman(device, { action: 'configure', model: 'local' }), { configured: true })
   const question = 'Which port?'
-  const request = { relation: 'side', question, idempotencyKey: randomUUID(), outcome: 'pull_request' } as const
+  const messageId = randomUUID()
+  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt") VALUES
+    ($1,$2,$3,'Use port 4100',now()-interval '1 minute'), ($4,$2,$3,'Changed to port 4200',now())`,
+    [messageId,rootId,owner.id,randomUUID()])
+  const request = { relation: 'side', fromMessageId:messageId, question, idempotencyKey: randomUUID(), outcome: 'pull_request' } as const
   assert.equal(await spawnThread(outsider, rootId, request), null)
   const receipt = await spawnThread(owner, rootId, request)
   assert.ok(receipt?.threadId && !receipt.id && receipt.threadId !== threadId)
@@ -536,12 +541,24 @@ test('a side question uses the selected device Foreman and returns a private ans
   const { enrichSideNoteEvents } = await import('../lib/thread-commands')
   const pending = [{ sourceRunId: rootId, systemEvent: { kind: 'side_note' as const, sideThreadId: job.threadId, question, status: 'pending' as const } }]
   assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), pending)
-  const answer = 'Port 4100.'
+  const { deviceForemanResponses } = await import('@mikka/protocol/device')
+  const { quote } = deviceForemanResponses.next.parse(claimed).job!
+  assert.equal(quote, 'Use port 4100')
+  const answer = 'Port ' + quote.match(/\d+/)?.[0] + '.'
   assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId, leaseId: job.leaseId,
     result: { kind: 'answer', text: answer } }), { accepted: true })
   assert.deepEqual(await enrichSideNoteEvents(pool, outsider.id, pending), pending)
   assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), [{ sourceRunId: rootId,
     systemEvent: { ...pending[0].systemEvent, status: 'answered', answer } }])
+  const latest = await spawnThread(owner, rootId, {relation:'side',question:'Which port now?'})
+  const next = await relayForeman(device, {action:'next'})
+  assert.ok('job' in next && next.job)
+  assert.equal(next.job.threadId, latest?.threadId)
+  assert.match(next.job.quote!, /Changed to port 4200/)
+  await relayForeman(device, {action:'finish',attemptId:next.job.attemptId,leaseId:next.job.leaseId,
+    result:{kind:'execution',text:'Change the port'}})
+  const {rows:[blocked]} = await pool.query('SELECT outcome,worker_run_id FROM factory_thread_turns WHERE thread_id=$1',[next.job.threadId])
+  assert.deepEqual(blocked,{outcome:'failed',worker_run_id:null})
   assert.deepEqual(await listThreadChildren(owner, rootId), [])
   assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1 AND id<>$2', [owner.id, rootId])).rowCount, 0)
 })
@@ -561,6 +578,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
     rootId, deviceId, repoId, JSON.stringify({ harness: 'codex', model: 'gpt-5.4' }),
   ])
 
+  await bindBranchAccounts(pool,owner.id,[rootId])
   // Primary task has an active/passed Factory task and attempt referencing rootId.
   const factoryTaskId = randomUUID(), attemptId = randomUUID(), primarySourceEventId = randomUUID()
   const seedClient = await pool.connect()
@@ -657,7 +675,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
     VALUES ($1,$2,'openai','openai','synthetic','synthetic',1,'test','["shared-model"]',true)`, [keyId, owner.id])
   const change = async (id: string, choice: import('../lib/thread-model-choice').ThreadModelChoice) => {
     await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [id])
-    const reply = await sendThreadMessage(owner.id, id, 'Use ' + choice.model, 'user', randomUUID(), undefined, choice)
+    const reply = await sendThreadMessage(owner.id, id, 'Use ' + choice.model, {source:'human',sessionId:randomUUID()}, randomUUID(), undefined, choice)
     kept.push(reply.runId)
     const { rows: [row] } = await pool.query('SELECT thread_id,"agentDefinition" FROM agent_runs WHERE id=$1', [reply.runId])
     assert.equal(row.thread_id, side.thread_id)
@@ -895,6 +913,7 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
     rootId, deviceId, repoId, JSON.stringify({ harness: 'claude_code', model: 'claude-sonnet-4-6' }),
   ])
 
+  await bindBranchAccounts(pool,owner.id,[rootId])
   // Seed a distracting earlier coordinator_events row without control, AND a cross-tenant steer+compact row.
   const distractorId = randomUUID()
   const foreignEventId = randomUUID()

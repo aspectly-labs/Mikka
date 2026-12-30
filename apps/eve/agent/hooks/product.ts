@@ -3,7 +3,7 @@ import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
 import { calls, deliveries, delivery, parts, session } from 'eve/events'
-import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
+import { scopeFromAuth, registerSession, evePlanIssuer, eveModelIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
 import { foremanResult, matchesForemanDelivery, threadForeman } from '../../../../lib/eve/foreman/session'
@@ -88,6 +88,7 @@ export default defineHook({events:{
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
       ? (await pool.query<{source_event_id:string}>('SELECT source_event_id FROM eve_turn_sources WHERE session_id=$1 AND turn_id=$2',[ctx.session.parent.sessionId,ctx.session.parent.turn.id])).rows[0]?.source_event_id : undefined
+    let expectedModelId: string | undefined
     let planMode = false
     if (originalSource) {
       await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
@@ -95,8 +96,11 @@ export default defineHook({events:{
       const bound = await readEveTurnSource(scope, { sessionId: ctx.session.id, turnId: event.data.turnId })
       if (bound.sourceEventId !== originalSource) throw new Error('notFound')
       planMode = bound.planMode
+      const expected = bound.source?.payload.expectedModelId
+      if (typeof expected === 'string') expectedModelId = expected
     }
-    const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource) : undefined
+    const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource)
+      : typeof source === 'string' ? eveModelIssuer(expectedModelId) : undefined
     if (goal ? planMode : ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
     if (!goal && !ctx.session.parent && (planMode || previousGoal)) {
       const { eveGoalBlocksPlan, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
@@ -116,7 +120,7 @@ export default defineHook({events:{
         import('../../../../workflows/coordinator/agent-kit-steps'), import('../../../../lib/agent-kit/service'),
       ])
       const [runtime, policy] = await Promise.all([
-        botRuntime(scope.ownerId, scope.botId),
+        botRuntime(scope.ownerId, scope.botId, expectedModelId),
         agentKitEnabled() ? (async () => {
           const { personalPlugins } = await import('../../../../lib/plugins/runtime')
           const [current, plugins] = await Promise.all([

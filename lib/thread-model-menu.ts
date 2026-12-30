@@ -4,7 +4,7 @@ import { agents, agentRuns } from './db/schema'
 import { sql } from 'drizzle-orm'
 import { pgStatement } from './tenant-data/pg-statement'
 import { orderCandidates, personalRunDefaults } from '@/lib/model-order'
-import { sourceId } from '@/lib/model-order-plan'
+import { sameModelSource, sourceId } from '@/lib/model-order-plan'
 import { threadModelChoice, type ThreadModelMenu } from '@/lib/thread-model-choice'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import type { IssueReader } from '@/lib/issue-visibility'
@@ -12,12 +12,27 @@ import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 
 /** Exact provider offers for the current execution harness. A menu is never
  * execution authority. The queue rechecks the offer and the Factory attempt. */
-export async function threadModelMenu(reader: IssueReader, workspaceId: string, issueId: string, runId: string): Promise<ThreadModelMenu | null> {
+export async function threadModelMenu(reader: IssueReader, workspaceId: string, issueId: string | null, runId: string): Promise<ThreadModelMenu | null> {
   const ownerId = typeof reader === 'string' ? reader : reader.id
   return withTaskWorkspace(reader, workspaceId, () => readMenu(ownerId, workspaceId, issueId, runId))
 }
 
-async function readMenu(ownerId: string, workspaceId: string, issueId: string, runId: string): Promise<ThreadModelMenu | null> {
+async function readMenu(ownerId: string, workspaceId: string, issueId: string | null, runId: string): Promise<ThreadModelMenu | null> {
+  // A standalone task also records intervening Foreman answers and failures.
+  // Address only its latest finished Worker, including a stopped one.
+  const eligible = issueId === null ? sql`r."issueId" IS NULL AND r."finishedAt" IS NOT NULL
+    AND r.kind='implement' AND r."threadRelation" IS NULL AND r."parentRunId" IS NULL
+    AND r."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
+    AND EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks t ON t.id=f."taskId"
+      WHERE f."runId"=r.id AND f.stage='execute' AND t."userId"=r."userId"
+        AND t."workspaceId"=r."workspaceId" AND t."threadId"=r.thread_id AND t."botId"=r."botId"
+        AND t."issueId" IS NULL AND t.status<>'revoked'
+        AND NOT EXISTS (SELECT 1 FROM factory_attempts newer
+          WHERE newer."taskId"=t.id AND newer.position>f.position AND newer."runId" IS NOT NULL))`
+    : sql`r."issueId"=${issueId}
+      AND NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks t ON t.id=f."taskId"
+        WHERE f."runId"=r.id AND (t."attemptId" IS DISTINCT FROM f.id OR f.stage<>'execute' OR t.stage<>'execute'
+          OR t.status IN ('cancelled','revoked')))`
   const { rows: [run] } = await pool.query(...pgStatement(sql`SELECT r.status, coalesce(r."agentDefinition"->>'harness', a.harness) AS harness,
     r."agentDefinition"->>'model' AS model, r."agentDefinition"#>'{modelDispatch,entry,source}' AS source,
     r."agentDefinition"#>>'{agentProfile,effort}' AS "fixedEffort",
@@ -25,16 +40,13 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string, r
     coalesce(r."agentDefinition"#>>'{modelDispatch,effort}', r."agentDefinition"#>>'{agentProfile,effort}',
       r."agentDefinition"#>>'{modelDispatch,routing,effort}') AS effort
     FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
-    WHERE r.id=${runId} AND r."userId"=${ownerId} AND r."issueId"=${issueId} AND r."workspaceId"=${workspaceId}
+    WHERE r.id=${runId} AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId} AND ${eligible}
       AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND r."deviceRepoId" IS NOT NULL AND (r."deviceId" IS NOT NULL OR EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"))
       AND (r."agentDefinition"#>>'{agentProfile,definition,model,mode}' IS DISTINCT FROM 'fixed'
         OR r."agentDefinition"#>>'{agentProfile,contentOnly}'='true')
       AND coalesce(r."questionContinuation"->>'requireSessionResume','false')<>'true'
-      AND NOT EXISTS (SELECT 1 FROM factory_questions q WHERE q."originRunId"=r.id AND q."userId"=r."userId")
-      AND NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks t ON t.id=f."taskId"
-        WHERE f."runId"=r.id AND (t."attemptId" IS DISTINCT FROM f.id OR f.stage<>'execute' OR t.stage<>'execute'
-          OR t.status IN ('cancelled','revoked')))`))
+      AND NOT EXISTS (SELECT 1 FROM factory_questions q WHERE q."originRunId"=r.id AND q."userId"=r."userId")`))
   if (!run?.model || !['codex', 'claude_code'].includes(run.harness) || UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
   const scope = { ownerId, workspaceId }
   const candidates = await orderCandidates(pool, scope, { includeSubscriptionCapabilities: true })
@@ -44,7 +56,7 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string, r
   for (const candidate of candidates) {
     if (candidate.harness !== run.harness) continue
     const { model, provider, capabilities, source: route } = candidate
-    const pro = run.pro && source && sourceId(source) === sourceId(route) && model === run.model
+    const pro = run.pro && source && sameModelSource(source, route) && model === run.model
     const supported = capabilities?.efforts ?? []
     if (run.fixedEffort && !pro && !supported.includes(run.fixedEffort)) continue
     const efforts = pro ? [] : run.fixedEffort ? [run.fixedEffort] : supported

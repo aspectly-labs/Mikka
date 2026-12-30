@@ -38,7 +38,7 @@ const errorCodes = new Set([
   'configuration_required', 'origin_rejected', 'build_mismatch', 'account_required', 'sign_in_failed', 'session_identity',
   'http_refused', 'request_failed', 'response_invalid', 'workspace_missing', 'workspace_busy', 'task_inventory_truncated',
   'coordinator_disabled', 'coordinator_busy', 'bot_configuration', 'model_changed', 'model_selection',
-  'paid_fallback_enabled', 'profiles_active', 'profile_changed', 'profile_scope', 'previous_fixture',
+  'quota_recovery_unverified', 'profiles_active', 'profile_changed', 'profile_scope', 'previous_fixture',
   'source_missing', 'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'live_unavailable', 'live_disconnected',
   'task_timeout', 'interrupted', 'submission_refused', 'foreign_activity', 'task_scope', 'fixture_ambiguous',
   'run_scope', 'run_model', 'run_identity', 'run_profile', 'run_failed', 'budget_exceeded', 'task_blocked',
@@ -175,7 +175,7 @@ const emitBrowserReady = value => new Promise((resolve, reject) => {
 export function preflightCase(item, { ownerId, menu, order, connections, keys, profiles }) {
   check(Array.isArray(menu?.groups) && Array.isArray(order?.candidates) && Array.isArray(order?.entries)
     && Array.isArray(connections?.connections) && Array.isArray(profiles?.profiles), 'response_invalid')
-  check(keys?.apiKeyAfterQuota === false, 'paid_fallback_enabled')
+  check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
   check(profiles.profiles.every(profile => profile.enabled === false || profile.archivedAt), 'profiles_active')
   const current = menu.current
   check(current?.chosen === true && current.available === true && !current.fallback
@@ -295,13 +295,13 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     startedAt: new Date(now()).toISOString(), browserReplayVerified: false, posthogIngestionVerified: false,
     budget: { submissionsPerModel: 1, nativeRunsByFlowVersion: { 1: 3, 2: 2 }, enforcement: 'stop_on_first_observed_excess', timeoutMs, paidResubmissions: 0, hardDollarCap: false },
     modelCase, submissionSource: browserSubmit ? 'browser' : 'api', cases: [], sessionClosed: false,
-    preparation: { requested: prepare, profilesDisabled: 0, profilesRestored: 0, fallbackChanged: false, restoration: 'not_needed' } }
+    preparation: { requested: prepare, profilesDisabled: 0, profilesRestored: 0, restoration: 'not_needed' } }
   const cookies = responseCookieJar(now)
   let ownerId, workspaceId, closeSession = false
   // Full definitions never leave this closure or appear in the public report.
-  const preparation = { profiles: [], fallback: null }
+  const preparation = { profiles: [] }
   const recovery = report.recovery = { version: 1, revision, scope: null, sequence: 0, checkpointFailures: 0,
-    preparation: { profiles: [], fallback: null }, cases: [] }
+    preparation: { profiles: [] }, cases: [] }
   async function checkpoint(cleanup = false) {
     // A failed journal blocks new work, but cannot prevent already-required recovery.
     if (!cleanup && recovery.checkpointFailures) throw new AcceptanceError('recovery_checkpoint_failed')
@@ -354,7 +354,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   async function rpc(action, args, options = {}) {
     check([...Object.values(WORKSPACE_READS), 'issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
       'task-runs.pollTaskRuns', 'execution-settings.getBotModelMenu', 'agents.stopThread', 'agents.getThreadMachine',
-      'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
+      'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
     const value = await read('/api/rpc', { ...options, body: { version: DESKTOP_RPC_VERSION, action, args: encode(args) },
       headers: { 'x-mikka-rpc': '1', ...options.headers } })
     check(value.ok === true, 'response_invalid')
@@ -379,7 +379,16 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       && matches[0].workspaceId === workspaceId, 'bot_configuration')
     return matches[0].id
   }
-  const readKeys = options => rpc(WORKSPACE_READS.getApiKeys, [workspaceId], options)
+  async function readKeys() {
+    let keys
+    try { keys = await rpc(WORKSPACE_READS.getApiKeys, [workspaceId]) }
+    catch (cause) {
+      if (cause.code === 'interrupted') throw cause
+      throw new AcceptanceError('quota_recovery_unverified', { cause })
+    }
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
+    return keys
+  }
   const menuRead = (id, options) => rpc('execution-settings.getBotModelMenu', [id, workspaceId], options)
   async function readBot(id, options) {
     const [{ chat }, page] = await Promise.all([
@@ -496,18 +505,17 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     report.preparation.visibleRunWindowDays = 30
     report.preparation.workspaceScanAtomic = false
   }
-  async function prepareSettings() {
+  async function prepareProfiles() {
     await ownerIdle()
     const state = await inventory()
-    check(typeof state.keys.apiKeyAfterQuota === 'boolean', 'response_invalid')
-    // Validate every other gate before changing settings. Actual case preflight
+    // Validate every other gate before changing Profiles. Actual case preflight
     // still reads the resulting server state with no exemptions.
     const gates = []
     for (const item of cases) {
       try {
         const id = await caseBot(item)
         await quiet(id)
-        preflightCase(item, { ...state, menu: await menuRead(id), keys: { ...state.keys, apiKeyAfterQuota: false },
+        preflightCase(item, { ...state, menu: await menuRead(id),
           profiles: { ...state.profiles, profiles: state.profiles.profiles.map(value => ({ ...value, enabled: false })) } })
         gates.push(null)
       } catch (error) { gates.push(error) }
@@ -515,17 +523,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     // One unavailable subscription does not prevent the other selected case.
     // Each case still validates its own real state before making a model call.
     if (gates.every(Boolean)) throw gates[0]
-    if (state.keys.apiKeyAfterQuota) {
-      await ownerIdle()
-      check((await readKeys()).apiKeyAfterQuota === true, 'preparation_conflict')
-      const journal = recovery.preparation.fallback = { before: true, intended: false, write: 'intent', restored: false }
-      await checkpoint()
-      preparation.fallback = { before: true, acknowledged: false, journal }
-      const changed = await rpc('model-api-keys.updateApiKeyAfterQuota', [false, workspaceId])
-      check(changed.apiKeyAfterQuota === false, 'preparation_conflict')
-      preparation.fallback.acknowledged = true; report.preparation.fallbackChanged = true
-      journal.write = 'acknowledged'; await checkpoint()
-    }
     for (const profile of state.profiles.profiles.filter(value => value.enabled && !value.archivedAt)) {
       check(uuid(profile.id) && Number.isSafeInteger(profile.version) && profile.version > 0, 'profile_scope')
       await ownerIdle()
@@ -555,8 +552,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       journal.written = { ...entry.written }; journal.write = 'acknowledged'; await checkpoint()
     }
   }
-  async function restoreSettings() {
-    if (!preparation.fallback && !preparation.profiles.length) return
+  async function restoreProfiles() {
+    if (!preparation.profiles.length) return
     const summary = report.preparation
     summary.restoration = 'complete'; summary.restoreFailures = 0
     const failed = error => { summary.restoration = 'incomplete'; summary.restoreFailures++; summary.restoreError = publicFailure(error) }
@@ -582,23 +579,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         }
         summary.profilesRestored++
         entry.journal.restored = true
-      } catch (error) { failed(error) }
-      await checkpoint(true)
-    }
-    if (preparation.fallback) {
-      try {
-        await ownerIdle(true)
-        const current = (await readKeys({ cleanup: true })).apiKeyAfterQuota
-        if (current !== preparation.fallback.before) {
-          // This existing boolean setting has no version/CAS API. Compare its
-          // last acknowledged value immediately before restoring, never guess.
-          check(preparation.fallback.acknowledged && current === false, 'preparation_conflict')
-          await checkpoint(true)
-          const restored = await rpc('model-api-keys.updateApiKeyAfterQuota', [preparation.fallback.before, workspaceId], { cleanup: true })
-          check(restored.apiKeyAfterQuota === preparation.fallback.before, 'preparation_conflict')
-        }
-        summary.fallbackRestored = true
-        preparation.fallback.journal.restored = true
       } catch (error) { failed(error) }
       await checkpoint(true)
     }
@@ -790,7 +770,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       result.model = selectedModel.modelId
       check(!await profileRead(fixture.profileId, { missing: true }), 'previous_fixture')
       live = await openLiveImpl(read, workspaceId, { now })
-      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, paidFallbackOff: true, soleFixedProfileAvailable: true, liveReady: true }
+      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, quotaRecovery: 'owner_choice', soleFixedProfileAvailable: true, liveReady: true }
       if (!execute) { result.status = 'ready'; return result }
       journal = { case: item.id, botId, profileId: fixture.profileId, profile: { write: 'intent', archived: false } }
       recovery.cases.push(journal)
@@ -808,7 +788,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       const available = await profileRead()
       check(available.profiles.filter(value => value.enabled && !value.archivedAt).every(value => value.id === fixture.profileId)
         && available.availability?.[fixture.profileId]?.available === true, 'profile_changed')
-      check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      await readKeys()
       check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
       const deadline = now() + timeoutMs
       if (browserSubmit) {
@@ -842,7 +822,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         check(profiles.profiles.filter(value => value.enabled && !value.archivedAt).length === 1
           && profiles.profiles.some(value => value.id === fixture.profileId && value.version === 1 && value.enabled), 'profile_changed')
         check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
-        check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        await readKeys()
         if (task) {
           check([...proofs.values()].every(proof => !['failed', 'stopped', 'cancelled', 'paused', 'waiting_input'].includes(proof.status)), 'run_failed')
           const reviewed = factoryReviewProof(task, proofs)
@@ -909,17 +889,17 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     workspaceId = report.workspaceId
     check(typeof ownerId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ownerId), 'recovery_metadata_invalid')
     recovery.scope = { ownerId, workspaceId }; await checkpoint()
-    if (prepare) await prepareSettings()
+    if (prepare) await prepareProfiles()
     for (const item of cases) {
       const result = await runCase(item); report.cases.push(result)
-      if (result.cleanup?.state === 'incomplete' || recovery.checkpointFailures || signal?.aborted) break
+      if (result.code === 'quota_recovery_unverified' || result.cleanup?.state === 'incomplete' || recovery.checkpointFailures || signal?.aborted) break
     }
     await pin()
     report.status = report.cases.length === cases.length && report.cases.every(value => value.status === (execute ? 'runtime_verified' : 'ready'))
       ? execute ? 'runtime_verified' : 'ready' : 'blocked'
   } catch (error) { Object.assign(report, publicFailure(error)) }
   finally {
-    await restoreSettings()
+    await restoreProfiles()
     if (report.preparation.restoration === 'incomplete') { report.status = 'blocked'; report.code = 'preparation_restore_failed' }
     if (closeSession) report.sessionClosed = await request('/api/auth/sign-out', { body: {}, cleanup: true }).then(response => response.ok).catch(() => false)
     cookies.clear()

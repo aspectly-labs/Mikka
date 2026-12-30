@@ -117,10 +117,27 @@ test('real Postgres queueRun admission, concurrency, replay, ownership and rollb
       assert.equal(fresh.replayed, false)
       assert.notEqual(fresh.runId, rolledBackId)
     })
+    await t.test('a fork keeps its parent account when the Agent default changes and refuses a revoked parent', async () => {
+      const { seedNativeSubscription } = await import('./support/local-run-fixture')
+      const { nativeRunBinding } = await import('../lib/computer/native-run-binding')
+      const f = await fixture(), primary = await queueRun(f.userId, publicInput(f))
+      const current = () => nativeRunBinding(pool, f.userId, f.agentId, 'codex', f.workspaceId)
+      const original = await current()
+      assert.ok(original)
+      const replacement = await seedNativeSubscription(pool, f.userId, f.workspaceId, f.agentId, 'codex', ALLOWED_MODEL)
+      assert.equal((await current())?.id, replacement.binding)
+      const fork = () => queueRun(f.userId, { ...publicInput(f, randomUUID()), fork: { parentRunId: primary.runId } })
+      const first = await fork()
+      const child = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
+      assert.equal(child.agentDefinition.subscription.bindingId, original.id)
+      await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1 AND "ownerId"=$2', [original.connectionId, f.userId])
+      await assert.rejects(fork(), { code: 'executionAccountUnavailable' })
+      assert.equal(await runCount(f), 2)
+    })
     await t.test('active subagents do not block primary admission and fork question continuations stay isolated from primary runs', async () => {
       const f = await fixture(), primary = await queueRun(f.userId, publicInput(f))
       const primaryRow = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [primary.runId])).rows[0]
-      const fork = await queueRun(f.userId, { ...publicInput(f), fork: { parentRunId: primary.runId } })
+      const fork = await queueRun(f.userId, { ...publicInput(f, randomUUID()), fork: { parentRunId: primary.runId } })
       const forkRow = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [fork.runId])).rows[0]
       await pool.query("UPDATE agent_runs SET status='stopped' WHERE id=$1", [fork.runId])
       const forkContinuationId = randomUUID()

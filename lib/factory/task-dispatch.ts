@@ -212,8 +212,9 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
     let task = current
     let sourceEventId = input.sourceEventId ?? (keepPending ? task?.sourceEventId : undefined)
     if (!sourceEventId) {
+      // The coordinator deduplicates globally. Request keys are local to the owner.
       sourceEventId = factoryEventId('dispatch-source', `${userId}:${key}`)
-      await tx.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,$4,'user_message',$5,$6) ON CONFLICT DO NOTHING`, [sourceEventId, userId, input.botId, input.issueId, `factory-dispatch:${key}`, JSON.stringify({ text: input.note?.trim() || 'Run this task.', source: 'host_dispatch' })])
+      await tx.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,$4,'user_message',$5,$6) ON CONFLICT DO NOTHING`, [sourceEventId, userId, input.botId, input.issueId, `factory-dispatch:${sourceEventId}`, JSON.stringify({ text: input.note?.trim() || 'Run this task.', source: 'host_dispatch' })])
       wakeCoordinatorAfterCommit(tx, userId)
     }
     // A direct owner follow-up is a new request epoch. Automatic repairs

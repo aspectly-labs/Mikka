@@ -17,7 +17,7 @@ async function refusalIsFinal<T>(work: Promise<T>): Promise<T> {
   try { return await work } catch (error) {
     if (error instanceof SubscriptionRefusal) throw new FatalError(error.code)
     // No model chosen is the person's to fix (pick one), not a transient failure (decision 2026-11-15-1900).
-    if (error instanceof ActionFailureError && error.code === 'executionModelUnknown') throw new FatalError(error.code)
+    if (error instanceof ActionFailureError && (error.code === 'executionModelUnknown' || error.code === 'threadModelUnavailable')) throw new FatalError(error.code)
     throw error
   }
 }
@@ -33,9 +33,9 @@ export async function beginAgentExecution(userId: string, botId: string, executi
     agentKitDefaults(), client => personalPlugins.snapshotForBot(userId, scope.botId, scope.workspaceId, client)))
 }
 /** Durable model selection also applies when versioned definitions are disabled. */
-export async function botRuntime(userId:string,botId:string|null) {
+export async function botRuntime(userId:string,botId:string|null,expectedModelId?:string) {
   'use step'
-  return refusalIsFinal(freezeBotModel({ownerId:userId,botId,workspaceId:null},{service:()=>subscriptionRuntime(),workspace:authorizeSubscriptionWorkspace}))
+  return refusalIsFinal(freezeBotModel({ownerId:userId,botId,workspaceId:null},{service:()=>subscriptionRuntime(),workspace:authorizeSubscriptionWorkspace},expectedModelId ? { id: expectedModelId } : undefined))
 }
 export async function beforeAgentTool(userId: string, botId: string, executionId: string, callId: string, name: string, nativeScope?: NativeToolScope) {
   'use step'

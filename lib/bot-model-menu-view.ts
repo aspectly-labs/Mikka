@@ -83,21 +83,16 @@ export interface BotModelMenuGroup {
 }
 
 export interface BotModelCurrent extends BotModelMenuOption {
-  /** `none`: nothing is chosen and no subscription or key fills in; the chip asks the person to choose (decision 2026-11-15-1900). */
+  /** `none` asks for a choice. `chosen` distinguishes a lost credential from a fresh Bot. */
   kind: BotModelGroupKind | 'none'
-  /** The person picked it. False: it is what the resolution order gives today. */
+  /** True for a saved account, including the first admitted default. */
   chosen: boolean
   /** True only when this credential is confirmed usable. */
   available: boolean
   /** Unknown or stale subscription quota remains selectable for a new check. */
   availability?: 'available' | 'checking' | 'exhausted'
   credentialLabel?: string
-  /** The effective next choice differs from the stored preference. */
-  fallback?: 'preference' | 'points' | 'quota'
-  /**
-   * Set when the subscription ran out of quota. With a fallback key, the rest
-   * of `current` is that key's model, which the next turn uses.
-   */
+  /** The selected subscription is exhausted. Only an explicit pick changes the source. */
   quota?: BotModelQuota
 }
 
@@ -109,8 +104,6 @@ export interface BotModelQuota {
   plan: string | null
   /** When the used-up window resets; null when the provider did not say. */
   resetsAt: string | null
-  /** 订阅额度用完后，自动改用 API Key is on and the person has a key: the next turn runs on it. */
-  fallback: { keyProvider: string; keyName: string | null; model: string } | null
 }
 
 /** A subscription's menu binding can rotate when the same account and model bind to another bot. */

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { runInNewContext } from 'node:vm'
@@ -16,6 +17,9 @@ import * as slashCommandsProtocol from '@mikka/protocol/slash-commands'
 import * as subscriptionProtocol from '@mikka/protocol/subscription'
 import * as taskSecretsProtocol from '@mikka/protocol/task-secrets'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
+import { z } from 'zod'
+import * as blueprintSpec from '../factory/blueprint-spec'
+import * as blueprintEngine from '../factory/blueprint-engine'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '../run-assignment-policy'
 import { serverRunFailure } from '../run-failure-details'
 import { ModelAdmissionError } from '../model-admission/contract'
@@ -42,12 +46,17 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const projectLease={active:false,guards:0,releases:0}
   const resourceFenceChecks:boolean[]=[]
   const workspaceIds=['bot-workspace','task-workspace']
-  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
+  const subscription = options.cloud ? { bindingId:'subscription', modelId:'native-default', route:'codex_cli' } : undefined
+  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,
+    agentDefinition:{harness:'codex',subscription}}
+  const {stage,transitionIds}=blueprintEngine.resolveBlueprintIntake(blueprintSpec.CORE_FACTORY_BLUEPRINT,{needsSpec:false})
+  const binding={runId:run.id,userId:run.userId,workspaceId:run.workspaceId,deviceId:run.deviceId}
+  const attempt={taskId:randomUUID(),attemptId:randomUUID(),stage,blueprint:{digest:blueprintSpec.blueprintDigest(blueprintSpec.CORE_FACTORY_BLUEPRINT),transitionIds}}
   const agent={id:'agent',userId:'owner',harness:'codex'},repo={id:'repo',userId:'owner',deviceId:'device',repoPath:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',verifyCommand:'mutable-repo-command'}
   const selections=[run,agent,repo]
   // This benchmark fixture has no Profile. Real Profile admission and native
   // continuation use PostgreSQL coverage; never silently admit one here.
-  const assertNoProfile=(definition:{agentProfile?:unknown}|null|undefined)=>{
+  const assertNoProfile=(definition:{harness:string;agentProfile?:unknown})=>{
     assert.equal(definition?.agentProfile,undefined,'benchmark fixture does not authorize Agent Profiles')
   }
   class ImprovementError extends Error {constructor(public code:string){super(code)}}
@@ -55,6 +64,12 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const db={select:()=>{selectionsRead++;return {from:()=>({where:()=>({limit:async()=>[selections.shift()]})})}},update:()=>({set:(values:object)=>({where:()=>({returning:async()=>{calls.push('block');Object.assign(run,values);return [{id:run.id}]}})})})}
   const benchmark={harness:'codex',model:'actual-observed-model',verifyCommand:'git diff --exit-code HEAD --',policy:{readOnly:true,networkAllow:[],permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'}},benchmark:{caseId:'case',benchmarkDigest:'digest',sourceCommit:'frozen-sha'}}
   const modules:Record<string,unknown>={
+    'server-only':{},'zod':{z},'./blueprint-spec':blueprintSpec,'./blueprint-engine':blueprintEngine,'./contract':{FactoryError},
+    '../tenant-data/blueprint-grants':{lockedWorkerRuns:async(_tx:unknown,input:object,use:string)=>{
+      assert.deepEqual({...input},binding)
+      assert.equal(use,'launch')
+      return [attempt]
+    }},
     'node:util':{ isDeepStrictEqual },
     '@mikka/protocol':mikkaProtocol,
     '@/lib/db/commit-effects':{captureDatabaseQuery:(tx:unknown)=>tx},
@@ -118,13 +133,13 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     }},
     '@/lib/run-assignment-policy':{constrainedAssignmentPolicy,intersectRunPolicy},
     '@/lib/run-failure-details':{serverRunFailure},
-    '@/lib/run-claim-response':{authorizedClaimResponse:async(_user:string,_run:unknown,_lease:string,respond:(current:typeof run)=>Response,authorizeResources:(current:typeof run,tx:typeof db)=>Promise<boolean>)=>{
+    '@/lib/run-claim-response':{authorizedClaimResponse:async(_user:string,_run:unknown,_lease:string,respond:(current:typeof run)=>Response,authorizeResources:(current:typeof run,tx:typeof db,grant:unknown)=>Promise<boolean>)=>{
       assert.equal(projectLease.active,true,'the Project resource lease covers the final Secret fence')
       responseCalls++
       assert.equal(typeof authorizeResources,'function','the actual claim must supply its final resource fence')
       if(options.finalDenied)return null
       const current={...run,...options.finalState}
-      const allowed=await authorizeResources(current,db)
+      const allowed=await authorizeResources(current,db,await authority.authorizeBlueprintWorker(db,binding))
       resourceFenceChecks.push(allowed)
       return allowed?respond(current):null
     }},
@@ -159,7 +174,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       readClaimContinuation:()=>{assert.ok(!('continuesRunId' in run));return {}},
       readClaimRetry:()=>{assert.ok(!('retryOf' in run));return {}},
     },
-    '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
+    '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object,grant:unknown)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
       assert.equal(projectLease.active,true)
       assertNoProfile(run.agentDefinition)
       const tx={query:async(statement:string,args:unknown[])=>{
@@ -177,7 +192,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
         assert.deepEqual(Array.from(args),['run','synthetic-device-token','owner',options.cloud===true])
         run.deviceTokenId=String(args[1]);return {rows:[],rowCount:1}
       }}
-      if(!await guard(tx))return 'unavailable';calls.push('claim');run.status='preparing';await after(tx);return 'claimed'
+      if(!await guard(tx,await authority.authorizeBlueprintWorker(tx,binding)))return 'unavailable';calls.push('claim');run.status='preparing';await after(tx);return 'claimed'
     }},
     '@/lib/subscription-runtime':{subscriptionRuntime:()=>({
       nativeRun:async()=>({runId:'run'}),
@@ -236,6 +251,8 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       { exports, require, Response, URL, Date, process: { env } })
     return exports
   }
+  const authority = await evaluate('../factory/blueprint-authority.ts') as {authorizeBlueprintWorker(tx:unknown,input:object):Promise<unknown>}
+  modules['@/lib/factory/blueprint-authority'] = authority
   modules['@/lib/computer/claim-admission'] = await evaluate('../computer/claim-admission.ts')
   const exports = await evaluate('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts')
   return {calls,credentialChecks,admissionScopes,projectLease,resourceFenceChecks,run,benchmark,repositoryReads,selectCount:()=>selectionsRead,finalResponseCalls:()=>responseCalls,post:exports.POST as (request:Request,context:{params:Promise<{deviceId:string;runId:string}>})=>Promise<Response>}
@@ -255,6 +272,7 @@ test('actual claim route resolves frozen benchmark exactly once after claim and 
   assert.equal(assignment.model,benchmark.model)
   assert.equal(assignment.remoteUrl,'https://github.com/mikka-ci/benchmark-claim.git')
   assert.equal(assignment.expectedRepoRemote,assignment.remoteUrl)
+  assert.equal(deviceProtocol.blueprintWorkerGrantSchema.parse(assignment.blueprint).stage,'execute')
   assert.deepEqual(assignment.mcp.decisionCatalogue,decisionMcpTool.RUN_DECISION_CATALOGUE)
   assert.equal(assignment.policyRevision,'synthetic-current-policy')
   assert.deepEqual(assignment.benchmark,benchmark.benchmark)
@@ -292,10 +310,11 @@ test('benchmark claim cannot bypass its task workspace model rule through the Bo
   const {post,calls,credentialChecks,admissionScopes,run}=await routeFixture(false,false,true)
   const response=await post(claimRequest(),{params:Promise.resolve({deviceId:'device',runId:'run'})})
   assert.equal(response.status,409)
-  assert.deepEqual(await response.json(),{error:'modelRouteDenied'})
+  assert.deepEqual(await response.json(),{error:'modelRouteDenied',code:'modelRouteDenied'})
   assert.deepEqual(admissionScopes,['bot-workspace','task-workspace'])
-  assert.deepEqual(calls,['preflight'])
-  assert.equal(run.status,'queued')
+  assert.deepEqual(calls,['preflight','block','listChanged','runEnded'])
+  assert.equal(run.status,'failed')
+  assert.equal(run.deviceTokenId,null)
   assert.deepEqual(credentialChecks,[])
 })
 

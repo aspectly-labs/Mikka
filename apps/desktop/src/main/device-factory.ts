@@ -1,10 +1,10 @@
 import type { MessageBoxOptions } from 'electron'
 import type { LocalCliProfile } from '@mikka/daemon/local-cli'
+import { daemonRpc } from '@mikka/protocol/daemon'
 
 type Run = (args: string[], io: { out(line: string): void; err(line: string): void }, profile: LocalCliProfile) => Promise<number>
 type Ask = (options: MessageBoxOptions) => Promise<{ response: number }>
 type DeviceModel = { id: string; url: string }
-type Result = Partial<LocalCliProfile> & { state?: string; error?: string; model?: string }
 
 export async function deviceModels(request = fetch): Promise<DeviceModel[]> {
   const models = await Promise.allSettled([11434, 1234].map(async port => {
@@ -41,19 +41,18 @@ async function selectModel(ask: Ask, zh: boolean, discover: () => Promise<Device
   }
 }
 
-function guidance(code: unknown, zh: boolean) {
-  switch (code) {
-    case 'localModelNotListed':
-    case 'localModelUnavailable':
-    case 'localModelRequired':
-      return zh ? '请启动 Ollama 或 LM Studio，并加载支持工具调用的模型。其他端口可通过 mikka local start --model 和 --model-url 配置。'
-        : 'Start Ollama or LM Studio with a tool-capable model. For other ports use mikka local start with --model and --model-url.'
-    case 'localResourcesMissing':
-      return zh ? '请安装包含本机运行组件的 Mikka。' : 'Install Mikka with the device service package.'
-    default:
-      return zh ? '请先登录当前服务器，并在设备设置中连接这台电脑。'
-        : 'Sign in to the selected server and connect this computer in Devices.'
-  }
+function modelError(code?: string) {
+  return code === 'localModelNotListed' || code === 'localModelUnavailable' || code === 'localModelRequired' || code === 'localModelSettingsInvalid'
+}
+
+function guidance(code: string | undefined, zh: boolean) {
+  if (modelError(code))
+    return zh ? '请启动 Ollama 或 LM Studio，并加载支持工具调用的模型。其他端口可通过 mikka local start --model 和 --model-url 配置。'
+      : 'Start Ollama or LM Studio with a tool-capable model. For other ports use mikka local start with --model and --model-url.'
+  if (code === 'localResourcesMissing')
+    return zh ? '请安装包含本机运行组件的 Mikka。' : 'Install Mikka with the device service package.'
+  return zh ? '请先登录当前服务器，并在设备设置中连接这台电脑。'
+    : 'Sign in to the selected server and connect this computer in Devices.'
 }
 
 function matches(profile: LocalCliProfile, result: Partial<LocalCliProfile> | null) {
@@ -78,20 +77,26 @@ export async function configureDeviceFactory(options: {
     let line = ''
     try {
       const code = await run([...args, '--json'], { out: value => { line = value }, err: () => {} }, profile)
-      const result = JSON.parse(line) as Result
-      if (!matches(profile, result) || code !== 0) return { error: result?.error ?? 'localDeviceMismatch' }
-      return result
+      const result = daemonRpc['device.foreman'].result.safeParse(JSON.parse(line)).data
+      if (!result || !matches(profile, result)) return { state: null, error: 'localDeviceMismatch' }
+      // A configured model can fail its status probe while the signed-in daemon still accepts changes.
+      const valid = result.state === 'unavailable'
+        ? args[0] === 'status' && code === 1 && result.model && (modelError(result.error) || result.error === 'localResourcesMissing')
+        : code === 0
+      return valid ? result : { state: null, error: result.error }
     } catch (error) {
-      return { error: error instanceof SyntaxError ? 'invalidDaemonResponse' : 'localServiceUnavailable' }
+      return { state: null, error: error instanceof SyntaxError ? 'invalidDaemonResponse' : 'localServiceUnavailable' }
     }
   }
   const status = await command(['status'])
-  if (status.state !== 'running' && status.state !== 'stopped') return problem(status.error)
+  if (!status.state) return problem(status.error)
   if (!matches(profile, await verify())) return false
-  if (status.state === 'running') {
+  if (status.state !== 'stopped') {
     const { response } = await ask({
       type: 'question',
-      message: zh ? '正在本机运行' : 'Running on this device',
+      message: status.state === 'running'
+        ? (zh ? '正在本机运行' : 'Running on this device')
+        : (zh ? '本机模型不可用' : 'Local model unavailable'),
       detail: [status.model, profile.serverUrl].filter(Boolean).join(' · '),
       buttons: zh ? ['切换模型', '停止本机运行', '取消'] : ['Change model', 'Stop on this device', 'Cancel'],
       cancelId: 2,

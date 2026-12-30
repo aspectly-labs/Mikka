@@ -138,12 +138,12 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return options.standalone ? runAssignmentSchema.parse(JSON.parse(body)) : JSON.parse(body)
   }
   const balance: ProviderFailure = { kind: 'balance', retryable: false, status: 402, code: 'payment_required' }
-  const twoModels = async (label: string, sameHarness = false) => {
+  const modelFailure: ProviderFailure = { kind: 'model', retryable: false, status: 404, code: 'model_not_found' }
+  const twoModels = async (label: string, sameHarness = false, anotherKey = false) => {
     const p = await person(label)
-    const first = await addKey(p.id, 'anthropic', ['fixture-claude-a'])
-    // A preset allows one key per owner; a second Anthropic key would replace
-    // A. DeepSeek is a distinct credential that also serves Claude Code.
-    const second = await addKey(p.id, sameHarness ? 'deepseek' : 'openai', ['fixture-model-b'])
+    const sharedKey = sameHarness && !anotherKey
+    const first = await addKey(p.id, 'anthropic', sharedKey ? ['fixture-claude-a', 'fixture-model-b'] : ['fixture-claude-a'])
+    const second = sharedKey ? first : await addKey(p.id, sameHarness ? 'deepseek' : 'openai', ['fixture-model-b'])
     const entries = [entry('claude_code', 'fixture-claude-a', first.id), entry(sameHarness ? 'claude_code' : 'codex', 'fixture-model-b', second.id)]
     await preferences(p, entries)
     return { p, first, second, entries }
@@ -185,8 +185,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       const addNote = () => sendThreadMessage(p.id, root.id, 'Also check the output', 'user', requestId)
       assert.deepEqual(await addNote(), { runId: root.id, continued: false })
       assert.deepEqual(await addNote(), { runId: root.id, continued: false })
-      assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',
-        [root.id, 'Also check the output'])).rowCount, 1)
+      const { threadDeliveryView, cancelQueuedThreadReply } = await import('../lib/thread-delivery-queue')
+      const { queued } = await threadDeliveryView(appPool, p.id, root.id, root.id)
+      assert.deepEqual(queued.map(item => item.text), ['Also check the output'])
+      assert.equal(await cancelQueuedThreadReply(appPool, p.id, root.id, queued[0]!.id), 'cancelled')
       if (harness === 'codex') {
         await pool.query(`UPDATE devices SET harnesses=jsonb_set(harnesses,'{1,activeTurnSteer}','true') WHERE id=$1`, [p.deviceId])
         const steer = await sendThreadMessage(p.id, root.id, 'Use the existing output', 'user', randomUUID(), 'steer')
@@ -353,7 +355,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal(admitted.baseBranch, sha, 'real Factory dispatch selects the verified candidate, not the Project target branch')
       assert.equal(admitted.agentDefinition.projectExecution.baseBranch, 'environment-base')
       assert.equal(admitted.agentDefinition.projectExecution.environment.id, environment.id)
-      await end(p, check.runId, balance)
+      await end(p, check.runId, modelFailure)
       const original = await row(check.runId)
       assert.equal(original.status, 'failed'); assert.equal(original.report.modelFallback.state, 'switched')
       const continued = await row(original.report.modelFallback.retryRunId)
@@ -487,20 +489,32 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal((await events(runId)).filter(event => event.dedupeKey === `model_fallback:${runId}`).length, 0, 'no switch is announced')
   })
 
-  await t.test('402 switches A to B on the same Agent, keeps the worktree and session, and replay creates exactly one child', async () => {
+  for (const failure of [balance, modelFailure, { kind: 'auth', retryable: false, status: 401, code: 'invalid_api_key' }] as const)
+    await t.test(`a ${failure.kind} failure cannot move a running Worker to another key on the same harness`, async () => {
+      const { p, first, second } = await twoModels('provider-account-' + failure.kind, true, true)
+      const runId = await running(p)
+      assert.notEqual(first.id, second.id)
+      assert.equal((await row(runId)).agentDefinition.apiKey.keyId, first.id)
+      await end(p, runId, failure)
+      await recoverProviderFailure(pool, p.id, runId)
+      assert.equal((await row(runId)).report.modelFallback.state, 'blocked')
+      assert.deepEqual(await children(runId), [])
+    })
+
+  await t.test('a model refusal follows preferences on the same key, keeps the worktree and session, and replay creates exactly one child', async () => {
     const { p, first, second } = await twoModels('provider-balance', true)
     const runId = await running(p)
     const admitted = await row(runId)
     assert.equal(admitted.agentDefinition.modelDispatch.mode, 'preference')
     assert.equal(admitted.agentDefinition.modelDispatch.entry.source.keyId, first.id)
-    await end(p, runId, balance)
+    await end(p, runId, modelFailure)
     const original = await row(runId)
     const [continuation, ...extra] = await children(runId)
     assert.ok(continuation, 'the ordinary preference admission must produce a continuation')
     assert.equal(extra.length, 0)
     assert.equal(original.status, 'failed')
     assert.equal(original.stopReason, 'provider_failure')
-    assert.deepEqual(original.report.providerFailure, balance)
+    assert.deepEqual(original.report.providerFailure, modelFailure)
     assert.equal(original.report.modelFallback.state, 'switched')
     assert.equal(original.report.modelFallback.retryRunId, continuation.id)
     assert.equal(continuation.status, 'queued')
@@ -519,7 +533,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(continuation.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'local_device')
     assert.equal(continuation.agentDefinition.executionIdentity.billingAccount.runtime.resourceId, p.deviceId)
 
-    await Promise.all([end(p, runId, balance), end(p, runId, balance), recoverProviderFailure(pool, p.id, runId)])
+    await Promise.all([end(p, runId, modelFailure), end(p, runId, modelFailure), recoverProviderFailure(pool, p.id, runId)])
     assert.equal((await children(runId)).length, 1)
     assert.deepEqual((await row(runId)).report.modelFallback, original.report.modelFallback, 'a replay cannot replace the committed receipt')
     const switches = (await events(runId)).filter(event => event.dedupeKey === `model_fallback:${runId}`)
@@ -568,7 +582,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(source.parentRunId, primary)
     assert.equal(source.threadRelation, relation)
     await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [branch.id])
-    await end(p, branch.id, balance)
+    await end(p, branch.id, modelFailure)
     const retries = await children(branch.id)
     assert.equal(retries.length, 1)
     const [retry] = retries
@@ -624,21 +638,21 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return { original: entry('codex', 'fixture-first', first.id), low: entry('codex', ALLOWED_MODEL, first.id), high: entry('codex', ALLOWED_MODEL, second.id) }
   }
 
-  await t.test('only the owner can switch a started Profile to a fresh model and session', async () => {
+  await t.test('only the owner can switch a started Profile to a fresh model and session', async t => {
     const { sendThreadMessage } = await import('../lib/thread-continue')
-    const { auth } = await import('../lib/auth')
+    const { resumeNativeWorker } = await import('./support/native-thread')
     const p = await person('manual-profile'), { original, high } = await effortOffers(p)
+    await (await import('./support/github-app-stub')).connectFixtureRepository(t, pool, p.id, p.remote)
     await preferences(p, [original, high])
     const primary = await running(p, 'codex', { profile: 'contentOnly' })
     // A repairable error already has an active replacement. End this attempt
     // with exhausted recovery so the owner's model change is the next work.
     await persistRunCompletion(p.id, primary, { stopReason: 'device_lost', report: emptyRunReport('Recovery exhausted') })
     const { model, source } = high, requestId = randomUUID()
-    const human = { source: 'human' as const, sessionId: (await (await auth.$context).internalAdapter.createSession(p.id)).id }
-    const send = (actor: typeof human | 'user', id: string) => sendThreadMessage(p.id, primary, 'Continue', actor, id, undefined, { model, source })
-    await assert.rejects(send('user', randomUUID()), { detail: 'continuation_mismatch' })
-    const reply = await send(human, requestId)
-    assert.deepEqual(await send(human, requestId), reply)
+    await assert.rejects(sendThreadMessage(p.id, primary, 'Continue', 'user', requestId, undefined, { model, source }), { code: 'threadReplaced' })
+    const send = () => resumeNativeWorker(p.id, primary, 'Continue', requestId, { model, source })
+    const reply = await send()
+    assert.deepEqual(await send(), reply)
     const next = (await row(reply.runId)).agentDefinition
     assert.deepEqual(next.agentProfile, { ...(await row(primary)).agentDefinition.agentProfile, targetEntry: next.modelDispatch.entry })
     assert.equal(next.profileOriginRunId, undefined)
@@ -648,11 +662,12 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(assigned.resumeSessionId, undefined)
   })
 
-  await t.test('a manual switch keeps the frozen effort on the exact key despite a lower workspace default', async () => {
+  await t.test('a manual switch keeps the frozen effort on the exact key despite a lower workspace default', async t => {
     const { spawnThread } = await import('../lib/thread-lifecycle')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const { sendThreadMessage } = await import('../lib/thread-continue')
     const p = await person('manual-effort')
+    await (await import('./support/github-app-stub')).connectFixtureRepository(t, pool, p.id, p.remote)
     const { original, low, high } = await effortOffers(p)
     await preferences(p, [original, low, high])
     const primary = await running(p, 'codex', { profile: 'frozen' })
@@ -662,11 +677,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal((await claim(p, side.id)).effort, 'high')
     await persistRunCompletion(p.id, side.id, { stopReason: 'device_lost', report: emptyRunReport('Recovery exhausted') })
     await order.changeOrder(pool, scope(p), { kind: 'effort', effort: 'low' })
-    const { auth } = await import('../lib/auth')
-    const human = { source: 'human' as const, sessionId: (await (await auth.$context).internalAdapter.createSession(p.id)).id }
-    const pick = ({ model, source }: Entry) => sendThreadMessage(p.id, side.id, 'Continue', human, randomUUID(), undefined, { model, source })
+    const { resumeNativeWorker } = await import('./support/native-thread')
+    const pick = ({ model, source }: Entry) => resumeNativeWorker(p.id, side.id, 'Continue', randomUUID(), { model, source })
     await assert.rejects(sendThreadMessage(p.id, side.id, 'Continue', 'user', randomUUID(), undefined,
-      { model: high.model, source: high.source }), { detail: 'continuation_mismatch' })
+      { model: high.model, source: high.source }), { code: 'threadReplaced' })
     await assert.rejects(pick(low), { code: 'threadModelUnavailable' })
     const { runId } = await pick(high)
     assert.equal((await row(runId)).agentDefinition.apiKey.keyId, high.source.keyId)
@@ -688,22 +702,21 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     await end(p, runId, { kind: 'model', retryable: false, status: 404, code: 'model_not_found' })
     const receipt = (await row(runId)).report.modelFallback
     const retries = await children(runId)
-    assert.equal((await pool.query('SELECT 1 FROM byos_bindings WHERE "consumerId"=$1', [p.agents.codex])).rowCount, scenario === 'current seat' ? 1 : 0)
-    if (stale) {
+    assert.equal((await pool.query('SELECT 1 FROM byos_bindings WHERE "consumerId"=$1', [p.agents.codex])).rowCount, 0)
+    if (!contentOnly) {
       assert.equal(receipt.state, 'blocked')
       assert.deepEqual(retries, [])
       return
     }
     assert.equal(retries.length, 1)
-    const [child] = retries, expected = contentOnly ? low : next
+    const [child] = retries, expected = low
     assert.deepEqual(child.agentDefinition.modelDispatch.entry.source, expected.source)
-    assert.equal(child.agentDefinition.modelDispatch.effort, contentOnly ? 'low' : undefined)
-    assert.equal(child.agentDefinition.agentProfile.effort, contentOnly ? undefined : 'high')
+    assert.equal(child.agentDefinition.modelDispatch.effort, 'low')
+    assert.equal(child.agentDefinition.agentProfile.effort, undefined)
     assert.deepEqual(receipt.attempted, [original, expected].map(item => encodeURIComponent(entryKey(item))))
-    if (scenario === 'current seat') return // A native claim needs a connected subscription worker.
     const assignment = await claim(p, child.id)
     assert.equal(assignment.model, ALLOWED_MODEL)
-    assert.equal(assignment.effort, contentOnly ? 'low' : 'high')
+    assert.equal(assignment.effort, 'low')
   })
 
   await t.test('a provider switch rechecks Pro support on the selected key after a catalogue refresh', async () => {
@@ -711,13 +724,12 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { NO_MODES } = await import('../lib/model-capabilities')
     const p = await person('provider-pro')
     const model = 'fixture-pro'
-    const key = await addKey(p.id, 'openai', [{ id: model, capabilities: { pro: { supported: true } } }])
+    const key = await addKey(p.id, 'openai', [{ id: ALLOWED_MODEL, capabilities: { effort: { supported: true, high: { supported: true } } } }, { id: model, capabilities: { pro: { supported: true } } }])
     const route = entry('codex', model, key.id)
     const capabilities = async () => (await order.orderCandidates(pool, scope(p)))
       .find(candidate => entryKey(candidate) === entryKey(route))?.capabilities
-    const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
     await preferences(p, [
-      { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } },
+      { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'api_key', keyId: key.id } },
       route,
     ])
     await keys.setBotApiKeyChoice(pool, scope(p), p.botId, key.id, model)
@@ -727,10 +739,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const frozen = await running(p, 'codex', { profile: 'frozen' })
     for (const id of [runId, pending, frozen]) {
       const before = (await row(id)).agentDefinition.modelDispatch
-      assert.deepEqual(before.entry.source, { kind: 'subscription', connectionId })
+      assert.deepEqual(before.entry.source, route.source)
       assert.equal(before.pro, undefined)
     }
-    await end(p, runId, balance)
+    await end(p, runId, modelFailure)
     const [continuation] = await children(runId)
     const after = continuation.agentDefinition.modelDispatch
     assert.deepEqual(after.entry.source, route.source)
@@ -739,7 +751,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(after.effort, undefined)
     assert.equal(after.serviceTier, undefined)
     assert.ok(providerContinuationMatches(await row(runId), continuation))
-    await end(p, frozen, balance)
+    await end(p, frozen, modelFailure)
     const [child] = await children(frozen)
     assert.equal(child.agentDefinition.agentProfile.effort, 'high')
     assert.equal(child.agentDefinition.modelDispatch.pro, true)
@@ -749,7 +761,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       env: process.env, fetch: async () => Response.json({ data: [{ id: model }] }),
     })
     assert.equal((await capabilities())?.pro, false)
-    await end(p, pending, balance)
+    await end(p, pending, modelFailure)
     assert.equal((await row(pending)).report.modelFallback.state, 'blocked')
     assert.deepEqual(await children(pending), [])
   })
@@ -782,7 +794,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       { approvalMode: 'read_only', permissions: { git_push: 'deny' }, networkAllow: ['api.example.invalid'] }])
     const runId = await running(p)
     assert.equal((await row(runId)).agentDefinition.readOnly, undefined)
-    await end(p, runId, balance)
+    await end(p, runId, modelFailure)
     const [continuation] = await children(runId)
     assert.ok(continuation)
     assert.equal(continuation.agentDefinition.harness, 'claude_code')
@@ -808,9 +820,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const receipt = (await row(runId)).report.modelFallback
     assert.equal(receipt.state, 'blocked')
     assert.deepEqual(receipt.reasons.map((item: { choice: { model: string }; reason: string }) => [item.choice.model, item.reason]), [
-      ['fixture-claude-a', 'balance'], ['fixture-model-c', 'providerUnavailable'],
+      ['fixture-claude-a', 'balance'],
     ])
-    for (const model of ['fixture-claude-a', 'fixture-model-c']) assert.ok(receipt.card.description.includes(model))
+    assert.ok(receipt.card.description.includes('fixture-claude-a'))
+    assert.ok(!receipt.card.description.includes('fixture-model-c'), "another key cannot supply this run's recovery")
     assert.ok(!receipt.card.description.includes('fixture-model-b'), 'the Codex model is not offered to a Claude Code thread')
     assert.ok(receipt.card.options.some((option: { action: string }) => option.action === 'modelSettings'))
     assert.equal((await events(runId)).filter(event => event.payload.modelFallback?.state === 'blocked').length, 1)
@@ -863,7 +876,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { p } = await twoModels('provider-location', true)
     const runId = await running(p)
     await order.changeOrder(pool, scope(p), { kind: 'location', location: 'cloud' })
-    await end(p, runId, balance)
+    await end(p, runId, modelFailure)
     const [continuation, ...extra] = await children(runId)
     assert.ok(continuation)
     assert.equal(extra.length, 0)
@@ -924,7 +937,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { p } = await twoModels('provider-checkpoint-local', true)
     const runId = await running(p)
     await persistRunCompletion(p.id, runId, { stopReason: 'provider_failure', report: {
-      ...emptyRunReport(), providerFailure: balance, providerCheckpoint: 'unavailable',
+      ...emptyRunReport(), providerFailure: modelFailure, providerCheckpoint: 'unavailable',
     } })
     const [continuation] = await children(runId)
     assert.ok(continuation)
@@ -979,7 +992,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       const runId = await running(setup.p, 'claude_code', kind === 'picked' ? { asked: 'fixture-claude-a' } : {})
       const source = await row(runId)
       await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=now(),report=$2 WHERE id=$1`,
-        [runId, JSON.stringify({ ...emptyRunReport(), providerFailure: balance, modelFallback: pendingProviderFallback(source, balance) })])
+        [runId, JSON.stringify({ ...emptyRunReport(), providerFailure: modelFailure, modelFallback: pendingProviderFallback(source, modelFailure) })])
       await drain(); sent.length = 0
       const { runLiveTargets } = await import('../lib/live/panels')
       assert.deepEqual(await runLiveTargets(appPool, workspacePool, runId, 'run'), [{

@@ -17,7 +17,7 @@ const REPOSITORY = 'vercel/ai', DOCUMENT = 'https://deepwiki.com/vercel/ai'
 const SHA = /^[a-f0-9]{40}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const TERMINAL = new Set(['succeeded', 'completed'])
 const CODES = new Set(['options_invalid', 'proxy_required', 'account_mismatch', 'acceptance_aborted',
-  'build_mismatch', 'worker_mismatch', 'paid_fallback_enabled', 'connection_invalid', 'connection_changed', 'connection_cleanup_failed', 'profile_missing',
+  'build_mismatch', 'worker_mismatch', 'quota_recovery_unverified', 'connection_invalid', 'connection_changed', 'connection_cleanup_failed', 'profile_missing',
   'run_scope_mismatch', 'tool_receipt_invalid', 'handoff_invalid', 'native_tool_invalid', 'native_worker_mismatch', 'native_mcp_unproved', 'cleanup_failed', 'failed'])
 const hash = value => createHash('sha256').update(value).digest('hex')
 const check = (value, code) => { if (!value) throw Object.assign(new Error(`native_mcp_${code}`), { code }) }
@@ -154,7 +154,7 @@ export async function run(config, env = process.env, { fetchImpl = fetch, readWo
     report.workspace = scope.evidence
     const verifyPolicy = async () => {
       const keys = await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])
-      check(keys.apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     }
     await verifyPolicy()
     const baseline = await client.json('/api/integrations/mcp')

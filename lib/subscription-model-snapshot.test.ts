@@ -77,6 +77,14 @@ test('malformed or pre-cancelled selections never reach a backend or a paid defa
     await assert.rejects(freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},input,f.deps),{code:'binding_mismatch'})
   }
   await assert.rejects(resolveFrozenHostedModel(scope,{...saved,modelSelection:null} as unknown as HostedRuntimeSnapshot,f.deps))
+  const key = { type: 'api_key', ownerId: scope.ownerId, consumerId: scope.botId, workspaceId: scope.workspaceId, keyId: id(4), modelId: saved.model }
+  for (const modelSelection of [
+    { ...saved.modelSelection, afterPoints: true }, { ...key, afterPoints: true },
+    { ...key, afterQuota: { subscription: 'codex', plan: null, keyProvider: 'openai', keyName: 'private' } },
+  ]) {
+    await assert.rejects(resolveFrozenHostedModel(scope, { ...saved, modelSelection } as HostedRuntimeSnapshot, f.deps),
+      { name: 'ZodError' })
+  }
   const signal=AbortSignal.abort('private cancellation reason')
   for (const runtime of [saved,{harness:'ai_sdk',model:'default'}]) {
     await assert.rejects(resolveFrozenHostedModel(scope,runtime,f.deps,signal),{name:'AbortError',message:'Model resolution cancelled'})

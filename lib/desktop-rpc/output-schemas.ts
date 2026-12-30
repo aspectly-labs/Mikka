@@ -120,6 +120,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.startThread': object({ threadId: uuid, duplicate: z.boolean() }),
   'agents.stopThread': z.union([object({ stoppedRunIds: z.array(uuid).length(1) }), object({ stoppedRunIds: z.array(uuid).length(0), stoppedTurnId: uuid })]),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
+  'agents.retryQuotaPausedRun': object({ runId: uuid }),
+  'agents.resumeQuotaPausedRunOnApiKey': object({ runId: uuid }),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.compactThread': compactThreadOutput,
   'agents.getIssueThreadContext': threadContextUsageOutput,

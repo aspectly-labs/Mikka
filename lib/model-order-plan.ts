@@ -33,6 +33,10 @@ export type EntrySource = CredentialSource | { kind: 'credits' }
 /** The credential an entry names: a subscription connection, an API key, or Mikka 额度. */
 export const sourceId = (source: EntrySource): string => source.kind === 'subscription' ? source.connectionId : source.kind === 'api_key' ? source.keyId : 'credits'
 
+/** An equal model name conveys no authority to move between billing sources. */
+export const sameModelSource = (a: EntrySource, b: EntrySource): boolean =>
+  a.kind === b.kind && sourceId(a) === sourceId(b)
+
 export interface OrderEntry {
   id: string
   harness: OrderHarness
@@ -299,7 +303,7 @@ export function defaultOrderByAgent(all: readonly OrderCandidate[], preferred: O
 
 /** The model and credential, whatever the Agent. */
 export const offerKey = (entry: Pick<OrderEntry, 'model' | 'source'>) =>
-  `${entry.model}\u0000${sourceId(entry.source)}`
+  `${entry.model}\u0000${entry.source.kind}\u0000${sourceId(entry.source)}`
 
 /** Which Agents can run each model and credential (a DeepSeek or Kimi key: both). */
 export function agentsByOffer(candidates: readonly Pick<OrderCandidate, 'harness' | 'model' | 'source'>[]): Map<string, OrderHarness[]> {
@@ -320,7 +324,7 @@ export function onPreferredAgent<T extends Pick<OrderCandidate, 'harness' | 'mod
 
 /** The same Agent, model and credential: one entry. */
 export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>) =>
-  `${entry.harness}\u0000${entry.model}\u0000${sourceId(entry.source)}`
+  `${entry.harness}\u0000${offerKey(entry)}`
 
 /**
  * Display-only grouping for prompt/catalogue listings: lists the preferred Agent's entries

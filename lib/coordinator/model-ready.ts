@@ -30,6 +30,6 @@ export async function botModelReady(ownerId: string, botId: string | null): Prom
   if (choice.kind !== 'subscription') return false
   const { binding } = choice
   // A stale allowance may queue the next authoritative check, just as the
-  // model picker does. A known exhausted choice needs its configured fallback.
+  // model picker does. An exhausted account must wait for the owner's choice.
   return subscriptionAvailability(binding.quota, binding.modelId, binding.provider === 'codex' ? 'codex' : 'claude').status !== 'exhausted'
 }

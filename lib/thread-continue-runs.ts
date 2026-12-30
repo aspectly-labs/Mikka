@@ -10,6 +10,7 @@ import { runChanged } from '@/lib/live/panels'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
+import { hasNativeExecutionAccount } from '@/lib/factory/profile-native-session'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
 
@@ -101,6 +102,8 @@ export async function resolveContinuationRunModel(
   skipCatalogueRefresh = false,
 ) {
   const prior = previous.runModel
+  if (!modelChoice && !previous.cloud && (previous.harness === 'codex' || previous.harness === 'claude_code') &&
+      !hasNativeExecutionAccount(run.agentDefinition)) throw new ActionFailureError('executionAccountUnavailable')
   let runModel = prior
   if (modelChoice) {
     const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')

@@ -186,24 +186,32 @@ export type ForemanSnapshot = {
   createdAt: string; finishedAt: string | null
 }
 
-/** The same correlated read serves Bot home, work Thread and compact polls.
- * Delegated work is projected by its execution, never counted twice. */
-export function foremanFlowSubquery(ownerId: string, threadId: string | SQLWrapper) {
-  return sql<ForemanSnapshot | null>`(SELECT jsonb_build_object('stage',fm_t.stage,'status',fm_t.status,
+// Use the same attempt and ordered visits for the sidebar, Bot and thread.
+// The two fixed SQL aliases are fm_t for the task and fm_a for its current attempt.
+export const currentForemanAttempt = sql`JOIN ${factoryAttempts} fm_a ON fm_a."taskId"=fm_t.id AND fm_a.id=fm_t."attemptId"
+      AND fm_a."runId" IS NULL AND fm_t.status=fm_a.status AND fm_t.stage=fm_a.stage AND fm_a.output->>'foremanEventId'=fm_t.route->>'eventId'
+      AND fm_a.output#>>'{blueprint,digest}'=${blueprintReceipt([]).digest}`
+
+export const foremanSnapshot = sql<ForemanSnapshot>`jsonb_build_object('stage',fm_t.stage,'status',fm_t.status,
       'visited',ARRAY(
         SELECT visit.stage FROM ${factoryAttempts} visit
         WHERE visit."taskId"=fm_t.id AND visit.stage IN ('clarify','approval')
           AND visit.output->>'foremanEventId'=fm_t.route->>'eventId'
           AND visit.output#>>'{blueprint,digest}'=${blueprintReceipt([]).digest}
         ORDER BY visit.position
-      ),'outcome',fm_a.output->>'foremanOutcome','createdAt',fm_a."createdAt",'finishedAt',fm_a."finishedAt")
-    FROM ${factoryTasks} fm_t JOIN ${factoryAttempts} fm_a ON fm_a."taskId"=fm_t.id AND fm_a.id=fm_t."attemptId"
+      ),'outcome',fm_a.output->>'foremanOutcome','createdAt',fm_a."createdAt",'finishedAt',fm_a."finishedAt")`
+
+/** The same correlated read serves Bot home, work Thread and compact polls.
+ * Delegated work is projected by its execution, never counted twice. */
+export function foremanFlowSubquery(ownerId: string, threadId: string | SQLWrapper, view: 'conversation' | 'overview' = 'conversation') {
+  return sql<ForemanSnapshot | null>`(SELECT ${foremanSnapshot}
+    FROM ${factoryTasks} fm_t ${currentForemanAttempt}
     JOIN ${threads} fm_th ON fm_th.id=fm_t."threadId" AND fm_th.owner_id=fm_t."userId" AND fm_th.workspace_id=fm_t."workspaceId"
       AND fm_th.bot_id=fm_t."botId" AND fm_th.archived_at IS NULL
     JOIN ${bots} fm_b ON fm_b.id=fm_t."botId" AND fm_b."ownerId"=fm_t."userId" AND fm_b."workspaceId"=fm_t."workspaceId"
       AND fm_b."environmentId"=fm_th.environment_id AND fm_b."archivedAt" IS NULL
     WHERE fm_t."userId"=${ownerId} AND fm_t."threadId"=${threadId} AND fm_t."issueId" IS NULL AND fm_t.reason='foreman'
-      AND fm_a."runId" IS NULL AND fm_t.status=fm_a.status AND fm_t.stage=fm_a.stage AND fm_a.output->>'foremanEventId'=fm_t.route->>'eventId')`
+      ${view === 'overview' ? sql`AND fm_a.output->>'foremanOutcome' IS DISTINCT FROM 'execution'` : sql``})`
 }
 
 export function publicForemanFlow(snapshot?: ForemanSnapshot | null): ThreadFactoryFlow | undefined {

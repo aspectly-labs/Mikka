@@ -1,4 +1,6 @@
 import "server-only";
+import { SubscriptionRefusal } from "@mikka/protocol/subscription";
+import { isCloudEdition } from "./edition";
 import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
 import { apiKeyCapabilities, creditsCapabilities, subscriptionCapabilityReader } from "./model-capabilities-server";
@@ -22,7 +24,7 @@ export async function freezeBotModel(
 ): Promise<HostedRuntimeSnapshot> {
   const workspaceId = scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
   const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
-  const { snapshot, fellBack, capabilities: selected, chat } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies, pick);
+  const { snapshot, capabilities: selected, chat } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies, pick);
   const { rows: [orderRow] } = await pool.query<{ effort: string | null; tier: string | null }>(
     `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
             to_jsonb(model_order_settings)->>'defaultServiceTier' AS tier
@@ -33,7 +35,7 @@ export async function freezeBotModel(
   const effort: ModelRoutingEffort | undefined = chat.effort ?? (workspaceEffort && workspaceEffort !== "medium" ? workspaceEffort : undefined);
   // The chat's own speed (bot_model_choices.serviceTier) comes before the workspace's default.
   const savedTier = chat.serviceTier ?? MODEL_SERVICE_TIERS.find(item => item === orderRow?.tier);
-  const allowDaybreak = !fellBack && chat.modes.daybreak;
+  const allowDaybreak = chat.modes.daybreak;
   let capabilities = selected;
   const seat = snapshot.modelSelection;
   if (seat?.type === "subscription" && (effort || allowDaybreak || (savedTier && savedTier !== "standard"))) {
@@ -55,33 +57,30 @@ async function freezeBotModelChoice(
   scope: HostedModelScope & { botId: string; workspaceId: string },
   dependencies: HostedModelDependencies,
   pick?: TurnModelPreference,
-): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; capabilities?: ModelCapabilities; chat: Awaited<ReturnType<typeof reserveBotModelChoice>>["chat"] }> {
+): Promise<{ snapshot: HostedRuntimeSnapshot; capabilities?: ModelCapabilities; chat: Awaited<ReturnType<typeof reserveBotModelChoice>>["chat"] }> {
   const { workspaceId } = scope;
   const settings = new ExecutionSettings(pool);
   const { choice, chat } = pick ? await reserveTurnModelChoice(settings, scope, pick) : await reserveBotModelChoice(settings, scope);
-  const fellBack = Boolean(choice.fallback);
-  if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model.id }, fellBack, chat, capabilities: creditsCapabilities(choice.model) };
+  if (choice.kind === "hosted") {
+    if (isCloudEdition() && await (await import("./points-fallback")).hostedPointsRefusal(workspaceId))
+      throw new ActionFailureError("threadModelUnavailable");
+    return { snapshot: { harness: "ai_sdk", model: choice.model.id }, chat, capabilities: creditsCapabilities(choice.model) };
+  }
   // Nothing chosen and nothing to fall back to: the chat asks for a model first (decision 2026-11-15-1900).
   if (choice.kind === "none") throw new ActionFailureError("executionModelUnknown");
   if (choice.kind === "apiKey")
     return {
-      fellBack, chat, capabilities: apiKeyCapabilities(choice.key, choice.model),
+      chat, capabilities: apiKeyCapabilities(choice.key, choice.model),
       snapshot: {
         harness: "ai_sdk",
         model: choice.model,
         modelSelection: hostedApiKeySnapshotSchema.parse({
           consumerId: scope.botId,
           type: "api_key", keyId: choice.key.id, ownerId: scope.ownerId, workspaceId, modelId: choice.model,
-          ...(choice.fallback === "points" ? { afterPoints: true } : {}),
-          ...(choice.quota ? { afterQuota: {
-            subscription: choice.quota.subscription === "codex" ? "codex" : "claude",
-            plan: choice.quota.plan,
-            keyProvider: choice.key.provider,
-            keyName: choice.key.name,
-          } } : {}),
         }),
       },
     };
+  if (choice.quota) throw new SubscriptionRefusal('quota_exhausted');
   const bindingId = await settings.bindingForBot(scope, scope.botId, choice.binding.bindingId);
   const frozen = await freezeHostedModelSelection(
     { ...scope, workspaceId },
@@ -89,10 +88,5 @@ async function freezeBotModelChoice(
     { type: "subscription", bindingId },
     dependencies,
   );
-  return {
-    fellBack, chat,
-    snapshot: choice.fallback === "points" && frozen.modelSelection
-      ? { ...frozen, modelSelection: { ...frozen.modelSelection, afterPoints: true } }
-      : frozen,
-  };
+  return { chat, snapshot: frozen };
 }

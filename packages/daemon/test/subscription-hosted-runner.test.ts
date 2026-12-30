@@ -48,6 +48,42 @@ const collect = async (session: Awaited<ReturnType<Awaited<ReturnType<typeof cre
 }
 
 for (const harness of ['codex', 'claude_code'] as const) {
+  it.each(['subscription', 'api_key'] as const)(`${harness} uses only the admitted %s gateway credential in the child process`, async source => {
+    const f = await fixture(harness)
+    if (source === 'api_key') {
+      delete f.assignment.subscriptionBinding
+      delete f.assignment.subscriptionContext
+    }
+    const other = {
+      ANTHROPIC_API_KEY: 'other', ANTHROPIC_BASE_URL: 'https://other.invalid', ANTHROPIC_AUTH_TOKEN: 'other',
+      ANTHROPIC_CUSTOM_HEADERS: 'Authorization: other', ANTHROPIC_PROFILE: 'other',
+      CLAUDE_CODE_OAUTH_TOKEN: 'other', CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '4', CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_FOUNDRY: '1', CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '0',
+      OPENAI_API_KEY: 'other', OPENAI_BASE_URL: 'https://other.invalid', CODEX_API_KEY: 'other', MIKKA_MODEL_API_KEY: 'other',
+    }
+    f.assignment.taskEnv = { ...f.assignment.taskEnv, ...other }
+    // Record only the names that reached the offline CLI. The fixture
+    // independently verifies the endpoint and hashes the synthetic token.
+    copyFileSync(f.binary, join(f.root, 'delegate.mjs'))
+    const observed = join(f.root, 'auth-names.json')
+    writeFileSync(f.binary, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs'
+const names = ${JSON.stringify(Object.keys(other))}.filter(name => name in process.env)
+writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ names, managed: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1' }))
+await import('./delegate.mjs')
+`)
+    const session = await f.runner.start(f.assignment, { ...f.options, env: { ...f.options.env, ...other } })
+    expect((await collect(session)).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
+    expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual(harness === 'codex'
+      ? { names: ['MIKKA_MODEL_API_KEY'], managed: false }
+      : { names: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST'], managed: true })
+    if (f.gateway.kind !== 'provider') throw Error('missing gateway credentials')
+    expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8'))).toEqual({
+      tokenSha: createHash('sha256').update(f.gateway.key).digest('hex'), baseUrl: f.gateway.baseUrl,
+    })
+    expect(f.never).not.toHaveBeenCalled()
+  })
+
   it.each(['default', 'acceptance_host', 'repository'] as const)(`${harness} collects CLI timing only for an explicit diagnostic opt-in (%s)`, async source => {
     const f = await fixture(harness, source === 'acceptance_host' ? true : undefined)
     // Normal personal-device claims have no cloud-only task environment.

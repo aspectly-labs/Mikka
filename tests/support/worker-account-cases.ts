@@ -5,15 +5,23 @@ import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { deviceForemanResponses } from '@mikka/protocol/device'
+import { requestRunStop } from '../../lib/agent-runs'
+import { readClaimContinuation } from '../../lib/computer/claim-continuation'
 import { agentRuns, coordinatorEvents, factoryAttempts } from '../../lib/db/schema'
+import { syncDirectTurn } from '../../lib/factory/direct-turn-store'
+import { DEFAULT_WORKER_ROUTING } from '../../lib/factory/worker-contract'
+import { saveWorkerRoute, stageWorkerId } from '../../lib/factory/worker-route'
 import { changeOrder } from '../../lib/model-order'
+import { writeTransaction } from '../../lib/operations/write-transaction'
+import { persistRunCompletion } from '../../lib/run-publications'
 import { forkThread, sendThreadMessage } from '../../lib/thread-continue'
 import { threadModelKey, type ThreadModelChoice } from '../../lib/thread-model-choice'
+import { threadModelMenu } from '../../lib/thread-model-menu'
 import { relayForeman } from '../../lib/threads/device-relay'
-import { replyFactoryThread } from '../../lib/threads/foreman-intake'
+import { replyFactoryThread, startFactoryThread } from '../../lib/threads/foreman-intake'
 import { dispatchRun } from '../../workflows/coordinator/steps'
 import { gatewayCatalog } from './gateway-catalog'
-import { pairForeman, resumeNativeWorker } from './native-thread'
+import { finishNativeDelegation, pairForeman, resumeNativeWorker } from './native-thread'
 
 type Owner = { id: string; issueId: string; ws: { id: string }; botId: string; deviceId: string; connection: string }
 type Source = ThreadModelChoice['source']
@@ -52,8 +60,94 @@ async function answerWithoutWorker(pool: Pool, owner: Owner, runId: string, thre
   assert.deepEqual(rows, [{ outcome: 'answer', worker_run_id: null }])
 }
 
+async function disable(pool: Pool, owner: Owner, source: Source) {
+  if (source.kind === 'api_key') {
+    await pool.query(`UPDATE model_api_keys SET "modelsError"='invalid' WHERE id=$1 AND "ownerId"=$2`, [source.keyId, owner.id])
+  } else {
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1 AND "ownerId"=$2', [source.connectionId, owner.id])
+  }
+}
+
+async function stoppedThread(pool: Pool, owner: Owner, first: Source, second: Source) {
+  const { threadActionSession } = await import('./thread-action-request')
+  const { getThreadModelMenu } = await import('../../app/actions/agents')
+  const { id: ownerId, ws: { id: workspaceId }, botId, deviceId } = owner
+  const scope = { ownerId, workspaceId }
+  await pairForeman(ownerId, deviceId)
+  const message = 'Prepare a local draft.'
+  const { threadId } = await startFactoryThread(scope, {
+    expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId, message,
+    machine: { kind: 'device', deviceId }, foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
+  })
+  const db = drizzle(pool)
+  const owned = and(eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.threadId, threadId))
+  const read = async (id: string) => {
+    const [run] = await db.select().from(agentRuns).where(and(owned, eq(agentRuns.id, id)))
+    assert.ok(run?.agentDefinition)
+    return run
+  }
+  const stop = async (id: string) => {
+    const sessionId = randomUUID()
+    await writeTransaction(pool, async client => {
+      await drizzle(client).update(agentRuns).set({ status: 'running', startedAt: new Date(), sessionId,
+        leaseExpiresAt: new Date(Date.now() + 60_000) }).where(and(owned, eq(agentRuns.id, id), eq(agentRuns.status, 'queued')))
+      await syncDirectTurn(client, id, ownerId)
+    })
+    await requestRunStop(ownerId, id, 'exact')
+    await persistRunCompletion(ownerId, id, { stopReason: 'cancelled' }, deviceId)
+    assert.partialDeepStrictEqual(await read(id), { status: 'cancelled', sessionId })
+    return sessionId
+  }
+  const { runId } = await finishNativeDelegation(ownerId, threadId, deviceId, message)
+  const session = await threadActionSession(ownerId, workspaceId)
+  const menuFor = (expectedLatestRunId: string) => session.run(() => getThreadModelMenu({ threadId, expectedLatestRunId }))
+  assert.equal(await menuFor(runId), null)
+  const original = await read(runId)
+  assert.deepEqual(original.agentDefinition?.modelDispatch?.entry?.source, first)
+  const sessionId = await stop(runId)
+  await prefer(pool, owner, second)
+  await writeTransaction(pool, client => saveWorkerRoute(client, scope, stageWorkerId('execute')!,
+    { ...DEFAULT_WORKER_ROUTING, harness: 'codex', model: 'gpt-5', source: second }))
+  const resumed = await read((await resumeNativeWorker(ownerId, runId, 'Continue the stopped draft.')).runId)
+  assert.equal(resumed.continuesRunId, runId)
+  assert.deepEqual(resumed.agentDefinition?.modelDispatch?.entry?.source, first)
+  assert.deepEqual(resumed.agentDefinition?.executionIdentity, original.agentDefinition?.executionIdentity)
+  assert.equal((await readClaimContinuation({ run: resumed, harness: 'codex', standalone: true })).resumeSessionId, sessionId)
+  await stop(resumed.id)
+  await disable(pool, owner, first)
+  await assert.rejects(resumeNativeWorker(ownerId, resumed.id, 'Try again.'), { code: 'executionAccountUnavailable' })
+  assert.equal((await db.select({ id: agentRuns.id }).from(agentRuns).where(owned)).length, 2)
+  const choice = { model: 'gpt-5', source: second }
+  const menu = await menuFor(resumed.id)
+  assert.deepEqual(menu?.current.source, first)
+  assert.ok(menu?.options.some(option => threadModelKey(option) === threadModelKey(choice)))
+  assert.equal(await menuFor(runId), null)
+  assert.equal(await threadModelMenu(ownerId, workspaceId, null, runId), null)
+  const requestId = randomUUID()
+  const send = (selected: ThreadModelChoice) =>
+    resumeNativeWorker(ownerId, resumed.id, 'Continue with the selected account.', requestId, selected)
+  const switched = await read((await send(choice)).runId)
+  assert.equal((await send(choice)).runId, switched.id)
+  await assert.rejects(send({ model: 'gpt-5', source: first }), { code: 'submissionConflict' })
+  assert.equal(switched.continuesRunId, resumed.id)
+  assert.deepEqual(switched.agentDefinition?.modelDispatch?.entry?.source, second)
+  assert.notDeepEqual(switched.agentDefinition?.executionIdentity, original.agentDefinition?.executionIdentity)
+  const claimed = await readClaimContinuation({ run: switched, harness: 'codex', standalone: true })
+  assert.equal(claimed.earlier?.id, resumed.id)
+  assert.equal(claimed.resumeSessionId, undefined)
+}
+
 export async function workerAccountCases(t: TestContext, pool: Pool, person: () => Promise<Owner>,
   end: (id: string, status: string) => Promise<unknown>) {
+  for (const kind of ['subscription', 'api_key'] as const) await t.test(
+    'a stopped standalone Worker retains its ' + kind + ' until the owner selects another in this thread', async accountTest => {
+      if (kind === 'api_key') gatewayCatalog(accountTest)
+      const owner = await person()
+      const source = (id: string): Source => kind === 'api_key' ? { kind, keyId: id } : { kind, connectionId: id }
+      const first = source(kind === 'api_key' ? randomUUID() : owner.connection)
+      if (first.kind === 'api_key') await prefer(pool, owner, first)
+      await stoppedThread(pool, owner, first, source(randomUUID()))
+    })
   for (const kind of ['subscription', 'api_key'] as const) await t.test(
     'a Worker changes its ' + kind + ' only on an explicit owner selection', async accountTest => {
       if (kind === 'api_key') gatewayCatalog(accountTest)
@@ -79,11 +173,7 @@ export async function workerAccountCases(t: TestContext, pool: Pool, person: () 
       assert.partialDeepStrictEqual(origin.dispatch, { entry: { source: first } })
       await end(runId, 'failed')
       await prefer(pool, owner, second)
-      if (first.kind === 'api_key') {
-        await pool.query(`UPDATE model_api_keys SET "modelsError"='invalid' WHERE id=$1 AND "ownerId"=$2`, [first.keyId, owner.id])
-      } else {
-        await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1 AND "ownerId"=$2', [first.connectionId, owner.id])
-      }
+      await disable(pool, owner, first)
       await answerWithoutWorker(pool, owner, runId, origin.thread!)
       const unavailable = { code: 'executionAccountUnavailable' }
       await assert.rejects(sendThreadMessage(owner.id, runId, 'Retry on original account.',

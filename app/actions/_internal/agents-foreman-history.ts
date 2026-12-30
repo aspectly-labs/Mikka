@@ -6,7 +6,8 @@ import { db, pool } from '@/lib/db'
 import { firstWorkerAnchor } from '@/lib/tenant-data/foreman-work'
 import { foremanFlowSubquery, publicForemanFlow } from '@/lib/factory/foreman'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
-import { foremanModel } from '@/lib/threads/foreman-input'
+import { displayedForemanModel } from '@/lib/threads/foreman-model'
+import type { HostedRuntimeSnapshot } from '@/lib/hosted-model-selection'
 import type { IssueThreadDetail } from './agents-auth'
 
 type Turn = {
@@ -17,14 +18,50 @@ type Turn = {
   at: string
   finishedAt: string | null
 }
+const pageSize = 100
+
+// Compare at database precision and use the attempt as a tie breaker. The
+// cursor is always an authorized turn from the requested thread.
+function turnHistory(older: boolean) {
+  return sql`JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(
+        'id',turns.attempt_id,'message',turns.message,'response',turns.response,'outcome',turns.outcome,
+        'at',turns.created_at,'finishedAt',turns.finished_at) ORDER BY turns.created_at,turns.attempt_id) AS turns
+      FROM (SELECT * FROM factory_thread_turns f WHERE f.thread_id=t.id AND f.owner_id=t.owner_id
+        AND f.workspace_id=t.workspace_id AND f.bot_id=t.bot_id AND f.environment_id=t.environment_id
+        ${older ? sql`AND (f.created_at,f.attempt_id)<(anchor.created_at,anchor.attempt_id)` : sql``}
+        ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT ${pageSize+1}) turns) history ON true`
+}
+
+function pageOf(turns: Turn[]) {
+  const page = turns.slice(-pageSize)
+  return { turns: page, before: turns.length > pageSize ? page[0].id : null }
+}
+
+type Reader = Awaited<ReturnType<typeof import('./agents-auth').getWorkspaceReader>>
+export async function readEarlierTurns(reader: Reader, workspaceId: string, threadId: string, turnId: string) {
+  await requireTaskWorkspace(reader, workspaceId)
+  const { rows: [record] } = await db.execute<{turns: Turn[] | null}>(sql`
+    SELECT history.turns FROM threads t
+    JOIN bots b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
+      AND b."archivedAt" IS NULL AND b."environmentId"=t.environment_id
+    JOIN factory_thread_turns anchor ON anchor.thread_id=t.id AND anchor.owner_id=t.owner_id
+      AND anchor.bot_id=t.bot_id AND anchor.workspace_id=t.workspace_id AND anchor.environment_id=t.environment_id
+      AND anchor.attempt_id=${turnId}
+    ${turnHistory(true)}
+    WHERE t.id=${threadId} AND t.workspace_id=${workspaceId} AND t.owner_id=${reader.id}
+      AND t.kind='work' AND t.archived_at IS NULL`)
+  if (!record) throw new ActionFailureError('runNotFound')
+  return { threadId, ...pageOf(record.turns ?? []) }
+}
+
 type Snapshot = {
   title: string | null
   botId: string
   choice: unknown
   failureCode: string | null
   machine: unknown
-  model: string
-  effort: string | null
+  runtime: HostedRuntimeSnapshot
+  executionDeviceId: string | null
   stopping: boolean
   hasWorker: boolean
   workerFirst: boolean
@@ -41,12 +78,13 @@ type ForemanThread = Omit<Partial<WorkerThread>, 'detail' | 'latestRunId'> & {
 
 // Eve turns have their own identity, even if a later turn gets a worker.
 // Never manufacture a run, a working directory or a PR for an answer.
-export async function readFactoryHistory(ownerId: string, workspaceId: string, threadId: string,
+export async function readFactoryHistory(reader: Reader, workspaceId: string, threadId: string,
   native: () => Promise<IssueThreadDetail>) {
-  await requireTaskWorkspace(ownerId, workspaceId)
+  await requireTaskWorkspace(reader, workspaceId)
+  const ownerId = reader.id
   const { rows: [record] } = await db.execute<Snapshot>(sql`SELECT t.title, t.bot_id AS "botId",
       latest.failure_code AS "failureCode", latest.settings->'machine' AS machine,
-      latest.settings->'foremanModel' AS choice, latest.runtime->>'model' AS model, latest.runtime->>'effort' AS effort,
+      latest.settings->'foremanModel' AS choice, latest.runtime, latest.execution_device_id AS "executionDeviceId",
       latest.stop_requested_at IS NOT NULL AND latest.outcome IS NULL AS stopping,
       EXISTS (SELECT 1 FROM agent_runs r WHERE r.thread_id=t.id) AS "hasWorker",
       (SELECT a.output ? 'continuation' FROM factory_thread_turns f JOIN factory_attempts a ON a.id=f.attempt_id
@@ -59,12 +97,7 @@ export async function readFactoryHistory(ownerId: string, workspaceId: string, t
       WHERE f.thread_id=t.id AND f.owner_id=t.owner_id AND f.bot_id=t.bot_id
         AND f.workspace_id=t.workspace_id AND f.environment_id=t.environment_id
       ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1) latest ON true
-    JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(
-        'id',turns.attempt_id,'message',turns.message,'response',turns.response,'outcome',turns.outcome,
-        'at',turns.created_at,'finishedAt',turns.finished_at) ORDER BY turns.created_at,turns.attempt_id) AS turns
-      FROM (SELECT * FROM factory_thread_turns f WHERE f.thread_id=t.id AND f.owner_id=t.owner_id
-        AND f.workspace_id=t.workspace_id AND f.bot_id=t.bot_id AND f.environment_id=t.environment_id
-        ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 100) turns) history ON true
+    ${turnHistory(false)}
     WHERE t.id=${threadId} AND t.workspace_id=${workspaceId} AND t.owner_id=${ownerId} AND t.kind='work' AND t.archived_at IS NULL`)
   if (!record) {
     const work = await native()
@@ -75,7 +108,7 @@ export async function readFactoryHistory(ownerId: string, workspaceId: string, t
     const active = first.question || thread.question || UNFINISHED_RUN_STATUSES.some(s => s === thread.status)
     const foreman = {
       target:active ? 'worker' as const : 'foreman' as const, machine:first.settings.machine,
-      turnId:null, turns:[] as Turn[], choice:null, model:null, effort:null,
+      turnId:null, turns:[] as Turn[], before:null, choice:null, model:null, effort:null,
     }
     return { ...work, foreman, thread:{ ...thread, replyAvailable:active ? thread.replyAvailable : true,
       detail:{...thread.detail,botId:first.botId} } }
@@ -90,8 +123,8 @@ export async function readFactoryHistory(ownerId: string, workspaceId: string, t
     UNFINISHED_RUN_STATUSES.some(status => status === worker.thread.status))
   const foreman = {
     target: workerActive ? 'worker' as const : 'foreman' as const,
-    turnId: last.id, turns: record.turns, machine:record.machine, model: record.model, effort: record.effort,
-    choice: foremanModel.nullish().parse(record.choice),
+    turnId: last.id, ...pageOf(record.turns), machine:record.machine, model: record.runtime.model, effort: record.runtime.effort ?? null,
+    choice: displayedForemanModel({ ownerId, workspaceId, botId: record.botId }, record.runtime, record.executionDeviceId, record.choice),
   }
   // A Worker-originated thread has its own opening prompt. Threads born
   // in Eve already render that prompt from the original Foreman turn.

@@ -14,6 +14,8 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool, withDatabaseClient } from '@/lib/db'
+import { isCatalogId } from '@/lib/model-catalog'
+import { hasNativeExecutionAccount } from '@/lib/factory/profile-native-session'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import type { RunModel } from '@/lib/computer/run-model'
 import { agents, agentRuns, bots, deviceRepos, devices, issues, runChunks, type SupportedHarness } from '@/lib/db/schema'
@@ -228,15 +230,51 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     if (!botWorkspaceId) throw new ActionFailureError('botNotFound')
     if (botWorkspaceId !== workspaceId) throw new ActionFailureError('runInvalid', { reason: 'botUnavailable' })
   }
-  const found = byosEnabled() && !parsed.data.apiKeyId ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
-  if (parsed.data.subscriptionBindingId && (!found || (parsed.data.model && parsed.data.model !== found.modelId))) throw new ActionFailureError('executionAccountUnavailable')
-  const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
+  const harness = agent.harness
+  const native = harness === 'codex' || harness === 'claude_code'
+  const previousId = input.threadRunId ?? input.fork?.parentRunId
+  let { apiKeyId, subscriptionBindingId } = parsed.data
+  let modelDispatch = input.modelDispatch
+  const model = parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')
+  // Never turn a bare continuation into today's default account. The frozen
+  // parent is the only implicit authority, even for a new sibling worktree.
+  if (native && previousId && !apiKeyId && !subscriptionBindingId && !modelDispatch?.entry) {
+    const [parent] = await executor.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(
+      eq(agentRuns.id, previousId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
+      eq(agentRuns.issueId, issue.id), eq(agentRuns.agentId, agent.id), isNull(agentRuns.deletedAt))).limit(1)
+    const previous = parent?.definition
+    if (!previous || previous.harness !== agent.harness || previous.model !== model ||
+        !hasNativeExecutionAccount(previous) || (previous.credits && previous.modelDispatch?.entry?.source.kind !== 'credits'))
+      throw new ActionFailureError('executionAccountUnavailable')
+    apiKeyId = previous.apiKey?.keyId
+    subscriptionBindingId = previous.subscription?.bindingId
+    modelDispatch = previous.modelDispatch
+  }
+  let found = byosEnabled() && !apiKeyId && modelDispatch?.entry?.source.kind !== 'credits'
+    ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, subscriptionBindingId) : null
+  if (!subscriptionBindingId && found?.modelId !== model) found = null
+  // A fresh, model-only local request may name an offered subscription
+  // before this Agent has a binding. Resolve it once and freeze that account.
+  if (native && !previousId && !apiKeyId && !subscriptionBindingId && !modelDispatch?.entry && !found && !isCatalogId(model)) {
+    const { chooseLocalRunModel } = await import('./computer/run-model')
+    const chosen = await chooseLocalRunModel(pool, { ownerId: userId, workspaceId, botId },
+      { id: agent.id, deviceId: device.id, harness }, model, undefined, undefined, undefined, true)
+    if ('error' in chosen || chosen.model !== model || !chosen.modelDispatch?.entry)
+      throw new ActionFailureError('executionAccountUnavailable')
+    apiKeyId = chosen.apiKeyId
+    subscriptionBindingId = chosen.subscriptionBindingId
+    modelDispatch = { ...chosen.modelDispatch, ...modelDispatch, entry: chosen.modelDispatch.entry }
+    found = subscriptionBindingId && byosEnabled()
+      ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, subscriptionBindingId) : null
+  }
+  if (subscriptionBindingId && (!found || model !== found.modelId)) throw new ActionFailureError('executionAccountUnavailable')
   const { subscription, apiKey, credits } = await (await import('./run-credential-source')).runCredentialSource(query, {
-    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found, localLogin: true,
-    selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
+    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: apiKeyId, subscription: found,
+    selection: { modelDispatch, subscriptionBindingId },
   })
-  if (parsed.data.apiKeyId && apiKey?.keyId !== parsed.data.apiKeyId) throw new ActionFailureError('executionAccountUnavailable')
+  if ((apiKeyId && apiKey?.keyId !== apiKeyId) || (native && !subscription && !apiKey && !credits))
+    throw new ActionFailureError('executionAccountUnavailable')
   const mailboxEnabled = personalMailboxEnabled()
   let mailboxScope: { botId: string | null; workspaceId: string } | undefined
   if (mailboxEnabled && snapshotMailboxTools(execution?.snapshot).length) {
@@ -245,8 +283,8 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     if (botId && !bot) throw new ActionFailureError('runInvalid')
     mailboxScope = { botId, workspaceId }
   }
-  const agentDefinition = freezeWorkerDefinition({ harness: agent.harness, instructions, prompt, parent: execution?.snapshot ?? null, executionId: execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: parsed.data.pinnedDeviceId, mailboxEnabled, mailboxScope, readOnly: parsed.data.readOnly })
-  if (input.modelDispatch && !botId) {
+  const agentDefinition = freezeWorkerDefinition({ harness: agent.harness, instructions, prompt, parent: execution?.snapshot ?? null, executionId: execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: parsed.data.pinnedDeviceId, mailboxEnabled, mailboxScope, readOnly: parsed.data.readOnly })
+  if (modelDispatch && !botId) {
     // Bot-less preferences belong to the actual execution workspace. Persist
     // that scope now so health/recovery never consult another workspace later.
     const { freezeExecutionIdentity, rethrowIdentityFailure } = await import('./execution-identity')

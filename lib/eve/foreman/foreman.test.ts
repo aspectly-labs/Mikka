@@ -92,6 +92,34 @@ test('signed service-only delivery carries identifiers, refuses caller policy an
   assert.equal(send.mock.callCount(), 2)
 })
 
+test('an admitted delivery survives a lost acknowledgement and a retry until the original settles', async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const principal = { type: 'user', id: owner.ownerId, issuer: foremanIssuer(input) }
+  const events: object[] = []
+  const send = t.mock.fn(async () => {
+    events.push({ type: 'delivery.admitted', data: { deliveryId: 'original', principal, source: { channel: 'http' } } })
+    throw new Error('lost acknowledgement')
+  })
+  const session = { id: 'bound', send, stream: () => events.map((event, line) => ({
+    ...event, meta: { position: { line, index: 0 }, at: '2026-11-11T00:00:00Z', endOfLine: true },
+  })) }
+  const args = { resolveSession: async () => session } as unknown as RouteHandlerArgs
+  const finishForemanTurn = t.mock.fn(async () => {})
+  const start = () => handleForemanRequest(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization: internalEveAuthorization(scope) }, body: JSON.stringify(body),
+  }), args, { readForemanTurn: async () => ({ message: 'retry', runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: false }),
+    bindForemanSession: async () => {}, finishForemanTurn })
+  assert.equal((await start()).status, 202)
+  events.push({ type: 'delivery.admitted', data: { deliveryId: 'retry', principal, source: { channel: 'http' } } },
+    { type: 'delivery.settled', data: { deliveryId: 'retry', outcome: 'ignored' } })
+  assert.equal((await start()).status, 202)
+  assert.equal(finishForemanTurn.mock.callCount(), 0)
+  events.push({ type: 'delivery.settled', data: { deliveryId: 'original', outcome: 'refused' } })
+  assert.equal((await start()).status, 202)
+  assert.equal(send.mock.callCount(), 1)
+  assert.deepEqual(finishForemanTurn.mock.calls.map(call => call.arguments), [[input, session.id, { kind: 'failed', text: '' }]])
+})
+
 test('retry recovers a missed callback from the exact settled Eve turn without resending', async t => {
   t.mock.property(process, 'env', { ...process.env, ...env })
   const value = { kind: 'execution', text: 'Build the approved export' }
@@ -128,6 +156,7 @@ test('a delayed stop targets only the turn admitted by its own delivery', async 
     { type: 'turn.started', data: { turnId: 'mine', cause: { deliveryId: 'd' } } },
   ] as unknown[]
   const cancel = t.mock.fn(async () => {})
+  const finishForemanTurn = t.mock.fn(async () => {})
   const session = { id: 'bound', cancel, stream: () => events }
   const args = { resolveSession: async () => session } as unknown as RouteHandlerArgs
   const stop = () => handleForemanRequest(new Request(origin + foremanPath, {
@@ -135,12 +164,14 @@ test('a delayed stop targets only the turn admitted by its own delivery', async 
     body: JSON.stringify({ ...body, operation: 'stop' }),
   }), args, { readForemanTurn: async () => ({ message: 'stop me', runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: true }),
     bindForemanSession: async () => assert.fail('stop must not open a session'),
-    finishForemanTurn: async () => assert.fail('stop must not recover an execution request') })
+    finishForemanTurn })
   assert.equal((await stop()).status, 202)
   assert.deepEqual(cancel.mock.calls[0].arguments, [{ turnId: 'mine', auth: foremanAuth(input) }])
+  assert.equal(finishForemanTurn.mock.callCount(), 0)
   events.push({ type: 'turn.settled', data: { turnId: 'mine' } }, { type: 'turn.started', data: { turnId: 'later', cause: { deliveryId: 'other' } } })
   assert.equal((await stop()).status, 202)
   assert.equal(cancel.mock.callCount(), 1)
+  assert.deepEqual(finishForemanTurn.mock.calls.map(call => call.arguments), [[input, session.id, { kind: 'cancelled', text: '' }]])
 })
 
 test('the signed host bridge rejects public surfaces and extra execution authority before running any operation', async t => {

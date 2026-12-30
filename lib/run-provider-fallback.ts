@@ -6,14 +6,14 @@ import type { Pool, PoolClient } from 'pg'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { providerFailureSchema, type ProviderFailure } from '@mikka/protocol/provider-failure'
-import { hasNativeThreadGoal, emptyRunReport, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
+import { hasNativeThreadGoal, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
 import { agentRuns } from './db/schema'
 import { withDatabaseClient } from './db'
 import { withPoolTransaction } from './db/pool-transaction'
 import { providerContinuationDefinition, workerModelDispatchFromTarget } from './agent-kit/worker'
 import { digest } from './agent-kit/definition'
 import { executionIdentitySchema, freezeExecutionIdentity, type ExecutionIdentity } from './execution-identity'
-import { entryKey, type OrderEntry, type SkippedEntry } from './model-order-plan'
+import { entryKey, sameModelSource, type OrderEntry, type SkippedEntry } from './model-order-plan'
 import { credentialStates, orderCandidates, readOrder } from './model-order'
 import { bindAgentToConnection, modelUnavailableCard, resolveModelDispatch, type ModelDispatch } from './model-dispatch'
 import { modelFallbackRecordSchema, type ModelFallbackChoice, type ModelFallbackRecord } from './run-model-fallback-view'
@@ -50,11 +50,7 @@ const record = (run: { report: unknown }) =>
 export function providerCompletion(run: Run, completion: RunCompleteRequest): RunCompleteRequest {
   const parsed = providerFailureSchema.safeParse(completion.report?.providerFailure)
   if (!run.stopRequestedAt && parsed.success && completion.stopReason === 'provider_failure') return completion
-  // New preference-aware subscription runs use the same ordered fallback for
-  // quota exhaustion. Historical runs retain their existing quota behavior.
-  if (run.issueId && !run.stopRequestedAt && completion.stopReason === 'quota_exhausted' && run.agentDefinition?.modelDispatch && run.agentDefinition.subscription)
-    return { ...completion, stopReason: 'provider_failure', report: { ...(completion.report ?? emptyRunReport()),
-      providerFailure: { kind: 'balance', retryable: false, code: 'insufficient_quota' } } }
+  // Subscription quota is a pause on the original account, including ordered models.
   const report = completion.report ? { ...completion.report } : undefined
   if (report) { delete report.providerFailure; delete report.providerCheckpoint }
   return { ...completion, ...(report ? { report } : {}),
@@ -74,6 +70,18 @@ const standingIdentity = (identity: ExecutionIdentity) => ({ requester: identity
   executionPrincipal: identity.executionPrincipal, workspaceId: identity.workspaceId, outputOwner: identity.outputOwner,
   personalResourcePolicy: identity.personalResourcePolicy, mcp: identity.resourceBindings.filter(binding => binding.kind === 'mcp') })
 
+function accountOf(definition: Run['agentDefinition']) {
+  const entry = definition?.modelDispatch?.entry
+  if (!entry || !definition || entry.harness !== definition.harness || entry.model !== definition.model) return
+  if (entry.source.kind === 'api_key' && definition.apiKey?.keyId === entry.source.keyId) return entry.source
+  if (entry.source.kind === 'subscription' && definition.subscription?.bindingId) return entry.source
+}
+
+function sameProviderAccount(before: Run['agentDefinition'], after: Run['agentDefinition']) {
+  const original = accountOf(before), current = accountOf(after)
+  return original && current && sameModelSource(original, current)
+}
+
 /** Factory accepts changed models only with the committed host receipt and an
  * otherwise unchanged standing definition and requester/workspace identity. */
 export function providerContinuationMatches(prior: Run, next: Run): boolean {
@@ -81,7 +89,7 @@ export function providerContinuationMatches(prior: Run, next: Run): boolean {
   if (prior.stopReason !== 'provider_failure' || prior.stopRequestedAt || !before || !after || before.modelDispatch?.mode !== 'preference' ||
     receipt?.state !== 'switched' || receipt.retryRunId !== next.id || receipt.nextDefinitionDigest !== after.definitionDigest ||
     next.retryOf !== prior.id || next.userId !== prior.userId || next.botId !== prior.botId || next.issueId !== prior.issueId ||
-    !after.modelDispatch?.entry || !isDeepStrictEqual(receipt.to, choice(after.modelDispatch.entry)) ||
+    !sameProviderAccount(before, after) || !after.modelDispatch?.entry || !isDeepStrictEqual(receipt.to, choice(after.modelDispatch.entry)) ||
     (before.pinnedDeviceId && before.pinnedDeviceId !== next.deviceId) || after.modelDispatch.mode !== 'preference') return false
   const first = executionIdentitySchema.safeParse(before.executionIdentity), second = executionIdentitySchema.safeParse(after.executionIdentity)
   if (!first.success || !second.success || !isDeepStrictEqual(standingIdentity(first.data), standingIdentity(second.data))) return false
@@ -200,6 +208,7 @@ async function createProviderContinuationRun(
   if (queued.baseBranch !== resourceBaseBranch) throw new ActionFailureError('projectRepositoryDenied')
   const copied = providerContinuationPrompt(source)
   const definition = providerContinuationDefinition(source.agentDefinition!, queued.agentDefinition, copied.prompt, policyCeiling)
+  if (!sameProviderAccount(source.agentDefinition, definition)) throw new ActionFailureError('executionAccountUnavailable')
   const identity = await freezeExecutionIdentity(client, { ...queued, agentDefinition: definition }, undefined, source.agentDefinition!.executionIdentity?.workspaceId)
   const previous = executionIdentitySchema.parse(source.agentDefinition!.executionIdentity)
   if (!isDeepStrictEqual(standingIdentity(previous), standingIdentity(identity))) throw new ActionFailureError('executionAccountUnavailable')
@@ -354,15 +363,17 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
       : kind === 'auth' ? initial.from.source === 'subscription' ? 'expired' : 'keyRefused' : 'providerUnavailable'
     return settle(pool, source, unavailableRecord(initial, 'picked', [{ choice: initial.from, reason }]))
   }
+  const original = accountOf(source.agentDefinition)
   const stored = await readOrder(pool, scope), harness = threadHarness(source)
-  const attempted = await attemptedEntries(pool, source, stored.entries.filter(entry => entry.harness === harness))
+  const eligible = (entry: OrderEntry) => entry.harness === harness && original && sameModelSource(original, entry.source)
+  const attempted = await attemptedEntries(pool, source, stored.entries.filter(eligible))
   const skipped: SkippedEntry[] = []
   const blocked = async (remaining: SkippedEntry[] = []) => {
     const rejected = skipped.concat(remaining)
     // Re-read visible choices after admission. Removed credentials or models
     // must not reappear on this thread's card (decision 2026-11-17-1800).
     const candidates = await orderCandidates(pool, scope)
-    const entries = (await readOrder(pool, scope, candidates)).entries.filter(entry => entry.harness === harness)
+    const entries = (await readOrder(pool, scope, candidates)).entries.filter(eligible)
     const states = await credentialStates(pool, scope, entries, candidates, undefined, { probe: false })
     const reasons = entries.map(entry => {
       const state = states.get(entry.id)?.credential
@@ -372,7 +383,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     })
     return settle(pool, source, unavailableRecord({ ...initial, attempted: [...attempted] }, 'blocked', reasons))
   }
-  if (source.questionContinuation || profileFixedModel(source.agentDefinition.agentProfile) !== undefined) return blocked()
+  if (!original || source.questionContinuation || profileFixedModel(source.agentDefinition.agentProfile) !== undefined) return blocked()
   if (!await authorizeProviderRecovery(pool, { userId, workspaceId: scope.workspaceId, runId: source.id })) return blocked()
   const { rows: [origin] } = await pool.query<{ kind: string; repoPath: string | null; remoteUrl: string | null }>(`SELECT d.kind,repo."repoPath",repo."remoteUrl" FROM devices d
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
@@ -381,7 +392,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
-      { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), frozenEffort: source.agentDefinition.agentProfile?.effort,
+      { frozenSource: original, skipCatalogueRefresh: true, excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), frozenEffort: source.agentDefinition.agentProfile?.effort,
         cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
     if (selected.kind === 'none') return blocked(selected.skipped)
     attempted.add(attemptKey(selected.entry))

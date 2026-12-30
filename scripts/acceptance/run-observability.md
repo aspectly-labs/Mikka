@@ -78,7 +78,7 @@ email addresses. In browser mode, select the reported workspace separately.
 | coordinator_disabled / coordinator_busy | Test Bot enabled, no working turn or pending human input |
 | bot_configuration | Exactly one dedicated test Bot owned by the account in the selected personal workspace |
 | model_selection | The Bot has already selected the exact subscription, connection, provider and model, with no fallback |
-| paid_fallback_enabled | The existing subscription-to-API-Key fallback setting must be off |
+| quota_recovery_unverified | The server must confirm `quotaRecovery: 'owner_choice'` on the read-only API key list |
 | profiles_active | No existing enabled Agent Profiles in this owner/workspace |
 | source_missing / source_ambiguous / source_blocked | Exactly one usable owned subscription source for the exact required model |
 | cloud_unavailable | Existing owner cloud configuration and model support ready |
@@ -94,28 +94,29 @@ introducing periodic application polling.
 
 ### Optional temporary preparation
 
-By default, paid_fallback_enabled and profiles_active remain read-only blockers.
---prepare temporarily disables subscription-to-API-Key fallback and existing
-enabled Profiles through normal application APIs. It validates the other gates
-first. In all mode an unavailable case does not prevent an available case from
-running. The driver never writes Bot model choices or the global model order.
+The driver checks the quota recovery capability during preflight, before
+submission and as it observes each run. Missing or unrecognized proof stops
+the driver. The driver never writes account settings, Bot model choices or
+the global model order.
+
+By default, enabled Profiles block execution. After the other checks pass,
+`--prepare` can temporarily disable enabled Profiles in the selected workspace.
+In all mode a model-specific refusal leaves other eligible cases available.
 
 Before each preparation or restoration write, both existing owner-wide run
 readers must report only terminal runs, including other workspaces. Each exposes
-at most 200 rows in its 30-day window; the report claims only this visible scope.
+at most 200 rows in its 30-day window. The report covers this visible scope.
 The current workspace's bots, threads and full Factory inventory must also be
 quiet before preparation.
 
 Full Profile snapshots stay only in RAM. Disabling and restoring a Profile use
 the server's version CAS. Restoration also compares its last acknowledged digest
-and definition; an intervening edit is preserved. Definitions return to their
-prior values, while version counters advance normally. The boolean fallback API
-has no CAS, so its restoration uses an immediate comparison with the acknowledged
-value and an owner-idle check. It cannot detect an intervening boolean ABA edit.
-Lost mutation responses are not guessed or resent. A failed/concurrent restoration
-returns blocked and closed error codes; report.preparation contains counts and
-results, never snapshots or Profile contents. Process termination that prevents
-finally from running cannot guarantee restoration.
+and definition to preserve intervening edits. Definitions return to their
+prior values, while version counters advance normally. If a write response
+is lost, the driver stops and reports the uncertainty. A failed or conflicting
+restoration returns blocked and a specific error code. `report.preparation`
+contains counts and results only. Process termination that prevents `finally`
+from running can leave Profiles disabled.
 
 ## What execution does
 

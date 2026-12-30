@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 69,
-  "schemaDigest": "5739a59ceac7347bdca095efea115bad5a9923fe56b3ad0b07ec3ea6ae94e9b0",
+  "frozenActionCount": 71,
+  "schemaDigest": "30f07769a9dc9c94b903abf77a50a1172e8d287e1c6bdd10f6740c465951160c",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -2550,6 +2550,42 @@
             "type": "object"
           }
         ]
+      }
+    },
+    "agents.resumeQuotaPausedRunOnApiKey": {
+      "schemaDigest": "cb31bfc2cf1de6ef24d430d6cbab66746f94a1faa07a726b347dfbb47a8a5aed",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      }
+    },
+    "agents.retryQuotaPausedRun": {
+      "schemaDigest": "cb31bfc2cf1de6ef24d430d6cbab66746f94a1faa07a726b347dfbb47a8a5aed",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
       }
     },
     "agents.sendIssueThreadReply": {

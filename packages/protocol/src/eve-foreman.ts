@@ -38,6 +38,7 @@ export type ThreadForemanOperation = z.infer<typeof foremanOperation>
 // The child can only read, bind and return the daemon's already-admitted job.
 export const deviceForemanJob = foremanInput.extend({
   message: z.string().trim().min(1).max(10_000),
+  quote: z.string().max(6_000).optional(),
   previousWork: z.strictObject({
     stage: z.string().max(64), status: z.string().max(64), summary: z.string().max(6_000),
   }).optional(),

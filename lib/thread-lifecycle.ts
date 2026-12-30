@@ -122,18 +122,27 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
     const source = await spawnSource(client, user.id, locked.source.id, locked.latest)
     if (!source) return null
     let cutoff: string | null = null
+    let selection: string | undefined
     if (input.fromMessageId) {
-      const { rows: [message] } = await drizzle(client).execute<{ at: string }>(sql`SELECT "createdAt"::text AS at
+      const { rows: [message] } = await drizzle(client).execute<{ at: string; text: string }>(sql`SELECT "createdAt"::text AS at, text
         FROM ${runMessages} WHERE id=${input.fromMessageId} AND "runId"=ANY(${sql.param(runIds)}::uuid[])`)
       if (!message) return null
       cutoff = message.at
+      selection = message.text
     }
     if (trimmedQuestion) {
       const { rows: [thread] } = await client.query(`SELECT bot_id,environment_id FROM threads
         WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 AND bot_id=$4 AND archived_at IS NULL`,
       [locked.threadId, user.id, locked.workspaceId, source.botId])
       if (!thread?.bot_id) throw new ComputerError(409, 'Select a Bot to start a conversation')
-      return { route: 'conversation' as const, owner: { ownerId: user.id, workspaceId: locked.workspaceId },
+      // A selected message is the exact quote, even when later messages have
+      // the same timestamp. An unanchored question uses recent context only.
+      const raw = selection ?? ((await transcriptExcerpt(client, runIds, 5, null)) || source.prompt)
+      const { maskFactoryNote } = await import('./factory/note-mask')
+      const { runSecretMasker } = await import('./secrets/runtime')
+      const quote = maskFactoryNote(raw, await withDatabaseClient(client, () => runSecretMasker(source.id)))
+      const reference = { threadId: locked.threadId, quote: selection == null ? quote.slice(-6000) : quote.slice(0,6000) }
+      return { route: 'conversation' as const, reference, owner: { ownerId: user.id, workspaceId: locked.workspaceId },
         input: { expectedOwnerId: user.id, expectedWorkspaceId: locked.workspaceId, botId: thread.bot_id,
           environmentId: thread.environment_id, message: trimmedQuestion,
           requestId: dispatchKey ? factoryEventId('side-question', JSON.stringify([user.id, locked.threadId, source.id, input.fromMessageId, dispatchKey])) : randomUUID() } }
@@ -162,7 +171,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
   if (!result) return null
   if (result.route === 'conversation') {
     const { startFactoryThread } = await import('./threads/foreman-intake')
-    return startFactoryThread(result.owner, result.input)
+    return startFactoryThread(result.owner, result.input, result.reference)
   }
   return wakeSpawnedChild(user.id, result.run, result.route)
 }

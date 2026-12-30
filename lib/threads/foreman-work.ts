@@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { withDatabaseClient } from '../db'
 import { agentRuns } from '../db/schema'
 import type { ThreadForemanInput } from '../eve/foreman/contract'
 import { readOwnedThread } from '../thread-lifecycle-owner'
@@ -40,10 +39,10 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
     if (decision.stage!=='spec' && decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
     if (!repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
-    const queued = await withDatabaseClient(client, () => queueRepositoryThread(client, {
+    const queued = await queueRepositoryThread(client, {
       ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message,
-    }))
+    })
     return workerWake(queued.runId, true)
   }
   if (decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')

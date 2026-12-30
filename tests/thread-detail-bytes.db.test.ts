@@ -159,6 +159,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       let before: import('../lib/thread-history').ThreadHistoryPosition | null = initial.historyPage.before
       while (before) {
         const older = await as(() => getOlderIssueThread(issue, run, before!))
+        assert.ok('chunks' in older)
         assert.ok(older.chunks.length + older.messages.length <= 500)
         history.unshift(older.chunks)
         before = older.before
@@ -176,6 +177,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(reset.historyPage?.append, false)
       assert.ok(reset.historyPage.before)
       const byRunOnly = await as(() => getOlderIssueThread(null, run, initial.historyPage!.before!))
+      assert.ok('chain' in byRunOnly)
       assert.equal(byRunOnly.chain, initial.historyPage.chain)
       await assert.rejects(as(() => getOlderIssueThread(randomUUID(), run, initial.historyPage!.before!)))
       const outsider = `thread-detail-outsider-${randomUUID()}`

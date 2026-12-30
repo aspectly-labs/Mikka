@@ -153,14 +153,22 @@ export async function getIssueThreadContext(issueId: string | null, runId: strin
     return readContextUsage(runIds, row.id, latestRunId)
   })
 }
-export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before, requireRunChain)) }
+export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition | { turnId: string }) {
+  return withDatabaseOperation('/actions/threads/history', async () => {
+    if (!('turnId' in before)) return readOlderIssueThreadImpl(issueId, runId, before, requireRunChain)
+    if (issueId !== null) throw new ActionFailureError('runNotFound')
+    const reader = await getWorkspaceReader()
+    const { readEarlierTurns } = await import('./_internal/agents-foreman-history')
+    return readEarlierTurns(reader, reader[tokenWorkspace], runId, before.turnId)
+  })
+}
 export async function getIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null) {
   return withDatabaseOperation('/actions/threads/detail', async () => {
     const native = () => readIssueThreadImpl(requireRunChain, issueId, runId, after)
     if (issueId !== null || !after || !('kind' in after) || after.kind !== 'history') return native()
     const reader = await getWorkspaceReader()
     const { readFactoryHistory } = await import('./_internal/agents-foreman-history')
-    return readFactoryHistory(reader.id, reader[tokenWorkspace], runId, native)
+    return readFactoryHistory(reader, reader[tokenWorkspace], runId, native)
   })
 }
 export async function getThreadInstructions(issueId: string | null, runId: string): Promise<string> {
@@ -320,11 +328,12 @@ export async function getThreadModelMenu({ threadId, expectedLatestRunId }: { th
   const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
   if (!chain || chain.latestRunId !== expectedLatestRunId.toLowerCase() || chain.codexPlanEnabled || chain.attempts.at(-1)?.nativeGoal) return null
   const { row, issue } = await readableThread(null, chain.latestRunId, threadIdentityColumns)
-  if (!issue || row.userId !== reader.id || row.workspaceId !== reader[tokenWorkspace]) return null
-  const target = await readHumanControlTarget(db, reader.id, row.id, chain.rootRunId, issue.id)
+  if (row.userId !== reader.id || row.workspaceId !== reader[tokenWorkspace]) return null
+  const issueId = issue?.id ?? null
+  const target = await readHumanControlTarget(db, reader.id, row.id, chain.rootRunId, issueId)
   if (!target || isReadOnlyForHuman(target)) return null
   const { threadModelMenu } = await import('@/lib/thread-model-menu')
-  return threadModelMenu(reader, reader[tokenWorkspace], issue.id, row.id)
+  return threadModelMenu(reader, reader[tokenWorkspace], issueId, row.id)
 }
 
 export async function startThread(input: import('@/lib/threads/foreman-input').FactoryThreadStart) {
@@ -379,7 +388,7 @@ export async function stopThread(input: { threadId: string; expectedLatestRunId:
 }
 
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> { return withOwnWorkspaceRun(runId, requestRunStop) }
-export async function resumeQuotaPausedRunOnApiKey(runId: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnApiKey(userId, target)) }
+export async function resumeQuotaPausedRunOnApiKey(runId: string, keyId: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnApiKey(userId, target, keyId)) }
 export async function retryQuotaPausedRun(runId: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).retryQuotaPausedRun(userId, target)) }
 export async function resumeQuotaPausedRunOnCredits(runId: string, model: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnCredits(userId, target, model)) }
 export async function resumeAllQuotaPausedOnCredits(model: string): Promise<{ runId: string; continued: string | null }[]> { return (await import('@/lib/run-quota')).resumeAllQuotaPausedOnCredits(await getUserId(), model) }

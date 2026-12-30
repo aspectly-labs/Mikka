@@ -1,4 +1,4 @@
-import { modelMessage, summaryMessage, type SwitchNotice, type SourcedMessage, type SummaryTrust } from './message-safety'
+import { modelMessage, summaryMessage, type SourcedMessage, type SummaryTrust } from './message-safety'
 import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
@@ -151,9 +151,7 @@ export interface ChatItem {
   images?: number
   /** Artifacts shown as cards under this entry, in order. */
   artifacts: string[]
-  /** An event line the chat draws in the person's language: the turn moved to their API key after the subscription ran out. */
-  notice?: SwitchNotice
-  /** Any other event, as the line the chat draws in the person's language; its `text` is for the model only (review C1). */
+  /** Event lines are localized by the chat. Their text is for the model only. */
   line?: EventLine
   /** The live stream this reply was first shown from, so the chat keeps that row in place when it is stored. */
   streamId?: string
@@ -239,7 +237,7 @@ function appendUserMessageItem(
   // The triage line is for the Coordinator, not the person.
   if (event) {
     state.items.push({ ...base, from: 'event', text: '',
-      ...(source.mikkaEvent?.notice ? { notice: source.mikkaEvent.notice } : { line: eventLine(source.mikkaEvent?.eventKind, raw, source.mikkaEvent?.observedState ?? null) }) })
+      line: eventLine(source.mikkaEvent?.eventKind, raw, source.mikkaEvent?.observedState ?? null) })
     return
   }
   const { quote, text: unquoted } = splitQuote(raw)
@@ -366,9 +364,8 @@ export function chatItems(rows: readonly (StoredMessage & { createdAt: Date; pen
         continue
       }
       flushWaitingArtifacts(state)
-      const source = message as SourcedMessage
       state.items.push({ ...(id ? { id } : {}), position, from: 'event', text: '', tools: [], threads: [], createdAt: createdAt.toISOString(), artifacts: [],
-        ...(source.mikkaEvent?.notice ? { notice: source.mikkaEvent.notice } : { line: display.line }) })
+        line: display.line })
       continue
     }
     if (message.role === 'user') appendUserMessageItem(state, row, message, display)

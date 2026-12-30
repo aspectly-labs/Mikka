@@ -112,8 +112,7 @@ authorized AS (
       AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=t."botId" AND b."archivedAt" IS NULL))
     ))
     AND CASE WHEN t.reason='foreman' THEN
-      NOT (t.stage='clarify' AND t.status='passed')
-      AND ${foremanFlowSubquery(ownerId, sql`t."threadId"`)} IS NOT NULL
+      ${foremanFlowSubquery(ownerId, sql`t."threadId"`, 'overview')} IS NOT NULL
       ELSE ${sql.raw(factorySourceAllowed)} END
 ),
 scoped_tasks AS (

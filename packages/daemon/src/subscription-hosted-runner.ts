@@ -1,6 +1,6 @@
 // Each hosted task owns its E2B machine. The owner-bound claim supplies
-// the run-bound gateway credential. Official CLIs use the machine's normal
-// HOME, environment and working directory Git metadata.
+// the run-bound gateway credential. A standalone thread can change accounts
+// between turns while keeping its working directory.
 import { randomUUID } from 'node:crypto'
 import { prepareAgentStart, type ClaudePreparation } from './adapters/claude-prewarm'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -15,6 +15,8 @@ import { ClaudeAdapter, ClaudeInitializationError } from './adapters/claude'
 import { CodexAdapter } from './adapters/codex'
 import type { AgentSession, StartOptions } from './adapters/types'
 import { runPaths } from './agents/run-context'
+import { claudeCredentialEnv, codexCredential } from './agents/run-credential'
+import { hostedWorkerEnvironment } from './env'
 import type { spawnCli } from './agents/child'
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { requireRunToolApproval } from './agents/tool-approval'
@@ -26,7 +28,7 @@ import type { ComputerBroker } from './computer/broker.mjs'
 import { decide } from './permissions'
 import { removeRunCredentials } from './run-scratch'
 import { daemonTracer, runIdHash } from './tracing'
-import { matchesThreadSession } from './runs/thread-continuation'
+import { checkThreadSource, matchesThreadSession } from './runs/thread-continuation'
 import { runDiagnosticsEnabled, runRuntimeTimings } from './run-runtime-timing'
 import { startCliTimingCollector } from './official-cli-timing'
 import { hostedBinaries } from './hosted-binaries'
@@ -57,7 +59,7 @@ export async function runHostedCommand(worktree: string, script: string, _readOn
     }
     const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
       child = spawn('/bin/sh', ['-c', script], {
-        cwd: realpathSync(worktree), env: process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: realpathSync(worktree), env: hostedWorkerEnvironment(), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
       })
       child.stdout?.on('data', (chunk: Buffer) => collect('stdout', stdout, chunk))
       child.stderr?.on('data', (chunk: Buffer) => collect('stderr', stderr, chunk))
@@ -82,6 +84,59 @@ export async function runHostedCommand(worktree: string, script: string, _readOn
   }
   return { exitCode, signal: exitSignal, timedOut: timedOut && !signal?.aborted, output,
     timing: { createMs: 0, runMs: Math.round(performance.now() - began) } }
+}
+
+function credentialEnvironment(kind: string, credential: RunAssignment['modelCredential'],
+  ...layers: Parameters<typeof hostedWorkerEnvironment>) {
+  // SDK child options may reintroduce host credentials. Apply only the
+  // selected account after merging and filtering the environment.
+  const env = hostedWorkerEnvironment(...layers)
+  return Object.assign(env, kind === 'codex' ? codexCredential(credential).env : claudeCredentialEnv(credential))
+}
+
+/** Every standalone session owns a CLI home. Only a verified resume edge
+ * may reuse it. A worktree continuation alone conveys no native history. */
+function standaloneSessionHome(stateDir: string, assignment: RunAssignment, journal?: Pick<RunJournal, 'get'>) {
+  if (assignment.issueId !== null || !assignment.threadId) return
+  const visited = new Set<string>()
+  let root = assignment
+  while (root.resumeSessionId) {
+    if (!root.continuesRunId || visited.has(root.runId)) throw unavailable('resume_mismatch')
+    visited.add(root.runId)
+    const source = journal?.get(root.continuesRunId)
+    if (!source) throw unavailable('resume_mismatch')
+    checkThreadSource(root, source)
+    root = source.assignment
+  }
+  const home = join(runPaths(realpathSync(stateDir), root.runId).runDir, 'runtime-home')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  if (realpathSync(home) !== home) throw unavailable('resume_mismatch')
+  return {
+    runId: root.runId,
+    env: { HOME: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
+      XDG_DATA_HOME: join(home, '.local', 'share'), XDG_STATE_HOME: join(home, '.local', 'state') },
+  }
+}
+
+function assertSubscriptionResume(assignment: RunAssignment, options: StartOptions, journal?: Pick<RunJournal, 'get'>) {
+  const { subscriptionBinding: selected, harness: kind } = assignment
+  if (!selected || !assignment.requireSessionResume) return
+  const continuation = options.continueSession
+  const source = journal?.get(continuation?.runId ?? assignment.runId)
+  const binding = source?.assignment.subscriptionBinding
+  if (!assignment.resumeSessionId || !assignment.continuesRunId || !source?.worktree ||
+    source.sessionId !== assignment.resumeSessionId ||
+    (continuation && (continuation.runId !== assignment.continuesRunId || continuation.sessionId !== assignment.resumeSessionId)) ||
+    (!continuation && source.questionResumeState !== 'accepted') ||
+    source.assignment.harness !== kind || source.assignment.model !== assignment.model || options.model !== assignment.model ||
+    source.assignment.effort !== assignment.effort || options.effort !== assignment.effort ||
+    source.assignment.serviceTier !== assignment.serviceTier || options.serviceTier !== assignment.serviceTier ||
+    source.assignment.deviceId !== assignment.deviceId || source.assignment.issueId !== assignment.issueId ||
+    source.assignment.repoId !== assignment.repoId || realpathSync(source.worktree) !== realpathSync(options.cwd) ||
+    !binding || binding.bindingId !== selected.bindingId || binding.ownerId !== selected.ownerId ||
+    binding.workspaceId !== selected.workspaceId || binding.consumerId !== selected.consumerId || binding.route !== selected.route)
+    throw unavailable('resume_mismatch')
 }
 
 export async function createHostedBotRunner(host: {
@@ -113,28 +168,14 @@ export async function createHostedBotRunner(host: {
         (assignment.requireSessionResume && !selected) ||
         (options.continueSession && !threadResume && (!selected || !assignment.requireSessionResume))) throw unavailable('assignment_invalid')
       const continuation = options.continueSession
-      if (selected && assignment.requireSessionResume) {
-        const source = host.journal?.get(continuation?.runId ?? assignment.runId)
-        const binding = source?.assignment.subscriptionBinding
-        if (!assignment.resumeSessionId || !assignment.continuesRunId || !source?.worktree ||
-          source.sessionId !== assignment.resumeSessionId ||
-          (continuation && (continuation.runId !== assignment.continuesRunId || continuation.sessionId !== assignment.resumeSessionId)) ||
-          (!continuation && source.questionResumeState !== 'accepted') ||
-          source.assignment.harness !== kind || source.assignment.model !== assignment.model || options.model !== assignment.model ||
-          source.assignment.effort !== assignment.effort || options.effort !== assignment.effort ||
-          source.assignment.serviceTier !== assignment.serviceTier || options.serviceTier !== assignment.serviceTier ||
-          source.assignment.deviceId !== assignment.deviceId || source.assignment.issueId !== assignment.issueId ||
-          source.assignment.repoId !== assignment.repoId || realpathSync(source.worktree) !== realpathSync(options.cwd) ||
-          !binding || binding.bindingId !== selected.bindingId || binding.ownerId !== selected.ownerId ||
-          binding.workspaceId !== selected.workspaceId || binding.consumerId !== selected.consumerId || binding.route !== selected.route)
-          throw unavailable('resume_mismatch')
-      }
+      assertSubscriptionResume(assignment, options, host.journal)
       const trace = { 'mikka.harness': kind, 'mikka.run.id_hash': runIdHash(assignment.runId) }
       const lifetime = new AbortController()
       const children = new Set<ReturnType<typeof spawn>>()
       let cliStarted = 0
       let cliExited = 0
       let cliTiming: Awaited<ReturnType<typeof startCliTimingCollector>> | undefined
+      let sessionHome: ReturnType<typeof standaloneSessionHome>
       let github: ReturnType<typeof prepareMachineGitHub> | undefined
       let computerGrant: ReturnType<ComputerBroker['spec']>
       let closed = false
@@ -154,6 +195,7 @@ export async function createHostedBotRunner(host: {
             // final verification/publication; the VM reclaims it afterwards.
             github?.close({ retainCredential: true })
             removeRunCredentials(host.stateDir, assignment.runId)
+            if (sessionHome && sessionHome.runId !== assignment.runId) removeRunCredentials(host.stateDir, sessionHome.runId)
           }
         })
         if (computerGrant) host.computerBroker?.revoke(computerGrant.token)
@@ -168,8 +210,8 @@ export async function createHostedBotRunner(host: {
         const paths = runPaths(host.stateDir, assignment.runId)
         mkdirSync(paths.runDir, { recursive: true, mode: 0o700 })
         const cwd = preparation ? resolve(options.cwd) : realpathSync(options.cwd)
-        const env = Object.fromEntries(Object.entries({ ...process.env, ...options.env, ...assignment.taskEnv })
-          .filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+        sessionHome = standaloneSessionHome(host.stateDir, assignment, host.journal)
+        const env = hostedWorkerEnvironment(undefined, options.env, assignment.taskEnv, sessionHome?.env)
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) env.CLOUD_STARTUP_TIMING = '1'
         const selectedGithub = options.github ?? (assignment.github ? { ...assignment.github, issueId: assignment.issueId, runToken: assignment.mcp?.token } : undefined)
         if (selectedGithub) {
@@ -219,7 +261,8 @@ export async function createHostedBotRunner(host: {
           assertOpen()
           // Codex applies trusted timing config in its adapter.
           const hostedTiming = kind === 'claude_code' ? cliTiming : undefined
-          const childEnv = { ...env, ...config.env, ...hostedTiming?.env }
+          const childEnv = credentialEnvironment(kind, apiKey, env, config.env, hostedTiming?.env)
+          Object.assign(childEnv, sessionHome?.env)
           for (const key of cliTiming?.unsetEnv ?? []) delete childEnv[key]
           const child = spawn(binaries[kind]!, [...config.args, ...(hostedTiming?.args ?? [])], {
             cwd: preparation ? config.cwd : cwd, env: childEnv, detached: true,

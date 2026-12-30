@@ -1369,7 +1369,7 @@
   "Errors": {
     "sharedWorkNotAllowed": "Threads and Bots in a personal workspace stay private.",
     "inviteInvalidEmails": "The email addresses are invalid, empty, or too many. Check them and try again.",
-    "executionAccountUnavailable": "This account is unavailable.",
+    "executionAccountUnavailable": "Execution account unavailable. Reconnect or select an account.",
     "savedLoginsUnavailable": "Saved logins are unavailable right now.",
     "passwordAlreadySet": "This account already has a password. Change it instead.",
     "scheduleVersionConflict": "The automation was changed. Please reload and try again.",

@@ -701,12 +701,6 @@
       "22147c011c08928f43cee3be": 1
     }
   },
-  "lib/coding-workspace/diff/feedback-continuation.ts": {
-    "fingerprints": {
-      "bc4412abc8965862d7586059": 1,
-      "e731681ba767057fe6090404": 1
-    }
-  },
   "lib/coding-workspace/diff/feedback-factory.ts": {
     "fingerprints": {
       "a674d914e8964011a4ea31a5": 1

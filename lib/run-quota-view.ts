@@ -11,7 +11,7 @@ import { factoryEventId } from './factory/event-id'
  */
 export interface ThreadQuotaView {
   switched: { runId: string; subscription: 'claude' | 'codex'; plan: string | null; key: { provider: string; name: string | null; model: string } }[]
-  paused: { runId: string; subscription: 'claude' | 'codex'; plan: string | null; resetsAt: string | null; keyReady: boolean } | null
+  paused: { runId: string; subscription: 'claude' | 'codex'; plan: string | null; resetsAt: string | null; keys: import('./coordinator-events').QuotaApiKey[] } | null
 }
 
 const provider = (value: unknown): 'claude' | 'codex' => value === 'codex' ? 'codex' : 'claude'
@@ -46,11 +46,11 @@ export async function threadQuotaView(userId: string, runIds: readonly string[],
   let paused: ThreadQuotaView['paused'] = null
   if (live?.status === 'paused' && live.pauseReason === 'quota_exhausted') {
     const event = events.findLast(item => item.kind === 'run_quota_paused' && item.runId === live.id)
-    const { quotaKeyReady } = await import('@/lib/run-quota')
+    const { quotaRunKeys } = await import('@/lib/run-quota')
     paused = {
       runId: live.id, subscription: provider(event?.payload.provider ?? (live.agentDefinition?.harness === 'codex' ? 'codex' : 'claude')),
       plan: planOf(event?.payload.connectionId), resetsAt: live.quotaResetsAt?.toISOString() ?? null,
-      keyReady: await quotaKeyReady(pool, live),
+      keys: await quotaRunKeys(pool, live),
     }
   }
   return { switched, paused }

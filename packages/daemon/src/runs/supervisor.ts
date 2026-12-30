@@ -651,14 +651,17 @@ export class RunSupervisor {
         this.finish(entry.assignment.runId, 'blocked', 'task_secret_unavailable')
         continue
       }
+      // Preserve the reconciliation path for a publication interrupted mid-flight.
+      if (entry.assignment.skillReceipt && entry.state === 'finishing') {
+        this.deps.journal.update(entry.assignment.runId, { error: 'Skill resume blocked: interrupted finishing requires explicit reconciliation.' })
+        continue
+      }
+      // Revalidating a Skill refreshes its lease, never the model credential.
+      if (entry.credentialWithheld && !entry.assignment.modelCredential) {
+        this.finish(entry.assignment.runId, 'error', 'The model credential was cleared when the daemon stopped. Retry the thread.')
+        continue
+      }
       if (entry.assignment.skillReceipt) {
-        // An interrupted finishing/publication window needs the existing
-        // explicit reconciliation path; online access is not permission to
-        // replay an uncertain external effect.
-        if (entry.state==='finishing') {
-          this.deps.journal.update(entry.assignment.runId,{error:'Skill resume blocked: interrupted finishing requires explicit reconciliation.'})
-          continue
-        }
         try {
           if (!this.deps.revalidateSkillAssignment) throw new Error('Current Skill source check unavailable')
           const current=await this.deps.revalidateSkillAssignment(entry.assignment)
@@ -681,11 +684,6 @@ export class RunSupervisor {
           this.blockedSkillResumes.add(entry.assignment.runId)
           this.deps.journal.update(entry.assignment.runId,{error:'Skill resume blocked: current online source, authorization and lease required.'})
         }
-        continue
-      }
-      // The run's API key was never written down; it does not go on without it.
-      if (entry.credentialWithheld && !entry.assignment.modelCredential) {
-        this.finish(entry.assignment.runId, 'error', 'The run stopped with the daemon; its API key is not kept. Retry the thread.')
         continue
       }
       // Held again while the session lasts: it must open within the local

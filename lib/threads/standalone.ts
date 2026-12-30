@@ -16,6 +16,7 @@ import { writeTransaction } from '@/lib/operations/write-transaction'
 import { withProjectResourceLease } from '@/lib/project-resources/store'
 import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
+import { threadModelChoice } from '@/lib/thread-model-choice'
 import { StandaloneMachineBusy, type StandaloneAdmission } from './standalone-input'
 
 type Run = typeof agentRuns.$inferSelect
@@ -23,21 +24,37 @@ type Run = typeof agentRuns.$inferSelect
 export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string,
   foremanAttemptId?: string, retryRunId?: string) {
   if (!input.sourceRun && !foremanAttemptId) throw new ActionFailureError('threadCannotContinue')
-  const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation
+  const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation,
+      f.attempt_id AS submission, f.settings->'workerModel' AS choice
     FROM factory_tasks ft JOIN factory_attempts a ON ft."attemptId"=a.id AND a."taskId"=ft.id
+    LEFT JOIN factory_thread_turns f ON f.attempt_id=a.id AND f.thread_id=ft."threadId" AND f.owner_id=ft."userId"
+      AND f.workspace_id=ft."workspaceId" AND f.bot_id=ft."botId" AND f.request_hash=$7 AND f.outcome IS NULL
     WHERE ft."threadId"=$1 AND ft."workspaceId"=$2 AND ft."userId"=$3 AND ft."botId"=$4 AND ft."issueId" IS NULL
       AND (($5::uuid IS NOT NULL AND a.id=$5 AND a.output->>'foremanOutcome'='execution'
         AND a.status='passed' AND ft.status='passed' AND a."runId" IS NULL AND ft.reason='foreman')
         OR ($5 IS NULL AND a."runId"=$6 AND a.stage='execute' AND ft.reason='direct_turn'))
-    FOR UPDATE OF ft,a`, [input.threadId,input.workspaceId,input.userId,input.botId,foremanAttemptId??null,input.sourceRun?.id??null])
+    FOR UPDATE OF ft,a`, [input.threadId,input.workspaceId,input.userId,input.botId,foremanAttemptId??null,input.sourceRun?.id??null,fingerprint])
   const decision = proof && verifiedDelegation(proof.delegation)
   if (decision?.stage !== 'execute') throw new ActionFailureError('threadCannotContinue')
   const queue = input.machine.kind === 'cloud'
     ? (await import('./queue-cloud')).queueStandaloneCloud
     : (await import('./queue-device')).queueStandaloneDevice
-  const selection = foremanAttemptId && !decision.resumedVia
-    ? await (await import('./worker-selection')).selectThreadWorker(client, input, decision.stage)
-    : undefined
+  // A stopped turn needs new execution authority, not a new default account.
+  // A switch must come from this exact owner's pending Foreman submission.
+  let selection: StandaloneAdmission['selection']
+  if (foremanAttemptId) {
+    const { selectThreadWorker, selectThreadAccount } = await import('./worker-selection')
+    if (input.sourceRun) {
+      if (!proof.submission || decision.continuation?.runId !== input.sourceRun.id ||
+          decision.continuation.issueId || decision.continuation.stage !== 'execute')
+        throw new ActionFailureError('threadCannotContinue')
+      if (proof.choice != null)
+        selection = await selectThreadAccount(client, input, threadModelChoice.parse(proof.choice))
+    } else {
+      if (proof.choice != null || decision.resumedVia) throw new ActionFailureError('threadCannotContinue')
+      selection = await selectThreadWorker(client, input, decision.stage)
+    }
+  }
   const { runId } = await queue(client, { ...input, foremanAttemptId,selection })
   const [saved] = await drizzle(client).update(agentRuns).set({
     dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,

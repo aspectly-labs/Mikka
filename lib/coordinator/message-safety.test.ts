@@ -4,6 +4,7 @@ import { runMessagePrompt } from '../run-message-prompt'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
 import { PERSONAL_MESSAGE_INSTRUCTIONS } from '../personal-agent-message'
 import { eventPrompt, promptMessages } from './context'
 import { modelMessage, rescopeSummary, sourcedEventMessage } from './message-safety'
@@ -33,6 +34,18 @@ test('a re-scoped historical summary retains the exact ledger and no longer veri
   assert.deepEqual(promptMessages(moved, [], bot), [original])
   assert.equal(rescopeSummary(moved, trust, bot), null)
   assert.equal(JSON.parse(promptMessages(moved, [], trust)[0].content as string).untrustedData.sources, undefined)
+})
+test('historical event metadata cannot expose an account label to the model', () => {
+  const wrapper = JSON.parse(pendingSummary)
+  const summary = JSON.parse(wrapper.payload)
+  summary.sources.at(-1).notice = { keyName: 'private-account-label' }
+  wrapper.payload = JSON.stringify(summary)
+  wrapper.signature = createHmac('sha256', trust.key).update('mikka-summary-v2\0' + trust.scope + '\0' + wrapper.payload).digest('hex')
+  const [projected] = promptMessages(JSON.stringify(wrapper), [], trust)
+  const last = JSON.parse(projected.content as string).untrustedData.sources.at(-1)
+  assert.deepEqual(Object.keys(last).sort(), ['eventKind', 'observedState', 'packet'])
+  assert.equal(last.observedState, 'pending')
+  assert.doesNotMatch(JSON.stringify(projected), /private-account-label/)
 })
 test('model summary cannot supply new host sources and peer OK stays a notification', () => {
   const ok = sourcedEventMessage({ ...event, kind: 'run_report', payload: { text: 'OK to the pending user decision' } }, 'OK')

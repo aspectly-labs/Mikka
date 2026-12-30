@@ -1119,14 +1119,14 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const selected = await profiles.resolveAgentProfileDispatch(pool, f.scope, { issueId: f.issueId, profileId: f.implement!.id, location: 'cloud', cloudPurpose: 'desktop' })
     if (selected.target.kind !== 'cloud') assert.fail(JSON.stringify(selected.target))
     const subscriptionBindingId = await bindAgentToConnection(pool, f.scope, f.agents.claude_code, 'claude_code', f.connections.claude_code, model.claude_code)
-    const queue: typeof queueCloudRun = inherit ? async (db, actor, input) => {
+    const queue: typeof queueCloudRun = async (db, actor, input) => {
       const dispatch = createFactoryDispatch(db, f.store, tx => queueCloudRun(db, actor, input, tx))
       return dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: f.agents.claude_code, deviceRepoId: f.repoId })
-    } : queueCloudRun
+    }
     const { runId } = await queue(pool, f.actor, {
       botId: f.botId, issueId: f.issueId, agentId: f.agents.claude_code, deviceRepoId: f.repoId,
       title: 'Claim the frozen Profile', body: 'Synthetic freshness boundary', model: model.claude_code,
-      ...(inherit ? { sourceEventId: f.sourceEventId } : {}),
+      sourceEventId: f.sourceEventId,
       subscriptionBindingId, agentProfile: selected.agentProfile, readOnly: !inherit,
       ...(inherit ? { modelDispatch: { mode: selected.selectionMode ?? 'preference', location: 'cloud', entry: selected.target.entry } } : {}),
     })
@@ -1138,7 +1138,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const definition = await rebindExecutionDevice(pool, source, threadDevice, pool)
     assert.ok(definition)
     await pool.query('UPDATE agent_runs SET "deviceId"=$2,"agentDefinition"=$3 WHERE id=$1', [runId, threadDevice, JSON.stringify(definition)])
-    if (inherit) {
+    {
       const threadRepo = randomUUID()
       await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","baseBranch")
         SELECT $1,$2,"userId","repoPath","baseBranch" FROM device_repos WHERE id=$3`, [threadRepo, threadDevice, f.repoId])
@@ -1351,11 +1351,11 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       return async () => { await pool.query(undo, previous) }
     }
     const faults: [name: string, mutate: () => Promise<() => Promise<void>>, claimCode?: string | null, profileDetail?: string][] = [
-      ['stop requested on child', change('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [f.child.id], 'UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1', [f.child.id]), 'factoryRunMismatch'],
+      ['stop requested on child', change('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [f.child.id], 'UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1', [f.child.id]), null],
       ['origin without a native session', change('UPDATE agent_runs SET "sessionId"=NULL WHERE id=$1', [f.first.runId], 'UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [f.first.runId, f.nativeSession]), 'factoryQuestionContinuationUnavailable'],
       ['missing host receipt', change('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId], 'INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [f.task.id, f.receiptId, JSON.stringify(receipt.request), JSON.stringify(receipt.result)])],
       ['receipt owner mismatch', change('UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId, JSON.stringify({ ...receipt.result, task: { ...receipt.result.task, userId: 'foreign-owner' } })], 'UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId, JSON.stringify(receipt.result)])],
-      ['stale request epoch', change('UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify({ ...attempt.output, requestEpoch: randomUUID() })], 'UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify(attempt.output)])],
+      ['stale request epoch', change('UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify({ ...attempt.output, requestEpoch: randomUUID() })], 'UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify(attempt.output)]), null],
       ['different question origin', change('UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.questionContinuation, originRunId: differentOrigin })], 'UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.questionContinuation)]), 'factoryQuestionContinuationUnavailable'],
       ['writable plan', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, readOnly: false })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)])],
       ['different model', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, model: 'changed-model' })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)])],
@@ -1368,7 +1368,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       const restore = await mutate(), before = await f.rows()
       try {
         await assert.rejects(checkProfileUnderRunLock(pool, f.child.id), { code: 'agentProfileUnavailable', detail })
-        if (code === null) assert.equal(await f.claimRun(f.child.id), null, 'the claim refuses revoked credentials before admission')
+        if (code === null) assert.equal(await f.claimRun(f.child.id), null, 'the claim refuses a stale Blueprint or revoked credential before admission')
         else await assert.rejects(f.claimRun(f.child.id), { code })
         assert.deepEqual(await f.rows(), before, 'denied claim cannot consume a receipt, advance the task or allocate a native binding')
       } finally { await restore() }
@@ -1780,12 +1780,11 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     'Preserve the original LEFT behavior.\n## More work in this thread\n---\nLEFT-END 中文',
     'Complete the new RIGHT behavior and validation.\nRIGHT-END 🚀',
   ]
-  type FeedbackMode = 'factory' | 'execute' | 'ordinary'
+  type FeedbackMode = 'factory' | 'execute' | 'unbound'
   const feedbackFixture = async (mode: FeedbackMode = 'factory') => {
     const f = await fixture()
-    // The ordinary fixture is a genuinely queued legacy thread on a separate
-    // Task with no Factory association; the helper's existing Task is untouched.
-    const issueId = mode === 'ordinary' ? await seedIssue(pool, f.ownerId) : f.issueId
+    // An unrelated queued run without a Factory grant must stay unbound.
+    const issueId = mode === 'unbound' ? await seedIssue(pool, f.ownerId) : f.issueId
     const remote = 'https://github.com/fixture/review-' + issueId + '.git'
     const repositoryKey = 'v2/github.com/fixture/review-' + issueId
     await pool.query('UPDATE device_repos SET "repoPath"=$2,"remoteUrl"=$3 WHERE id=$1', [f.repoId, repositoryKey, remote])
@@ -1795,8 +1794,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await pool.query('INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval \'1 hour\',now(),now())',
       [sessionId, randomUUID(), f.ownerId])
     const who: ReviewActor = { userId: f.ownerId, workspaceId: f.workspaceId, credential: { kind: 'session', id: sessionId } }
-    const harness = mode === 'ordinary' ? 'codex' as const : 'claude_code' as const
-    const selected = mode === 'ordinary' ? undefined : await profiles.resolveAgentProfileDispatch(pool, f.scope,
+    const harness = mode === 'unbound' ? 'codex' as const : 'claude_code' as const
+    const selected = mode === 'unbound' ? undefined : await profiles.resolveAgentProfileDispatch(pool, f.scope,
       { issueId, profileId: f.implement!.id, location: 'cloud', cloudPurpose: 'task' })
     const subscriptionBindingId = await bindAgentToConnection(pool, f.scope, f.agents[harness], harness, f.connections[harness], model[harness])
     const queue = (tx: import('pg').PoolClient, sourceEventId: string, idempotencyKey: string,
@@ -1813,7 +1812,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const { withProjectResourceLease } = await import('@/lib/project-resources/store')
     const queued = <T>(work: () => Promise<T>) => withProjectResourceLease(f.ownerId, f.workspaceId, work)
     let runId: string
-    if (mode === 'ordinary') {
+    if (mode === 'unbound') {
       runId = await queued(async () => {
         const tx = await pool.connect()
         try {
@@ -1880,7 +1879,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       })
       assert.ok(receipt.commentId); commentIds.push(receipt.commentId)
     }
-    const current = mode === 'ordinary' ? null : (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0]
+    const current = mode === 'unbound' ? null : (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0]
     const input: ReviewBatchRequest = { requestId: randomUUID(), batchId: randomUUID(), expectedRevision: 2,
       snapshotId: snapshot.id, sourceVersion: revision.version, commentIds, note: 'Apply both complete findings.',
       failedCheckRefs: ['run-report:' + runId],
@@ -2123,29 +2122,16 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_batches WHERE "boardId"=$1', [f.scope.boardId])).rowCount, 1)
   })
 
-  await t.test('Review continues an ended ordinary Codex thread using its exact model and one atomic host queue', async () => {
-    const f = await feedbackFixture('ordinary'), beforeHandoffs = handoffs.length
-    await pool.query('UPDATE model_order_settings SET "preferredHarness"=\'claude_code\' WHERE "ownerId"=$1 AND "workspaceId"=$2', [f.ownerId, f.workspaceId])
-    assert.equal((await feedbackState(f)).tasks.length, 0, 'the legacy source has no Factory association')
+  await t.test('Review rejects a completed run with no Factory attempt and cannot create a new task', async () => {
+    const f = await feedbackFixture('unbound'), beforeHandoffs = handoffs.length
+    const before = await feedbackState(f)
+    assert.equal(before.tasks.length, 0)
     const receipt = await deliverFeedback(f)
-    assert.equal(receipt.state, 'accepted', receipt.reason); assert.equal(receipt.delivery?.kind, 'run_continuation')
-    assert.ok(receipt.delivery?.runId)
-    const { child, batch, messageId } = await assertCompleteFeedback(f, receipt.delivery.runId)
-    assert.equal(receipt.delivery.messageId, messageId)
-    assert.equal(batch.input.agent.factory, undefined)
-    const state = await feedbackState(f)
-    assert.equal(state.runs.length, 2); assert.equal(state.tasks.length, 1); assert.equal(state.attempts.length, 1)
-    assert.equal(state.attempts[0].runId, child.id); assert.equal(state.tasks[0].stage, 'execute'); assert.equal(state.tasks[0].status, 'running')
-    assert.equal(state.continuations.length, 1)
-    assert.equal(state.tasks[0].sourceEventId, state.continuations[0].id)
-    assert.equal(state.continuations[0].payload.text, batch.input.agent.text)
-    assert.equal(state.continuations[0].payload.previousRunId, f.runId)
-    for (const input of [f.input, { ...f.input, requestId: randomUUID(), batchId: randomUUID() }]) {
-      const replay = await deliverFeedback(f, input)
-      assert.equal(replay.batchId, receipt.batchId); assert.deepEqual(replay.delivery, receipt.delivery)
-    }
-    assert.deepEqual(await feedbackState(f), state)
-    assert.deepEqual(handoffs.slice(beforeHandoffs), [{ previous: f.runId, runId: child.id }])
+    assert.equal(receipt.state, 'rejected')
+    assert.equal(receipt.reason, 'target_unavailable')
+    assert.equal(receipt.delivery, null)
+    assert.deepEqual(await feedbackState(f), before)
+    assert.equal(handoffs.length, beforeHandoffs)
   })
 
   await t.test('Review rejects stale Factory revision and source epoch without producing a new execution', async () => {
@@ -2216,13 +2202,13 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_batches WHERE "boardId"=$1', [f.scope.boardId])).rowCount, 0)
   })
 
-  for (const mode of ['factory', 'ordinary'] as const) await t.test('Review ' + mode + ' delivery rolls back queue and acceptance together before retry', async () => {
-    const f = await feedbackFixture(mode), before = await feedbackState(f), beforeHandoffs = handoffs.length
+  for (const fault of ['acceptance', 'queue'] as const) await t.test('Review ' + fault + ' failure rolls back queue and acceptance together before retry', async () => {
+    const f = await feedbackFixture('factory'), before = await feedbackState(f), beforeHandoffs = handoffs.length
     assert.deepEqual(before.messages, [])
     const functionName = 'profile_review_failure_' + randomUUID().replaceAll('-', '')
     const triggerName = functionName + '_trigger'
-    const table = mode === 'factory' ? 'coding_workspace_review_batches' : 'agent_runs'
-    if (mode === 'factory') {
+    const table = fault === 'acceptance' ? 'coding_workspace_review_batches' : 'agent_runs'
+    if (fault === 'acceptance') {
       await pool.query('CREATE FUNCTION ' + functionName + '() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ' +
         'IF NEW.id::text = TG_ARGV[0] AND NEW.state = \'accepted\' THEN RAISE EXCEPTION \'fixture acceptance failure\'; END IF; RETURN NEW; END $$')
       await pool.query('CREATE TRIGGER ' + triggerName + ' BEFORE UPDATE ON ' + table + ' FOR EACH ROW EXECUTE FUNCTION ' + functionName + '(\'' + f.input.batchId + '\')')
@@ -2237,7 +2223,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         const failure = error as { code?: string; cause?: { code?: string; message?: string } }
         assert.equal(failure.code, 'workspace_review_delivery_uncertain')
         assert.equal(failure.cause?.code, 'P0001', 'the installed SQL fault, rather than admission, caused the rollback')
-        assert.equal(failure.cause?.message, mode === 'factory' ? 'fixture acceptance failure' : 'fixture queue commit failure')
+        assert.equal(failure.cause?.message, fault === 'acceptance' ? 'fixture acceptance failure' : 'fixture queue commit failure')
         return true
       })
       assert.deepEqual(await feedbackState(f), before, 'the child, display message, attempt, epoch event and Factory receipt all roll back')

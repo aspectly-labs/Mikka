@@ -1,8 +1,9 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { readDeviceModels, saveDeviceModel, type DeviceRow, type DeviceModelOwner as Owner } from '../tenant-data/device-turns'
+import { deviceChoiceStored, readDeviceModels, saveDeviceModel, type DeviceRow, type DeviceModelOwner as Owner } from '../tenant-data/device-turns'
 import { ActionFailureError } from '../action-error'
-import type { BotModelMenu } from '../bot-model-menu-view'
+import { NO_MODEL, type BotModelMenu } from '../bot-model-menu-view'
+import { botModelPreference } from '../bot-model-choice'
 import { pool } from '../db'
 import type { ForemanSettings } from './foreman-input'
 
@@ -13,9 +14,15 @@ export async function registeredForemanModel(client: Pick<Pool,'query'>, ownerId
   return result.rows[0]?.model ?? null
 }
 
-export async function hasDeviceForeman(ownerId:string) {
-  const {rowCount}=await pool.query('SELECT 1 FROM device_foremen WHERE owner_id=$1 LIMIT 1',[ownerId])
+export async function hasDeviceForeman(ownerId:string, botId:string) {
+  const {rowCount}=await pool.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM device_foremen WHERE owner_id=$1)
+    OR EXISTS (SELECT 1 FROM bot_device_models WHERE owner_id=$1 AND bot_id=$2)`, [ownerId,botId])
   return Boolean(rowCount)
+}
+
+async function hasHostedChoice(scope: Owner, botId: string) {
+  const saved = await botModelPreference(pool,scope,botId)
+  return Boolean(saved.unavailable || saved.selected || saved.key)
 }
 
 const optionId = (deviceId:string,model:string) => 'device:'+deviceId+':'+model
@@ -36,9 +43,10 @@ export async function deviceModelMenu(scope:Owner, botId:string, save?:string): 
   const rows=await readDeviceModels(pool,scope,botId)
   if(!rows.length){
     if(save?.startsWith('device:')) throw new ActionFailureError('threadModelUnavailable')
+    if (!save && await deviceChoiceStored(pool, scope, botId)) return { current: { ...NO_MODEL, chosen: true }, groups: [] }
     return null
   }
-  const pick=selected(rows,save)
+  const pick = !save && !rows[0].picked && await hasHostedChoice(scope,botId) ? null : selected(rows,save)
   if(save) {
     if(!pick?.device.available)throw new ActionFailureError('threadModelUnavailable')
     const result=await saveDeviceModel(pool,scope,botId,pick.device.id,pick.model)
@@ -49,15 +57,20 @@ export async function deviceModelMenu(scope:Owner, botId:string, save?:string): 
     route:{source:'device' as const,connectionId:row.id,label:row.name},
   })
   return {
-    current:pick ? {...option(pick.device,pick.model),kind:'device',chosen:true} :
-      {id:'',name:'',modelId:'',provider:'',kind:'none',chosen:false,available:false},
+    current:pick ? {...option(pick.device,pick.model),kind:'device',chosen:Boolean(save || rows[0].picked)} :
+      {...NO_MODEL,chosen:true},
     groups:rows.map(row=>({kind:'device',options:row.models.map(model=>option(row,model))})),
   }
 }
 
 export async function deviceModelForTurn(scope: Owner, botId:string, settings:ForemanSettings) {
   const rows=await readDeviceModels(pool,scope,botId)
-  if(!rows.length && !settings.foremanModel?.id.startsWith('device:'))return null
+  if (!rows.length && !settings.foremanModel?.id.startsWith('device:')) {
+    if (!settings.foremanModel && await deviceChoiceStored(pool,scope,botId)) throw new ActionFailureError('threadModelUnavailable')
+    return null
+  }
+  if (!settings.foremanModel && !rows[0]?.picked && await hasHostedChoice(scope,botId))
+    throw new ActionFailureError('threadModelUnavailable')
   const pick=selected(rows,settings.foremanModel?.id)
   if(!pick?.device.available || settings.foremanModel?.effort)
     throw new ActionFailureError('threadModelUnavailable')

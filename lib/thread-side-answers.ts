@@ -25,6 +25,7 @@ export async function readSideAnswers<T extends { sourceRunId?: string | null; s
       SELECT outcome,response,worker_run_id FROM factory_thread_turns
       WHERE owner_id=t.owner_id AND workspace_id=t.workspace_id AND thread_id=t.id
         AND bot_id=t.bot_id AND environment_id=t.environment_id
+        AND settings#>>'{reference,threadId}'=r.thread_id::text
       ORDER BY created_at,attempt_id LIMIT 1
     ) f`))
   const byThread = new Map(rows.map(row => [row.parent + '/' + row.thread, row]))

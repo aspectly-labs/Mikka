@@ -178,7 +178,7 @@ export async function acceptLocalRun(input: {
       ? await (await import('./factory/questions/execution-continuation')).questionExecutionQueueSource(client,
         { userId: input.userId, issueId: task.id, botId: input.botId, sourceRunId: input.sourceRunId }) : null
     const profileOriginRunId = await admitProfileSelection(client, { ownerId: input.userId, workspaceId: executionIdentity.workspaceId, issueId: task.id,
-      threadSubmissionId: input.threadSubmissionId, harness: input.definition.harness, model: input.definition.model, apiKeyId: input.definition.apiKey?.keyId, subscriptionBindingId: input.definition.subscription?.bindingId, selection: input.definition.agentProfile, sourceRunId: questionSource ?? input.profileSourceRunId, factoryContext: input.factoryContext })
+      threadSubmissionId: input.threadSubmissionId, harness: input.definition.harness, model: input.definition.model, entry: input.definition.modelDispatch?.entry, apiKeyId: input.definition.apiKey?.keyId, subscriptionBindingId: input.definition.subscription?.bindingId, selection: input.definition.agentProfile, sourceRunId: questionSource ?? input.profileSourceRunId, factoryContext: input.factoryContext })
     // A question's host receipt grants the same native execution. Its origin,
     // child and wake receipt must keep the exact original definition digest.
     const [source] = sourceId ? await tx.select(admissionColumns).from(agentRuns)

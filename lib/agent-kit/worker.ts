@@ -11,7 +11,7 @@ import { digest, type DefinitionSnapshot } from './definition'
 import { snapshotMailboxTools, workerMailboxScope, type WorkerMailboxScope, type WorkerMailboxGrant } from '../personal-mailbox-capability'
 import type { RepositoryAdmission } from '../repository-admission'
 import { mcpAuthoritySchema, type McpAuthority } from '../plugins/contracts'
-import type { OrderEntry, RunLocation } from '../model-order-plan'
+import { entryKey, type OrderEntry, type RunLocation } from '../model-order-plan'
 import { runPolicySchema, type RunPolicy } from '@mikka/protocol/agent-policy'
 import type { FrozenModelRoutingSnapshot } from '../model-routing'
 
@@ -127,7 +127,7 @@ export function workerSubscriptionSnapshot(binding: { id: string; modelId: strin
 }
 
 /** Captured atomically with dispatch, not retroactively inferred from a renamed Agent. */
-export function freezeWorkerDefinition(input: { harness: Harness; instructions: string; prompt: string; parent: DefinitionSnapshot | null; executionId: string | null; model?: string; modelDispatch?: WorkerModelDispatch; agentProfile?: AgentProfileSelection; policyCeiling?: RunPolicy; pinnedDeviceId?: string; allowLocalRecovery?: true; subscription?: { id: string; modelId: string; route: string } | null; apiKey?: { keyId: string; model: string } | null; credits?: { model: string } | null; mailboxEnabled?: boolean; mailboxScope?: WorkerMailboxScope; readOnly?: boolean }): WorkerDefinitionSnapshot {
+export function freezeWorkerDefinition(input: { harness: Harness; instructions: string; prompt: string; parent: DefinitionSnapshot | null; executionId: string | null; model?: string; modelDispatch?: WorkerModelDispatch; agentProfile?: AgentProfileSelection; policyCeiling?: RunPolicy; pinnedDeviceId?: string; allowLocalRecovery?: true; subscription?: { id: string; modelId: string; route: string; connectionId?: string } | null; apiKey?: { keyId: string; model: string } | null; credits?: { model: string } | null; mailboxEnabled?: boolean; mailboxScope?: WorkerMailboxScope; readOnly?: boolean }): WorkerDefinitionSnapshot {
   if (Boolean(input.parent) !== Boolean(input.executionId)) throw new Error('agentWorkerParentIncomplete')
   if ([input.subscription, input.apiKey, input.credits].filter(Boolean).length > 1) throw new Error('agentWorkerCredentialConflict')
   if (input.credits && input.harness !== 'codex' && input.harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
@@ -141,7 +141,8 @@ export function freezeWorkerDefinition(input: { harness: Harness; instructions: 
   const credits = input.credits ? { model: z.string().trim().min(3).max(128).regex(/^[a-z0-9][a-z0-9.-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/).parse(input.credits.model) } : undefined
   if (credits && input.model && input.model !== credits.model) throw new Error('agentWorkerApiKeyMismatch')
   const model = apiKey?.model ?? credits?.model ?? input.model
-  const modelDispatch = apiKey ? apiKeyModelDispatch(input.modelDispatch, apiKey) : input.modelDispatch ? structuredClone(input.modelDispatch) : undefined
+  const modelDispatch = credentialDispatch(input.modelDispatch, input.harness, model,
+    input.subscription?.connectionId, apiKey, credits)
   const agentProfile = input.agentProfile ? structuredClone(input.agentProfile) : undefined
   const policyCeiling = input.policyCeiling ? runPolicySchema.parse(input.policyCeiling) : undefined
   const customMcp = input.parent?.personalPlugins?.mcpAuthority?.servers.length
@@ -213,7 +214,11 @@ export function quotaWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt
   const model = 'credits' in target ? target.credits : z.string().trim().min(1).max(128).parse(target.model)
   const key = 'keyId' in target ? { keyId: z.uuid().parse(target.keyId), model } : undefined
   const entry: OrderEntry = key ? apiKeyEntry(harness, key) : { id: `credits:${harness}:${model}`, harness, model, source: { kind: 'credits' } }
-  const modelDispatch = key ? apiKeyModelDispatch(previous, key) : workerModelDispatchFromTarget({ entry }, { mode: 'picked', location: previous?.location })
+  if (key && previous?.routing && previous.routing.model !== key.model) throw new Error('agentWorkerApiKeyMismatch')
+  // The owner selected a concrete account. The compatible-key offer already
+  // checked the same model's effort. Paid routing options never carry over.
+  const effort = key && snapshot.model === model ? previous?.effort : undefined
+  const modelDispatch = workerModelDispatchFromTarget({ entry, effort }, { mode: 'picked', location: previous?.location })
   if (agentProfile) agentProfile.targetEntry = entry
   const definition: WorkerDefinitionSnapshot = {
     ...standing, model, cliModelSelection: 'explicit', promptDigest: digest(prompt),
@@ -224,29 +229,36 @@ export function quotaWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt
   return definition
 }
 
+/** A queue caller can supply a validated binding without an ordered model
+ * preference. Persist its exact source for the next Blueprint stage. */
+function credentialDispatch(dispatch: WorkerModelDispatch | undefined, harness: Harness, model?: string,
+  connectionId?: string, key?: WorkerDefinitionSnapshot['apiKey'], credits?: WorkerDefinitionSnapshot['credits']): WorkerModelDispatch | undefined {
+  if (!model || (harness !== 'codex' && harness !== 'claude_code')) return structuredClone(dispatch)
+  if (key && dispatch?.routing && dispatch.routing.model !== model) throw new Error('agentWorkerApiKeyMismatch')
+  let entry: OrderEntry
+  if (key) entry = apiKeyEntry(harness, key)
+  else if (credits) entry = { id: `credits:${harness}:${model}`, harness, model, source: { kind: 'credits' } }
+  else if (connectionId) entry = {
+    id: `subscription:${connectionId}:${model}`, harness, model, source: { kind: 'subscription', connectionId },
+  }
+  else return structuredClone(dispatch)
+  if (!dispatch?.entry) return { mode: 'picked', entry }
+  if (entryKey(dispatch.entry) !== entryKey(entry)) {
+    throw new Error(connectionId ? 'agentWorkerSubscriptionMismatch' : 'agentWorkerApiKeyMismatch')
+  }
+  return structuredClone(dispatch)
+}
+
 function apiKeyEntry(harness: OrderEntry['harness'], key: { keyId: string; model: string }): OrderEntry {
   return { id: `api_key:${harness}:${key.model}:${key.keyId}`, harness, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
 }
 
-/** A quota switch retains the person's choice policy, but names the key actually used. */
-function apiKeyModelDispatch(dispatch: WorkerModelDispatch | undefined, key: { keyId: string; model: string }): WorkerModelDispatch | undefined {
-  if (!dispatch) return undefined
-  if (dispatch.routing && dispatch.routing.model !== key.model) throw new Error('agentWorkerApiKeyMismatch')
-  const { entry, mode, location, followed } = dispatch
-  if (entry?.source.kind === 'api_key' && entry.source.keyId === key.keyId && entry.model === key.model) return structuredClone(dispatch)
-  // A new credential has not authorized the original route's effort, speed or paid modes.
-  return {
-    mode, ...(location ? { location } : {}), ...(followed ? { followed } : {}),
-    ...(entry ? { entry: apiKeyEntry(entry.harness, key) } : {}),
-  }
-}
-
 /** Match a claimed run's subscription without following a later Agent edit. */
-export function workerSubscriptionMatches(snapshot: WorkerDefinitionSnapshot | null | undefined, currentHarness: string, binding: { id:string; modelId:string; route:string }): boolean {
-  const harness=snapshot?.harness ?? currentHarness
+export function workerSubscriptionMatches(snapshot: WorkerDefinitionSnapshot | null | undefined, binding: { id:string; modelId:string; route:string }): boolean {
+  if (snapshot?.kind !== 'worker' || snapshot.schemaVersion !== 1 || snapshot.modelSource !== 'subscription' || snapshot.apiKey || snapshot.credits) return false
+  const harness = snapshot.harness
   const route=harness==='codex'?'codex_cli':harness==='claude_code'?'claude_code_cli':null
   if (!route || binding.route!==route) return false
-  if (!snapshot) return true
   const pinned=snapshot.subscription
   return Boolean(pinned && pinned.bindingId===binding.id && pinned.modelId===binding.modelId && pinned.route===binding.route)
 }

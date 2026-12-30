@@ -11,7 +11,7 @@ import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram, type ModelCapabilities } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -68,6 +68,8 @@ type DispatchOptions = {
   harness?: OrderEntry['harness']
   /** Host-only continuation fence: a task never cycles through failed entries again. */
   excludeEntryKeys?: readonly string[]
+  /** Provider recovery can try another model only on the already authorized source. */
+  frozenSource?: OrderEntry['source']
   /** Host-only continuation constraint. Claim keeps the admitted Profile effort unless the target uses Pro. */
   frozenEffort?: ModelRoutingEffort
   /** Host-selected profile source; still verified against authorized candidates. */
@@ -86,6 +88,12 @@ type DispatchOptions = {
   requestedModel?: TaskRunSettings['model']
 }
 
+function dispatchFilter({ excludeEntryKeys, frozenSource }: DispatchOptions) {
+  const excluded = new Set(excludeEntryKeys)
+  return (entry: Parameters<typeof entryKey>[0]) =>
+    (!frozenSource || sameModelSource(frozenSource, entry.source)) && !excluded.has(entryKey(entry))
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
@@ -102,8 +110,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // A harness-only request pins the first preference, even when its credential has since failed.
   const model = asked && (asked.model || preferences[0]?.model || offered[0]?.model)
   const named = asked && { agent: HARNESS_NAMES[targetHarness], model: model || '' }
-  const excluded = new Set(dependencies.excludeEntryKeys)
-  const available = (entry: Parameters<typeof entryKey>[0]) => !excluded.has(entryKey(entry))
+  const available = dispatchFilter(dependencies)
   if (exact && (exact.harness !== targetHarness || (model && model !== exact.model) || !available(exact)
     || (exact.source.kind !== 'credits' && !byKey.has(entryKey(exact))))) {
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }

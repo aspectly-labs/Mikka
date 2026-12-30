@@ -30,7 +30,7 @@ const SUCCESS = new Set(['succeeded', 'completed'])
 const codes = new Set(['target_refused', 'inputs_conflict', 'mode_invalid', 'scope_invalid', 'scope_required', 'timeout_invalid', 'build_changed',
   'response_invalid', 'http_refused', 'rpc_refused', 'login_failed', 'identity_failed', 'workspace_mismatch',
   'repository_denied', 'environment_missing', 'environment_incompatible', 'bot_missing', 'bot_busy',
-  'chat_model_unbounded', 'paid_fallback_enabled', 'review_model_unbounded', 'profile_inventory_truncated', 'source_missing',
+  'chat_model_unbounded', 'quota_recovery_unverified', 'review_model_unbounded', 'profile_inventory_truncated', 'source_missing',
   'source_unavailable', 'profile_invalid', 'profile_unavailable', 'case_already_exists', 'task_scan_incomplete',
   'task_invalid', 'task_scope_mismatch', 'dispatch_refused', 'dispatch_missing', 'dispatch_multiple', 'stream_invalid',
   'run_scope_mismatch', 'run_model_mismatch', 'run_failed', 'report_missing', 'factory_blocked', 'attempt_budget_exceeded',
@@ -126,12 +126,13 @@ async function inventory(client, shared) {
     client.rpc('bots.listBots', []),
     client.rpc('project-resources.listProjectResources', [shared.workspaceId]), client.json('/api/integrations/github'),
     client.json('/api/factory/agent-profiles?workspaceId=' + shared.workspaceId + '&location=cloud'),
-    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]),
+    client.rpc('model-order.getModelOrder', [shared.workspaceId]),
+    client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]).catch(() => { throw new DomainError('quota_recovery_unverified') }),
   ])
   check(Array.isArray(bots) && Array.isArray(resources.environments)
     && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)
     && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates) && Array.isArray(order.entries), 'response_invalid')
-  chatFallback(keys)
+  checkKeyPage(keys)
   check(management.profiles.length < 101, 'profile_inventory_truncated')
   const sources = order.candidates.filter(row => row.source?.kind === 'subscription' && uuid(row.source.connectionId)
     && row.credentialOwnerId === shared.ownerId && modelId(row.model) && CASES.some(item => row.harness === item.harness))
@@ -141,27 +142,23 @@ async function inventory(client, shared) {
 const sameSource = (row, item, connectionId) => row?.harness === item.harness && row?.model === item.model
   && row.source?.kind === 'subscription' && row.source.connectionId === connectionId
 
-/** listApiKeys exposes only the actor's public catalog. Match the existing
- * quotaFallbackKey/apiKeyChatBaseUrl contract: the fallback flag alone cannot
- * move a fixed Profile Run; a chat needs an owner key serving that exact model.
- * A teammate's shared key is not part of this catalog or that fallback path. */
-function chatFallback(keys, models = []) {
-  check(typeof keys?.apiKeyAfterQuota === 'boolean' && Array.isArray(keys.keys), 'response_invalid', 'api_key_catalog')
+/** Require a positive server capability before using any subscription. */
+function checkKeyPage(keys) {
+  check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
+  check(Array.isArray(keys.keys), 'response_invalid', 'api_key_catalog')
   for (const key of keys.keys) check(uuid(key?.id) && ['anthropic', 'openai', 'deepseek', 'kimi', 'custom'].includes(key.provider)
-    && ['anthropic', 'openai'].includes(key.protocol) && (key.baseUrl === null || typeof key.baseUrl === 'string')
+    && ['anthropic', 'openai', 'openai_responses', 'gemini'].includes(key.protocol) && (key.baseUrl === null || typeof key.baseUrl === 'string')
     && (key.provider !== 'custom' || typeof key.baseUrl === 'string' && URL.canParse(key.baseUrl)
       && ['https:', 'http:'].includes(new URL(key.baseUrl).protocol))
     && Array.isArray(key.models) && key.models.every(model => typeof model === 'string' && model.length > 0), 'response_invalid', 'api_key_catalog')
-  return { enabled: keys.apiKeyAfterQuota, reachable: keys.apiKeyAfterQuota && keys.keys.some(key =>
-    (key.provider !== 'custom' || key.protocol === 'openai') && models.some(model => key.models.includes(model))) }
 }
 
 /** Automatic review selects among all enabled Profiles, not the producer's pin.
  * Require a closed set of fixed owner subscriptions before any paid submission.
  * Fixed Profiles also refuse provider fallback; inherited/default routing cannot
  * prove this boundary from the ordinary API and is therefore blocked here. */
-export function reviewGuard(state, scope, chatModelId) {
-  check(!chatFallback(state.keys, chatModelId ? [chatModelId] : scope.cases.map(item => item.model)).reachable, 'paid_fallback_enabled')
+export function reviewGuard(state, scope) {
+  checkKeyPage(state.keys)
   for (const profile of state.management.profiles.filter(row => row.enabled && !row.archivedAt)) {
     check(profile.model?.mode === 'fixed' && scope.cases.some(item => modelId(item.model) && sameSource(profile.model, item, scope.models[item.id].connectionId))
       && (profile.harness === 'auto' || profile.harness === profile.model.harness), 'review_model_unbounded')
@@ -181,7 +178,7 @@ async function basicScope(client, shared, state, scope) {
     && scope.cases.some(item => item.id === current.provider && modelId(item.model) && item.model === current.modelId
       && scope.models[item.id].connectionId === current.route.connectionId)
     && (current.available === true || current.availability === 'checking'), 'chat_model_unbounded')
-  reviewGuard(state, scope, menu.current.modelId)
+  reviewGuard(state, scope)
   return menu.current.modelId
 }
 
@@ -549,13 +546,11 @@ async function preflightSummary(client, shared, state, options) {
       cloudAvailable: state.management.catalog.models.some(model => sameSource(model, row, row.source.connectionId) && model.available === true) })),
     profiles: state.management.profiles.map(row => ({ profileId: row.id, version: row.version, enabled: row.enabled,
       fixed: row.model?.mode === 'fixed', permittedSubscription: state.sources.some(item => sameSource(row.model, item, item.source.connectionId)) })),
-    apiKeyFallbackDisabled: state.keys.apiKeyAfterQuota === false,
-    ownChatKeyFallbackReachable: chatFallback(state.keys, state.sources.map(row => row.model)).reachable }
+    quotaRecovery: state.keys.quotaRecovery }
   if (options.scope?.environmentId) {
     try {
       const selected = await selectedScope(client, shared, state, options.scope)
       summary.selection = selected.summary; summary.activeScopeVerified = true
-      summary.ownChatKeyFallbackReachable = chatFallback(state.keys, [selected.summary.coordinatorModel]).reachable
       summary.models = options.scope.cases.map(item => {
         try {
           check(['any', item.harness].includes(selected.environment.configuration.harness), 'environment_incompatible')
@@ -617,7 +612,9 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
       const deps = { WebSocketImpl, now, signal, observe, cleanupClient, workDeadline }
       for (const item of options.scope.cases) {
         if (signal?.aborted) throw new DomainError('interrupted')
-        report.cases.push(await runCase(client, shared, options, item, deps, pin))
+        const result = await runCase(client, shared, options, item, deps, pin)
+        report.cases.push(result)
+        if (result.failure?.code === 'quota_recovery_unverified' || result.failure?.detail === 'api_key_catalog') break
       }
       report.status = report.cases.every(row => row.status === 'execution_observed' && row.cleanup.status === 'passed')
         ? 'execution_observed_pending_snapshot_review' : 'partial_or_blocked'

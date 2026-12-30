@@ -109,9 +109,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     [actor.userId, actor.workspaceId])).rows[0]
   const row = async (runId: string) => (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0]
   const children = async (runId: string) => (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [runId])).rows
-  // B is on the same Agent as A by default: a thread keeps one Agent for life
-  // (decision 2026-11-17-1800). `otherAgent` puts B on Codex to prove it is never taken.
-  const fixture = async (label: string, withEnvironment = false, otherAgent = false) => {
+  // Provider recovery may move to another configured model on this key only.
+  const fixture = async (label: string, withEnvironment = false, otherAgent = false, anotherKey = false) => {
     const userId = await seedUser(pool, label)
     users.push(userId)
     const workspace = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
@@ -125,10 +124,12 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     const issueId = await seedIssue(pool, userId, workspace.id)
     const scope = { ownerId: userId, workspaceId: workspace.id, botId }
     await setE2BKey(userId, workspace.id, { apiKey: `e2b-fixture-${randomUUID()}` }, { verify: async () => ({ ok: true }) })
-    const addKey = (provider: 'anthropic' | 'openai' | 'deepseek', model: string) => keys.addApiKey(pool, userId,
-      { provider, apiKey: `sk-fixture-${randomUUID()}` }, { fetch: (async () => Response.json({ data: [{ id: model }] })) as typeof fetch })
+    const addKey = (provider: 'anthropic' | 'openai' | 'deepseek', models: string[]) => keys.addApiKey(pool, userId,
+      { provider, apiKey: `sk-fixture-${randomUUID()}` }, { fetch: (async () => Response.json({ data: models.map(id => ({ id })) })) as typeof fetch })
     const secondHarness = otherAgent ? 'codex' as const : 'claude_code' as const, secondModel = otherAgent ? 'fixture-codex-b' : 'fixture-claude-b'
-    const first = await addKey('anthropic', 'fixture-claude-a'), second = await addKey(otherAgent ? 'openai' : 'deepseek', secondModel)
+    const separate = otherAgent || anotherKey
+    const first = await addKey('anthropic', separate ? ['fixture-claude-a'] : ['fixture-claude-a', secondModel])
+    const second = separate ? await addKey(otherAgent ? 'openai' : 'deepseek', [secondModel]) : first
     const entries = [{ harness: 'claude_code', model: 'fixture-claude-a', source: { kind: 'api_key', keyId: first.id } },
       { harness: secondHarness, model: secondModel, source: { kind: 'api_key', keyId: second.id } }] satisfies Omit<OrderEntry, 'id'>[]
     await order.changeOrder(pool, scope, { kind: 'location', location: 'cloud' })
@@ -174,10 +175,12 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     return { actor, scope, botId, issueId, runId, admitted, priorTarget, remote: repository.remoteUrl, first, second, secondHarness, secondModel, localDeviceId, environment, environmentConfiguration }
   }
-  const complete = (actor: { userId: string }, runId: string) => persistRunCompletion(actor.userId, runId, {
-    stopReason: 'provider_failure', report: { ...emptyRunReport('Synthetic terminal provider payment failure.'),
-      providerFailure: { kind: 'balance', retryable: false, status: 402, code: 'payment_required' } },
-  })
+  const refusal = { kind: 'model', retryable: false, status: 404, code: 'model_not_found' } as const
+  const balance = { kind: 'balance', retryable: false, status: 402, code: 'payment_required' } as const
+  const complete = (actor: { userId: string }, runId: string, failure: typeof balance | typeof refusal = refusal) =>
+    persistRunCompletion(actor.userId, runId, {
+      stopReason: 'provider_failure', report: { ...emptyRunReport('Provider declined this model.'), providerFailure: failure },
+    })
 
   const flags = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASKS_DISABLED', 'MIKKA_TASK_MACHINE_PLAN_LIMITS',
     'MIKKA_TASK_MACHINE_BRIDGE_TOKEN', 'E2B_BYO_COMPUTER_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS']
@@ -441,15 +444,16 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(networkAttempts, 0)
   })
 
-  await t.test('continuing the original Thread keeps its own parked machine, not the newer Fork of the same Task', async () => {
+  await t.test('continuing the original Thread keeps its own parked machine, not the newer Fork of the same Task', async t => {
     const { dispatchComputerTask } = await import('../workflows/coordinator/steps')
-    const { forkThread, sendThreadMessage } = await import('../lib/thread-continue')
+    const { forkThread } = await import('../lib/thread-continue')
     const f = await fixture('owner-fork-machine-lineage', true)
     assert.ok(f.remote)
     await threadMachineAction(pool, f.actor, f.runId, 'end')
     const admitted = await dispatchComputerTask(f.actor.userId, {
       botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
-      apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Original work.',
+      apiKeyId: f.first.id, modelDispatch: f.admitted.agentDefinition.modelDispatch,
+      repo: f.remote, readOnly: true, note: 'Original work.',
     }, 'original:' + randomUUID())
     const original = 'error' in admitted && admitted.error ? undefined : 'runId' in admitted ? admitted.runId : undefined
     assert.ok(original, JSON.stringify(admitted))
@@ -482,9 +486,14 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.notEqual(siblingMachine.sandboxId, originalMachine.sandboxId)
     const siblingFactory = await factory(branched.runId)
     assert.notEqual(siblingFactory.id, (await factory(original)).id)
-    const continuation = await sendThreadMessage(f.actor.userId, original, 'Continue the original work.', 'user', randomUUID())
-    assert.equal(continuation.continued, true)
-    const next = await row(continuation.runId)
+    await (await import('./support/github-app-stub')).connectFixtureRepository(t, pool, f.actor.userId, f.remote)
+    const { apiKeyOptionId } = await import('../lib/bot-model-menu-view')
+    const { resumeHostedWorker } = await import('./support/hosted-thread')
+    const { runId } = await resumeHostedWorker(t, pool, {
+      ownerId: f.actor.userId, workspaceId: f.actor.workspaceId, botId: f.botId, runId: original,
+      text: 'Continue the original work.', modelId: apiKeyOptionId(f.first.id, 'fixture-claude-a'),
+    })
+    const next = await row(runId)
     assert.equal(next.thread_id, (await row(original)).thread_id)
     assert.equal(next.continuesRunId, original)
     assert.equal((await factory(next.id)).id, (await factory(original)).id)
@@ -505,7 +514,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       MIKKA_TASK_MACHINE_PLAN_LIMITS: JSON.stringify({ free: { vcpu: 1, ramGib: 4 }, enterprise: { vcpu: 2, ramGib: 8 } }) })
     const queueFor = async (provider: 'e2b' | 'cloudflare') => {
       process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-task-provider': provider })
-      const { runId } = await queueFactoryCloudRun(pool, f.actor, { botId: f.botId, issueId: f.issueId,
+      const issueId = await seedIssue(pool, f.actor.userId, f.actor.workspaceId)
+      const { runId } = await queueFactoryCloudRun(pool, f.actor, { botId: f.botId, issueId,
         agentId: target.agentId, deviceRepoId: repository.id, title: 'Plan admission', body: '', readOnly: true,
         model: 'fixture-claude-a', apiKeyId: f.first.id })
       return (await row(runId)).agentDefinition.taskCompute
@@ -573,7 +583,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       const original = await row(f.runId)
       assert.equal(original.status, 'failed'); assert.equal(original.stopReason, 'provider_failure')
       assert.ok(original.finishedAt)
-      assert.deepEqual(original.report.providerFailure, { kind: 'balance', retryable: false, status: 402, code: 'payment_required' })
+      assert.deepEqual(original.report.providerFailure, refusal)
       assert.deepEqual(original.agentDefinition, f.admitted.agentDefinition)
       assert.equal(original.report.modelFallback.state, 'stopped')
       assert.deepEqual(original.report.modelFallback.reasons, [{ choice: original.report.modelFallback.from,
@@ -727,7 +737,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   await t.test('402 with only the other Agent\'s model left stops with a coded reason: no Codex container, parent unchanged', async () => {
     const f = await fixture('provider-cloud-other-agent', false, true)
     const beforeParent = await parentSnapshot(f.actor)
-    await complete(f.actor, f.runId)
+    await complete(f.actor, f.runId, balance)
     const original = await row(f.runId)
     assert.deepEqual(await children(f.runId), [], 'a Claude Code thread is never continued on Codex')
     assert.equal(original.report.modelFallback.state, 'blocked')
@@ -739,7 +749,15 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(networkAttempts, 0)
   })
 
-  await t.test('402 moves to the same Agent\'s next model on the task\'s retained machine while its sleeping parent stays unchanged', async () => {
+  for (const reason of [balance, refusal]) await t.test(`a cloud ${reason.kind} failure cannot move the retained machine to another key`, async () => {
+    const f = await fixture('provider-cloud-other-key-' + reason.kind, false, false, true)
+    assert.notEqual(f.first.id, f.second.id)
+    await complete(f.actor, f.runId, reason)
+    assert.equal((await row(f.runId)).report.modelFallback.state, 'blocked')
+    assert.deepEqual(await children(f.runId), [])
+  })
+
+  await t.test('a model refusal moves to the next model on the same key and retained machine', async () => {
     const f = await fixture('provider-cloud-sleeping')
     const beforeParent = await parentSnapshot(f.actor)
     const originalMachine = (await pool.query('SELECT "sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1', [f.runId])).rows[0]
@@ -788,24 +806,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   })
 
   await t.test('device-fenced completion hands the retained VM to a host after its old token is revoked', async () => {
-    // B is Codex here, so the only same-Agent continuation is the healthy key added below.
-    const f = await fixture('provider-cloud-device-fence', false, true)
-    // Preset providers have one key per owner. Use a distinct provider so this
-    // cannot refresh/replace the failed source or erase its health evidence.
-    const healthy = await keys.addApiKey(pool, f.actor.userId, { provider: 'deepseek', apiKey: `fixture-${randomUUID()}` },
-      { fetch: (async () => Response.json({ data: [{ id: 'fixture-claude-retained' }] })) as typeof fetch })
-    await order.changeOrder(pool, f.scope, { kind: 'add', entries: [
-      { harness: 'claude_code', model: 'fixture-claude-retained', source: { kind: 'api_key', keyId: healthy.id } },
-    ] })
-    const entries = (await order.readOrder(pool, f.scope)).entries
-    const firstEntry = entries.find(entry => entry.harness === 'claude_code' && entry.model === 'fixture-claude-a' && entry.source.kind === 'api_key' && entry.source.keyId === f.first.id)
-    const healthyEntry = entries.find(entry => entry.harness === 'claude_code' && entry.model === 'fixture-claude-retained' && entry.source.kind === 'api_key' && entry.source.keyId === healthy.id)
-    assert.ok(firstEntry && healthyEntry)
-    assert.notEqual(f.first.id, healthy.id)
-    const promoted = new Set([firstEntry.id, healthyEntry.id])
-    await order.changeOrder(pool, f.scope, { kind: 'reorder', ids: [
-      firstEntry.id, healthyEntry.id, ...entries.filter(entry => !promoted.has(entry.id)).map(entry => entry.id),
-    ] })
+    const f = await fixture('provider-cloud-device-fence')
     const originalMachine = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [f.runId])).rows[0]
     const token = (await pool.query('SELECT id FROM device_tokens WHERE "boundDeviceId"=$1 AND "revokedAt" IS NULL', [originalMachine.deviceId])).rows[0]
     assert.ok(token)
@@ -813,6 +814,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     await withDeviceDatabaseAuthority(caller, () => complete(f.actor, f.runId))
     const [child] = await children(f.runId)
     assert.equal(child.status, 'queued')
+    assert.equal(child.agentDefinition.apiKey.keyId, f.first.id)
     assert.equal(launchPlacements.has(child.id), false)
     assert.deepEqual(lifecycleStarts.filter(item => item.runId === child.id), [{ actor: f.actor, previousRunId: f.runId, runId: child.id, providerContinuation: true }])
 
@@ -965,7 +967,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
   await t.test('a later cloud task skips the remembered 402 within its selected Agent and freezes the healthy source', async () => {
     const f = await fixture('provider-cloud-next-task', false, true)
-    await complete(f.actor, f.runId)
+    await complete(f.actor, f.runId, balance)
     assert.equal((await row(f.runId)).report.modelFallback.state, 'blocked', 'only Codex is left, so the Claude Code thread stops')
     const next = await keys.addApiKey(pool, f.actor.userId, { provider: 'deepseek', apiKey: `fixture-${randomUUID()}` },
       { fetch: (async () => Response.json({ data: [{ id: 'fixture-claude-next' }] })) as typeof fetch })

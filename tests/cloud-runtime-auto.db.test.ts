@@ -2,6 +2,7 @@
 // no cloud runtime gets one when a run is dispatched, once. No key: never the cloud. MIKKA_CLOUD_COMPUTER_TASKS=0 turns it off. Real PostgreSQL;
 // only the task machines' E2B transport and the start of the lifecycle workflow are replaced.
 // Coordinator wakes are observed without running a separate inbox consumer.
+import { factoryEventId } from '../lib/factory/event-id'
 import { checkProfileUnderRunLock } from './helpers/claim-profile'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -29,6 +30,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   })
   delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
   process.env.MIKKA_BYOS_ENABLED = '1'
+  // The Foreman freezes subscription identity through the real repository.
+  // The mocked model never opens an upstream connection.
+  Object.assign(process.env, {
+    MIKKA_BYOS_INFISICAL_ORIGIN: 'http://127.0.0.1:1', MIKKA_BYOS_INFISICAL_PROJECT: 'synthetic-threads',
+    MIKKA_BYOS_INFISICAL_ENVIRONMENT: 'test', MIKKA_BYOS_INFISICAL_PATH: '/synthetic-custody',
+    MIKKA_BYOS_ACCESS_INFISICAL_PATH: '/synthetic-access', MIKKA_BYOS_INFISICAL_TOKEN: 'synthetic-custody-token',
+    MIKKA_BYOS_ACCESS_INFISICAL_TOKEN: 'synthetic-distinct-access-token', MIKKA_BYOS_SHARED_CUSTODY_IDENTITY: '0',
+  })
   const coordinator = await isolateCoordinatorWakes(t)
   // Every cloud thread runs on its own thread machine; its lifecycle workflow is not started here.
   let lifecycleStarts = 0
@@ -111,10 +120,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const connection = randomUUID()
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog") VALUES ($1,$2,$3,'codex','connected',1,$5,$4,'synthetic-subject',$6)`, [connection, id, ws.id, 'a'.repeat(64), `synthetic-${connection}`, JSON.stringify({ revision: '1', models: ['gpt-5'] })])
     await pool.query('UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1', [connection, JSON.stringify({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })])
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`, [randomUUID(), id, ws.id, connection])
+    const binding = randomUUID()
+    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`, [binding, id, ws.id, connection])
     if (e2bKey) await pool.query(`INSERT INTO workspace_e2b_keys ("workspaceId",ciphertext,iv,"keyVersion",last4,"createdBy","updatedBy") VALUES ($1,'x','x',1,'abcd',$2,$2)`, [ws.id, id])
     await order.changeOrder(pool, { ownerId: id, workspaceId: ws.id }, { kind: 'location', location: 'cloud' })
-    return { id, workspaceId: ws.id, issueId, botId, connection }
+    return { id, workspaceId: ws.id, issueId, botId, connection, binding }
   }
   const dispatch = (userId: string, issueId: string, botId: string) => steps.dispatchRun(userId, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, botId)
   const count = async (sql: string, values: unknown[]) => (await pool.query(sql, values)).rows[0].n as number
@@ -160,7 +170,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await count('SELECT count(*)::int AS n FROM cloud_machines WHERE "ownerId"=$1', [a.id]), 1)
   })
 
-  for (const [index, mode] of ['writable', 'readOnly', 'mcp'].entries()) await t.test(`the ${mode} cloud thread composer starts its next task machine and lifecycle on the same repository and model`, async () => {
+  for (const [index, mode] of ['writable', 'readOnly', 'mcp'].entries()) await t.test(`the ${mode} cloud thread composer starts its next task machine and lifecycle on the same repository and model`, async t => {
     const a = await person(`cloud-composer-${mode}`)
     const issueId = await anotherTask(a.id, 34 + index)
     const first = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', ...(mode === 'readOnly' ? { readOnly: true } : {}), requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string }
@@ -184,7 +194,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const originalTokens = (await pool.query('SELECT id FROM device_tokens WHERE "boundDeviceId"=$1 AND "revokedAt" IS NULL', [originalMachine.deviceId])).rows.map(row => row.id)
     const before = lifecycleStarts
     const { sendThreadMessage } = await import('../lib/thread-continue')
-    const next = await sendThreadMessage(a.id, first.runId, 'Continue with the missing edge case.')
+    const text = 'Continue with the missing edge case.'
+    const next = mode === 'mcp' ? await sendThreadMessage(a.id, first.runId, text)
+      : await (await import('./support/hosted-thread')).resumeHostedWorker(t, pool, {
+        ownerId: a.id, workspaceId: a.workspaceId, botId: a.botId, runId: first.runId, text, modelId: a.binding,
+      })
     assert.equal(next.continued, true)
     const run = (await pool.query(`SELECT r.*,repo."remoteUrl",m.state AS machine FROM agent_runs r
       JOIN device_repos repo ON repo.id=r."deviceRepoId" JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [next.runId])).rows[0]
@@ -298,7 +312,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       [connection, { effortSupport: { 'gpt-5': levels } }])
     await efforts(['high'])
     await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: id, workspaceId }, 'implementer',
-      { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null }))
+      { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null, source: { kind: 'subscription', connectionId: connection } }))
     const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${botId}/computer/runs`, {
       method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
     }), { params: Promise.resolve({ botId }) })
@@ -344,9 +358,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const { id, workspaceId, botId } = who
     const scope = { ownerId: id, workspaceId }
     const assigned = await profiles.create(scope, role, undefined, undefined,
-      { harness: 'codex', model: 'gpt-5', effort: null, place: 'inherit', provider: null })
+      { harness: 'codex', model: 'gpt-5', effort: null, place: 'inherit', provider: null, source: { kind: 'subscription', connectionId: who.connection } })
     const other = await profiles.create(scope, { ...role, name: 'Other' }, undefined, undefined,
-      { harness: 'codex', model: 'gpt-5', effort: null, place: 'inherit', provider: null })
+      { harness: 'codex', model: 'gpt-5', effort: null, place: 'inherit', provider: null, source: { kind: 'subscription', connectionId: who.connection } })
     await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1', [botId, other.id])
     const title = 'Edit the report with the selected implementer.'
     const { eventId } = await recordPersonalSubmission(db, id, title, { botId, submissionId: randomUUID(), profileId: assigned.id })
@@ -634,7 +648,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('DELETE FROM bot_desktops WHERE "botId"=$1', [botId])
     if (race === 'quota reset') {
       await addKey(id)
-      await pool.query('UPDATE "user" SET "apiKeyAfterQuota"=true WHERE id=$1', [id])
       await pool.query(`UPDATE byos_connections SET quota=jsonb_set(quota,'{windows,0,used}','1') WHERE id=$1`, [connection])
     }
     const result = await duringLock(registrationLock, `bot-runtime:${botId}`, () => steps.dispatchComputerTask(id, input, randomUUID()), async () => {
@@ -708,7 +721,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const { rows } = await pool.query(`SELECT r.id,r."agentDefinition"->'allowLocalRecovery' AS recovery,
       e.payload->>'source' AS source,e."dedupeKey" FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
       JOIN factory_tasks t ON t.id=a."taskId" JOIN coordinator_events e ON e.id=t."sourceEventId" WHERE r."issueId"=$1`, [who.issueId])
-    assert.deepEqual(rows, [{ id: first.runId, recovery: allowed ? true : null, source: 'host_dispatch', dedupeKey: `factory-dispatch:coordinator:${key}` }])
+    const source = factoryEventId('dispatch-source', `${who.id}:coordinator:${key}`)
+    assert.deepEqual(rows, [{ id: first.runId, recovery: allowed ? true : null, source: 'host_dispatch', dedupeKey: `factory-dispatch:${source}` }])
   })
 
   for (const failure of ['create', 'lifecycle', 'competing lease']) await t.test(`desktop startup failure at ${failure} respects current worker ownership`, async () => {
@@ -1074,10 +1088,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(refused.error, 'threadModelUnavailable', JSON.stringify(refused))
     assert.equal(refused.threadRunId, next.runId)
     assert.equal(await runs(), before, 'no run is queued with another model')
-    // The person names the model again: the thread continues on it.
+    // A tool naming a model cannot recreate a missing execution identity.
     const named = await steps.dispatchRun(m.id, { issueId: work, note: 'Continue.', model: { harness: 'codex', model: 'gpt-5' }, requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
-    assert.equal(named.thread, 'continued', JSON.stringify(named))
-    assert.equal((await frozen(named.runId!)).model, 'gpt-5')
+    assert.equal(named.error, 'threadModelUnavailable', JSON.stringify(named))
+    assert.equal(named.threadRunId, next.runId)
+    assert.equal(await runs(), before, 'a model name is not authorization to rebind the account')
   })
   for (const entryPoint of ['coordinator', 'desktop'] as const) await t.test(`a default thread may explicitly select another authorized model through ${entryPoint} without claiming the old native Profile origin`, async () => {
     const who = await person(`default-explicit-model-${entryPoint}`, true, entryPoint === 'coordinator' ? 801 : 802)

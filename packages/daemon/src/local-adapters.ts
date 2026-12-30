@@ -16,7 +16,7 @@ import { requireRunToolApproval } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { removeRunCredentials } from "./run-scratch"
-import { matchesThreadSession } from './runs/thread-continuation'
+import { matchesQuestionSession, matchesThreadSession } from './runs/thread-continuation'
 import type { RunJournal } from './runs/journal'
 
 type Detail = UserErrorDetail<"subscription_local_runtime_unavailable">
@@ -67,7 +67,8 @@ export function createLocalAdapters(host: LocalDevice) {
     if (!hasBlueprintWorker(assignment) || !adapter || !selected || !context || assignment.subscriptionLease || !isSubscriptionGatewayCredential(credential, kind === "codex" ? "openai" : "anthropic") ||
       context.route !== selected.route || options.runId !== assignment.runId || (kind !== "codex" && kind !== "claude_code") ||
       selected.route !== (kind === "codex" ? "codex_cli" : "claude_code_cli") ||
-      (options.continueSession && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
+      (assignment.requireSessionResume ? !matchesQuestionSession(assignment, options, host.journal)
+        : options.continueSession && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
     let closed = false
     const close = () => {
       if (closed) return

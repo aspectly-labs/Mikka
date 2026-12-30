@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { digest } from '@/lib/agent-kit/definition'
 import { bindAgentToConnection, resolveModelDispatch, type ModelDispatch } from '@/lib/model-dispatch'
 import { credentialStates, orderCandidates, selectedOrderCandidates, readOrder, poolDevices } from '@/lib/model-order'
-import { entryKey, planDispatch, sourceId as entrySourceId, type OrderEntry, type OrderHarness, type RunLocation } from '@/lib/model-order-plan'
+import { entryKey, planDispatch, sameModelSource, sourceId as entrySourceId, type OrderEntry, type OrderHarness, type RunLocation } from '@/lib/model-order-plan'
 import { cloudModelSupport } from '@/lib/cloud-template-models'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
@@ -31,7 +31,9 @@ export interface AgentProfileDispatchRequest {
   cloudPurpose?: import('../cloud-template-models').CloudModelPurpose
   /** Bot-level fallback. An explicit Worker or selected Agent wins. */
   defaultHarness?: OrderHarness
-  /** Host-only continuation of a default/legacy thread; never reselect its role. */
+  /** Only an explicit Worker assignment can override an inherited account. */
+  inheritFrom?: import('../computer/run-model').RunModel | null
+  /** Host-only continuation of a default thread. Never reselect its role. */
   defaultOnly?: boolean
 }
 export interface AgentProfileDispatchResult {
@@ -214,7 +216,10 @@ async function assertFrozenModelCandidates(query: ProfileQuery, scope: AgentProf
     if (!(await import('@/lib/model-catalog')).isCatalogId(entry.model)) throw new AgentProfileError('agentProfileModelUnavailable')
     return
   }
-  if (!candidates.some(candidate => entryKey(candidate) === entryKey(entry))) throw new AgentProfileError('agentProfileModelUnavailable')
+  if (!candidates.some(candidate => entryKey(candidate) === entryKey(entry)))
+    throw new AgentProfileError('agentProfileModelUnavailable', 409, {
+      detail: candidates.some(candidate => sameModelSource(candidate.source, entry.source)) ? 'model_gone' : 'missing',
+    })
   // Pin the source's current authorization row against a concurrent disconnect/delete.
   if (entry.source.kind === 'subscription') await query.query('SELECT id FROM byos_connections WHERE id=$1 FOR SHARE', [entry.source.connectionId])
   else await query.query('SELECT id FROM model_api_keys WHERE id=$1 FOR SHARE', [entry.source.keyId])
@@ -252,13 +257,33 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
     ? await (await import('./worker-route')).workerChoice(deps.transaction??pool,scope,request.stage,profileId) : undefined
   if (worker) request={...request,asked:{harness:worker.harness,model:worker.model.id},
     requestedModel:worker.model,defaultHarness:worker.harness,agentId:undefined}
+  let inherited: OrderEntry | undefined
+  if (!worker && request.inheritFrom !== undefined) {
+    const prior = request.inheritFrom
+    inherited = (await import('../computer/run-model')).sameAccountEntry(prior, request.asked?.model)
+    if (!inherited || !prior || (request.asked && request.asked.harness !== inherited.harness))
+      throw new AgentProfileError('agentProfileModelUnavailable', 409, { detail: 'missing' })
+    const effort = inherited.model === prior.model ? prior.modelDispatch?.effort : undefined
+    request = { ...request, asked: { harness: inherited.harness, model: inherited.model },
+      requestedModel: { id: inherited.model, ...(effort ? { effort } : {}) } }
+  }
   const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
   const selectionMode = asked ? 'picked' as const : 'preference' as const
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
-  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, { requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness, agentId: request.agentId, bindSubscription: false })
+  const workerEntry = worker && { id: worker.workerId, harness: worker.harness, model: worker.model.id, source: worker.source }
+  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, {
+    requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness,
+    agentId: request.agentId, bindSubscription: false,
+    exactEntry: workerEntry ?? inherited,
+  })
+  if (inherited && target.kind !== 'none' && (entryKey(target.entry) !== entryKey(inherited) ||
+      (request.requestedModel?.effort && target.effort !== request.requestedModel.effort)))
+    throw new AgentProfileError('agentProfileModelUnavailable')
   if (worker && target.kind==='none' && target.reason==='namedDevice') throw new AgentProfileError('agentHarnessMissing')
-  if (worker && (target.kind==='none' || target.entry.harness!==worker.harness ||
+  if (workerEntry && target.kind==='none' && (target.reason==='pickedUnavailable'||target.reason==='notOffered'))
+    await assertFrozenModelTarget(deps.transaction ?? pool,scope,workerEntry)
+  if (worker && (target.kind==='none' || target.entry.harness!==worker.harness || !sameModelSource(target.entry.source,worker.source) ||
       (target.matchedCatalogId??target.model)!==worker.model.id ||
       (worker.model.effort && worker.model.effort!==target.effort)))
     throw new AgentProfileError('agentProfileModelUnavailable')

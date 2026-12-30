@@ -57,7 +57,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
       (!credential.subscription && !credential.apiKey && !credential.credits)) throw new ActionFailureError('executionAccountUnavailable')
   return freezeWorkerDefinition({
-    harness, instructions: agent.instructions, prompt: input.message, parent: null, executionId: null,
+    harness, instructions: input.sourceRun?.agentDefinition?.instructions ?? agent.instructions, prompt: input.message, parent: null, executionId: null,
     model: target.model, modelDispatch: dispatch, pinnedDeviceId: deviceId, ...credential,
     agentProfile:input.selection?.agentProfile,policyCeiling:input.sourceRun?.agentDefinition?.policyCeiling,
     readOnly:input.sourceRun?.agentDefinition?.readOnly,
@@ -67,8 +67,21 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
 async function continueWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent, previous: WorkerDefinitionSnapshot) {
   const { userId, workspaceId, botId } = input
   if (previous.harness !== agent.harness || !previous.model) throw new ActionFailureError('threadCannotContinue')
-  if (previous.subscription && (!byosEnabled() || !await nativeRunBinding(client, userId, agent.id,
-    agent.harness, workspaceId, previous.subscription.bindingId))) throw new ActionFailureError('executionAccountUnavailable')
+  if (previous.subscription) {
+    const binding = byosEnabled() && await nativeRunBinding(client, userId, agent.id,
+      agent.harness, workspaceId, previous.subscription.bindingId)
+    const source = previous.modelDispatch?.entry?.source
+    if (!binding || binding.id !== previous.subscription.bindingId || binding.modelId !== previous.model ||
+        (source && (source.kind !== 'subscription' || source.connectionId !== binding.connectionId)))
+      throw new ActionFailureError('executionAccountUnavailable')
+  }
+  if (previous.apiKey) {
+    const { apiKey } = await runCredentialSource(client, {
+      ownerId: userId, workspaceId, harness: agent.harness, model: previous.model, keyId: previous.apiKey.keyId,
+      selection: previous, subscription: null,
+    })
+    if (apiKey?.keyId !== previous.apiKey.keyId) throw new ActionFailureError('executionAccountUnavailable')
+  }
   const identity = await revalidateExecutionIdentity(client, { userId, botId, deviceId: agent.deviceId, agentDefinition: previous })
   if (identity?.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   return retryWorkerDefinition(previous, input.message)!
@@ -83,6 +96,9 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
     const source = await lockDeviceThread(input, deviceId)
     if (source && agentId && source.agentId !== agentId) throw new ActionFailureError('threadCannotContinue')
     const chosen=input.selection?.target
+    if (source && input.selection && (!input.foremanAttemptId || input.selection.selectionMode !== 'picked' ||
+        chosen?.kind !== 'device' || chosen.agentId !== source.agentId || chosen.entry.harness !== source.definition.harness))
+      throw new ActionFailureError('threadCannotContinue')
     const agent = await deviceAgent(client, input, deviceId, chosen?.kind==='device'?chosen.agentId:source?.agentId ?? agentId)
     const repo = await deviceThreadRepository(client, input, deviceId, source)
     const execution = await admitStandaloneExecution(input, {

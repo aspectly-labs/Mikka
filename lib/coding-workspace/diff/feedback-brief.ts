@@ -80,7 +80,7 @@ export async function reviewBatchFollowUp(database: Pick<PoolClient, 'query'>,
     JOIN coding_workspace_review_boards board ON board.id=b."boardId"
     LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId" AND b."sourceEvidence" IS NOT NULL
     WHERE b.id=$1 AND b."userId"=$2 AND b.destination='agent' AND b.state='accepted'
-      AND b.receipt->'delivery'->>'runId'=$3 AND b.receipt->'delivery'->>'kind' IN ('run_continuation','factory_repair')
+      AND b.receipt->'delivery'->>'runId'=$3 AND b.receipt->'delivery'->>'kind'='factory_repair'
       AND board."taskId"=$4`, [reference.batchId, run.userId, run.id, run.issueId])
   if (!row || row.fingerprint !== reference.fingerprint) throw conflict()
   const input = storedReviewBatch.parse(row.input)

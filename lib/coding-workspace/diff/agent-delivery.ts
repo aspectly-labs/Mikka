@@ -9,6 +9,7 @@ import { readRunChain } from '../../threads/read'
 import { sendOwnedRunMessageInTransaction } from '../../run-control'
 import { notifyDeviceWork } from '../../device-gateway-notify'
 import { runChanged } from '../../live/panels'
+import { authorizeBlueprintWorker } from '../../factory/blueprint-authority'
 import { factoryEventId } from '../../factory/event-id'
 import { FactoryError } from '../../factory/contract'
 import { factoryRuntimeForBot } from '../../factory/runtime'
@@ -182,6 +183,7 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
       if ('checkpointId' in witness && witness.checkpointId && !(await tx.query(`SELECT 1 FROM coding_workspace_checkpoint_reviews
         WHERE "runId"=$1 AND "repoId"=$2 AND "snapshotId"=$3 AND reason IS NULL FOR SHARE`, [runId, repoId, witness.checkpointId])).rowCount) throw outdated()
       const task = await assertFeedbackFactory(tx, fresh, agent.factory)
+      if (!task) throw new WorkspaceReviewError('workspace_review_unavailable')
       if (pull) {
         await tx.query(`SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[]) AND "userId"=$2
           AND "issueId"=$3 AND "remoteKey"=$4 FOR SHARE`,
@@ -195,13 +197,12 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
       const messageId = factoryEventId('workspace-review-message', current.id)
       if (live(fresh.status)) {
         if (fresh.stopped || (await readRunChain(tx, actor.userId, runId))?.latestRunId !== runId) throw outdated()
-        if (task && (task.stage !== 'execute' || task.status !== 'running'
-          || !(await tx.query('SELECT 1 FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3 AND status=\'running\'',
-            [task.attemptId, task.id, runId])).rowCount)) throw outdated()
+        const grant = await authorizeBlueprintWorker(tx, { userId: actor.userId, workspaceId: actor.workspaceId, runId })
+        if (grant?.stage !== 'execute' || grant.taskId !== task.id || grant.attemptId !== task.attemptId) throw outdated()
         const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text: agent.text, messageId })
         wake = async () => { notifyDeviceWork(deviceId) }
         delivery = { kind: 'run_message', id: messageId, runId, ...(headSha ? { headSha } : {}) }
-      } else if (task) {
+      } else {
         const runtime = factoryRuntimeForBot(task.botId)
         let target = task
         if (target.stage === 'execute' && target.status === 'running') target = (await runtime.store.apply(actor.userId,
@@ -219,11 +220,6 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
         [repaired.task.attemptId, repaired.task.id, actor.userId, fresh.taskId, current.id])
         if (!queued || !wake) throw new WorkspaceReviewError('workspace_review_unavailable')
         delivery = { kind: 'factory_repair', id: repaired.task.attemptId, runId: queued.runId,
-          ...(headSha ? { headSha } : {}) }
-      } else {
-        const result = await (await import('./feedback-continuation')).queueReviewContinuation(deps, tx, actor, fresh, current)
-        wake = result.wake
-        delivery = { kind: 'run_continuation', id: result.runId, runId: result.runId,
           ...(headSha ? { headSha } : {}) }
       }
       if (delivery.kind !== 'run_message') {

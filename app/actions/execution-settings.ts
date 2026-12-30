@@ -1,4 +1,5 @@
 "use server";
+import { clearInactiveDeviceChoice } from "@/lib/tenant-data/device-turns";
 import { deviceModelMenu } from "@/lib/threads/device-models";
 import { headers } from "@/lib/server-runtime/headers";
 import { auth } from "@/lib/auth";
@@ -35,8 +36,9 @@ async function chatScope(chatBot: string | null, workspaceId?: string) {
 export async function getBotModelMenu(chatBot: string | null, workspaceId?: string) {
   const { botId, scope } = await chatScope(chatBot, workspaceId);
   const local = await deviceModelMenu(scope, botId);
-  if (local) return local;
+  if (local?.groups.length) return local;
   const settings = new ExecutionSettings(pool);
+  if (local) return { ...await botModelMenu(pool, settings, scope, botId), current: local.current, chat: undefined };
   // A valid catalogue is immediately usable; optional Fast metadata refreshes in the owned after queue.
   await settings.ensureCatalogues(scope, undefined, undefined, { codexPriority: true, deferOptional: true });
   return botModelMenu(pool, settings, scope, botId);
@@ -44,7 +46,10 @@ export async function getBotModelMenu(chatBot: string | null, workspaceId?: stri
 /** 刷新模型列表: re-reads what this person can use here, after asking each subscription for its models. */
 export async function refreshBotModelMenuAction(chatBot: string | null) {
   const { botId, scope } = await chatScope(chatBot);
-  return (await deviceModelMenu(scope,botId)) ?? refreshBotModelMenu(pool, new ExecutionSettings(pool), scope, botId);
+  const local = await deviceModelMenu(scope, botId);
+  if (local?.groups.length) return local;
+  const menu = await refreshBotModelMenu(pool, new ExecutionSettings(pool), scope, botId);
+  return local ? { ...menu, current: local.current, chat: undefined } : menu;
 }
 /**
  * Saves the composer's pick for the bot's next runs; a run already going keeps its model.
@@ -55,7 +60,11 @@ export async function refreshBotModelMenuAction(chatBot: string | null) {
 export async function chooseBotModel(chatBot: string | null, id: string): Promise<ActionResult<BotModelMenu>> {
   return runAction(async () => {
     const { botId, scope } = await chatScope(chatBot);
-    return (await deviceModelMenu(scope,botId,id)) ?? chooseBotModelFor(pool, new ExecutionSettings(pool), scope, botId, id);
+    const local = await deviceModelMenu(scope, botId, id);
+    if (local) return local;
+    const menu = await chooseBotModelFor(pool, new ExecutionSettings(pool), scope, botId, id);
+    if (menu.current.kind !== "none") await clearInactiveDeviceChoice(pool, scope, botId);
+    return menu;
   });
 }
 

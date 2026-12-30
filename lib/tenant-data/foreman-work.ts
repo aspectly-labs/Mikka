@@ -78,9 +78,13 @@ export async function bindEmptyWorkThread(client: PoolClient, scope: Scope, issu
 
 export async function boundWorkerContext(client:PoolClient,scope:Scope,runId:string) {
   const { ownerId, workspaceId, botId, threadId }=scope
+  // A standalone thread shares its task with subsequent Foreman turns. An
+  // answer or failed dispatch cannot revive a cancelled worker's grant.
         const latestRun = await client.query(...pgStatement(sql`SELECT r.id AS "runId", a."taskId", a.id AS "attemptId", a.stage,
           COALESCE(a.output->'delegation',a.output->'blueprint') AS path, t.stage AS "currentStage",
-          t."attemptId" AS "currentAttemptId", t."issueId",t.status,t.route,t.revision,t."candidateId",
+          t."attemptId" AS "currentAttemptId", t."issueId",
+          CASE WHEN t."issueId" IS NULL AND a.status='cancelled' THEN 'cancelled' ELSE t.status END AS status,
+          t.route,t.revision,t."candidateId",
           EXISTS (SELECT 1 FROM factory_deliverable_acceptances receipt
             WHERE receipt."taskId"=t.id AND receipt."candidateId"=t."candidateId"
               AND receipt."userId"=t."userId") AS accepted

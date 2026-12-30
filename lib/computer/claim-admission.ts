@@ -50,7 +50,6 @@ import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import { blockQuestionRetry } from '@/lib/factory/questions/retry'
 import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
 import { afterRunEnded } from '@/lib/run-completion-effects'
-import { subscriptionRuntime } from '@/lib/subscription-runtime'
 import { PublicationError } from '@/lib/run-publication-result'
 import { remoteRepositoryRef, taskSecretInjection, environmentSecretInjection, type TaskSecretInjection } from '@/lib/secrets/runtime'
 import { TASK_SECRETS_HEADER, TASK_SECRETS_VERSION } from '@mikka/protocol/task-secrets'
@@ -147,6 +146,7 @@ async function admitQueuedRun(request: Request, deviceId: string, runId: string,
   const [run] = await db.select().from(agentRuns).where(claimWhere(target)).limit(1)
   if (!run) return conflict('Run is not queued for this device.')
   const definition = run.agentDefinition
+  if (!definition?.harness) return conflict('Run has no saved worker definition.', 'runInvalid')
   const goal = definition?.codexGoal === undefined ? undefined : codexGoalBindingSchema.safeParse(definition.codexGoal)
   if (goal && (!goal.success || goal.data.runId !== runId || run.retryOf || definition?.harness !== 'codex'
     || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix')
@@ -185,7 +185,7 @@ async function admitQueuedRun(request: Request, deviceId: string, runId: string,
   return {
     ...target, request, device, timings, run, agent, repo, standalone, isolated,
     taskWorkspaceId: run.workspaceId, projectEnvironment: definition?.projectExecution?.environment,
-    harness: definition?.harness ?? agent.harness, goal: goal?.data, claudeGoal, mcpToolFilters,
+    definition, harness: definition.harness, goal: goal?.data, claudeGoal, mcpToolFilters,
   }
 }
 
@@ -198,15 +198,11 @@ async function resolveSubscriptionAndPolicy(ctx: QueuedClaim) {
     if (!(error instanceof ImprovementError)) throw error
     return RouteResponse.json({ error: error.code }, { status: error.code === 'notFound' ? 404 : 409 })
   }
-  const { subscription: pinned, apiKey: frozenKey, credits: frozenCredits } = run.agentDefinition ?? {}
+  const { subscription: pinned, apiKey: frozenKey, credits: frozenCredits } = ctx.definition
   let subscription = null
   try {
-    // A subscription serves its owner only. Only pre-snapshot local runs may use the current binding.
-    if (deploymentSwitch('byos') && (!run.agentDefinition || pinned)) {
-      subscription = device.kind === 'cloud' || pinned
-        ? await nativeRunBinding(pool, caller.userId, agent.id, harness, device.kind === 'cloud' ? caller.scopeWorkspaceId : undefined, pinned?.bindingId)
-        : await subscriptionRuntime().repository.nativeBinding(caller.userId, agent.id, harness)
-    }
+    if (pinned && deploymentSwitch('byos'))
+      subscription = await nativeRunBinding(pool, caller.userId, agent.id, harness, ctx.taskWorkspaceId, pinned.bindingId)
   } catch { return conflict('Subscription unavailable.') }
   if (pinned && (!subscription || subscription.id !== pinned.bindingId || subscription.modelId !== pinned.modelId || subscription.route !== pinned.route || subscription.consumerId !== agent.id))
     return conflict('Pinned subscription unavailable.')

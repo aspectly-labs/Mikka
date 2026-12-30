@@ -6,8 +6,9 @@ import { subscriptionBindingSchema, type SubscriptionRoute, SubscriptionRefusal 
 import type { CredentialScope } from './subscription-worker-client'
 import { runMayUseCredentialSql } from './personal-policy'
 import { quotaDisplayKey } from './subscription-quota'
+import { stableIdentity } from './stable-identity'
 
-export interface ConnectionRow { id: string; ownerId: string; workspaceId: string; provider: 'codex' | 'claude'; state: string; epoch: string; quota: unknown; accountLabel?: string | null; paused?: boolean; modelCatalog?: SubscriptionModelCatalogue | null }
+export interface ConnectionRow { id: string; ownerId: string; workspaceId: string; provider: 'codex' | 'claude'; state: string; epoch: string; quota: unknown; accountLabel?: string | null; paused?: boolean; modelCatalog?: SubscriptionModelCatalogue | null; removedAt?: Date | null }
 export class SubscriptionRepository {
   constructor(readonly pool: Pick<Pool, 'query'> & Partial<Pick<Pool, 'connect'>>) {}
   /** Serialize allocation only: provider calls happen after this short transaction.
@@ -38,11 +39,33 @@ export class SubscriptionRepository {
     return id
   }
   async connection(ownerId: string, id: string): Promise<ConnectionRow> {
-    const { rows } = await this.pool.query<ConnectionRow>('select id,"ownerId","workspaceId",provider,state,epoch,quota,"accountLabel",paused,"modelCatalog" from byos_connections where id=$1 and "ownerId"=$2', [id, ownerId])
+    const { rows } = await this.pool.query<ConnectionRow>('select id,"ownerId","workspaceId",provider,state,epoch,quota,"accountLabel",paused,"modelCatalog","removedAt" from byos_connections where id=$1 and "ownerId"=$2', [id, ownerId])
     if (!rows[0]) throw new SubscriptionRefusal('account_unavailable')
     return rows[0]
   }
   scope(row: ConnectionRow): CredentialScope { return { ownerId: row.ownerId, workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider } }
+  /** The custody worker has revoked revision r. Keep all old binding and
+   * audit references on that row and reserve exactly one separate sign-in.
+   * A replay may only find that same pending reservation. */
+  async replacement(row: ConnectionRow, revision: number) {
+    const { id } = stableIdentity(JSON.stringify(['subscription-reconnect', row.ownerId, row.workspaceId, row.provider, row.id, revision]))
+    if (!row.removedAt) {
+      const result = await this.pool.query(`WITH retired AS (
+          UPDATE byos_connections SET "removedAt"=now(),"updatedAt"=now()
+          WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND provider=$4
+            AND epoch=$5 AND state='disconnected' AND "removedAt" IS NULL
+          RETURNING "ownerId","workspaceId",provider
+        )
+        INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,"operationId","operationKind","operationDeadline")
+        SELECT $6,"ownerId","workspaceId",provider,'pending',$7,'acquire',now()+interval '5 minutes' FROM retired`,
+      [row.id, row.ownerId, row.workspaceId, row.provider, revision + 1, id, randomUUID()])
+      if (result.rowCount !== 1) throw new SubscriptionRefusal('stale_binding')
+    }
+    const next = await this.connection(row.ownerId, id)
+    if (next.workspaceId !== row.workspaceId || next.provider !== row.provider || next.removedAt || next.state !== 'pending')
+      throw new SubscriptionRefusal('stale_binding')
+    return next
+  }
   async bind(ownerId: string, workspaceId: string, consumerId: string, connectionId: string, revision: number, route: SubscriptionRoute, modelId: string) {
     const id = randomUUID()
     const result = await this.pool.query(`insert into byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") select $1,$2,$3,$4,id,epoch,$7,$8 from byos_connections where id=$5 and "ownerId"=$2 and "workspaceId"=$3 and epoch=$6 and state='connected' and paused=false and provider=$9 returning id`, [id, ownerId, workspaceId, consumerId, connectionId, revision, route, modelId, route.startsWith('codex') ? 'codex' : 'claude'])

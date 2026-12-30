@@ -28,9 +28,9 @@ const subscriptionContext = (harness: 'codex' | 'claude_code') => ({
 })
 async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment['effort'], threadId?: string) {
   const root = tempDir('question-native-'), stateDir = join(root, 'adapters'), cwd = await makeRepo(), home = tempDir()
-  const config = join(home, harness === 'codex' ? '.codex' : '.claude')
   mkdirSync(stateDir)
   const journal = new RunJournal(join(root, 'runs.json')), deviceId = randomUUID(), runId = randomUUID()
+  const config = join(threadId ? join(stateDir, 'runs', runId, 'runtime-home') : home, harness === 'codex' ? '.codex' : '.claude')
   const context = subscriptionContext(harness)
   const link = new MemoryServer(deviceId).link()
   const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
@@ -59,6 +59,37 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
 
 }
 for (const harness of ['codex', 'claude_code'] as const) {
+  it(`${harness}: a new account in the same hosted worktree receives a clean CLI home`, async () => {
+    const f = await fixture(harness, 'high', randomUUID())
+    const marker = join(f.cwd, 'owner-draft.txt')
+    writeFileSync(marker, 'keep this draft')
+    const custom = tempDir('hosted-config-')
+    writeFileSync(join(custom, 'host-settings'), 'unchanged')
+    const before = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+    const next = { ...f.next, requireSessionResume: undefined, resumeSessionId: undefined,
+      subscriptionBinding: { ...f.next.subscriptionBinding!, bindingId: randomUUID() },
+      subscriptionContext: { ...f.context, accountId: 'new-account' },
+      taskEnv: { HOME: custom, CODEX_HOME: custom, CLAUDE_CONFIG_DIR: custom } }
+    const options = { ...f.resumedOptions, env: { ...f.resumedOptions.env, CODEX_HOME: custom, CLAUDE_CONFIG_DIR: custom },
+      continueSession: undefined, requireSessionResume: undefined, standaloneThread: true, prompt: 'NEW_DRAFT' }
+    await expect(f.runner.start({ ...next, resumeSessionId: f.original.sessionId },
+      { ...options, continueSession: f.resumedOptions.continueSession })).rejects.toThrow()
+    const session = await f.runner.start(next, options)
+    try {
+      for await (const _event of session.events()) { /* local fixture CLI */ }
+      const home = join(f.stateDir, 'runs', next.runId, 'runtime-home')
+      const path = harness === 'codex' ? join(home, '.codex', 'sessions', 'fixture-subscription-thread.json')
+        : join(home, '.claude', 'projects', 'fixture-question.json')
+      expect(JSON.parse(readFileSync(path, 'utf8')).messages).toEqual(['NEW_DRAFT'])
+      expect(JSON.parse(readFileSync(f.history(f.assignment.runId), 'utf8')).messages).toEqual(['ORIGINAL_QUESTION'])
+      expect(readFileSync(marker, 'utf8')).toBe('keep this draft')
+      expect(readFileSync(join(custom, 'host-settings'), 'utf8')).toBe('unchanged')
+      expect(existsSync(join(custom, 'fixture-auth.json'))).toBe(false)
+      expect(options.env.CODEX_HOME).toBe(custom)
+      expect({ HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }).toEqual(before)
+    } finally { await session.cancel() }
+  }, 45000)
+
   it(`${harness}: hosted thread resumes after gateway renewal and refuses a different thread`, async () => {
     const f = await fixture(harness, 'high', randomUUID())
     const next = runAssignmentSchema.parse({ ...f.next, requireSessionResume: undefined,

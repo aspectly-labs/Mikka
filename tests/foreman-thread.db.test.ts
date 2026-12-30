@@ -3,7 +3,7 @@ import { mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Pool } from 'pg'
 import { deviceForemanResponses } from '@mikka/protocol/device'
-import { dbUrl } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedWorkspace } from './support/workspace-admin-db'
 import { localRunFixture, cleanLocalRunFixture } from './support/local-run-fixture'
 
 test('A signed-in paired device relays Bot and new threads through the active Factory', {skip:!dbUrl},async t=>{
@@ -76,6 +76,10 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(job.message,submission.message)
   const {leaseId,attemptId,threadId}=job
   const scope={...owner,threadId,attemptId,botId}
+  const {conversationDirectory} = await import('../lib/conversation-directory')
+  const directoryEntry = async () => (await conversationDirectory(pool,p.id,workspaceId,{botId}))
+    .items.find(item => item.threadId === threadId)
+  assert.equal((await directoryEntry())?.state,'working')
   const check={action:'check',leaseId,attemptId}
   const finish={...check,action:'finish',result:{kind:'answer',text:'No files yet.'}}
   await assert.rejects(readForemanTurn(scope),{code:'threadCannotContinue'})
@@ -91,6 +95,9 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.deepEqual(await post(finish),{accepted:false})
   for(let i=0;i<2;i++) assert.deepEqual(await post({...finish,leaseId:renewed.leaseId}),{accepted:true})
   assert.equal(await next(),null)
+  const answeredRow = await directoryEntry()
+  assert.equal(answeredRow?.state,'idle')
+  assert.equal(answeredRow?.factoryStage,'completed')
   const chat=async()=>chatView(p.id,100,botId,{enabled:true})
   const outcomes=async()=> (await pool.query(`SELECT f.outcome,f.response,f.failure_code,f.worker_run_id FROM factory_thread_turns f
     WHERE f.owner_id=$1 ORDER BY f.created_at`,[p.id])).rows
@@ -139,9 +146,13 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const { createWorkspaceWorker,updateWorkspaceWorker,getWorkspaceWorker }=await import('../lib/factory/worker-service')
   const { authorizeBlueprintWorker }=await import('../lib/factory/blueprint-authority')
   const profiles=new AgentProfileStore(pool)
-  const one={harness:'codex',model:'gpt-5'}
-  const two={harness:'claude_code',model:'key-model-b',effort:'high'}
+  // The Worker explicitly uses the second account. Matching by model alone
+  // would silently bill the first account, which has priority in the order.
+  const chosen=await addKey(p.id,'openai',['gpt-5'])
+  await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1 AND "ownerId"=$2',[chosen.id,p.id])
+  const one={harness:'codex',model:'gpt-5',source:{kind:'api_key',keyId:chosen.id}} as const
   const claude=await addKey(p.id,'anthropic',[{id:'key-model-b',capabilities:{effort:{supported:true,high:{supported:true}}}}])
+  const two={harness:'claude_code',model:'key-model-b',effort:'high',source:{kind:'api_key',keyId:claude.id}} as const
   await changeOrder(pool,owner,{kind:'add',at:1,entries:[{harness:'claude_code',model:two.model,source:{kind:'api_key',keyId:claude.id}}]})
   const analyst=await updateWorkspaceWorker(profiles,owner,'planner',{version:1,routing:two})
   assert.equal(analyst.routing.effort,'high')
@@ -149,6 +160,10 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   await assert.rejects(updateWorkspaceWorker(profiles,owner,'triager',{version:1,routing:one}),{code:'workerBuiltinImmutable'})
   assert.equal((await getWorkspaceWorker(profiles,{ownerId:other.id,workspaceId:other.workspaceId},'planner')).routing.harness,'inherit')
   const author=await createWorkspaceWorker(profiles,owner,{name:'Author',routing:one,instructions:'Write a short example.'})
+  assert.deepEqual((await getWorkspaceWorker(profiles,owner,author.id)).routing.source,one.source)
+  await assert.rejects(updateWorkspaceWorker(profiles,owner,'implementer',{
+    version:1,routing:{...one,source:{kind:'api_key',keyId:claude.id}}
+  }),{code:'agentProfileModelUnavailable'})
   const editor=await createWorkspaceWorker(profiles,owner,{name:'Editor',routing:two,instructions:'Review the style.'})
   await assert.rejects(updateWorkspaceWorker(profiles,owner,editor.id,{version:editor.version,name:editor.name,
     routing:{...two,effort:'low'}}),{code:'agentProfileModelUnavailable'})
@@ -169,6 +184,9 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const firstWorker=await definition(result.worker_run_id)
   assert.equal(firstWorker.harness,one.harness)
   assert.equal(firstWorker.model,one.model)
+  assert.equal(firstWorker.apiKey.keyId,chosen.id)
+  assert.deepEqual(firstWorker.modelDispatch.entry.source,one.source)
+  assert.notEqual(firstWorker.apiKey.keyId,key.id)
   assert.equal(firstWorker.agentProfile.profileId,author.id)
   assert.equal((await grant(result.worker_run_id))?.workerId,author.id)
   await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1',[botId,editor.id])
@@ -179,6 +197,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const otherWorker=await definition(second.worker_run_id)
   assert.equal(otherWorker.harness,two.harness)
   assert.equal(otherWorker.model,two.model)
+  assert.deepEqual(otherWorker.modelDispatch.entry.source,two.source)
   assert.equal(otherWorker.agentProfile.profileId,editor.id)
   assert.equal(otherWorker.modelDispatch.effort,'high')
   const allowed=await grant(second.worker_run_id)
@@ -188,6 +207,16 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(await grant(second.worker_run_id),null)
   await pool.query(`UPDATE factory_tasks SET status='revoked' WHERE id=$1`,[(await grant(result.worker_run_id))!.taskId])
   assert.equal(await grant(result.worker_run_id),null)
+  // An unavailable saved account must fail before writing any Worker even
+  // when another account still advertises the exact harness and model.
+  await pool.query('UPDATE model_api_keys SET "modelsError"=\'invalid\' WHERE id=$1 AND "ownerId"=$2',[chosen.id,p.id])
+  await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1',[botId,author.id])
+  await bot('Use the withdrawn account')
+  await complete((await next())!,'execution','Use the author')
+  const withdrawn=(await outcomes()).at(-1)
+  assert.equal(withdrawn.worker_run_id,null)
+  assert.equal(withdrawn.failure_code,'executionAccountUnavailable')
+  await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1',[botId,editor.id])
   // An inherited Worker can use the only installed harness. Explicit choices
   // must never be changed to that harness just to make a dispatch succeed.
   await pool.query(`UPDATE devices SET harnesses=(SELECT jsonb_agg(x) FROM jsonb_array_elements(harnesses) x
@@ -260,6 +289,71 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.deepEqual(await complete(stopped,'execution','should not run'),{accepted:false})
   assert.equal((await chat()).working,false)
   assert.equal((await outcomes()).at(-1).outcome,'cancelled')
-  assert.equal(await deviceModelMenu(owner,botId),null)
+  const unavailable = await deviceModelMenu(owner,botId)
+  assert.deepEqual([unavailable?.current.kind, unavailable?.current.chosen, unavailable?.current.available], ['none',true,false])
   await assert.rejects(bot('No fallback'),{code:'threadModelUnavailable'})
+  assert.deepEqual(await post({ ...setup, model:'llama', models:['llama'] }),{configured:true})
+  assert.equal((await deviceModelMenu(owner,botId))?.current.kind,'none')
+  await assert.rejects(startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:undefined}),{code:'threadModelUnavailable'})
+  await deviceModelMenu(owner,botId,otherModel)
+  await post(setup)
+  await assert.rejects(bot('Stale option'),{code:'threadModelUnavailable'})
+  assert.equal((await deviceModelMenu(owner,botId))?.current.id,otherModel)
+  const explicit = await startFactoryThread(owner,{...submission,surface:'bot',requestId:randomUUID(),foremanModel:{id:otherModel}})
+  const picked = (await next())!
+  assert.equal(picked.model,'llama')
+  assert.equal(picked.threadId,explicit.threadId)
+  await complete(picked,'answer','Done')
+
+  await t.test('page earlier answers by their real Factory turns, including the opening exchange', async () => {
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getIssueThread, getOlderIssueThread } = await import('../app/actions/agents')
+    const session = await threadActionSession(p.id,workspaceId)
+    const opened = await startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:{id:otherModel},message:'Q0'})
+    const answer = async (n: number) => {
+      const turn = await next()
+      assert.ok(turn && turn.threadId === opened.threadId)
+      assert.deepEqual(await complete(turn,'answer','A'+n),{accepted:true})
+      return turn.attemptId
+    }
+    let expectedTurnId = await answer(0)
+    for (let n=1;n<=100;n++) {
+      await replyFactoryThread(owner,{...identity,threadId:opened.threadId,expectedTurnId,requestId:randomUUID(),text:'Q'+n})
+      expectedTurnId = await answer(n)
+    }
+    const detail = await session.run(() => getIssueThread(null,opened.threadId,{kind:'history'}))
+    assert.ok('foreman' in detail && detail.foreman?.before)
+    const { turns, before } = detail.foreman
+    assert.equal(turns.length,100)
+    assert.equal(turns[0].message,'Q1')
+    assert.equal(turns.at(-1)?.response,'A100')
+    assert.equal(before,turns[0].id)
+    const older = (id:string) => session.run(() => getOlderIssueThread(null,id,{turnId:before}))
+    const first = await older(opened.threadId)
+    assert.ok('turns' in first)
+    assert.equal(first.before,null)
+    assert.equal(first.threadId,opened.threadId)
+    assert.deepEqual(first.turns.map(turn=>[turn.message,turn.response]),[['Q0','A0']])
+    await assert.rejects(older(threadId),{code:'runNotFound'})
+    const peer = await threadActionSession(other.id,other.workspaceId)
+    await assert.rejects(peer.run(() => getOlderIssueThread(null,opened.threadId,{turnId:before})),{code:'runNotFound'})
+  })
+
+  await t.test('a suspended membership cannot block another workspace sharing the same device', async () => {
+    const { id: team } = await seedWorkspace(pool,other.id,[{userId:other.id,role:'admin'},{userId:p.id,role:'member'}])
+    const teamBot = await seedBoundBot(pool, team, p.id)
+    const teamOwner = {ownerId:p.id,workspaceId:team}
+    const teamModel = (await deviceModelMenu(teamOwner,teamBot))!.current.id
+    const queued = await startFactoryThread(teamOwner,{...submission,requestId:randomUUID(),expectedWorkspaceId:team,
+      botId:teamBot,foremanModel:{id:teamModel},message:'Revoked scope'})
+    const personal = await startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:{id:otherModel}})
+    await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`,[team,p.id])
+
+    const available = await next()
+    assert.equal(available?.threadId,personal.threadId)
+    assert.deepEqual(await complete(available!,'answer','Still here'),{accepted:true})
+    assert.equal(await next(),null)
+    const {rows:[excluded]} = await pool.query('SELECT session_id,lease_until FROM factory_thread_turns WHERE thread_id=$1',[queued.threadId])
+    assert.deepEqual(excluded,{session_id:null,lease_until:null})
+  })
 })

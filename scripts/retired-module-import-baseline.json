@@ -22,7 +22,6 @@
     "lib/billing/management-http.ts": 1,
     "lib/chat-attachments/store.ts": 1,
     "lib/coding-workspace/diff/agent-delivery.ts": 1,
-    "lib/coding-workspace/diff/feedback-continuation.ts": 1,
     "lib/coding-workspace/files.db.test.ts": 1,
     "lib/coding-workspace/git/service.ts": 1,
     "lib/coding-workspace/submit.ts": 1,

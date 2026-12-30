@@ -30,6 +30,7 @@ let definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', to
 let modelReads = 0, policyReads = 0, pluginReads = 0, sourceReads = 0, scheduleReads = 0
 let scheduled = false
 let planSource = false
+let selectedId: string | undefined
 let evaluation: { instructions: string } | null = null
 const instructionCalls: unknown[] = [], rpcCalls: unknown[] = [], modelCalls: unknown[] = []
 let principal: EveScope | null = null
@@ -48,7 +49,8 @@ mock.module(new URL('./product-principal.ts', import.meta.url).href, { namedExpo
   },
 } })
 mock.module(new URL('../../workflows/coordinator/agent-kit-steps.ts', import.meta.url).href, { namedExports: {
-  async botRuntime(ownerId: string, botId: string) {
+  async botRuntime(ownerId: string, botId: string, expectedId?: string) {
+    assert.equal(expectedId, selectedId)
     assert.equal(ownerId, scope.ownerId)
     assert.equal(botId, scope.botId)
     assert.deepEqual(principal, scope)
@@ -133,7 +135,7 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { d
     if (sql.startsWith('SELECT source_event_id')) return { rows: [{ source_event_id: 'fixture-parent-source' }] }
     if (sql.includes('FROM eve_turn_sources')) {
       const id = values[0] === 'fixture-child' ? 'fixture-parent-source' : 'fixture-source'
-      return { rows: [{ id, source_event_id: id, payload: planSource && values[1] === 'plan-turn' ? { planMode: true } : {} }] }
+      return { rows: [{ id, source_event_id: id, payload: planSource && values[1] === 'plan-turn' ? { planMode: true } : { expectedModelId: selectedId } }] }
     }
     assert.match(sql, /^INSERT INTO eve_turn_sources/)
     return { rows: [] }
@@ -181,7 +183,7 @@ const readConnections = connections as unknown as (ctx: DynamicModelContext) => 
 const readSkills = skills as unknown as (ctx: DynamicModelContext) => Promise<unknown>
 
 function context({ turnId = 'turn_1', parent = false, evaluated = false, surface = 'web' as EveScope['surface'] } = {}): DynamicModelContext {
-  const auth = parent ? scopeAuth({ ...scope, surface }) : eveEventAuth({ ...scope, surface }, 'fixture-source', turnId === 'plan-turn')
+  const auth = parent ? scopeAuth({ ...scope, surface }) : eveEventAuth({ ...scope, surface }, 'fixture-source', turnId === 'plan-turn', selectedId)
   const current = evaluated ? { ...auth, attributes: { ...auth.attributes, evaluationBindingId: 'fixture-evaluation' } } : auth
   return {
     session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
@@ -193,6 +195,7 @@ beforeEach(() => {
   modelReads = policyReads = pluginReads = sourceReads = scheduleReads = 0
   scheduled = false
   planSource = false
+  selectedId = undefined
   evaluation = null
   goalTurnPersisted = false
   goalExecutionClosed = false
@@ -201,6 +204,21 @@ beforeEach(() => {
   runtime = { harness: 'ai_sdk', model: 'fixture-model' }
   definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] }
   instructionCalls.length = rpcCalls.length = modelCalls.length = 0
+})
+
+test('messages for different Bot accounts cannot share a turn or impersonate the admitted source', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    selectedId = serverId
+    const accepted = context()
+    const issuer = accepted.session.auth.current?.issuer
+    assert.ok(issuer && !issuer.includes(serverId))
+    assert.equal(context().session.auth.current?.issuer, issuer)
+    await started({ data: { turnId: 'turn_1' } }, accepted)
+    selectedId = '00000000-0000-4000-8000-000000000004'
+    assert.notEqual(context().session.auth.current?.issuer, issuer)
+    await assert.rejects(started({ data: { turnId: 'turn_1' } }, accepted), /notFound/)
+    assert.equal(modelReads, 1)
+  })
 })
 
 test('a Factory plan cannot supply an unverified reasoning level', () => {

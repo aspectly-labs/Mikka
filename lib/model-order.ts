@@ -82,7 +82,7 @@ export interface OrderView {
   /** Connected subscriptions and usable API keys here: none means 优先使用的模型 says to connect one (C8). */
   credentials: number
   entries: OrderRow[]
-  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
+  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; accountLabel?: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
   /** Devices that take part (参与调度 on). */
   devices: number
   /** 云端: the person's own E2B cloud would take a run now. */
@@ -240,13 +240,19 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const devices = await readDevices()
   const added = new Set(order.entries.map(entryKey))
   const agents = agentsByOffer(candidates)
+  const accountLabels = new Map<string, string>()
   let credentials: number | undefined
   // Only Settings consumes this count. Prompt facts already derive their
   // credential kinds from the freshly authorized candidates above.
   if (projection !== 'context') {
     const { usableApiKeys } = await import('./model-api-keys')
-    const { rows: connected } = await query.query<{ id: string }>(`SELECT id::text AS id FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
-    credentials = connected.length + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
+    const { rows: connected } = await query.query<{ id: string; accountLabel: string | null }>(
+      `SELECT id::text AS id,"accountLabel" FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
+    const keys = await usableApiKeys(query, scope.ownerId, scope.workspaceId)
+    for (const row of connected) accountLabels.set('subscription:' + row.id, row.accountLabel?.trim() || '…' + row.id.slice(-6))
+    for (const key of keys) accountLabels.set('api_key:' + key.id,
+      [key.name, key.last4 && '····' + key.last4].filter(Boolean).join(' ') || '…' + key.id.slice(-6))
+    credentials = connected.length + keys.length
   }
   // Automatic dispatch keeps its single-Agent policy. The thread picker can also select another Agent explicitly.
   const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
@@ -259,10 +265,13 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
   const menuCandidates = candidates.map(candidate => {
     const { capabilities: routeCapabilities, keyOwnerId, ...listed } = candidate
+    const { source } = listed
+    const accountLabel = accountLabels.get(source.kind === 'subscription' ? 'subscription:' + source.connectionId : 'api_key:' + source.keyId)
     const capabilities = projection === 'context' ? undefined : routeCapabilities
     return {
       ...listed,
       credentialOwnerId: keyOwnerId ?? scope.ownerId,
+      ...(accountLabel ? { accountLabel } : {}),
       added: added.has(entryKey(candidate)),
       ...(capabilities ? { capabilities } : {}),
       ...(capabilities?.speedModes.length ? { speedModes: capabilities.speedModes } : {}),

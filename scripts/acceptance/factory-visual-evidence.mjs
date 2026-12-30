@@ -43,7 +43,7 @@ const iso = now => new Date(now()).toISOString()
 const TERMINAL = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 const codes = new Set(['context', 'checkout', 'github', 'trigger', 'pull_request', 'window', 'runtime', 'release_artifact',
-  'prior_receipt', 'attempt_budget', 'build_changed', 'sign_in', 'identity', 'owner_busy', 'fallback_enabled', 'profile',
+  'prior_receipt', 'attempt_budget', 'build_changed', 'sign_in', 'identity', 'owner_busy', 'quota_recovery_unverified', 'profile',
   'profile_conflict', 'subscription_unavailable', 'bot', 'issue', 'dispatch', 'response', 'scope', 'run_failed',
   'task_timeout', 'attempt_budget_exceeded', 'negative_host_gate_missing', 'negative_capture_present', 'submit_receipt',
   'bypass_not_refused', 'positive_candidate', 'independent_checks', 'activity', 'media_origin', 'media_bytes', 'media_decode',
@@ -799,7 +799,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     check(runs.size <= result.budget.maximumNativeRuns, 'attempt_budget_exceeded')
     const active = (await client.json(profilePath(scope.workspaceId))).profiles.filter(value => value.enabled && !value.archivedAt)
     check(active.length === 1 && active[0].id === profile.id && active[0].version === profile.version && active[0].digest === profile.digest, 'profile_conflict')
-    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'fallback_enabled')
+    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]))?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     result.runs = [...proofs.values()]; result.machines = [...machineProofs.values()]
     result.observedTasks = [...states.values()].map(value => ({ taskId: value.task.id, issueId: value.task.issueId, revision: value.task.revision,
       stage: value.task.stage, status: value.task.status, sourceEventId: value.task.sourceEventId, candidateId: value.task.candidateId,
@@ -835,7 +835,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
       client.json(profilePath(scope.workspaceId))])
     check(Array.isArray(threads.items) && Array.isArray(tasks.items) && [...threads.items, ...tasks.items].every(value => TERMINAL.has(value.status)), 'owner_busy')
-    check(keys.apiKeyAfterQuota === false, 'fallback_enabled')
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     if (fixtureData.repository) {
       try {
         const integration = await client.json('/api/integrations/github')

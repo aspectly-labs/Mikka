@@ -96,7 +96,7 @@ async function handleEveMessage(ctx: EveMessageCtx, message: EveMessageInput) {
     steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId, goalSessions.get(ctx.eve.request)).catch(error => {
     const code = error instanceof SubmissionConflictError ? 'submissionConflict' : error instanceof ActionFailureError ? error.code : undefined
     if (code === 'messageRequired' || code === 'validationGeneric') throw new HttpError(400, { code, message: code })
-    if (code === 'submissionConflict' || code === 'threadDeliveryUnavailable' || code === 'threadReplaced') {
+    if (code === 'submissionConflict' || code === 'threadModelUnavailable' || code === 'threadDeliveryUnavailable' || code === 'threadReplaced') {
       throw new HttpError(409, { code, message: code })
     }
     throw error
@@ -108,7 +108,7 @@ async function handleEveMessage(ctx: EveMessageCtx, message: EveMessageInput) {
     }))
     throw new HttpError(409)
   }
-  const auth = accepted.goalStart ? eveGoalAuth(scope, accepted.goalStart) : eveEventAuth(scope, accepted.eventId, accepted.planMode)
+  const auth = accepted.goalStart ? eveGoalAuth(scope, accepted.goalStart) : eveEventAuth(scope, accepted.eventId, accepted.planMode, accepted.expectedModelId)
   return { auth, context: accepted.context, clientContext: [] }
 }
 

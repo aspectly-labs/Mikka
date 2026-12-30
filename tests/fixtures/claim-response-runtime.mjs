@@ -190,7 +190,7 @@ export function blueprintRows(sql, args, step) {
   const p = globalThis.claimResponseProbe
   assert.match(sql, /FROM factory_tasks t JOIN factory_attempts a/)
   assert.match(sql, /FOR UPDATE OF t,a/)
-  assert.deepEqual(args, [p.run.id, p.run.userId, p.run.workspaceId, p.device.id])
+  assert.deepEqual(args, [p.run.id, p.run.userId, p.run.workspaceId, p.device.id, p.device.id, 'launch', 'launch'])
   p.blueprintChecks.push(step)
   const rows = p.assignment && !p.run.stopRequestedAt ? [structuredClone(p.assignment)] : []
   return { rows, rowCount: rows.length }
@@ -368,7 +368,8 @@ const sources = new Map([
       constructor(query){assert.equal(typeof query.query,'function')}
       async nativeBinding(owner,agent,harness,bindingId,workspaceId,options){
         const p=globalThis.claimResponseProbe
-        assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.run.agentDefinition?.harness??p.agent.harness])
+        assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.run.agentDefinition.harness])
+        assert.deepEqual([bindingId,workspaceId],[p.run.agentDefinition.subscription.bindingId,p.run.workspaceId])
         assert.deepEqual(options,{currentConnection:true})
         assert.equal(p.projectAdmission.active,true)
         assert.ok(p.cloud?.subscription,'subscription metadata must be explicitly configured')
@@ -418,9 +419,22 @@ const sources = new Map([
     export async function cloudGitHubCredential(owner,remoteKey){const p=scope(owner);assert.equal(remoteKey,p.repo.repoPath);p.cloudGitHubCredentials.push([owner,remoteKey]);return null}
   `],
   ['/lib/github/user-access.ts', 'export async function githubTokenForUser(owner){const p=globalThis.claimResponseProbe;p.credentialOwners.push(owner);await p.beforeCredential?.();if(p.credentialFailure)throw p.credentialFailure;return {token:"fixture-claim-github-token",githubAccountId:"123",expiresAt:new Date("2030-01-01T00:00:00.000Z")}}'],
+  ['/lib/model-api-keys.ts', `import assert from 'node:assert/strict'
+    export async function usableApiKeys(){assert.fail('claim must never discover a substitute key')}
+    export async function validateRunApiKey(_query,runId,keyId){
+      const p=globalThis.claimResponseProbe
+      assert.ok(p.boundApiKey)
+      assert.equal(runId,p.run.id)
+      assert.equal(keyId,p.run.agentDefinition.apiKey.keyId)
+    }`],
   ['/lib/model-gateway/token.ts', `import assert from 'node:assert/strict'
     export async function mintGatewayToken(_query,grant,options){
       const p=globalThis.claimResponseProbe
+      if (p.boundApiKey) {
+        assert.deepEqual(grant.source,{kind:'api_key',keyId:p.run.agentDefinition.apiKey.keyId})
+        assert.equal(grant.model,p.run.agentDefinition.apiKey.model)
+        return {token:'mkg_'+'k'.repeat(43),expiresAt:new Date('2030-01-01T00:00:00.000Z')}
+      }
       assert.equal(grant.source.kind,'subscription')
       assert.equal(options?.subscriptionLeaseExpiresAt, p.run.leaseExpiresAt.toISOString())
       p.subscriptionGatewayGrants.push(structuredClone(grant))
@@ -434,9 +448,8 @@ const sources = new Map([
       return {
         repository:{async nativeBinding(owner,agent,harness){
           assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.agent.harness])
-          assert.equal(p.device.kind,'local');assert.equal(p.run.agentDefinition??null,null)
-          assert.equal(p.ownNativeBinding,null,'legacy fixture explicitly has no subscription binding')
-          p.localBindingLookups.push([owner,agent,harness]);return null
+          p.localBindingLookups.push([owner,agent,harness])
+          assert.fail('claim must not discover a substitute login')
         }},
         async nativeRun(owner,device,run){
           assert.ok(p.nativeContext || p.cloud?.subscription,'native custody must be explicitly configured')

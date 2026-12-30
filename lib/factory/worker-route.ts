@@ -5,13 +5,13 @@ import { AgentProfileError, type AgentProfileScope } from './agent-profile-defin
 import { DEFAULT_WORKER_ROUTING, savedWorkerRouting, type WorkerRouting } from './worker-contract'
 import { CORE_FACTORY_BLUEPRINT, flattenBlueprintStages } from './blueprint-spec'
 import type { FactoryStage } from './contract'
-import type { OrderHarness } from '../model-order-plan'
+import { sameModelSource, type OrderHarness } from '../model-order-plan'
 import type { TaskRunSettings } from '../task-run-settings-schema'
 
 type Db = Pick<PoolClient, 'query'>
 type Row = {id:string;version:number;routing:unknown}
 export type WorkerPreference = {version:number;routing:WorkerRouting}
-export type WorkerChoice = { workerId:string; harness:OrderHarness; model:NonNullable<TaskRunSettings['model']> }
+export type WorkerChoice = { workerId:string; harness:OrderHarness; source:NonNullable<WorkerRouting['source']>; model:NonNullable<TaskRunSettings['model']> }
 
 export async function workerPreferences(db:Db, scope:AgentProfileScope, id?:string) {
   const result=await db.query<Row>(`SELECT worker_id AS id,version,routing FROM factory_worker_routes
@@ -21,11 +21,11 @@ export async function workerPreferences(db:Db, scope:AgentProfileScope, id?:stri
 
 export async function saveWorkerRoute(tx:PoolClient, scope:AgentProfileScope, id:string, input:WorkerRouting, expected?:number) {
   const routing=savedWorkerRouting.parse(input)
-  const {harness,model,effort}=routing
+  const {harness,model,effort,source}=routing
   if(harness!=='inherit'){
     const { orderCandidates }=await import('../model-order-candidates')
     const choices=await orderCandidates(tx,scope,{includeSubscriptionCapabilities:true})
-    if (!choices.some(option=>option.harness===harness && option.model===model &&
+    if (!source || !choices.some(option=>option.harness===harness && option.model===model && sameModelSource(option.source,source) &&
         (!effort || option.capabilities?.efforts.includes(effort)))) throw new AgentProfileError('agentProfileModelUnavailable')
   }
   // Version 1 represents the unmodified built-in. The conditional update
@@ -59,6 +59,6 @@ export async function workerChoice(db:Db, scope:AgentProfileScope, stage:string,
   if(!id)return
   const routing=(await workerPreferences(db,scope,id)).get(id)?.routing
   if (!routing || routing.harness==='inherit') return
-  if (!routing.model || routing.harness==='eve_factory') throw new AgentProfileError('agentProfileModelUnavailable')
-  return {workerId:id,harness:routing.harness,model:{id:routing.model,...(routing.effort?{effort:routing.effort}:{})}}
+  if (!routing.model || !routing.source || routing.harness==='eve_factory') throw new AgentProfileError('agentProfileModelUnavailable')
+  return {workerId:id,harness:routing.harness,source:routing.source,model:{id:routing.model,...(routing.effort?{effort:routing.effort}:{})}}
 }

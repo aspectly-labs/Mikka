@@ -28,6 +28,20 @@ test("subscription workers retain CLI auto unless a provider model is explicitly
   assert.equal(Object.hasOwn(freezeWorkerDefinition(base), "model"), false);
   assert.throws(() => freezeWorkerDefinition({ ...base, subscription, model: "slot-alias" }), /agentWorkerSubscriptionMismatch/);
 });
+test("queue admission records raw bindings and rejects a different source for the same model", () => {
+  const model = "shared-model";
+  const connectionId = "10000000-0000-4000-8000-000000000006";
+  const subscription = { id: "10000000-0000-4000-8000-000000000001", connectionId, modelId: model, route: "codex_cli" };
+  const apiKey = { keyId: "10000000-0000-4000-8000-000000000002", model };
+  const byKey = freezeWorkerDefinition({ ...base, model, apiKey });
+  const byAccount = freezeWorkerDefinition({ ...base, model, subscription });
+  assert.deepEqual(byKey.modelDispatch?.entry?.source, { kind: "api_key", keyId: apiKey.keyId });
+  assert.deepEqual(byAccount.modelDispatch?.entry?.source, { kind: "subscription", connectionId });
+  assert.equal(byAccount.modelDispatch?.mode, "picked");
+  assert.throws(() => freezeWorkerDefinition({ ...base, model, subscription, modelDispatch: byKey.modelDispatch }), /agentWorkerSubscriptionMismatch/);
+  assert.throws(() => freezeWorkerDefinition({ ...base, model, apiKey, modelDispatch: byAccount.modelDispatch }), /agentWorkerApiKeyMismatch/);
+});
+
 test("explicit model and device stay frozen through retries", () => {
   const pinnedDeviceId = "10000000-0000-4000-8000-000000000002";
   const snapshot = freezeWorkerDefinition({
@@ -69,7 +83,8 @@ test("quota retries keep the model and leave old route options on the original r
     const before = structuredClone(source);
     const next = quotaWorkerDefinition(source, "resume", key);
     assert.equal(next.modelDispatch?.routing, undefined);
-    assert.equal(next.modelDispatch?.effort, undefined);
+    assert.equal(next.modelDispatch?.effort, "high");
+    assert.equal(next.modelDispatch?.mode, "picked");
     assert.equal(next.modelDispatch?.serviceTier, undefined);
     assert.equal(next.modelDispatch?.entry?.source.kind, "api_key");
     assert.equal(quotaWorkerDefinition(source, "replay", key).definitionDigest, next.definitionDigest);

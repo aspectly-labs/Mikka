@@ -401,7 +401,7 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, paidFallback = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, invalidRecovery = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
@@ -479,7 +479,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       if (reads.includes(body.action)) {
         assert.deepEqual(args, [WS])
         if (body.action === 'model-order.getModelOrder') return rpc(order())
-        if (body.action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback })
+        if (body.action === 'model-api-keys.getApiKeys') return rpc({ quotaRecovery: invalidRecovery ? 'unknown' : 'owner_choice' })
         return rpc({ bots: [{ status: 'idle', runningThreads: 0 }] })
       }
       assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
@@ -816,10 +816,12 @@ test('chat reader accepts only its normal route and shape while preserving live 
 })
 
 
-test('the driver refuses a paid fallback before model selection or dispatch', async () => {
-  const f = fixture({ active: true, paidFallback: true })
+test('the driver requires the owner-choice capability before model selection or dispatch', async () => {
+  const f = fixture({ active: true, invalidRecovery: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
-  assert.deepEqual(report.cases.map(item => item.code), ['paid_fallback_enabled', 'paid_fallback_enabled'])
+  assert.deepEqual(report.cases.map(item => item.code), ['quota_recovery_unverified'])
+  assert.equal(f.calls.filter(call => call.action === 'model-api-keys.getApiKeys').length, 1)
+  assert.equal(report.sessionClosed, true)
   assert.equal(f.bots.length, 0)
   assert.equal(f.calls.some(call => call.action === refs.changeModelOrder || call.action === refs.chooseBotModel), false)
 })

@@ -10,8 +10,10 @@ import type { ThreadForemanInput } from '../../lib/eve/foreman/contract'
 // model provider. It runs the production channel, delivery, hooks and driver.
 export async function prepareForemanFixture(root: string, fixture: string) {
   await mkdir(join(fixture, 'lib/eve/foreman'), { recursive: true })
-  for (const file of ['apps/eve/agent/channels/thread-foreman.ts', ...['contract', 'session', 'channel', 'model', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
+  for (const file of ['apps/eve/agent/channels/thread-foreman.ts', 'lib/factory/core-blueprint.json',
+    ...['contract', 'session', 'channel', 'model', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
     await writeFile(join(fixture, file), await readFile(join(root, file)))
+  await writeFile(join(fixture, 'lib/eve/foreman.ts'), `export function waitForBotAnswer(){throw Error('Public Bot interaction forbidden')}`)
   await writeFile(join(fixture, 'lib/eve/foreman/device-model.ts'), `export function deviceForemanModel(){throw Error('Device provider forbidden')}`)
   await writeFile(join(fixture, 'lib/eve/product-rpc.ts'), `
     import { appendFile, readFile, writeFile } from 'node:fs/promises'

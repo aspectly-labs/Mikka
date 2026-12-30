@@ -175,7 +175,7 @@ export const reviewBatchReceipt = z.strictObject({
   batchId: z.uuid(), destination: z.enum(['agent', 'github']), state: z.enum(['prepared', 'delivering', 'accepted', 'rejected', 'uncertain']),
   sourceVersion: digest, revision: z.number().int().nonnegative(),
   reason: z.enum(['source_changed', 'authorization_changed', 'target_unavailable', 'limit_exceeded', 'delivery_uncertain']).optional(),
-  delivery: z.strictObject({ kind: z.enum(['run_message', 'run_continuation', 'factory_repair', 'github_review', 'github_reply']),
+  delivery: z.strictObject({ kind: z.enum(['run_message', 'factory_repair', 'github_review', 'github_reply']),
     id: z.string().min(1).max(1024), url: z.url().max(2048).optional(), runId: z.uuid().optional(), messageId: z.uuid().optional(),
     headSha: sha.optional(), commitSha: sha.optional(), outdated: z.boolean().optional() }).nullable(),
 })

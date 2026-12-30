@@ -98,6 +98,18 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
   assert.equal(workerCreateInputSchema.safeParse({ name: 'Extra', token: 'secret' }).success, false)
 })
 
+test('a Worker must inherit or select one concrete model account', () => {
+  const source = { kind: 'api_key', keyId: randomUUID() }
+  const model = { harness: 'codex', model: 'gpt-5' }
+  const valid = (routing: unknown) => workerUpdateInputSchema.safeParse({ version: 1, routing }).success
+  assert.ok(valid({ harness: 'inherit' }))
+  assert.ok(valid({ ...model, source }))
+  assert.ok(valid({ ...model, source: { kind: 'subscription', connectionId: randomUUID() } }))
+  for (const incomplete of [model, { source }, { ...model, source: { kind: 'credits' } },
+    { ...model, source: { ...source, connectionId: randomUUID() } }, { ...model, source: { ...source, keyId: 'default' } }])
+    assert.equal(valid(incomplete), false)
+})
+
 test('resolveWorkerForStage maps internal and blueprint stages and leaves human gates unassigned', () => {
   assert.equal(resolveWorkerForStage('research'), null)
   assert.equal(resolveWorkerForStage('clarify')?.id, 'triager')

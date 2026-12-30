@@ -58,7 +58,7 @@ export type DesktopNotificationAccess = z.infer<typeof desktopNotificationAccess
  */
 export const desktopMenuCommand = z.discriminatedUnion("type", [
   z.object({ type: z.enum([
-    "tab.new", "tab.close", "tab.closeOthers", "tab.reopen", "tab.duplicate", "tab.copyUrl", "tab.next", "tab.previous",
+    "tab.new", "tab.close", "tab.closeOthers", "tab.reopen", "tab.copyUrl", "tab.next", "tab.previous",
     "history.back", "history.forward", "settings.open", "thread.new", "computer.add",
   ]) }),
   z.object({ type: z.literal("tab.select"), index: z.number().int().min(1).max(9) }),

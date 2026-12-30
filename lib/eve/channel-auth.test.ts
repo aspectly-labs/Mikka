@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
-import { evePlanIssuer, scopeFromAuth } from './scope'
+import { eveModelIssuer, evePlanIssuer, scopeFromAuth } from './scope'
 import { internalEveAuthorization } from './auth'
 import { ActionFailureError } from '../action-error'
 
@@ -14,7 +14,7 @@ const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
-let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | undefined
+let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | 'threadModelUnavailable' | undefined
 let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
 let taskWorkspaceError: Error | undefined
@@ -68,11 +68,11 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
 } } })
 mock.module(new URL('./history.ts', import.meta.url).href, { namedExports: { priorHistory: async () => [] } })
 mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
-  async acceptEveMessage(scope: { ownerId: string }, message: unknown, _context: unknown, request: Request) {
+  async acceptEveMessage(scope: { ownerId: string }, message: unknown, context: { expectedModelId?: string } | undefined, request: Request) {
     if (refusal) throw new ActionFailureError(refusal)
     forwarded = request
     admittedOwners.push(scope.ownerId)
-    return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options', planReceipt: savedPlanReceipt }
+    return { eventId: 'fixture-event', context: [], expectedModelId: context?.expectedModelId, planMode: message === '/plan Compare options', planReceipt: savedPlanReceipt }
   },
   commitEveIngress: async () => {},
 } })
@@ -185,6 +185,21 @@ test('Plan and ordinary messages reach the same Bot session with distinct Eve de
   assert.equal(planning?.issuer, evePlanIssuer('fixture-event'))
   assert.equal(ordinary?.issuer, undefined)
   assert.deepEqual(scopeFromAuth(planning), scopeFromAuth(ordinary))
+})
+
+test('an expected account scopes delivery and stale selections return 409 before a turn', async () => {
+  const expectedModelId = '00000000-0000-4000-8000-000000000008'
+  const submit = () => sendRoute.handler(new Request(request(), {
+    method: 'POST',
+    body: JSON.stringify({ message: 'Continue', clientContext: { expectedModelId } }),
+  }), args)
+  assert.equal((await submit()).status, 202)
+  assert.equal(sentAuth[0]?.issuer, eveModelIssuer(expectedModelId))
+  refusal = 'threadModelUnavailable'
+  const denied = await submit()
+  assert.equal(denied.status, 409)
+  assert.deepEqual(await denied.json(), { ok: false, code: refusal, error: refusal })
+  assert.equal(sentAuth.length, 1)
 })
 
 test('native admission exposes typed planning validation errors without sending a turn', async () => {

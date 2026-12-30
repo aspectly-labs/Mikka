@@ -58,5 +58,5 @@ export async function addClaudeWorker(pool: Pool, scope: Scope, deviceId: string
   ])])
   await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,$2,'Claude planner','claude_code',$3)`,
     [agentId, ownerId, deviceId])
-  return { agentId, model }
+  return { agentId, model, connection }
 }

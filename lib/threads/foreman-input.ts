@@ -14,6 +14,8 @@ const executionPlace = z.discriminatedUnion('kind', [
   z.strictObject({ kind:z.literal('device'), deviceId:z.uuid() }),
 ])
 export const foremanSettings = z.strictObject({
+  // Server-created, after checking the parent thread and selected message.
+  reference: z.strictObject({ threadId: z.uuid(), quote: z.string().max(6_000) }).optional(),
   foremanModel: foremanModel.optional(),
   workerModel: threadModelChoice.optional(),
   machine: executionPlace.optional(),
@@ -25,7 +27,7 @@ export const factoryThreadStart = z.strictObject({
   surface: z.literal('bot').optional(),
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
-  ...foremanSettings.omit({workerModel:true}).shape,
+  ...foremanSettings.omit({workerModel:true,reference:true}).shape,
 }).refine(input => !input.surface || (!input.delivery && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')))
   .refine(input => !input.delivery || Boolean(input.repositoryKey && input.environmentId))
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>

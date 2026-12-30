@@ -4,14 +4,13 @@ import type { Pool, PoolClient } from 'pg'
 import { queueFactoryRun } from '@/lib/agent-runs'
 import { queueCloudRun } from '@/lib/computer/queue-run'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
-import { chooseCloudRunModel, chooseLocalRunModel, threadRunModel, type RunModel } from '@/lib/computer/run-model'
+import { chooseLocalRunModel, sameAccountEntry, threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { deviceSessionOpenSql } from '@/lib/device-presence'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding } from './dispatch'
 import { configureFactoryCheck } from './checks'
-import { profileFixedModel } from './agent-profile-definition'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { observeFactoryProfileDispatch } from './reconcile'
 import { FactoryError } from './contract'
@@ -100,8 +99,8 @@ export function automaticFactoryDispatch(pool: Pool) {
       // still exists can contradict it.
       (source.deviceKind === 'cloud' && source.runtimeWorkspaceId != null && source.runtimeWorkspaceId !== workspaceId)) throw new FactoryError('factoryRunMismatch')
     const check = task.stage !== 'execute'
-    // A newly approved specification starts an executor, not a continuation of
-    // the planner's role, credential, read-only grant or native session.
+    // An approved specification starts a fresh executor without the planner's
+    // native session. Inherit the account only when no explicit Worker is set.
     const firstImplementation = !check && source.kind === 'plan'
     const selectStageProfile = check || firstImplementation
     const previousRunId = selectStageProfile ? undefined : source.id
@@ -143,7 +142,7 @@ export function automaticFactoryDispatch(pool: Pool) {
     const profileChoice = selectStageProfile && !checkStart ? await (await import('./agent-profile')).resolveAgentProfileDispatch(pool, {
       ownerId: task.userId, workspaceId, botId: task.botId,
     }, { issueId: task.issueId, stage: task.stage, location: source.deviceKind === 'cloud' ? 'cloud' : 'local',
-      profileId:implementer?.profileId,
+      profileId:implementer?.profileId, inheritFrom:threadRunModel(source.agentDefinition),
       defaultHarness:implementer?.defaultAgent??harness, withoutCloud:source.deviceKind!=='cloud', cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
       ...(reviewConfig?.model ? { asked: { harness, model: reviewConfig.model } } : {}),
       ...(source.deviceKind!=='cloud' ? {deviceId:source.agentDefinition?.pinnedDeviceId??source.deviceId} : {}),
@@ -164,16 +163,15 @@ export function automaticFactoryDispatch(pool: Pool) {
       const targets = candidates
       let selected = false
       const profile = source.agentDefinition?.agentProfile
-      const exactEntry = profile && profileFixedModel(profile) ? profile.targetEntry
-        : source.agentDefinition?.modelDispatch?.mode === 'picked' ? source.agentDefinition.modelDispatch.entry : undefined
+      const exactEntry = sameAccountEntry(threadRunModel(source.agentDefinition))
+      if (!exactEntry) throw new FactoryError('factoryRecoveryExecutorUnavailable')
       for (const target of targets) {
-        const model = await chooseLocalRunModel(pool, { ownerId: task.userId, workspaceId, botId: task.botId }, target, source.agentDefinition?.model, exactEntry)
+        const model = await chooseLocalRunModel(pool, { ownerId: task.userId, workspaceId, botId: task.botId }, target, source.agentDefinition?.model, exactEntry, undefined, source.agentDefinition?.modelDispatch?.effort)
         if ('error' in model) continue
         agentId = target.id
         deviceId = target.deviceId
         deviceRepoId = (await ensureDeviceRepository(task.userId, target.deviceId, source.remoteUrl, tx)).id
-        // Retain the frozen role and selection policy, but record B's actual
-        // authorized source. The queue verifies the current watchdog receipt.
+        // A new device must be able to serve the exact admitted account.
         const modelDispatch = model.modelDispatch?.entry ? { ...model.modelDispatch, entry: model.modelDispatch.entry,
           mode: source.agentDefinition?.modelDispatch?.mode ?? 'preference' as const } : undefined
         if (profile && !modelDispatch) throw new FactoryError('factoryRecoveryExecutorUnavailable')
@@ -223,7 +221,7 @@ export function automaticFactoryDispatch(pool: Pool) {
         modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'cloud' }),
         ...(entry.kind === 'api_key' ? { apiKeyId: entry.keyId } : entry.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(tx,
           { ownerId: task.userId, workspaceId }, runtime.agentId, target.harness, entry.connectionId, target.model) }) }
-    } else if (selectStageProfile && !checkStart) model = await chooseCloudRunModel(pool, { ownerId: task.userId, workspaceId, botId: task.botId }, runtime.agentId, harness, undefined, source.remoteUrl ? 'task' : 'desktop')
+    }
     if ('error' in model || !('model' in model) || typeof model.model !== 'string') throw new FactoryError('factoryCheckHarnessUnavailable')
     const cloudModel = model.model
     const repoId = source.remoteUrl ? (await ensureDeviceRepository(task.userId, runtime.deviceId, source.remoteUrl, tx)).id : runtime.repoId

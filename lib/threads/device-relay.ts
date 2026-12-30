@@ -4,9 +4,9 @@ import type { DeviceForemanRequest } from '@mikka/protocol/device'
 import type { ThreadForemanInput } from '@mikka/protocol/eve-foreman'
 import { ActionFailureError } from '../action-error'
 import { pool } from '../db'
-import { claimDeviceTurn } from '../tenant-data/device-turns'
+import { claimDeviceTurn, pendingDeviceWorkspaces } from '../tenant-data/device-turns'
 import { writeTransaction } from '../operations/write-transaction'
-import { requireTaskWorkspace } from '../task-workspace'
+import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
 import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
 
 type Actor = { ownerId: string; deviceId: string; tokenId: string }
@@ -35,21 +35,30 @@ async function configure({ ownerId,deviceId }:Actor, { model,models }:RequestFor
         configured_at=clock_timestamp(),seen_at=clock_timestamp() WHERE device_foremen.owner_id=EXCLUDED.owner_id`,
       [deviceId,ownerId,model,allowed])
     if(!changed.rowCount) throw new ActionFailureError('executionPlaceInvalid')
-    await client.query(`DELETE FROM bot_device_models WHERE owner_id=$1 AND device_id=$2 AND NOT (model=ANY($3::text[]))`,
-      [ownerId,deviceId,allowed])
+    // A delisted model remains selected and unavailable until its owner chooses another.
     return {configured:true}
   })
 }
 
-async function claim({ownerId,deviceId,tokenId}:Actor) {
-  return writeTransaction(pool,async client=>{
-    await client.query(`UPDATE device_foremen SET seen_at=clock_timestamp()
-      WHERE device_id=$1 AND owner_id=$2 AND seen_at<clock_timestamp()-interval '15 seconds'`,[deviceId,ownerId])
-    const job=await claimDeviceTurn(client,{ownerId,deviceId,tokenId},randomUUID())
-    if (!job) return {job:null}
-    await requireTaskWorkspace(ownerId,job.workspaceId)
-    return {job:{...job,...await previousWorkForEve(client,job)}}
-  })
+async function claim(actor: Actor) {
+  const { ownerId, deviceId } = actor
+  await pool.query(`UPDATE device_foremen SET seen_at=clock_timestamp()
+    WHERE device_id=$1 AND owner_id=$2 AND seen_at<clock_timestamp()-interval '15 seconds'`, [deviceId, ownerId])
+  for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
+    try {
+      const job = await withTaskWorkspace(ownerId, workspaceId, () => writeTransaction(pool, async client => {
+        const turn = await claimDeviceTurn(client, actor, workspaceId, randomUUID())
+        if (!turn) return
+        const { quote, ...job } = turn
+        return { ...job, ...await previousWorkForEve(client, job, quote) }
+      }))
+      if (job) return { job }
+    } catch (error) {
+      // The owner may still have work elsewhere on this same device.
+      if (!(error instanceof ActionFailureError && error.code === 'workspaceAccessDenied')) throw error
+    }
+  }
+  return { job: null }
 }
 
 async function lease(actor:Actor,request: RequestFor<'finish'|'check'>) {

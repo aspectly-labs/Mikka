@@ -1,8 +1,9 @@
 import 'server-only'
 import { FactoryError } from '../factory/contract'
+import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
-import { pool } from '../db'
+import { pool, withDatabaseClient } from '../db'
 import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import { authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
 import { withFactoryTransaction } from '../factory/transaction'
@@ -52,7 +53,8 @@ async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput
   return row
 }
 
-export async function previousWorkForEve(client: Pick<PoolClient,'query'>, input:ThreadForemanInput) {
+export async function previousWorkForEve(client: Pick<PoolClient,'query'>, input:ThreadForemanInput, quote?: string | null) {
+  if (quote != null) return { quote }
   const report = await previousWorkerReport(client,input)
   if (!report) return {}
   const {runId,stage,status,summary}=report
@@ -64,7 +66,7 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   const row = await turn(pool, input)
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
-  return { ...await previousWorkForEve(pool,input), message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
+  return { ...await previousWorkForEve(pool,input,foremanSettings.parse(row.settings).reference?.quote), message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
 }
 
 export async function bindForemanSession(input: ThreadForemanInput, sessionId: string) {
@@ -103,14 +105,17 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   const kind = row.stop_requested_at ? 'cancelled' : result.kind
   if ((kind === 'question' || kind === 'answer' || kind === 'execution') && !result.text.trim())
     throw new ActionFailureError('validationGeneric')
-  const {delivery}=foremanSettings.parse(row.settings)
+  const {delivery, reference}=foremanSettings.parse(row.settings)
+  if (reference && kind === 'execution') throw new ActionFailureError('threadCannotContinue')
   const decision=kind==='execution'?await authorizeForemanDelegation(client,input,input.attemptId,{
     outcome:delivery?'pull_request':'deliverable',needsSpec:delivery==='plan',
   }):null
   await settleForemanTurn(client, input, input.attemptId, kind)
   const work = decision && row.home_event_id
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input
-  const worker = decision ? await enqueueForemanWork(client, work, row, result.text,decision) : null
+  // Worker selection and queueing must observe one snapshot and must not
+  // wait for a second connection while holding the parent's task locks.
+  const worker = decision ? await withDatabaseClient(client, () => enqueueForemanWork(client, work, row, result.text, decision)) : null
   if (worker) await client.query(...copyThreadOrganization(work, worker.runId))
   const response = kind === 'answer' || kind === 'question' ? result.text : null
   await client.query(`UPDATE factory_thread_turns SET outcome=$2,response=$3,worker_run_id=$4,failure_code=$5,finished_at=clock_timestamp()
@@ -146,6 +151,19 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   return worker
 }
 
+function threadFailureCode(error: unknown) {
+  if (error instanceof ActionFailureError) return error.code
+  if (error instanceof FactoryError) return 'threadCannotContinue'
+  if (error instanceof AgentProfileError) {
+    if (error.code === 'agentHarnessMissing') return error.code
+    if (error.code !== 'agentProfileModelUnavailable') return 'threadCannotContinue'
+    if (error.detail && ['missing','removed','expired','paused','key_refused','quota','balance'].includes(error.detail))
+      return 'executionAccountUnavailable'
+    return 'threadModelUnavailable'
+  }
+  throw error
+}
+
 export async function finishForemanTurn(input: ThreadForemanInput, sessionId: string, result: ThreadForemanResult,
   device?: Exclude<Authority, 'stop'>) {
   if (!sessionId) throw new ActionFailureError('validationGeneric')
@@ -156,8 +174,8 @@ export async function finishForemanTurn(input: ThreadForemanInput, sessionId: st
     } catch (error) {
       // Dispatch, including the issue and its repository claim, rolled back.
       // Persist the failure only against this exact still-current attempt.
-      if (!(error instanceof ActionFailureError) && !(error instanceof FactoryError)) throw error
-      return writeTransaction(pool, client => settle(client, input, sessionId, { kind: 'failed', text: '' },device,error instanceof FactoryError ? 'threadCannotContinue' : error.code))
+      const failure = threadFailureCode(error)
+      return writeTransaction(pool, client => settle(client, input, sessionId, { kind: 'failed', text: '' },device,failure))
     }
   })
   if (committed) await committed.wake()
@@ -185,6 +203,14 @@ export async function cancelPendingTurn(client: PoolClient, ownerId: string, wor
 
 export async function stopForemanTurn(ownerId: string, workspaceId: string, threadId: string, attemptId: string) {
   const input = await writeTransaction(pool, client => cancelPendingTurn(client,ownerId,workspaceId,threadId,attemptId))
-  if (input) await (await import('../eve/foreman/driver')).stopThreadForeman(input)
+  if (input) {
+    const { stopThreadForeman } = await import('../eve/foreman/driver')
+    try { await stopThreadForeman(input) }
+    catch (error) {
+      // A callback can commit the requested cancellation before Eve reads
+      // the attempt. Only that exact committed result acknowledges Stop.
+      if ((await turn(pool, input)).outcome !== 'cancelled') throw error
+    }
+  }
   return { stoppedRunIds: [], stoppedTurnId: attemptId }
 }

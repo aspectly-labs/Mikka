@@ -77,7 +77,7 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
     ? { kind: 'device' as const, model, entry, deviceId: machine.deviceId, agentId: run.agentId, subscriptionBindingId }
     : { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
   const dispatch: AgentProfileDispatchResult = { target, selectionMode: modelDispatch.mode, agentProfile }
-  return { dispatch, modelDispatch, agentId: run.agentId, subscriptionBindingId,
+  return { dispatch, modelDispatch, agentId: run.agentId, readOnly: previous.readOnly, subscriptionBindingId,
     threadSubmission: workerModel && {
       mode: 'continuation', requestedRunId: previousRunId, requestId: receipt.requestId,
       modelKey: threadModelKey(workerModel), modelEffort: workerModel.effort, modelActor: 'human',

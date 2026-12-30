@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url'
 import { modelId, ownRunIdentity, ownSubscription, subscriptionOptions } from './model-order-cases.mjs'
 import { readRuntimeTiming, runtimeEvidence } from './cloud-startup-evidence.mjs'
 import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
-import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalFallbackPolicy } from './personal-workspace.mjs'
+import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalQuotaRecovery } from './personal-workspace.mjs'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { OWNED_CODEX_ACTOR, isOwnedCodexEmail, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
 
@@ -1013,8 +1013,8 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
     assert(bot.id === botId && /^测试\s*1505(?:\s|$)/.test(bot.name ?? ''), 'test_bot_required')
     if (personal) {
       record.phase = 'personal_readiness'
-      const fallback = await personalFallbackPolicy(client, scope.workspaceId)
-      if (fallback.code) throw Error(fallback.code)
+      const recovery = await personalQuotaRecovery(client, scope.workspaceId)
+      if (recovery.code) throw Error(recovery.code)
     }
     record.phase = 'chat_model_selection'
     await chooseOwnChatModel(client, botId, harness, profile.subscription)

@@ -10,7 +10,7 @@ import { latestCheckpoint } from '@/lib/run-leases'
 import { checkpointRecoveryError } from '@/lib/run-retry'
 
 type Run = typeof agentRuns.$inferSelect
-type Claim = { run: Run; agent: { harness: string }; harness: string; standalone: boolean }
+type Claim = { run: Run; harness: string; standalone: boolean }
 
 const sourceFields = {
   id: agentRuns.id, baseBranch: agentRuns.baseBranch, sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId,
@@ -24,17 +24,15 @@ function sourceScope(run: Run) {
     isNull(agentRuns.issueId), eq(agentRuns.threadId, run.threadId!), eq(agentRuns.workspaceId, run.workspaceId!), isNull(agentRuns.deletedAt)))
 }
 
-function nativeSession({ run, agent, harness, standalone }: Claim, source?: Pick<Run, 'sessionId' | 'agentDefinition' | 'agentId'>) {
+function nativeSession({ run, harness, standalone }: Claim, source?: Pick<Run, 'sessionId' | 'agentDefinition'>) {
   if (!source?.sessionId) return
   const previous = source.agentDefinition, definition = run.agentDefinition
-  const priorHarness = previous?.harness ?? (previous == null && source.agentId === run.agentId ? agent.harness : undefined)
-  if (priorHarness !== harness) return
-  const matches = standalone
-    ? previous?.executionIdentity && definition?.executionIdentity &&
-      isDeepStrictEqual(previous.executionIdentity, definition.executionIdentity) &&
-      workerDefinitionDigest(previous) === workerDefinitionDigest(definition)
-    : profileNativeSessionMatches(previous, definition)
-  return matches ? source.sessionId : undefined
+  if (!previous || !definition || previous.harness !== harness || definition.harness !== harness) return
+  if (!profileNativeSessionMatches(previous, definition)) return
+  if (standalone && (!previous.executionIdentity || !definition.executionIdentity ||
+      !isDeepStrictEqual(previous.executionIdentity, definition.executionIdentity) ||
+      workerDefinitionDigest(previous) !== workerDefinitionDigest(definition))) return
+  return source.sessionId
 }
 
 export async function readClaimContinuation(claim: Claim) {

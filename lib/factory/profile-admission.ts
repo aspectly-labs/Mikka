@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolClient } from 'pg'
 import { agentRuns } from '@/lib/db/schema'
 import { credentialStates, orderCandidates, selectedOrderCandidates } from '@/lib/model-order'
+import { sameModelSource, type OrderEntry } from '@/lib/model-order-plan'
 import { threadModelKey } from '@/lib/thread-model-choice'
 import { executionIdentityForRun, ExecutionIdentityError } from '@/lib/execution-identity'
 import { assertProfileTarget, assertProfileSelection, BUILTIN_AGENT_PROFILE_ID, isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile'
@@ -77,12 +78,15 @@ export async function refreshProfileQuota(pool: Pool, input: {
 type ProfileBinding = {
   ownerId: string; workspaceId: string; harness: string
   selection?: AgentProfileSelection; model?: string; apiKeyId?: string; subscriptionBindingId?: string
+  entry?: OrderEntry
 }
 
 async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBinding) {
-  if (input.selection) {
-    if ((input.selection.profileId === BUILTIN_AGENT_PROFILE_ID || input.selection.source === 'default') && (!isBuiltinAgentProfileSelection(input.selection) || input.selection.scope.ownerId !== input.ownerId || input.selection.scope.workspaceId !== input.workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
-    const entry = input.selection.targetEntry
+  if (input.selection || input.entry) {
+    if (input.selection && (input.selection.profileId === BUILTIN_AGENT_PROFILE_ID || input.selection.source === 'default') && (!isBuiltinAgentProfileSelection(input.selection) || input.selection.scope.ownerId !== input.ownerId || input.selection.scope.workspaceId !== input.workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
+    const entry = input.selection?.targetEntry ?? input.entry!
+    if (input.entry && !sameModelSource(input.entry.source, entry.source))
+      throw new AgentProfileAdmissionError({ detail: 'credential_mismatch' })
     if (entry.harness !== input.harness || entry.model !== input.model) throw new AgentProfileAdmissionError({ detail: 'target_mismatch' })
     if (entry.source.kind === 'api_key') {
       if (input.apiKeyId !== entry.source.keyId || input.subscriptionBindingId) throw new AgentProfileAdmissionError({ detail: 'credential_mismatch' })
@@ -100,9 +104,8 @@ async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBindin
 
 /** A host-supplied source is an exception only for the exact frozen role of an
  * already-started, owned native session. A JSON flag can never grant it. */
-export async function admitProfileSelection(query: Pool | PoolClient, input: {
-  ownerId: string; workspaceId: string; issueId: string; harness: string
-  selection?: AgentProfileSelection; sourceRunId?: string; model?: string; apiKeyId?: string; subscriptionBindingId?: string
+export async function admitProfileSelection(query: Pool | PoolClient, input: ProfileBinding & {
+  issueId: string; sourceRunId?: string
   factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
 }): Promise<string | undefined> {
   await assertProfileBinding(query,input)
@@ -128,30 +131,36 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: {
       eq(agentRuns.id, input.sourceRunId), eq(agentRuns.userId, input.ownerId), eq(agentRuns.issueId, input.issueId),
       sql`${agentRuns.agentDefinition}->'executionIdentity'->>'workspaceId'=${input.workspaceId}`,
     )).for('share')
-    if (source?.agentDefinition?.agentProfile) {
-      const prior = source.agentDefinition.agentProfile
-      const same = input.selection && isDeepStrictEqual(prior, input.selection) &&
-        source.agentDefinition.harness === input.harness && source.agentDefinition.model === input.model &&
-        source.agentDefinition.subscription?.bindingId === input.subscriptionBindingId && source.agentDefinition.apiKey?.keyId === input.apiKeyId
-      if (same && source.startedAt && source.sessionId) return input.sourceRunId
-      if (!same && !(input.selection && isBuiltinAgentProfileSelection(input.selection) && isBuiltinAgentProfileSelection(prior))) {
-        const entry = input.selection?.targetEntry
-        if (!entry || !isDeepStrictEqual({ ...prior, targetEntry: entry }, input.selection)) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
-        const unclaimedStartup = source.status === 'failed' && source.stopReason === 'device_lost' &&
-          !source.startedAt && !source.sessionId && !source.stopRequestedAt
-        // An owner's pending reply can change the exact offer on this Agent.
-        // The role and target still pass fresh admission below, without the prior SID.
-        const eventId = input.factoryContext?.sourceEventId ?? (source.threadRelation === 'fork' ? input.threadSubmissionId : undefined)
-        const fresh = unclaimedStartup || (eventId && !profileFixedModel(prior) && entry.source.kind !== 'credits' &&
-          source.agentDefinition.harness === input.harness && prior.targetEntry.harness === input.harness &&
-          (await query.query(`SELECT 1 FROM coordinator_events
-            WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 AND kind='user_message'
-              AND payload->>'source'='thread_continuation' AND payload->>'previousRunId'=$4
-              AND payload#>>'{threadSubmission,mode}'='continuation' AND payload#>>'{threadSubmission,modelActor}'='human'
-              AND payload#>>'{threadSubmission,modelKey}'=$5 AND payload#>'{threadSubmission,result}' IS NULL FOR SHARE`,
-          [eventId, input.ownerId, input.issueId, input.sourceRunId, threadModelKey({ model: entry.model, source: entry.source })])).rowCount)
-        if (!fresh) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
-      }
+    const previous = source?.agentDefinition
+    if (!previous) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
+    const prior = previous.agentProfile
+    const entry = input.selection?.targetEntry ?? input.entry
+    const original = prior?.targetEntry ?? previous.modelDispatch?.entry
+    const sameAccount = original && entry ? sameModelSource(original.source, entry.source) :
+      previous.subscription?.bindingId === input.subscriptionBindingId && previous.apiKey?.keyId === input.apiKeyId &&
+      !!previous.credits === (entry?.source.kind === 'credits')
+    const same = prior && input.selection && isDeepStrictEqual(prior, input.selection) &&
+      previous.harness === input.harness && previous.model === input.model &&
+      previous.subscription?.bindingId === input.subscriptionBindingId && previous.apiKey?.keyId === input.apiKeyId
+    if (same && source.startedAt && source.sessionId) return input.sourceRunId
+    const builtin = prior && input.selection && isBuiltinAgentProfileSelection(input.selection) && isBuiltinAgentProfileSelection(prior)
+    // Built-in Workers and unclaimed retries have the same account boundary
+    // as custom Workers. Only a pending human choice grants a change.
+    if (!sameAccount || (prior && !same && !builtin)) {
+      if (!entry || (prior && !isDeepStrictEqual({ ...prior, targetEntry: entry }, input.selection)))
+        throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
+      const unclaimedStartup = sameAccount && source.status === 'failed' && source.stopReason === 'device_lost' &&
+        !source.startedAt && !source.sessionId && !source.stopRequestedAt
+      const eventId = input.factoryContext?.sourceEventId ?? (source.threadRelation === 'fork' ? input.threadSubmissionId : undefined)
+      const fresh = unclaimedStartup || (eventId && !profileFixedModel(prior) && entry.source.kind !== 'credits' &&
+        previous.harness === input.harness && (!original || original.harness === input.harness) &&
+        (await query.query(`SELECT 1 FROM coordinator_events
+          WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 AND kind='user_message'
+            AND payload->>'source'='thread_continuation' AND payload->>'previousRunId'=$4
+            AND payload#>>'{threadSubmission,mode}'='continuation' AND payload#>>'{threadSubmission,modelActor}'='human'
+            AND payload#>>'{threadSubmission,modelKey}'=$5 AND payload#>'{threadSubmission,result}' IS NULL FOR SHARE`,
+        [eventId, input.ownerId, input.issueId, input.sourceRunId, threadModelKey({ model: entry.model, source: entry.source })])).rowCount)
+      if (!fresh) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
     }
   }
   if (!input.selection) return undefined

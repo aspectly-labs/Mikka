@@ -25,20 +25,20 @@ function inventory() {
   return { ownerId, menu: { current: original, groups: options.map(option => ({ kind: 'subscription', provider: option.provider, options: [option] })) },
     order: { entries: candidates, candidates, location: 'cloud', cloudReady: true, cloudModels: Object.fromEntries(candidates.map(value => [value.id, 'ready'])) },
     connections: { connections: CASES.map((item, index) => ({ id: id(30 + index), provider: item.provider, state: 'connected', paused: false })) },
-    keys: { apiKeyAfterQuota: false },
+    keys: { quotaRecovery: 'owner_choice' },
     profiles: { profiles: [], catalog: { models: candidates.map(value => ({ ...value, available: true })) } } }
 }
 const existingProfile = { id: id(99), version: 3, digest: '3'.repeat(64), archivedAt: null, name: 'PRIVATE_PROFILE_NAME',
   description: 'PRIVATE_DESCRIPTION', enabled: true, harness: 'claude_code', model: { mode: 'inherit' }, effort: 'low', roles: [],
   skills: ['private-skill'], instructions: 'PRIVATE_INSTRUCTIONS' }
-function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = false, paidFallback = false, teamDefault = false, workspaceView = value => value,
+function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = false, teamDefault = false, workspaceView = value => value,
   historicalTask = null, historicalDetail = value => value, bots = smokeBots, menuView = value => value, pollView = value => value, factoryGate } = {}) {
   const calls = [], profiles = new Map(), submissions = [], foreignMessages = [], cancelled = new Set(), accepted = new Set(), machineEnds = new Set()
   const stages = ['execute', 'review']
   const historical = historicalTask && { id: id(901), issueId: id(902), revision: 7, stage: 'execute', status: 'blocked',
     attemptId: id(903), candidateId: null, ...historicalTask }
   if (profileBusy) profiles.set(existingProfile.id, structuredClone(existingProfile))
-  let botId = smokeBots[0].id, current = { ...original }, closed = 0, liveClosed = 0, fallback = paidFallback || failure === 'paid_fallback', concurrentEdit = false
+  let botId = smokeBots[0].id, current = { ...original }, closed = 0, liveClosed = 0, concurrentEdit = false
   const response = (value, status = 200, headers) => Response.json(value, { status, headers })
   const runData = runId => {
     const submission = submissions.find(value => value.runs.includes(runId))
@@ -143,8 +143,10 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
         return result(order)
       }
       if (body.action === 'model-api-keys.getApiKeys') {
-        if (failure === 'concurrent_fallback' && submissions.length) fallback = true
-        return result({ apiKeyAfterQuota: fallback, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
+        if (failure === 'recovery_unreadable') return response({ error: 'workspaceAccessDenied' }, 403)
+        const invalid = failure === 'unverified_recovery' || (failure === 'lost_recovery' && submissions.length)
+        const policy = failure === 'missing_recovery' ? {} : { quotaRecovery: invalid ? 'unknown' : 'owner_choice' }
+        return result({ ...policy, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
       }
       if (body.action === 'coordinator.syncCoordinatorChat') {
         botId = args[0]
@@ -183,13 +185,6 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
           live: { ownerId, workspaceId: selectedWorkspace, ...(items.length ? {
             deadline: { at: new Date(Date.now() + 60_000).toISOString(), afterMs: 60_000 } } : {}) } }
         return response({ ok: true, result: encode(pollView(result, { action: body.action, workspace: selectedWorkspace, args, submissions, signal: init.signal })) })
-      }
-      if (body.action === 'model-api-keys.updateApiKeyAfterQuota') {
-        assert.deepEqual(args, [!fallback, workspaceId])
-        if (failure === 'restore_fallback_refused' && args[0]) return response({ error: 'subscriptionConflict' }, 409)
-        fallback = args[0]
-        if (failure === 'prepare_fallback_lost' && !fallback) throw new Error('PRIVATE_NETWORK_ERROR')
-        return response({ ok: true, result: encode({ apiKeyAfterQuota: fallback }) })
       }
       assert.equal(body.action, 'issues.getIssue')
       const found = submissions.find(value => value.issueId === args[0]); assert.ok(found)
@@ -266,7 +261,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
   }
   return { calls, profiles, submissions, foreignMessages, supplySubmission, fetchImpl,
     openLiveImpl: async () => ({ revision: 0, wait: async () => { throw new AcceptanceError('task_timeout') }, close: () => { liveClosed++ } }),
-    get state() { return { closed, liveClosed, current, cancelled, accepted, fallback } } }
+    get state() { return { closed, liveClosed, current, cancelled, accepted } } }
 }
 const run = (data, execute = false, overrides = {}, settings = {}) => runObservabilityAcceptance({ env: { ...env, ...overrides }, execute,
   fetchImpl: data.fetchImpl, openLiveImpl: data.openLiveImpl, ...settings })
@@ -390,7 +385,7 @@ test('an unrelated paused standalone run blocks profile creation even without pr
   safe(report)
 })
 test('unsafe configuration blocks before any model call and reports only closed failure codes', async () => {
-  for (const [failure, code] of [['busy', 'workspace_busy'], ['paid_fallback', 'paid_fallback_enabled'], ['build', 'build_mismatch']]) {
+  for (const [failure, code] of [['busy', 'workspace_busy'], ['unverified_recovery', 'quota_recovery_unverified'], ['build', 'build_mismatch']]) {
     const data = fixture({ failure }), report = await run(data, true)
     assert.equal(report.status, 'blocked'); assert.equal(report.code ?? report.cases[0].code, code)
     assert.equal(data.submissions.length, 0); assert.equal(data.profiles.size, 0); safe(report)
@@ -521,59 +516,58 @@ test('cleanup preserves and reports a concurrent model edit', async () => {
   safe(report)
 })
 test('prepare is explicit, requires execution and restores only its acknowledged settings', async () => {
-  const invalid = fixture({ profileBusy: true, paidFallback: true })
+  const invalid = fixture({ profileBusy: true })
   await assert.rejects(run(invalid, false, {}, { prepare: true }), /configuration_required/)
   assert.equal(invalid.calls.length, 0)
-  const data = fixture({ profileBusy: true, paidFallback: true }), report = await run(data, true, {}, { prepare: true })
+  const data = fixture({ profileBusy: true }), report = await run(data, true, {}, { prepare: true })
   assert.equal(report.status, 'runtime_verified', JSON.stringify(report))
-  assert.deepEqual(report.preparation, { requested: true, profilesDisabled: 1, profilesRestored: 1, fallbackChanged: true,
+  assert.deepEqual(report.preparation, { requested: true, profilesDisabled: 1, profilesRestored: 1,
     restoration: 'complete', visibleRunRowsChecked: 0, visibleRunWorkspacesChecked: 2, visibleRunWindowDays: 30,
-    workspaceScanAtomic: false, restoreFailures: 0, fallbackRestored: true })
+    workspaceScanAtomic: false, restoreFailures: 0 })
   assert.deepEqual(data.profiles.get(existingProfile.id), { ...existingProfile, version: 5, digest: '5'.repeat(64) })
-  assert.equal(data.state.fallback, true)
-  assert.deepEqual(data.calls.filter(value => value.body?.action === 'model-api-keys.updateApiKeyAfterQuota').map(value => decode(value.body.args)),
-    [[false, workspaceId], [true, workspaceId]])
+  assertReadOnlyKeys(data)
+  assert.equal(report.cases[0].preflight.quotaRecovery, 'owner_choice')
   assert.equal(data.submissions.length, 1); safe(report)
 })
 test('prepare refuses visible activity in authorized workspaces and inherited model choices without changing settings', async () => {
   for (const [failure, code] of [['owner_busy', 'owner_busy'], ['unchosen', 'model_selection']]) {
-    const data = fixture({ failure, profileBusy: true, paidFallback: true }), report = await run(data, true, {}, { prepare: true })
+    const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, code, JSON.stringify(report))
     assert.equal(report.preparation.restoration, 'not_needed')
-    assert.equal(data.submissions.length, 0); assert.equal(data.state.fallback, true)
+    assert.equal(data.submissions.length, 0)
     assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
-    assert.equal(data.calls.filter(value => value.method === 'PATCH' || value.body?.action === 'model-api-keys.updateApiKeyAfterQuota').length, 0)
+    assert.equal(data.calls.filter(value => value.method === 'PATCH').length, 0)
+    assertReadOnlyKeys(data)
     safe(report)
   }
 })
 test('a blocked case does not prevent preparation and execution of another available model', async () => {
-  const data = fixture({ failure: 'claude_blocked', profileBusy: true, paidFallback: true })
+  const data = fixture({ failure: 'claude_blocked', profileBusy: true })
   const report = await run(data, true, { MIKKA_OBSERVABILITY_MODEL_CASE: 'all' }, { prepare: true })
   assert.equal(report.status, 'blocked')
   assert.equal(report.cases[0].code, 'source_blocked')
   assert.equal(report.cases[1].status, 'runtime_verified', JSON.stringify(report))
   assert.equal(data.submissions.length, 1); assert.equal(data.submissions[0].item.id, 'codex')
-  assert.equal(report.preparation.restoration, 'complete'); assert.equal(data.state.fallback, true); safe(report)
+  assert.equal(report.preparation.restoration, 'complete'); safe(report)
 })
 test('preparation failures restore acknowledged writes but never guess after a lost response', async () => {
-  for (const failure of ['prepare_profile_refused', 'prepare_profile_lost', 'prepare_fallback_lost']) {
-    const data = fixture({ failure, profileBusy: true, paidFallback: true }), report = await run(data, true, {}, { prepare: true })
+  for (const failure of ['prepare_profile_refused', 'prepare_profile_lost']) {
+    const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
     assert.equal(report.status, 'blocked'); assert.equal(data.submissions.length, 0)
     if (failure === 'prepare_profile_refused') {
       assert.equal(report.code, 'http_refused'); assert.equal(report.preparation.restoration, 'complete')
-      assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile); assert.equal(data.state.fallback, true)
+      assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
     } else {
       assert.equal(report.code, 'preparation_restore_failed')
       assert.equal(report.preparation.restoreError.code, 'preparation_conflict')
-      assert.equal(data.profiles.get(existingProfile.id).enabled, failure === 'prepare_fallback_lost')
-      assert.equal(data.state.fallback, failure !== 'prepare_fallback_lost')
+      assert.equal(data.profiles.get(existingProfile.id).enabled, false)
     }
     assert.equal(data.state.closed, 1); safe(report)
   }
 })
 test('restoration failures and concurrent edits remain visible without overwriting them', async () => {
-  for (const failure of ['restore_profile_refused', 'restore_fallback_refused', 'concurrent_profile', 'owner_busy_restore']) {
-    const data = fixture({ failure, profileBusy: true, paidFallback: true }), report = await run(data, true, {}, { prepare: true })
+  for (const failure of ['restore_profile_refused', 'concurrent_profile', 'owner_busy_restore']) {
+    const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, 'preparation_restore_failed', JSON.stringify(report))
     assert.equal(report.preparation.restoration, 'incomplete')
     assert.equal(data.submissions.length, 1); assert.equal(data.state.closed, 1)
@@ -583,15 +577,29 @@ test('restoration failures and concurrent edits remain visible without overwriti
       assert.equal(data.calls.filter(value => value.method === 'PATCH').length, 1)
     } else if (failure === 'owner_busy_restore') {
       assert.equal(report.preparation.restoreError.code, 'owner_busy')
-      assert.equal(data.state.fallback, false); assert.equal(data.profiles.get(existingProfile.id).enabled, false)
+      assert.equal(data.profiles.get(existingProfile.id).enabled, false)
     }
     safe(report)
   }
-  const data = fixture({ failure: 'concurrent_fallback', paidFallback: true }), report = await run(data, true, {}, { prepare: true })
-  assert.equal(report.cases[0].code, 'paid_fallback_enabled')
-  assert.equal(report.preparation.restoration, 'complete'); assert.equal(data.state.fallback, true)
-  assert.equal(data.calls.filter(value => value.body?.action === 'model-api-keys.updateApiKeyAfterQuota').length, 1)
-  safe(report)
+})
+test('preparation never changes account recovery and stops when proof is unavailable or lost', async () => {
+  for (const failure of ['unverified_recovery', 'missing_recovery', 'recovery_unreadable', 'lost_recovery']) {
+    const data = fixture({ failure, profileBusy: true })
+    const report = await run(data, true, { MIKKA_OBSERVABILITY_MODEL_CASE: 'all' }, { prepare: true })
+    assert.equal(report.status, 'blocked', JSON.stringify(report))
+    assert.equal(report.code ?? report.cases[0].code, 'quota_recovery_unverified')
+    assertReadOnlyKeys(data)
+    if (failure === 'lost_recovery') {
+      assert.equal(report.preparation.restoration, 'complete')
+      assert.equal(report.cases.length, 1)
+      assert.equal(data.submissions.length, 1)
+      assert.equal(data.profiles.get(existingProfile.id).enabled, true)
+    } else {
+      noPreparationWrites(data)
+      assert.equal(report.preparation.restoration, 'not_needed')
+    }
+    safe(report)
+  }
 })
 test('issue inventory follows real opaque cursors beyond 100 rows and rejects a moving scan', async () => {
   const rows = Array.from({ length: 135 }, (_, index) => ({ id: id(1000 + index), revision: 1, updatedAt: '2026-11-06T00:00:00.000Z' }))
@@ -622,12 +630,12 @@ test('browser submission requires one executed case and does not authenticate on
 })
 test('browser mode publishes readiness then observes the real-shaped UI click through push without an API submission', async () => {
   for (const locale of ['en', 'zh-CN']) {
-    const data = fixture({ profileBusy: true, paidFallback: true })
+    const data = fixture({ profileBusy: true })
     let ready, liveRevision = 0, waits = 0
     const report = await run(data, true, {}, { prepare: true, browserSubmit: true,
       onBrowserReady: value => {
         ready = value
-        assert.equal(data.submissions.length, 0); assert.equal(data.state.fallback, false)
+        assert.equal(data.submissions.length, 0)
         assert.equal(data.profiles.get(value.profileId).enabled, true)
         assert.equal(Object.hasOwn(value, 'model'), false)
       },
@@ -730,16 +738,20 @@ const scopedRows = (value, { action, workspace }, { status = 'succeeded', count 
     ? { positions: items.map(item => ({ id: item.id, version: 'b'.repeat(32) })) } : {}),
     live: { ownerId, workspaceId: workspace, ...(count ? { deadline: { at: new Date(at).toISOString(), afterMs } } : {}) } }
 }
+function assertReadOnlyKeys(data) {
+  const actions = data.calls.flatMap(call => call.body?.action?.startsWith('model-api-keys.') ? [call.body.action] : [])
+  assert.ok(actions.every(action => action === 'model-api-keys.getApiKeys'))
+}
 const noPreparationWrites = data => {
   assert.equal(data.submissions.length, 0)
-  assert.equal(data.state.fallback, true)
+  assertReadOnlyKeys(data)
   assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
-  assert.equal(data.calls.some(call => call.method === 'PATCH' || call.body?.action === 'model-api-keys.updateApiKeyAfterQuota'), false)
+  assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
 }
 
 test('all Factory reads, writes, approval and cleanup pin the authorized personal workspace even when a team is listed first', async () => {
   for (const teamDefault of [false, true]) for (const failure of [undefined, 'review_failed']) {
-    const data = fixture({ teamDefault, failure, profileBusy: true, paidFallback: true, factoryGate: factoryWorkspaceGate })
+    const data = fixture({ teamDefault, failure, profileBusy: true, factoryGate: factoryWorkspaceGate })
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.status, failure ? 'blocked' : 'runtime_verified', JSON.stringify(report))
     assert.equal(report.cases[0].cleanup.state, 'complete')
@@ -802,7 +814,7 @@ test('malformed or foreign personal workspace selection stops before any Factory
 
 test('workspace A idle cannot hide workspace B activity in either scoped reader', async () => {
   for (const busyAction of ['task-runs.pollThreads', 'task-runs.pollTaskRuns']) for (const status of ['queued', 'running', 'paused', 'waiting_input']) {
-    const data = fixture({ paidFallback: true, profileBusy: true, pollView: (value, scope) =>
+    const data = fixture({ profileBusy: true, pollView: (value, scope) =>
       scope.workspace === teamId && scope.action === busyAction ? scopedRows(value, scope, { status }) : value })
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, 'owner_busy', busyAction + ':' + status + ':' + JSON.stringify(report))
@@ -815,7 +827,7 @@ test('workspace A idle cannot hide workspace B activity in either scoped reader'
 })
 
 test('idle proof covers every authorized workspace but reports only the existing 30-day visible window and is not atomic', async () => {
-  const data = fixture({ paidFallback: true, profileBusy: true, pollView: (value, scope) => scopedRows(value, scope) })
+  const data = fixture({ profileBusy: true, pollView: (value, scope) => scopedRows(value, scope) })
   const report = await run(data, true, {}, { prepare: true })
   assert.equal(report.status, 'runtime_verified', JSON.stringify(report))
   assert.equal(report.preparation.visibleRunRowsChecked, 4)
@@ -844,7 +856,7 @@ test('workspace inventory errors, missing pages, unknown memberships and the wor
   ]
   for (const mutate of cases) {
     let reads = 0
-    const data = fixture({ paidFallback: true, profileBusy: true, workspaceView: value => ++reads === 1 ? value : mutate(value) })
+    const data = fixture({ profileBusy: true, workspaceView: value => ++reads === 1 ? value : mutate(value) })
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, 'owner_inventory_incomplete', JSON.stringify(report))
     noPreparationWrites(data)
@@ -852,7 +864,7 @@ test('workspace inventory errors, missing pages, unknown memberships and the wor
     assert.equal(report.sessionClosed, true); safe(report)
   }
   for (const status of [401, 403, 500]) {
-    const data = fixture({ paidFallback: true, profileBusy: true }), originalFetch = data.fetchImpl
+    const data = fixture({ profileBusy: true }), originalFetch = data.fetchImpl
     let reads = 0
     data.fetchImpl = (url, init) => new URL(url).pathname === '/mikka/api/workspace' && ++reads > 1
       ? Promise.resolve(Response.json({ error: 'workspaceAccessDenied' }, { status })) : originalFetch(url, init)
@@ -864,7 +876,7 @@ test('workspace inventory errors, missing pages, unknown memberships and the wor
 
 test('a changed workspace inventory cannot turn an incomplete scan into an idle proof', async () => {
   let reads = 0
-  const data = fixture({ paidFallback: true, profileBusy: true,
+  const data = fixture({ profileBusy: true,
     workspaceView: value => ++reads < 3 ? value : { ...value, choices: [...value.choices, { id: id(9), kind: 'team' }] } })
   const report = await run(data, true, {}, { prepare: true })
   assert.equal(report.code, 'owner_inventory_changed', JSON.stringify(report))
@@ -888,7 +900,7 @@ test('scoped run reads reject saturation, delta or missing rows, malformed data 
     (value, scope) => ({ ...scopedRows(value, scope), items: [{ id: 'PRIVATE_BAD_ID', runId: 'PRIVATE_BAD_ID', status: 'succeeded' }] }),
   ]
   for (const action of ['task-runs.pollThreads', 'task-runs.pollTaskRuns']) for (const mutate of cases) {
-    const data = fixture({ paidFallback: true, profileBusy: true,
+    const data = fixture({ profileBusy: true,
       pollView: (value, scope) => scope.action === action ? mutate(value, scope) : value })
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, 'owner_inventory_incomplete', action + ':' + JSON.stringify(report))
@@ -900,7 +912,7 @@ test('scoped run reads reject saturation, delta or missing rows, malformed data 
     value => ({ ...value, positions: [] }),
     value => ({ ...value, positions: [{ id: id(999), version: 'b'.repeat(32) }] }),
   ]) {
-    const data = fixture({ paidFallback: true, profileBusy: true,
+    const data = fixture({ profileBusy: true,
       pollView: (value, scope) => scope.action === 'task-runs.pollThreads' ? mutate(scopedRows(value, scope)) : value })
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.code, 'owner_inventory_incomplete', JSON.stringify(report))
@@ -910,7 +922,7 @@ test('scoped run reads reject saturation, delta or missing rows, malformed data 
 
 test('fresh authorization failures in another workspace and during restoration remain visible', async () => {
   for (const restoring of [false, true]) {
-    const data = fixture({ paidFallback: true, profileBusy: true }), originalFetch = data.fetchImpl
+    const data = fixture({ profileBusy: true }), originalFetch = data.fetchImpl
     data.fetchImpl = (url, init) => {
       const body = init.body && JSON.parse(init.body)
       if (body?.action === 'task-runs.pollTaskRuns' && new Headers(init.headers).get('x-mikka-workspace-id') === teamId
@@ -921,7 +933,7 @@ test('fresh authorization failures in another workspace and during restoration r
     if (restoring) {
       assert.equal(report.code, 'preparation_restore_failed', JSON.stringify(report))
       assert.equal(report.preparation.restoreError.httpStatus, 403)
-      assert.equal(data.state.fallback, false)
+      assertReadOnlyKeys(data)
       assert.equal(data.profiles.get(existingProfile.id).enabled, false)
       assert.equal(data.calls.filter(call => call.method === 'PATCH').length, 1)
     } else {
@@ -936,7 +948,7 @@ test('the scan rejects a 30-day row expiry at or during the scan and never filte
   const fixed = Date.parse('2026-11-09T09:00:00.000Z')
   for (const kind of ['missing', 'already_expired', 'zero_remaining', 'expires_during_scan']) {
     let clock = fixed
-    const data = fixture({ paidFallback: true, profileBusy: true, pollView: (value, scope) => {
+    const data = fixture({ profileBusy: true, pollView: (value, scope) => {
       if (scope.workspace === teamId) clock += kind === 'expires_during_scan' ? 2 : 0
       if (scope.workspace !== workspaceId) return value
       const result = scopedRows(value, scope, { at: kind === 'already_expired' ? fixed : fixed + 1,
@@ -954,7 +966,7 @@ test('one overall scan deadline and backwards time fail closed without extending
   const fixed = Date.parse('2026-11-09T09:00:00.000Z')
   for (const advance of [30_000, 30_001, -1]) {
     let clock = fixed, reads = 0
-    const data = fixture({ paidFallback: true, profileBusy: true, workspaceView: value => {
+    const data = fixture({ profileBusy: true, workspaceView: value => {
       if (++reads === 2) clock += advance
       return value
     } })
@@ -963,7 +975,7 @@ test('one overall scan deadline and backwards time fail closed without extending
     noPreparationWrites(data); assert.equal(report.sessionClosed, true); safe(report)
   }
   let clock = fixed
-  const data = fixture({ paidFallback: true, profileBusy: true, pollView: (value, scope) => {
+  const data = fixture({ profileBusy: true, pollView: (value, scope) => {
     if (scope.workspace === workspaceId && scope.action === 'task-runs.pollTaskRuns') clock = fixed + 30_000
     return value
   } })
@@ -978,7 +990,7 @@ test('one overall scan deadline and backwards time fail closed without extending
 test('a real request AbortSignal expires within the remaining scan deadline and closes the login session', async () => {
   const fixed = Date.parse('2026-11-09T09:00:00.000Z')
   let clock = fixed, reads = 0
-  const data = fixture({ paidFallback: true, profileBusy: true, workspaceView: value => {
+  const data = fixture({ profileBusy: true, workspaceView: value => {
     if (++reads === 2) clock += 29_990
     return value
   } }), originalFetch = data.fetchImpl
@@ -1001,7 +1013,7 @@ test('a real request AbortSignal expires within the remaining scan deadline and 
 
 test('the finite workspace cap and 199-row boundary can succeed without paging or widening the 30-day read', async () => {
   let reads = 0
-  const data = fixture({ paidFallback: true, profileBusy: true, workspaceView: value => {
+  const data = fixture({ profileBusy: true, workspaceView: value => {
     if (++reads === 1) return value
     return { ...value, choices: [value.choices[1], ...Array.from({ length: 31 }, (_, index) => ({ id: id(6000 + index), kind: 'team' }))] }
   }, pollView: (value, scope) => scope.workspace === workspaceId ? scopedRows(value, scope, { count: 199 }) : value })
@@ -1116,46 +1128,41 @@ test('profile absence cleanup accepts an authorized exact missing-profile code w
 
 
 test('recovery journal refuses each new setting write when its preceding checkpoint fails', async () => {
-  for (const kind of ['fallback', 'profile', 'fixture']) {
-    const data = fixture({ paidFallback: kind === 'fallback', profileBusy: kind === 'profile' })
+  for (const kind of ['profile', 'fixture']) {
+    const data = fixture({ profileBusy: kind === 'profile' })
     let refused = false
     const report = await run(data, true, {}, { prepare: kind !== 'fixture', onRecoveryCheckpoint: async journal => {
-      const target = kind === 'fallback' ? journal.preparation.fallback
-        : kind === 'profile' ? journal.preparation.profiles[0] : journal.cases[0]?.profile
+      const target = kind === 'profile' ? journal.preparation.profiles[0] : journal.cases[0]?.profile
       if (target?.write === 'intent') { refused = true; throw new Error('PRIVATE_CHECKPOINT_FAILURE') }
     } })
     assert.equal(refused, true)
     assert.equal(report.status, 'blocked')
     assert.equal(data.submissions.length, 0)
-    assert.equal(data.calls.filter(call => kind === 'fallback' ? call.body?.action === 'model-api-keys.updateApiKeyAfterQuota'
-      : kind === 'profile' ? call.method === 'PATCH' : call.path === '/mikka/api/factory/agent-profiles' && call.method === 'POST').length, 0)
+    assert.equal(data.calls.filter(call => kind === 'profile' ? call.method === 'PATCH' : call.path === '/mikka/api/factory/agent-profiles' && call.method === 'POST').length, 0)
     assert.equal(data.state.closed, 1)
     assert.equal(report.recovery.checkpointFailures > 0, true)
     safe(report)
   }
 })
 
-test('recovery journal failure after each preparation acknowledgement does not prevent restoration', async () => {
-  for (const kind of ['fallback', 'profile']) {
-    const data = fixture({ paidFallback: kind === 'fallback', profileBusy: kind === 'profile' })
-    let refused = false
-    const report = await run(data, true, {}, { prepare: true, onRecoveryCheckpoint: async journal => {
-      const entry = kind === 'fallback' ? journal.preparation.fallback : journal.preparation.profiles[0]
-      if (!refused && entry?.write === 'acknowledged') { refused = true; throw new Error('PRIVATE_CHECKPOINT_FAILURE') }
-    } })
-    assert.equal(refused, true)
-    assert.equal(report.status, 'blocked')
-    assert.equal(report.preparation.restoration, 'complete')
-    assert.equal(data.submissions.length, 0)
-    if (kind === 'fallback') assert.equal(data.state.fallback, true)
-    else assert.equal(data.profiles.get(existingProfile.id).enabled, true)
-    assert.equal(data.state.closed, 1)
-    safe(report)
-  }
+test('recovery journal failure after the profile acknowledgement still allows restoration', async () => {
+  const data = fixture({ profileBusy: true })
+  let refused = false
+  const report = await run(data, true, {}, { prepare: true, onRecoveryCheckpoint: async journal => {
+    const entry = journal.preparation.profiles[0]
+    if (!refused && entry?.write === 'acknowledged') { refused = true; throw new Error('PRIVATE_CHECKPOINT_FAILURE') }
+  } })
+  assert.equal(refused, true)
+  assert.equal(report.status, 'blocked')
+  assert.equal(report.preparation.restoration, 'complete')
+  assert.equal(data.submissions.length, 0)
+  assert.equal(data.profiles.get(existingProfile.id).enabled, true)
+  assert.equal(data.state.closed, 1)
+  safe(report)
 })
 
 test('persistent checkpoint failures cannot interrupt any already-required cleanup or permit another case', async () => {
-  const data = fixture({ paidFallback: true, profileBusy: true })
+  const data = fixture({ profileBusy: true })
   let failing = false
   const report = await run(data, true, { MIKKA_OBSERVABILITY_MODEL_CASE: 'all' }, { prepare: true, onRecoveryCheckpoint: async journal => {
     failing ||= journal.cases[0]?.profile.write === 'acknowledged'
@@ -1167,7 +1174,7 @@ test('persistent checkpoint failures cannot interrupt any already-required clean
   assert.equal(report.cases[0].cleanup.state, 'complete')
   assert.equal(report.preparation.restoration, 'complete')
   assert.equal(data.profiles.get(existingProfile.id).enabled, true)
-  assert.equal(data.state.fallback, true)
+  assertReadOnlyKeys(data)
   assert.equal(data.state.current.id, original.id)
   assert.equal(data.state.closed, 1)
   assert.ok(report.recovery.checkpointFailures > 1)
@@ -1175,7 +1182,7 @@ test('persistent checkpoint failures cannot interrupt any already-required clean
 })
 
 test('recovery journal retains only validated recovery metadata and isolates callback mutation', async () => {
-  const data = fixture({ paidFallback: true, profileBusy: true, menuView: value => ({
+  const data = fixture({ profileBusy: true, menuView: value => ({
     ...value, current: { ...value.current, credentialLabel: 'PRIVATE_LABEL', quota: { plan: 'PRIVATE_PLAN' }, token: 'PRIVATE_TOKEN' },
   }) }), snapshots = []
   const report = await run(data, true, {}, { prepare: true, onRecoveryCheckpoint: async journal => {
@@ -1193,8 +1200,7 @@ test('recovery journal retains only validated recovery metadata and isolates cal
     { version: existingProfile.version, digest: existingProfile.digest, enabled: true })
   assert.deepEqual(journal.preparation.profiles[0].written, { version: 4, digest: '4'.repeat(64) })
   assert.equal(journal.preparation.profiles[0].restored, true)
-  assert.equal(journal.preparation.fallback.before, true)
-  assert.equal(journal.preparation.fallback.restored, true)
+  assert.deepEqual(Object.keys(journal.preparation), ['profiles'])
   assert.equal(journal.cases[0].profile.archived, true)
   assert.equal(journal.privateInjected, undefined)
   safe(journal)

@@ -1,6 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import type { OrderEntry, OrderHarness } from '@/lib/model-order-plan'
+import { sameModelSource, type OrderEntry, type OrderHarness } from '@/lib/model-order-plan'
 import type { ModelRoutingEffort } from '@/lib/model-routing'
 import type { ModelDispatch } from '@/lib/model-dispatch'
 import { workerModelDispatchFromTarget, type WorkerDefinitionSnapshot, type WorkerModelDispatch } from '@/lib/agent-kit/worker'
@@ -45,6 +45,18 @@ export function threadRunModel(definition: Pick<WorkerDefinitionSnapshot, 'model
   if (definition?.apiKey) return { model, apiKeyId: definition.apiKey.keyId, ...provenance }
   if (definition?.subscription) return { model, subscriptionBindingId: definition.subscription.bindingId, ...provenance }
   return { model, ...provenance }
+}
+
+/** An Agent can propose a different model, but never another account. Only
+ * the owner's explicit, scoped selection can replace an existing source. */
+export function sameAccountEntry(previous: RunModel | null, model?: string): OrderEntry | undefined {
+  const entry = previous?.modelDispatch?.entry ?? previous?.agentProfile?.targetEntry
+  if (!previous || !entry || previous.model !== entry.model) return
+  const source = entry.source
+  if (previous.agentProfile && !sameModelSource(previous.agentProfile.targetEntry.source, source)) return
+  if (source.kind === 'api_key' ? source.keyId !== previous.apiKeyId : !!previous.apiKeyId) return
+  if ((source.kind === 'subscription') !== !!previous.subscriptionBindingId) return
+  return model && model !== entry.model ? { ...entry, model } : entry
 }
 
 type RunModelScope = { ownerId: string; workspaceId: string; botId: string | null }

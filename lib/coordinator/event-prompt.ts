@@ -168,10 +168,10 @@ export function eventPrompt(event: CoordinatorPromptEvent): string {
     }
     case 'run_quota_paused':
       return [
-        `[Event] Run ${event.runId} is paused: its ${payload.provider} subscription's quota ran out${payload.why === 'noApiKey' ? ' and the person has no API key for it' : ' and the person turned off switching to an API key'}.`,
+        `[Event] Run ${event.runId} is paused: its ${payload.provider} subscription's quota ran out.`,
         payload.resetsAt ? `The quota resets at ${payload.resetsAt}.` : 'The CLI did not say when the quota resets.',
         event.issueId ? `Issue: ${event.issueId}.` : null,
-        'The person sees this as a card with what they can do (add an API key, or retry after the reset). Do not dispatch it again yourself.',
+        'Wait for the owner to retry after reset or choose a specific API key. Do not dispatch or change accounts yourself.',
         note,
       ].filter(Boolean).join('\n')
     case 'run_dispatch_failed':

@@ -142,7 +142,7 @@ export async function botModelMenu(
     ...(catalogue.length ? [{ kind: "hosted" as const, ...(hostedSource ? { hostedSource } : { points }),
       options: catalogue.map(creditsOption) }] : []),
   ];
-  const state = { chosen: choice.chosen, ...(choice.fallback ? { fallback: choice.fallback } : {}) };
+  const state = { chosen: choice.chosen };
   let current: BotModelCurrent;
   if (choice.kind === "none") {
     current = { ...NO_MODEL, ...state };
@@ -153,7 +153,6 @@ export async function botModelMenu(
       ...keyOption(choice.key, choice.model),
       kind: choice.key.mine ? "apiKey" : "shared", ...state, available: true, availability: "available",
       credentialLabel: choice.key.mine ? keyLabel(choice.key) : [ownerNames.get(choice.key.ownerId), keyLabel(choice.key)].filter(Boolean).join(" · "),
-      ...(choice.quota ? { quota: choice.quota } : {}),
     };
   } else {
     const binding = choice.binding;
@@ -188,11 +187,11 @@ export async function botModelMenu(
   current = withCapabilities(current);
   const models = groupModelOptions(groups);
   const modes = current.capabilities
-    ? modesFor(current.capabilities, choice.fallback ? { ...preference.chat.modes, daybreak: false } : preference.chat.modes)
+    ? modesFor(current.capabilities, preference.chat.modes)
     : modesFromTier(null);
   const chat = { ...preference.chat, modes, effort: modes.pro ? null : preference.chat.effort };
   const savedKey = preference.key && keys.find(key => key.id === preference.key?.keyId && (key.mine || ownerNames.has(key.ownerId)));
-  const unavailableSelection = choice.fallback === "preference" && preference.selected
+  const unavailableSelection = choice.kind === "none" && preference.selected
     ? await subscriptionPickerHealth(pool, scope.ownerId, preference.selected)
     : savedKey?.modelsError === "invalid" ? modelRouteRejection("keyRefused")?.health : undefined;
   return { groups, models, preferredRoutes: {}, current, chat,

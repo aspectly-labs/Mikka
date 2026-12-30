@@ -1,5 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
@@ -8,7 +9,7 @@ import { agentRuns, deviceRepos, devices, threads } from '@/lib/db/schema'
 import { workspaceEnvironments } from '@/lib/db/workspace-schema'
 import { freezeWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget } from '@/lib/agent-kit/worker'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { ExecutionIdentityError, revalidateExecutionIdentity } from '@/lib/execution-identity'
+import { executionIdentitySchema, ExecutionIdentityError, revalidateExecutionIdentity } from '@/lib/execution-identity'
 import { ActionFailureError } from '@/lib/action-error'
 import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
@@ -29,6 +30,16 @@ import { admitStandaloneExecution, preferredThreadHarness, sealStandaloneRun, wi
 import type { StandaloneAdmission } from './standalone-input'
 
 const unavailable = () => new ActionFailureError('executionPlaceInvalid')
+
+// Replacing a revoked account does not require access to the old model.
+// All other authorities must match the newly verified execution identity.
+function standingIdentity(value: unknown) {
+  const parsed = executionIdentitySchema.safeParse(value)
+  if (!parsed.success) throw new ActionFailureError('threadCannotContinue')
+  const { billingAccount, resourceBindings, ...scope } = parsed.data
+  return { ...scope, runtime: billingAccount.runtime,
+    resources: resourceBindings.filter(resource => resource.kind !== 'subscription' && resource.kind !== 'api_key') }
+}
 
 async function initialRepository(input: StandaloneAdmission) {
   if (input.repositoryKey !== undefined) {
@@ -88,8 +99,13 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
       : snapshot.repositoryKey !== null || repo.localPath !== null || repo.repoPath !== `thread:${input.threadId}`))
     throw new ActionFailureError('threadCannotContinue')
   const { canReuseStandaloneMachine } = await import('@/lib/cloud-computer/thread-machines')
-  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup', input.foremanAttemptId) ||
-    (await revalidateExecutionIdentity(client, run))?.workspaceId !== input.workspaceId) throw new ActionFailureError('threadCannotContinue')
+  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup', input.foremanAttemptId))
+    throw new ActionFailureError('threadCannotContinue')
+  if (input.selection) {
+    if (!input.foremanAttemptId || input.selection.selectionMode !== 'picked' || input.selection.target.kind !== 'cloud' ||
+        input.selection.target.harness !== definition.harness) throw new ActionFailureError('threadCannotContinue')
+  } else if ((await revalidateExecutionIdentity(client, run))?.workspaceId !== input.workspaceId)
+    throw new ActionFailureError('executionAccountUnavailable')
   return { run, repo, definition, snapshot }
 }
 
@@ -128,9 +144,9 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
 
     if (!previous) await ensureBotTaskRuntime(pool, input, botId, client)
     const runtime = await ensureRecordedBotHarnessRuntime(client, input, botId, harness, { freshTask: true })
-    if (!runtime || (previous && !initial && previous.run.agentId !== runtime.agentId)) throw unavailable()
+    if (!runtime || (previous && previous.run.agentId !== runtime.agentId)) throw unavailable()
     const repo = previous?.repo ?? await firstCheckout(client, input, runtime.deviceId, repositoryKey)
-    const target = previous && repositoryKey && !initial ? previous.definition
+    const target = previous && repositoryKey ? previous.definition
       : await cloudTaskTarget(client, input, { botId, agentId: runtime.agentId, deviceRepoId: repositoryKey ? repo.id : runtime.repoId })
     if (!target || target.harness !== harness) throw unavailable()
 
@@ -142,7 +158,8 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     })
     const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection }, harness, selection.model)
       .catch(error => {
-        if (error instanceof ComputerError) throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
+        if (error instanceof ComputerError)
+          throw new ActionFailureError(previous && !initial ? 'executionAccountUnavailable' : 'threadModelUnavailable', undefined, undefined, { cause: error })
         throw error
       })
     if ((selection.subscriptionBindingId && credentials.subscription?.id !== selection.subscriptionBindingId) ||
@@ -150,7 +167,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
         credentials.apiKey?.keyId !== previous.definition.apiKey?.keyId || credentials.credits?.model !== previous.definition.credits?.model)))
       throw new ActionFailureError('executionAccountUnavailable')
     const frozen = previous && !initial ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
-      harness, instructions: target.instructions, prompt: message, parent: null, executionId: null, ...credentials,
+      harness, instructions: previous?.definition.instructions ?? target.instructions, prompt: message, parent: null, executionId: null, ...credentials,
       model: selection.model, modelDispatch: selection.modelDispatch, agentProfile:selection.agentProfile,
       policyCeiling:previous?.definition.policyCeiling,readOnly:previous?.definition.readOnly,
       mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId, workspaceId },
@@ -173,10 +190,15 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       agentId: runtime.agentId, deviceId: repo.deviceId, deviceRepoId: repo.id, definition: frozen, execution,
       isContinuation: Boolean(previous), freezeIdentity: true,
     })
+    if (previous && initial &&
+        !isDeepStrictEqual(standingIdentity(previous.definition.executionIdentity), standingIdentity(frozen.executionIdentity)))
+      throw new ActionFailureError('threadCannotContinue')
     await bindCloudMachine(client, input, runId, botId, null)
     return { runId }
   }).catch(error => {
-    if (error instanceof ComputerError || error instanceof ExecutionIdentityError)
+    if (error instanceof ExecutionIdentityError)
+      throw new ActionFailureError('executionAccountUnavailable', undefined, undefined, { cause: error })
+    if (error instanceof ComputerError)
       throw new ActionFailureError('executionPlaceInvalid', undefined, undefined, { cause: error })
     throw error
   })

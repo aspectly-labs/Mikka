@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort } from './model-routing'
 
+/** A concrete model account for a Worker or an explicit thread selection. */
+export const modelCredentialSource = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('subscription'), connectionId: z.uuid() }),
+  z.strictObject({ kind: z.literal('api_key'), keyId: z.uuid() }),
+])
+
 /** The model and exact funding source the owner selected for a new continuation. */
 export const threadModelChoice = z.strictObject({ model: z.string().trim().min(1).max(128),
-  source: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('subscription'), connectionId: z.uuid() }),
-    z.strictObject({ kind: z.literal('api_key'), keyId: z.uuid() }),
-  ]),
+  source: modelCredentialSource,
   effort: z.enum(MODEL_ROUTING_EFFORTS).optional(),
 })
 export type ThreadModelChoice = z.infer<typeof threadModelChoice>

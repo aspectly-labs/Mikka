@@ -27,7 +27,7 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 if (databaseUrl) await ownLiveRuntime(test)
 
-dbTest('trusted host notices and legacy receipts keep masked display projection in chatView', async t => {
+dbTest('trusted event lines and legacy receipts keep masked display projection in chatView', async t => {
   const [{ createRequestDatabaseScope, db }, schema, store, { recordPersonalSubmission }, { eq, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('../coordinator-submission'), import('drizzle-orm'),
   ])
@@ -38,13 +38,14 @@ dbTest('trusted host notices and legacy receipts keep masked display projection 
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await fixtureWorkspace(owner), name: 'Display fixture' })
     const noticeId = randomUUID()
     const notice = {
-      role: 'user', content: '[Event] quota switched',
+      role: 'user', content: '[Event] internal status',
       mikkaDisplay: { version: 1, kind: 'event', line: { kind: 'other', title: null, status: null, issueId: null, runId: null } },
-      mikkaEvent: { packet: '{}', eventKind: 'quota_switch', observedState: null, notice: { kind: 'quotaSwitch', subscription: 'codex', plan: null, keyProvider: 'example', keyName: null } },
+      mikkaEvent: { packet: '{}', eventKind: 'status', observedState: null, notice: { keyName: 'private' } },
     }
     await db.insert(schema.coordinatorMessages).values({ id: noticeId, userId: owner, botId, position: 1, message: notice })
     const view = await store.chatView(owner, 200, botId)
-    assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].notice?.kind], ['event', '', 'quotaSwitch'])
+    assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].line], ['event', '', notice.mikkaDisplay.line])
+    assert.ok(!Object.hasOwn(view.items[0], 'notice'))
     assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
       [{ id: noticeId, role: 'user', text: notice.content }], 'the importer leaves presentation metadata in storage')
 

@@ -1369,7 +1369,7 @@
   "Errors": {
     "sharedWorkNotAllowed": "个人工作区的线程和 Bot 只能设为私有。",
     "inviteInvalidEmails": "邮箱地址无效、为空或数量过多，请检查后重试。",
-    "executionAccountUnavailable": "此账号不可用。",
+    "executionAccountUnavailable": "执行账号不可用。请重新连接或选择账号。",
     "savedLoginsUnavailable": "网站登录暂时不可用。",
     "passwordAlreadySet": "此账户已有密码，可以直接修改密码。",
     "scheduleVersionConflict": "自动化已被修改，请刷新后重试。",
