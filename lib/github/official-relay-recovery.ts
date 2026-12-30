@@ -29,17 +29,26 @@ function callerCancelledBeforeCommit(error: unknown, budget: RecoveryBudget): bo
 /** The same processor serves the fixed-kind durable timer and the existing
  * hourly fallback. Neither caller can choose a row, target, tenant or payload. */
 export async function recoverOfficialGitHubRelays(options: Options = {}): Promise<OfficialRelayRecoveryResult> {
-  return recoverWithinBudget(options, recoveryBudget(options))
+  return recoverWithinBudget(options, 'timer')
 }
 
-async function recoverWithinBudget(options: Options, budget: RecoveryBudget): Promise<OfficialRelayRecoveryResult> {
+/** Hourly recovery drains committed rows before its best-effort hint. The
+ * durable timer reads its own next deadline after the processor returns. */
+export async function reconcileOfficialGitHubRelays(options: Options = {}): Promise<OfficialRelayRecoveryResult> {
+  return recoverWithinBudget(options, 'hourly')
+}
+
+async function recoverWithinBudget(options: Options, caller: 'timer' | 'hourly'): Promise<OfficialRelayRecoveryResult> {
+  const budget = recoveryBudget(options)
   const stage = officialRelayStage(options.env)
   const result: OfficialRelayRecoveryResult = { enabled: stage !== null, claimed: 0, delivered: 0, failed: 0, deferred: 0, expired: 0, purged: 0 }
   if (!stage) return result
   const { deadline } = budget
   if (deadline <= Date.now()) return result
   const database = options.database ?? (await import('@/lib/db')).pool
-  Object.assign(result, await cleanOfficialGitHubRelays(database, stage, budget))
+  const cleanup = await cleanOfficialGitHubRelays(database, stage, budget)
+  if (!cleanup) return result
+  Object.assign(result, cleanup)
   for (let count = 0; count < 4 && Date.now() < deadline; count++) {
     let row: Awaited<ReturnType<typeof claimOfficialGitHubRelay>>
     try { row = await claimOfficialGitHubRelay(database, stage, budget) }
@@ -84,6 +93,16 @@ async function recoverWithinBudget(options: Options, budget: RecoveryBudget): Pr
       break
     }
   }
+  if (caller === 'timer' || budget.signal.aborted || Date.now() >= deadline) return result
+  let next: number | null
+  try { next = await nextOfficialGitHubRelay(database, stage, budget) }
+  catch (error) { if (callerCancelledBeforeCommit(error, budget)) return result; throw error }
+  if (next !== null && !budget.signal.aborted && Date.now() < deadline) {
+    const { armDueTimer } = await import('@/lib/due-timer')
+    // Only a hint outlives this request. Its fixed kind has no receipt data or
+    // completion capability; the existing hourly reader owns lost-hint recovery.
+    afterJob('after:official-github-relay-wake', () => abortable(() => armDueTimer('official-github-relay'), AbortSignal.timeout(1_000)), { orRun: true })
+  }
   return result
 }
 
@@ -92,22 +111,4 @@ export async function officialGitHubRelayNextDue(options: Pick<Options, 'databas
   if (!stage) return null
   return nextOfficialGitHubRelay(options.database ?? (await import('@/lib/db')).pool, stage,
     { deadline: options.deadline ?? Date.now() + 2_000, signal: options.signal })
-}
-
-/** Hourly recovery really drains committed rows before its best-effort hint.
- * A failed/stopped timer is not treated as the owner of unprocessed work. */
-export async function reconcileOfficialGitHubRelays(options: Options = {}): Promise<OfficialRelayRecoveryResult> {
-  const budget = recoveryBudget(options)
-  const result = await recoverWithinBudget(options, budget)
-  if (!result.enabled || budget.signal.aborted || Date.now() >= budget.deadline) return result
-  let next: number | null
-  try { next = await officialGitHubRelayNextDue({ ...options, ...budget }) }
-  catch (error) { if (callerCancelledBeforeCommit(error, budget)) return result; throw error }
-  if (next !== null && !budget.signal.aborted && Date.now() < budget.deadline) {
-    const { armDueTimer } = await import('@/lib/due-timer')
-    // Only a hint outlives this request. Its fixed kind has no receipt data or
-    // completion capability; the existing hourly reader owns lost-hint recovery.
-    afterJob('after:official-github-relay-wake', () => abortable(() => armDueTimer('official-github-relay'), AbortSignal.timeout(1_000)), { orRun: true })
-  }
-  return result
 }

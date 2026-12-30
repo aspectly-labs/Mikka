@@ -11,6 +11,7 @@ import { claimOfficialGitHubRelay, cleanOfficialGitHubRelays, finishOfficialGitH
 import { reconcileOfficialGitHubRelays, recoverOfficialGitHubRelays } from '../lib/github/official-relay-recovery'
 import { verifyGitHubSignature } from '../lib/suggestions/github-webhook'
 import { isE2eTarget } from './helpers/e2e-target.mjs'
+import { measured } from './helpers/read-metrics'
 
 const target = process.env.E2E_DATABASE_URL
 const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL && target === process.env.DATABASE_URL
@@ -258,11 +259,49 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     }
   })
 
+  test('hourly recovery finishes in one transaction only when its stage has no receipts', async t => {
+    const { wakeTransport } = await import('../lib/workflow-wake')
+    const resume = wakeTransport.resume
+    const hints: string[] = []
+    wakeTransport.resume = async token => { hints.push(token) }
+    t.after(() => { wakeTransport.resume = resume })
+    const idle = async (empty: boolean) => {
+      let checkouts = 0
+      const acquired = () => { checkouts++ }
+      pool.on('acquire', acquired)
+      const pass = await measured(() => reconcileOfficialGitHubRelays({ database: pool, env, send }))
+        .finally(() => pool.off('acquire', acquired))
+      assert.deepEqual(pass.value, { enabled: true, claimed: 0, delivered: 0, failed: 0, deferred: 0, expired: 0, purged: 0 })
+      if (empty) {
+        assert.equal(pass.statements, 4)
+        assert.equal(checkouts, 1)
+      }
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(hints.splice(0), empty ? [] : ['due-timer:official-github-relay'])
+    }
+
+    await idle(true)
+    await recordOfficialGitHubRelay(pool, delivery('production-only'), { ...env, MIKKA_DEPLOYMENT_STAGE: 'production' })
+    await idle(true)
+    const saved = await recordOfficialGitHubRelay(pool, delivery('preview'), env)
+    const locker = await pool.connect()
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SELECT id FROM official_github_relay_receipts WHERE id=$1 FOR UPDATE', [saved!.id])
+      await idle(false) // SKIP LOCKED must still leave a wake for this receipt.
+    } finally { await locker.query('ROLLBACK'); locker.release() }
+    const lease = await claimOfficialGitHubRelay(pool, 'preview'); assert.ok(lease)
+    await idle(false) // Future attempt under a live lease.
+    assert.equal(await finishOfficialGitHubRelay(pool, lease, null), true)
+    await idle(false) // The retention deadline still needs a wake.
+    assert.equal(seen.length, 0)
+  })
+
   test('expiry and housekeeping are bounded, stage-bound and erase ciphertext without reviving a stale lease', async () => {
     await recordOfficialGitHubRelay(pool, delivery(), env)
     const row = await claimOfficialGitHubRelay(pool, 'preview'); assert.ok(row)
     await pool.query("UPDATE official_github_relay_receipts SET created_at=now()-interval '25 hours',expires_at=now()-interval '2 hours',next_attempt_at=now()-interval '2 hours',lease_until=now()-interval '2 hours' WHERE id=$1", [row.id])
-    assert.deepEqual(await cleanOfficialGitHubRelays(pool, 'production'), { expired: 0, purged: 0 })
+    assert.equal(await cleanOfficialGitHubRelays(pool, 'production'), null)
     assert.deepEqual(await cleanOfficialGitHubRelays(pool, 'preview'), { expired: 1, purged: 0 })
     const terminal = (await pool.query('SELECT * FROM official_github_relay_receipts')).rows[0]
     assert.equal(terminal.state, 'expired'); assert.equal(terminal.ciphertext, null); assert.equal(terminal.iv, null); assert.equal(terminal.key_version, null)
