@@ -75,7 +75,7 @@
     "test:real": "MIKKA_REAL_AGENTS=${MIKKA_REAL_AGENTS:-claude_code,codex,cursor} vitest run test/real-agents.test.ts",
     "test:changed": "vitest run --changed origin/main --passWithNoTests",
     "build": "node scripts/build.mjs",
-    "build:local": "node scripts/build.mjs --local",
+    "build:local": "pnpm --workspace-root run build:device-eve && node scripts/build.mjs --local",
     "test:local": "node --test test/local-package.node-test.mjs",
     "test:package": "node --test test/package.test.mjs",
     "test:repository-identity": "node --experimental-strip-types --test test/repository-identity-pure.node-test.ts",

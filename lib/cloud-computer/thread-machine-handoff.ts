@@ -174,6 +174,17 @@ export async function adoptTaskMachine(
   return transferMachine(client, actor, runId, run, previous)
 }
 
+/** The Foreman queued this child on the original desktop checkout.
+ * Roll back a competing transfer and refuse to replace a lost sandbox. */
+export function retainedDesktopContinuation(run: Pick<typeof agentRuns.$inferSelect,
+  'issueId' | 'continuesRunId' | 'dispatchKey' | 'deviceId' | 'deviceRepoId'> & { remoteUrl: string | null },
+  machine: { sandboxId: string | null; deviceId: string | null; repoId: string | null } | undefined) {
+  if (run.remoteUrl || !run.issueId || !run.continuesRunId || !run.dispatchKey?.startsWith('standalone:')) return false
+  if (!machine?.sandboxId || machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)
+    throw new RetainedTaskMachineUnavailable()
+  return true
+}
+
 type TransferMachine = ThreadSnapshotRow & {
   runId: string; deviceId: string; repoId: string; state: string; snapshotId: string; snapshotTakenAt: Date | null
 }

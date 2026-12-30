@@ -499,7 +499,6 @@ const answering = (task: FactoryTask) => task.stage === 'execute' && factoryOutc
 /** A question about another task must not close it. Only the original request
  * and its own primary attempts can finish the board item. */
 async function completeAnswerIssue(tx: PoolClient, task: FactoryTask, runId: string) {
-  if (task.route.sourceEventId !== task.sourceEventId) return;
   const since = await readAnswerIssueStart(tx, task, runId);
   if (since) await completeFactoryIssue(tx, task, since);
 }

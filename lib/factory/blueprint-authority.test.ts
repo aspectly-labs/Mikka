@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { load } from 'js-yaml'
 import { foremanResultPath } from './blueprint-engine'
@@ -37,6 +38,33 @@ test('neither a forged handoff nor a retry can skip or repeat a stage',()=>{
   assert.throws(()=>completedPath(blueprintReceipt([]),'approval','pull_request',false),{code:'factoryTransition'})
   assert.deepEqual(completedPath(blueprintReceipt([]),'publish','pull_request',false).transitionIds,['handoff:1'])
   assert.deepEqual(completedPath(blueprintReceipt([]),'approval','deliverable',true).transitionIds,['handoff:1'])
+})
+
+test('a completed read-only issue requires both its exact arrival and the graph-approved answer exit', () => {
+  const facts = { outcome:'answer', needsSpec:false } as const
+  const start = foremanDelegation(facts)
+  const attemptId = randomUUID()
+  const again = (path:ReturnType<typeof completedPath>) => foremanDelegation({
+    ...facts, continuation:{
+      issueId:randomUUID(),taskId:randomUUID(),runId:randomUUID(),attemptId,stage:'execute',outcome:'answer',
+      revision:3,candidateId:null,accepted:false,currentStage:'execute',currentAttemptId:attemptId,status:'passed',path,
+    },
+  })
+  const answered = completedPath(start,'execute','answer',false)
+  const original = structuredClone(answered)
+  const next = again(answered)
+  assert.equal(next.workerId,start.workerId)
+  assert.equal(next.resumedVia,start.transitionIds.at(-1))
+  assert.deepEqual(again(completedPath(next,'execute','answer',false)).resumedVia,next.resumedVia)
+  assert.deepEqual(answered,original)
+  assert.throws(()=>blueprintWorker('execute',answered),{code:'factoryTransition'})
+  for (const path of [
+    { ...answered,digest:'not-current' },
+    { ...answered,transitionIds:start.transitionIds },
+    { ...answered,transitionIds:answered.transitionIds.slice(start.transitionIds.length) },
+    { ...answered,transitionIds:[...answered.transitionIds,'unknown'] },
+    { ...answered,transitionIds:[...start.transitionIds,'handoff:1'] },
+  ]) assert.throws(()=>again(path),{code:'factoryTransition'})
 })
 
 test('the deployed graph must bind Eve intake, every worker and both human decisions', () => {

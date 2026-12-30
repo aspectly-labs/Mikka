@@ -45,7 +45,7 @@ import {
   TaskComputeUnavailable, THREAD_MACHINE_SQL, threadDesktop, threadMachineProvider, threadMachineStartFailure,
 } from './thread-machines'
 import { replaceGoneSandbox } from './thread-machine-snapshots'
-import { adoptTaskMachine, adoptStandaloneMachine } from './thread-machine-handoff'
+import { adoptTaskMachine, adoptStandaloneMachine, retainedDesktopContinuation } from './thread-machine-handoff'
 import { type StandaloneStartMode, canAcknowledgeQueuedThreadStop, admitStandaloneStart, acknowledgeQueuedThreadStop } from './thread-machine-actions'
 import {
   releaseStoppedRegistration, abortStoppedQueuedRun, lockUnclaimedQuestionRuntimeRecovery,
@@ -205,8 +205,8 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
       [runId, actor.workspaceId, actor.userId, run.runtimeBotId, run.issueId ?? null, template, randomUUID(), cloudTemplateOrigin(template)?.kind ?? null])).rows[0]
     }
   }
-  // The normal adoption query picks the VM. Roll back a competing transfer atomically.
   if (planner && machine.sandboxId !== planner.sandboxId) throw new FactoryHandoffClosed()
+  if (retainedDesktopContinuation(run, machine)) st.reconnectAllocation = true
   if (st.retainedSandboxId && !st.refreshRuntime) {
     if (!isUnclaimedQueuedRun(run) || isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Retained task runtime is busy')
     const idle = await client.query(THREAD_MACHINE_SQL.retainedIdleDevice, [machine.deviceId, actor.userId, runId])

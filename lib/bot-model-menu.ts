@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ActionFailureError } from "./action-error";
 import type { ExecutionSettings, ExecutionSettingsScope } from "./execution-settings";
 import { apiKeyChatBaseUrl } from "./model-api-key-providers";
+import { accountDisplayLabels, maskedKeyLabel } from "./model-account-labels";
 import { subscriptionAvailability } from "./subscription-quota";
 import { botModelPreference, hostedModels, resolveBotModelChoice, type BotModelChoice } from "./bot-model-choice";
 import { isCloudEdition } from "./edition";
@@ -80,6 +81,13 @@ export async function botModelMenu(
   const [{ rows }, { keys }, { points }, preference, catalogue, ownerNames, choice] = await Promise.all([
     subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
   ]);
+  // A saved binding can still resolve independently of the listed catalogue.
+  const labelRows = choice.kind === "subscription" ? [...rows, choice.binding] : rows;
+  const labelKeys = choice.kind === "apiKey" ? [...keys, choice.key] : keys;
+  const labels = accountDisplayLabels([
+    ...labelRows.map(row => [`subscription:${row.connectionId}`, row.accountLabel] as const),
+    ...labelKeys.map(key => [`api_key:${key.id}`, maskedKeyLabel(key) || key.provider] as const),
+  ]);
   // Claude first, then ChatGPT/Codex, as the resolver orders them (orchestration §2).
   const ordered = [
     ...rows.filter((row) => row.provider === "claude"),
@@ -92,7 +100,7 @@ export async function botModelMenu(
       kind: "subscription",
       provider: row.provider,
       plan: row.plan ?? null,
-      credentialLabel: row.accountLabel?.trim() || `…${String(row.connectionId).slice(-6)}`,
+      credentialLabel: labels.get(`subscription:${key}`)!,
       options: [],
     };
     subscriptions.set(key, group);
@@ -108,7 +116,7 @@ export async function botModelMenu(
     });
   }
   // API keys and custom providers that reach bot chats (C22): the person's own, then the workspace's.
-  const keyLabel = (key: (typeof keys)[number]) => [key.name, key.last4 ? `····${key.last4}` : null].filter(Boolean).join(" ") || key.provider;
+  const keyLabel = (key: (typeof keys)[number]) => labels.get(`api_key:${key.id}`)!;
   const keyOption = (key: (typeof keys)[number], model: string): BotModelMenuOption => {
     const info = key.modelInfo?.[model];
     return {
@@ -156,13 +164,14 @@ export async function botModelMenu(
     };
   } else {
     const binding = choice.binding;
+    const credentialLabel = labels.get(`subscription:${binding.connectionId}`)!;
     const option = rows.find(item => item.connectionId === binding.connectionId && item.modelId === binding.modelId);
     const availability = subscriptionAvailability(binding.quota, binding.modelId, binding.provider === "codex" ? "codex" : "claude", now);
     current = {
       id: option?.bindingId ?? binding.bindingId, modelId: binding.modelId, provider: binding.provider,
       kind: "subscription", ...state, available: availability.status === "available", availability: availability.status,
-      credentialLabel: binding.accountLabel?.trim() || `…${String(binding.connectionId).slice(-6)}`,
-      route: { source: "subscription", connectionId: String(binding.connectionId), label: binding.accountLabel?.trim() || `…${String(binding.connectionId).slice(-6)}`, service: binding.provider },
+      credentialLabel,
+      route: { source: "subscription", connectionId: String(binding.connectionId), label: credentialLabel, service: binding.provider },
       ...(availability.status === "exhausted" ? {
         unavailable: { reason: "quota" as const, resetsAt: availability.resetsAt },
         health: modelRouteRejection("quota", availability.resetsAt)?.health,

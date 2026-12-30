@@ -461,7 +461,12 @@ test('retired model favorite RPCs are removed while model menu, route and option
     assert.equal(Object.hasOwn(desktopActionSchemas, name), false, `${name} must not have an RPC schema`)
     assert.equal(Object.hasOwn(desktopActions, name), false, `${name} must not be registered in registry.ts`)
   }
-  assert.equal(desktopActionSchemas['execution-settings.getBotModelMenu'].safeParse([null]).success, true)
+  const menu = desktopActionSchemas['execution-settings.getBotModelMenu']
+  assert.equal(menu.safeParse([null]).success, true)
+  assert.equal(menu.safeParse([owner,peer]).success, true)
+  assert.equal(menu.safeParse([owner,peer,owner]).success, true)
+  for (const args of [[null,peer,owner],[owner,undefined,peer],[owner,peer,'cloud']])
+    assert.equal(menu.safeParse(args).success, false)
   assert.equal(desktopActionSchemas['execution-settings.refreshBotModelMenuAction'].safeParse([owner]).success, true)
   assert.equal(desktopActionSchemas['execution-settings.chooseBotModel'].safeParse([owner, 'credits:anthropic/claude-sonnet-5.5']).success, true)
   assert.equal(desktopActionSchemas['execution-settings.setPreferredModelRoute'].safeParse([owner, 'anthropic/claude-sonnet-5-5', 'credits:anthropic/claude-sonnet-5.5']).success, true)

@@ -7,6 +7,7 @@ import { defaultModelConfigured } from './default-model-config'
 import { deviceOnlineStates } from './device-presence'
 import { deviceSchedulingView, type SchedulingNode } from './device-scheduling'
 import { providerHealthStates, providerSourceKey } from './model-provider-health'
+import { accountDisplayLabels, maskedKeyLabel } from './model-account-labels'
 import type { ModelRoutingEffort, ModelServiceTier, ModelSpeedMode } from './model-routing'
 import { hasStaleOfficialAllowance, shownSubscriptionAvailability, subscriptionAvailability } from './subscription-quota'
 import {
@@ -236,15 +237,10 @@ export async function modelAccountLabels(query: Query, scope: OrderScope) {
   const { rows } = await query.query<{ id: string; accountLabel: string | null }>(
     `SELECT id::text AS id,"accountLabel" FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
   const keys = await usableApiKeys(query, scope.ownerId, scope.workspaceId)
-  const labels = new Map<string, string>()
-  for (const row of rows) labels.set('subscription:' + row.id, row.accountLabel?.trim() || '…' + row.id.slice(-6))
-  for (const key of keys) labels.set('api_key:' + key.id,
-    [key.name, key.last4 && '····' + key.last4].filter(Boolean).join(' ') || '…' + key.id.slice(-6))
-  const groups = Map.groupBy(labels, ([, label]) => label)
-  for (const group of groups.values()) {
-    if (group.length > 1) for (const [id, label] of group) labels.set(id, label + ' …' + id.slice(-6))
-  }
-  return labels
+  return accountDisplayLabels([
+    ...rows.map(row => ['subscription:' + row.id, row.accountLabel] as const),
+    ...keys.map(key => ['api_key:' + key.id, maskedKeyLabel(key)] as const),
+  ])
 }
 
 /** The page: credentials' candidates, the list with each entry's status, and 运行位置.
@@ -298,8 +294,10 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   }
   if (projection === 'context') return context
   const usable = runnable.filter(entry => credential(entry).usable)
+  const names = accountDisplayLabels(devices.map(device => [device.id, device.name] as const))
+  const visibleDevices = devices.map(device => ({ ...device, name: names.get(device.id)! }))
   return {
-    dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
+    dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices: visibleDevices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
     location: order.location,
     customized: order.customized,
     autoModelRouting: order.autoModelRouting,
@@ -312,14 +310,14 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     cloudModels,
     places: {
       cloud: order.location === 'cloud' ? ready ? 'ready' : 'noKey' : null,
-      devices: [...devices].sort((a, b) => Number(b.server) - Number(a.server)).map(device => {
+      devices: visibleDevices.slice().sort((a, b) => Number(b.server) - Number(a.server)).map(device => {
         const lastSeenAt = device.lastSeenAt instanceof Date ? device.lastSeenAt.getTime() : typeof device.lastSeenAt === 'number' ? device.lastSeenAt : Date.parse(device.lastSeenAt ?? '')
         return { id: device.id, name: device.name, server: device.server,
           stage: placeStage(device, usable, viewHarness), lastSeenAt: Number.isFinite(lastSeenAt) ? lastSeenAt : null }
       }),
     },
-    first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: firstDevice.name, server: firstDevice.server } : null,
-    threadDevices: devices.flatMap(device => {
+    first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: names.get(firstDevice.id)!, server: firstDevice.server } : null,
+    threadDevices: visibleDevices.flatMap(device => {
       const harnesses = [...new Set(order.entries.map(entry => entry.harness))].filter(harness =>
         planDispatch({ entries: order.entries, harness, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device')
       return harnesses.length ? [{ id: device.id, name: device.name, harnesses }] : []

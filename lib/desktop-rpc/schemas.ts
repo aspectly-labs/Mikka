@@ -192,7 +192,7 @@ export const desktopActionSchemas = {
   'coordinator.retryCoordinatorTurn': s.tuple(s.bot.optional()),
   'coordinator.sendSuggestion': s.oneId,
   'coordinator.getBotCommands': s.tuple(s.bot.optional()),
-  'execution-settings.getBotModelMenu': s.tuple(s.bot, s.workspace),
+  'execution-settings.getBotModelMenu': z.union([s.tuple(s.bot, s.workspace), s.tuple(s.uuid, s.uuid, s.uuid)]),
   'execution-settings.refreshBotModelMenuAction': s.tuple(s.bot),
   'execution-settings.chooseBotModel': s.tuple(s.bot, s.text(1000).min(1)),
   'execution-settings.setPreferredModelRoute': s.tuple(s.bot, s.text(500).min(1), s.text(300).min(1)),

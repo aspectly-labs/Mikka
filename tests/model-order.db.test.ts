@@ -60,8 +60,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     return { ownerId: id, workspaceId: ws.id }
   }
   /** A connected subscription whose account catalogue lists `models` (one binding each, as a refresh stores them). */
-  const subscribe = async (scope: { ownerId: string; workspaceId: string }, provider: 'claude' | 'codex', models: string[]) => {
-    const connection = randomUUID()
+  const subscribe = async (scope: { ownerId: string; workspaceId: string }, provider: 'claude' | 'codex', models: string[], connection: string = randomUUID()) => {
     // The catalogue as the account listed it (refreshBotModels stores the same): its order is the account's.
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog") VALUES ($1,$2,$3,$4,'connected',1,$5,$6,'synthetic-subject',$7)`,
       [connection, scope.ownerId, scope.workspaceId, provider, `synthetic-${connection}`, 'a'.repeat(64), JSON.stringify({ revision: '1', models })])
@@ -181,10 +180,11 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts, account labels and capabilities when personal credential use is ${allowed}`, async t => {
     const gateway = gatewayCatalog(t)
     const scope = await person('order-context-count')
+    const prefix = randomUUID().slice(0, -9)
     const connections = [
-      await subscribe(scope, 'claude', ['claude-haiku-5-5', 'second-model']),
-      await subscribe(scope, 'codex', ['second-model']),
-    ].sort()
+      await subscribe(scope, 'claude', ['claude-haiku-5-5', 'second-model'], prefix + 'a12345678'),
+      await subscribe(scope, 'codex', ['second-model'], prefix + 'b12345678'),
+    ]
     const label = 'private-subscription@example.test'
     await pool.query('UPDATE byos_connections SET "accountLabel"=$1 WHERE "ownerId"=$2', [label, scope.ownerId])
     const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', name: 'Private account', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
@@ -209,7 +209,8 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const { location, preferredHarness, entries, candidates, cloudReady, cloudModels } = full
     assert.ok(candidates.every(candidate => candidate.capabilities), 'Settings receives populated route capabilities')
     for (const candidate of candidates) {
-      assert.equal(candidate.accountLabel, candidate.source.kind === 'subscription' ? label : 'Private account ····' + key.last4)
+      assert.equal(candidate.accountLabel, candidate.source.kind === 'subscription'
+        ? label + ' …' + candidate.source.connectionId.slice(-9) : 'Private account ····' + key.last4)
     }
     const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, accountLabel: _label, ...candidate }) => candidate)
     assert.ok(context.candidates.every(candidate => !Object.hasOwn(candidate, 'accountLabel')))
@@ -868,6 +869,14 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(view.preferredHarness, 'claude_code')
     assert.equal(view.places.devices.find(d => d.id === local.id)?.stage, 'notInstalled')
     assert.deepEqual(view.threadDevices, [{ id: local.id, name: 'Codex workstation', harnesses: ['codex'] }])
+    const other = await device(scope.ownerId, [cli], true, { name: 'Codex workstation' })
+    const sameName = await order.orderView(pool, scope)
+    assert.equal(sameName.threadDevices.length, 2)
+    for (const {id} of [local,other]) {
+      const label = sameName.threadDevices.find(device=>device.id===id)?.name
+      assert.ok(label?.startsWith('Codex workstation …') && label.endsWith(id.slice(-6)))
+      assert.equal(sameName.places.devices.find(device=>device.id===id)?.name, label)
+    }
   })
 
   await t.test('移出列表 then 撤销 restores order; device readiness has no per-model catalogue', async () => {

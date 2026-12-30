@@ -6,10 +6,11 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../../lib/db/schema'
 
+type HostedWorker = { ownerId: string; workspaceId: string; botId: string; runId: string; text: string; modelId: string }
+
 /** Replace only the hosted model. Exercise the signed-in reply, Blueprint
  * decision, Worker admission, machine handoff and lifecycle wake. */
-export async function resumeHostedWorker(t: TestContext, pool: Pool,
-  input: { ownerId: string; workspaceId: string; botId: string; runId: string; text: string; modelId: string }) {
+export async function submitHostedWorker(t: TestContext, pool: Pool, input: HostedWorker) {
   const driver = mock.module('../../lib/eve/foreman/driver', { namedExports: { driveThreadForeman: async () => {} } })
   t.after(() => driver.restore())
   const { replyFactoryThread } = await import('../../lib/threads/foreman-intake')
@@ -32,7 +33,11 @@ export async function resumeHostedWorker(t: TestContext, pool: Pool,
   const session = randomUUID()
   await bindForemanSession(turn, session)
   await finishForemanTurn(turn, session, { kind: 'execution', text })
-  const completed = await active()
+  return active()
+}
+
+export async function resumeHostedWorker(t: TestContext, pool: Pool, input: HostedWorker) {
+  const completed = await submitHostedWorker(t, pool, input)
   assert.deepEqual([completed.outcome, completed.failure_code], ['execution', null])
   assert.ok(completed.worker_run_id)
   return { runId: completed.worker_run_id as string, continued: true as const }

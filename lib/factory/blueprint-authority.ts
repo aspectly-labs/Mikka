@@ -47,9 +47,25 @@ export function resumeWorker(stage:unknown, receipt:unknown) {
 export function completedPath(receipt: unknown, stage: FactoryStage, outcome: FactoryOutcome, acceptedDelivery: boolean) {
   const path = receiptSchema.safeParse(receipt)
   if (!path.success || path.data.digest !== definitionDigest) throw new FactoryError('factoryTransition')
-  const exit = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {currentInternalStage:stage,outcome,acceptedDelivery})
-  if (exit.nextInternalStage || exit.matchedTransition.to !== 'completed') throw new FactoryError('factoryTransition')
-  return {...path.data, transitionIds:[...path.data.transitionIds,...exit.transitionIds]}
+  return {...path.data, transitionIds:[...path.data.transitionIds, ...completionEdges(CORE_FACTORY_BLUEPRINT, stage, outcome, acceptedDelivery)]}
+}
+
+function completionEdges(definition: FactoryBlueprint, stage: FactoryStage, outcome: FactoryOutcome, acceptedDelivery: boolean) {
+  const exit = evaluateBlueprintNextStage(definition, {currentInternalStage:stage,outcome,acceptedDelivery})
+  if (exit.nextInternalStage || exit.matchedTransition.to !== 'completed' || !exit.transitionIds.length)
+    throw new FactoryError('factoryTransition')
+  return exit.transitionIds
+}
+
+// The completed receipt includes both arrival and exit. A new owner's turn
+// can reference the original Worker only after verifying the entire exit.
+// The completed attempt itself can never be dispatched again.
+export function answeredWorker(receipt: z.infer<typeof receiptSchema>, definition: FactoryBlueprint) {
+  const exit = completionEdges(definition, 'execute', 'answer', false)
+  const end = receipt.transitionIds.length - exit.length
+  if (end < 0 || exit.some((id, index) => receipt.transitionIds[end + index] !== id))
+    throw new FactoryError('factoryTransition')
+  return blueprintWorker('execute', { ...receipt, transitionIds:receipt.transitionIds.slice(0,end) }, definition)
 }
 
 // Dispatch holds the task lock. Read the authorized attempt itself before

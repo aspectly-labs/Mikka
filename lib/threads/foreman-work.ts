@@ -37,7 +37,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')
   if (decision.continuation?.issueId || delivery) {
     if (decision.stage!=='spec' && decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
-    if (!repositoryKey) throw new ActionFailureError('threadCannotContinue')
+    if (delivery && !repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
     const queued = await queueRepositoryThread(client, {
       ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,

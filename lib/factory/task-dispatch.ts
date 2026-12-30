@@ -3,7 +3,7 @@ import 'server-only'
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from 'pg'
-import { FactoryError, isFactoryStage } from './contract'
+import { FactoryError, isFactoryStage, resolveFactoryOutcome } from './contract'
 import { withPoolTransaction } from '../db/pool-transaction'
 import type { TaskDispatchCommand } from './profile-request'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
@@ -80,6 +80,7 @@ type DesktopSuggestion = { id: string; workspaceId: string; botId: string }
 type FactoryTaskRequest = {
   issueId: string; botId: string | null; agentId: string; deviceRepoId: string; note?: string
   suggestion?: DesktopSuggestion
+  readOnly?: boolean
   command?: TaskDispatchCommand; key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
   replacement?: ThreadReplacement & { cloudWorkspaceId?: string }
   selection?: unknown
@@ -179,6 +180,16 @@ export async function factoryDispatchReceipt(pool: Pool, userId: string, issueId
     () => withPoolTransaction(pool, read))
 }
 
+// The requested result of a read-only job is an answer. A planner's
+// temporary read-only sandbox alone never changes the task's result.
+function hostRoute(input: FactoryTaskRequest, sourceEventId: string, key: string) {
+  return {
+    issueId: input.issueId, eventId: factoryEventId('host-route', key), sourceEventId,
+    ...(input.readOnly ? { outcome: resolveFactoryOutcome({ entrypoint: 'thread', readOnly: true }) } : {}),
+    needsSpec: Boolean(input.needsSpec), rationale: 'Authenticated task dispatch with host-selected placement and model.',
+  }
+}
+
 /** Placement is already decided. Route, attempt, queue and receipt share one commit. */
 export async function queueFactoryTask(pool: Pool, userId: string, input: FactoryTaskRequest, existing?: FactoryTaskTransaction) {
   if (!factoryLifecycleEnabled()) throw new FactoryError('factoryLifecycleUnavailable')
@@ -260,7 +271,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
       } else if (task.status === 'passed') task = undefined
       if (task && (task.stage !== 'execute' || task.status !== 'pending')) throw new FactoryError('factoryRunStillActive')
     } else if (!keepPending) task = undefined
-    if (!task) task = (await runtime.store.route(userId, { issueId: input.issueId, eventId: factoryEventId('host-route', key), sourceEventId, needsSpec: Boolean(input.needsSpec), rationale: 'Authenticated task dispatch; placement and model selected by the host.' }, tx)).task
+    if (!task) task = (await runtime.store.route(userId, hostRoute(input, sourceEventId, key), tx)).task
     await existing?.prepareAttempt?.(tx, task)
     const dispatch = createFactoryDispatch(pool, runtime.store, input.queue, { ...defaultFactoryDispatchAdapters, previousRunId: input.previousRunId })
     const result = await dispatch(userId, { binding: factoryBinding(task), agentId: input.agentId, deviceRepoId: input.deviceRepoId, ...(input.note ? { note: input.note } : {}) }, tx)

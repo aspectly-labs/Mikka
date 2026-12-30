@@ -23,6 +23,7 @@ import { freezeWorkerDefinition, type WorkerModelDispatch } from '@/lib/agent-ki
 import { captureTraceContext } from '@/lib/tracing/context'
 import type { AgentExecution } from '@/lib/agent-kit/store'
 import { ComputerError } from './store'
+import { ActionFailureError } from '../action-error'
 import { hasE2BRuntimeCredential } from '../secrets/e2b-owner-sql'
 import { RunModelMissingError } from './run-model'
 import { cloudRunCredentials } from './dispatch-runtime'
@@ -61,6 +62,8 @@ type QueueCloudRunInput = {
   policyCeiling?: Parameters<typeof freezeWorkerDefinition>[0]['policyCeiling']
   /** The run this one continues, named in the error when the model is missing. */
   threadRunId?: string
+  /** The visible worker holds the desktop even when the producer supplies the account. */
+  desktopSourceRunId?: string
   retry?: { attempt: number; updatedAt?: Date }
   /** Host provider recovery retains resource configuration without inheriting a native session or Profile. */
   refreshTaskEnvironment?: true
@@ -246,7 +249,9 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     // Absent stays byte-compatible with historical fingerprints; a replay
     // cannot upgrade an old cloud-only run to a newly inferred permission.
     const selectionFingerprint = createHash('sha256').update(JSON.stringify([input.subscriptionBindingId ?? null, model, input.apiKeyId ?? null, null /* reserved fingerprint slot */, ...(allowLocalRecovery ? [{ allowLocalRecovery }] : []), ...(sponsored ? [{ cloudflareRequest: input.sourceEventId }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(settings.visibility ? [{ visibility: settings.visibility }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])])).digest('hex')
-    const target = await cloudTaskTarget(client, actor, input)
+    const target = await cloudTaskTarget(client, actor, input, input.desktopSourceRunId
+      ? { runId: input.desktopSourceRunId, issueId: input.issueId } : undefined)
+    if (input.desktopSourceRunId && !target) throw new ActionFailureError('executionPlaceInvalid')
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
     assertProjectExecutionTarget(projectExecution, { userId: actor.userId, workspaceId: actor.workspaceId, repositoryKey: target.remoteUrl ? target.repoPath : null, runtime: 'cloud', harness: target.harness })
     const instructions = [target.instructions, input.agentProfile?.instructions, input.executionNote].filter(Boolean).join('\n\n')

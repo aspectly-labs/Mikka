@@ -1,3 +1,4 @@
+import { recordBoardCompletion } from '../tenant-data/factory-board'
 import { readAcceptedIssueStart } from '../tenant-data/factory-progress'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -27,14 +28,19 @@ export async function acceptedDeliverableFor(tx: PoolClient, task: FactoryTask, 
   return rowCount === 1;
 }
 
-export async function completeFactoryIssue(tx: PoolClient, task: FactoryTask, since: Date, actor?: FactoryActor) {
+export async function completeFactoryIssue(tx: PoolClient, task: FactoryTask, since: Date | string, actor?: FactoryActor) {
   if (await advanceIssueStatus(tx, { issueId: task.issueId, to: 'done', since,
     source: 'factory-acceptance', actor: actor && userActor(actor.userId) })) {
-    reviewSessionsRevoked(tx, { taskId: task.issueId }, 'task_changed');
-    await issueListChanged(tx, task.issueId);
-    await documentChanged(tx, task.issueId);
-    await issueRelationsChanged(tx, [task.issueId]);
+    await recordBoardCompletion(tx, task)
+    await boardStatusChanged(tx, task.issueId)
   }
+}
+
+export async function boardStatusChanged(tx: PoolClient, issueId: string) {
+  reviewSessionsRevoked(tx, { taskId: issueId }, 'task_changed')
+  await issueListChanged(tx, issueId)
+  await documentChanged(tx, issueId)
+  await issueRelationsChanged(tx, [issueId])
 }
 
 // Both human operations lock the same active request. Accepting a local

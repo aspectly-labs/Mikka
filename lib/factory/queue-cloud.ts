@@ -18,7 +18,7 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
   return queueFactoryTask(pool, actor.userId, {
     suggestion: input.suggestionId ? { id: input.suggestionId, botId: input.botId, workspaceId: actor.workspaceId } : undefined,
     command: input.command, issueId: input.issueId, botId: previous && !['cancelled','revoked'].includes(previous.status) ? previous.botId : input.factoryBotId !== undefined ? input.factoryBotId : input.withoutBot ? null : input.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId,
-    ownerRequested: input.ownerRequested || Boolean(input.sourceEventId),
+    readOnly: input.readOnly, ownerRequested: input.ownerRequested || Boolean(input.sourceEventId),
     note: input.note, key: input.idempotencyKey, previousRunId: input.threadRunId, sourceEventId: input.sourceEventId, needsSpec: input.needsSpec,
     replacement: input.replacement && { ...input.replacement, cloudWorkspaceId: actor.workspaceId },
     ...(input.forkParentRunId ? { fork: { workspaceId: actor.workspaceId, parentRunId: input.forkParentRunId } } : {}),

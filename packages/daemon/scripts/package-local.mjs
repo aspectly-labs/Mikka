@@ -37,10 +37,6 @@ export async function packageDeviceEve(source, out) {
 }
 
 export async function packageLocal(out) {
-  const { buildEve } = await import('../../../scripts/build-eve.mjs')
-  await buildEve({ root: repo, env: {
-    ...process.env, WORKFLOW_TARGET_WORLD: 'local', EVE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1',
-  } })
   await packageDeviceEve(join(repo, 'apps/eve/.output'), out)
   // Desktop's extraResources path is stable, outside the Electron archive.
   const desktop = join(daemon, 'dist/mikka-local')

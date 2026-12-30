@@ -1,4 +1,5 @@
 import 'server-only'
+import { DatabaseError } from 'pg'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
@@ -70,8 +71,8 @@ export async function setOwnedDeviceDescription(userId: string, id: unknown, des
 /**
  * Removes one of the person's local devices from settings.
  *
- * Refused while a thread is live on it. Otherwise, in one transaction: every
- * agents lose their binding and the row becomes a disabled tombstone. An online
+ * Refused while a thread is live on it. Otherwise the agents detach, the
+ * Foreman registration retires and the device becomes a disabled tombstone. An online
  * daemon receives uninstall, with credentials restricted until receipt or expiry;
  * offline credentials are revoked immediately. History references remain intact.
  */
@@ -80,14 +81,23 @@ export async function removeOwnedDevice(userId: string, id: unknown): Promise<{ 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    // Lock in run admission's order (agents, then devices) so the two never deadlock.
+    // Existing Worker admission can lock agents before the device.
     await client.query(`SELECT id FROM agents WHERE "deviceId"=$1 AND "userId"=$2 FOR UPDATE`, [target, userId])
-    // Run admission reads this row FOR SHARE and requires enabled, so no run
-    // can be admitted between the check below and the commit.
-    const device = await client.query(`SELECT id,"sessionOpenedAt","sessionClosedAt" FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE`, [target, userId])
+    // A Foreman handing work to an agent takes the device first. Refuse
+    // contention instead of waiting on a peer that may need our agent locks.
+    const device = await client.query(`SELECT id,"sessionOpenedAt","sessionClosedAt" FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE NOWAIT`, [target, userId])
     if (!device.rowCount) throw new ActionFailureError('deviceNotFound')
     const live = await client.query(`SELECT 1 FROM agent_runs WHERE "deviceId"=$1 AND status = ANY($2::text[]) LIMIT 1`, [target, [...LIVE_RUN_STATUSES]])
     if (live.rowCount) throw new ActionFailureError('deviceHasActiveRuns')
+    // A queued or disconnected Foreman can still answer without a Worker.
+    const pending = await client.query(`SELECT 1 FROM factory_thread_turns
+      WHERE execution_device_id=$1 AND owner_id=$2 AND outcome IS NULL LIMIT 1`, [target, userId])
+    if (pending.rowCount) throw new ActionFailureError('deviceHasActiveRuns')
+    // Admission can hold the registration while waiting for our device lock.
+    // Keep each Bot's saved choice until its owner explicitly replaces it.
+    await client.query(`DELETE FROM device_foremen WHERE device_id=(
+      SELECT device_id FROM device_foremen WHERE device_id=$1 AND owner_id=$2 FOR UPDATE NOWAIT
+    )`, [target, userId])
     const row = device.rows[0]
     const online = deviceIsOnline(row)
     if (online) await enqueueDeviceCommand(userId, target, 'uninstall', client, { notify: false })
@@ -111,6 +121,8 @@ export async function removeOwnedDevice(userId: string, id: unknown): Promise<{ 
     return { id: target, revokedTokens: online ? 0 : revoked.rowCount ?? 0, uninstall: online ? 'queued' : 'not_possible' }
   } catch (error) {
     await client.query('ROLLBACK')
+    if (error instanceof DatabaseError && error.code === '55P03')
+      throw new ActionFailureError('deviceHasActiveRuns', undefined, undefined, { cause: error })
     throw error
   } finally {
     client.release()

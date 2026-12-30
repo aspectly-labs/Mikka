@@ -18,6 +18,8 @@ const noReply = `nullif(btrim(r."lastReply",${whitespace}),'') IS NULL`
 // The host stamps factoryOutcome only on successful completion. Keep its
 // evidence anchored to this run, even if a later judge flags it for attention.
 // Never write a worker event or change its sequence.
+// A later Foreman turn changes the task's current reason. The authorized
+// execution attempt keeps its original handoff, including provider retries.
 const resultKeys = `
   SELECT r.id, r.id AS "runId", 0 AS seq, r."finishedAt" AS "createdAt", 0 AS lane, true AS result,
     r.report, r."lastReply", r."userId", r."workspaceId"
@@ -28,7 +30,8 @@ const resultKeys = `
       (r.report->>'factoryOutcome'='answer' AND ${noReply}))
     AND EXISTS (
       SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-      WHERE a."runId"=r.id AND t.reason='direct_turn' AND t."issueId" IS NULL
+      WHERE a."runId"=r.id AND a.stage='execute' AND a.output ? 'foremanEventId'
+        AND t."issueId" IS NULL AND t."sourceEventId" IS NULL
         AND t."threadId"=r.thread_id AND t."botId"=r."botId" AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId")
 `
 

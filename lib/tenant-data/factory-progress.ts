@@ -36,17 +36,27 @@ export async function readStartedTaskRun(tx: Pick<PoolClient, 'query'>, claim: T
 }
 
 /** Only the owner's primary attempt can finish the issue. Other members' work also blocks it. */
+// An explicit reopening starts a new board action. Preserve the exact
+// database timestamp so the owner's own reopening does not count as a
+// subsequent manual status change. A normal reply cannot claim that action.
+function reopenedAt(task: ReturnType<typeof sql>) {
+  return sql`(SELECT e."createdAt" FROM ${factoryEvents} e WHERE e."taskId"=${task}.id
+    AND e.request->>'kind'='request_epoch' AND e.result->>'reopened'='true'
+    AND e.result->>'requestEpoch'=${task}."sourceEventId"::text)`
+}
+
 export async function readAnswerIssueStart(tx: PoolClient, task: { id: string; userId: string; workspaceId?: string | null; issueId: string }, runId: string) {
   const query = dialect.sqlToQuery(sql`WITH primary_runs AS (
     SELECT r.id, r."userId" FROM ${agentRuns} r WHERE r."issueId"=${task.issueId} AND r."workspaceId"=${task.workspaceId}
       AND ${sql.raw(currentTaskThreadRunSql)} AND r."threadRelation" IS DISTINCT FROM 'subagent'
   )
-  SELECT t."createdAt" FROM ${factoryTasks} t WHERE t.id=${task.id} AND t."userId"=${task.userId}
+  SELECT (CASE WHEN t.route->>'sourceEventId'=t."sourceEventId"::text THEN t."createdAt"
+    ELSE ${reopenedAt(sql`t`)} END)::text AS "createdAt" FROM ${factoryTasks} t WHERE t.id=${task.id} AND t."userId"=${task.userId}
     AND t."workspaceId"=${task.workspaceId} AND t."issueId"=${task.issueId}
     AND EXISTS (SELECT 1 FROM primary_runs WHERE id=${runId} AND "userId"=t."userId")
     AND NOT EXISTS (SELECT 1 FROM ${factoryTasks} sibling WHERE sibling."issueId"=t."issueId" AND sibling.id<>t.id)
     AND NOT EXISTS (SELECT id FROM primary_runs EXCEPT SELECT "runId" FROM ${factoryAttempts} WHERE "taskId"=t.id)`)
-  return (await tx.query<{ createdAt: Date }>(query.sql, query.params)).rows[0]?.createdAt
+  return (await tx.query<{ createdAt: string | null }>(query.sql, query.params)).rows[0]?.createdAt
 }
 
 // Routing takes an issue share lock. Once it yields, a fresh statement must
@@ -57,7 +67,7 @@ export async function readAcceptedIssueStart(tx: PoolClient, task: {
   const lock = dialect.sqlToQuery(sql`SELECT id FROM ${issues} WHERE id=${task.issueId}
     AND "workspaceId"=${task.workspaceId} AND "ownershipState"='bound' FOR UPDATE`)
   if (!(await tx.query(lock.sql, lock.params)).rowCount) return
-  const query = dialect.sqlToQuery(sql`SELECT a."createdAt" FROM ${factoryTasks} a
+  const query = dialect.sqlToQuery(sql`SELECT COALESCE(${reopenedAt(sql`a`)},a."createdAt")::text AS "createdAt" FROM ${factoryTasks} a
     WHERE a.id=${task.id} AND a."userId"=${task.userId} AND a."issueId"=${task.issueId}
       AND a."workspaceId"=${task.workspaceId} AND a."candidateId"=${task.candidateId}
       AND a.stage='approval' AND a.status='passed'
@@ -65,7 +75,7 @@ export async function readAcceptedIssueStart(tx: PoolClient, task: {
         AND (newer."createdAt",newer.id)>(a."createdAt",a.id))
       AND NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r."issueId"=a."issueId"
         AND ${inArray(sql`r.status`, UNFINISHED_RUN_STATUSES)})`)
-  return (await tx.query<{ createdAt: Date }>(query.sql, query.params)).rows[0]?.createdAt
+  return (await tx.query<{ createdAt: string | null }>(query.sql, query.params)).rows[0]?.createdAt
 }
 
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",

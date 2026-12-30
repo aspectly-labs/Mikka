@@ -1122,7 +1122,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         WHERE thread_id=$1 AND owner_id=$2 ORDER BY created_at DESC,attempt_id DESC LIMIT 1`,[threadId,p.id])).rows[0]
       const expectedTurnId = (await active()).attempt_id
       const next = { expectedOwnerId: p.id, expectedWorkspaceId:p.workspaceId, threadId, text, expectedLatestRunId:source.id,
-        expectedTurnId, requestId:randomUUID(), workerModel }
+        expectedTurnId, requestId:randomUUID(), workerModel, foremanModel:workerModel ? input.foremanModel : undefined }
       assert.deepEqual(await replyFactoryThread(owner,next), {threadId,duplicate:false})
       assert.deepEqual(await replyFactoryThread(owner,next), {threadId,duplicate:true})
       const target = { ...owner, botId:p.botId,threadId,attemptId:(await active()).attempt_id }
@@ -1133,7 +1133,34 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.deepEqual([state.outcome,state.failure_code],[kind,null])
       return state.worker_run_id
     }
+    // A newly enrolled device controls new chats, even when a caller
+    // supplies a cloud machine. Only an existing hosted turn stays hosted.
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getBotModelMenu } = await import('../app/actions/execution-settings')
+    const { relayForeman } = await import('../lib/threads/device-relay')
+    const session = await threadActionSession(p.id,p.workspaceId)
+    const device = { ownerId: p.id, deviceId: p.deviceId, tokenId: randomUUID() }
+    await relayForeman(device, { action: 'configure', model: 'device-eve' })
+    const bot = await session.run(() => getBotModelMenu(p.botId,p.workspaceId))
+    assert.equal(bot.current.kind,'device')
+    await assert.rejects(submit({ machine: plan.machine, requestId: randomUUID() }), { code:'threadModelUnavailable' })
+    const cloudMenu = await session.run(() => getBotModelMenu(p.botId,p.workspaceId,cloud.thread_id))
+    assert.ok(cloudMenu.groups.flatMap(group => group.options).some(option => option.id === input.foremanModel.id))
+    assert.ok(!cloudMenu.groups.some(group => group.kind === 'device'))
+    const { rows:[prior] } = await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE worker_run_id=$1',[cloud.id])
+    const reply = { expectedOwnerId:p.id, expectedWorkspaceId:p.workspaceId, threadId:cloud.thread_id, text:'Follow up',
+      expectedTurnId:prior.attempt_id, expectedLatestRunId:cloud.id, requestId:randomUUID() }
+    for (const id of [bot.current.id,apiKeyOptionId(randomUUID(),'key-model-a')])
+      await assert.rejects(replyFactoryThread(owner,{...reply, foremanModel:{id}}),{code:'threadModelUnavailable'})
+    await pool.query(`UPDATE device_foremen SET seen_at=now()-interval '2 minutes' WHERE device_id=$1`,[p.deviceId])
     const nextId = await followRepo(cloud,'Check the calculations again.', 'execution', selection)
+    const { rows:[admitted] } = await pool.query(`SELECT execution_device_id,settings,runtime FROM factory_thread_turns
+      WHERE thread_id=$1 AND worker_run_id=$2`,[cloud.thread_id,nextId])
+    assert.equal(admitted.execution_device_id,null)
+    assert.deepEqual(admitted.settings.machine,plan.machine)
+    assert.deepEqual(admitted.settings.foremanModel,input.foremanModel)
+    assert.equal(admitted.runtime.modelSelection.keyId,key.id)
+    await relayForeman(device, { action: 'configure', model: null })
     const followup = (await rows()).find(row => row.id === nextId)
     assert.deepEqual([followup.thread_id, followup.issueId, followup.stage], [cloud.thread_id, cloud.issueId, 'execute'])
     assert.equal(followup.machine, 'running')
@@ -1181,8 +1208,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     }))
     const { store, reconcile } = factoryRuntimeForBot(p.botId)
     const { getThreadModelMenu } = await import('../app/actions/agents')
-    const { threadActionSession } = await import('./support/thread-action-request')
-    const session = await threadActionSession(p.id,p.workspaceId)
     const menuFor = (expectedLatestRunId:string) => session.run(() => getThreadModelMenu({threadId,expectedLatestRunId}))
     const resumedClaim = await claim(p.deviceId, resumed, p.token)
     assert.equal(resumedClaim.status, 200)
@@ -1778,7 +1803,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       paused: 'an interrupted park retries cleanup after the provider was already observed paused',
       interrupted: 'recovery delivers the original reply after a committed park loses its wake',
     }
-    for (const [scenario, name] of Object.entries(registrationCases)) await t.test(name, async () => {
+    for (const [scenario, name] of Object.entries(registrationCases)) await t.test(name, async t => {
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const initial = await enqueue({ model: 'key-model-a', interactive: true })
       const requestId = randomUUID()
@@ -1793,6 +1818,13 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       machines.beforeNextRegistrationAck(async device => {
         await take(initial, device)
         await sendThreadMessage(userId, initial.id, reply.text, 'user', requestId, 'queue')
+        if (scenario === 'registered') {
+          const { relayForeman } = await import('../lib/threads/device-relay')
+          const local = { ownerId:userId, deviceId:randomUUID(), tokenId:randomUUID() }
+          await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled) VALUES ($1,$2,'Laptop','local',true)`,[local.deviceId,userId])
+          await relayForeman(local,{ action:'configure',model:'device-eve' })
+          t.after(() => relayForeman(local,{ action:'configure',model:null }))
+        }
         await finish()
         assert.equal((await read(initial.id)).status, 'succeeded')
         assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])

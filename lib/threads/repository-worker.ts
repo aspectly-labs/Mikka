@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { agentRuns } from '../db/schema'
+import { rethrowIdentityFailure, revalidateExecutionIdentity } from '../execution-identity'
 import { AgentProfileError, assertFrozenModelTarget, assertProfileSelection, type AgentProfileDispatchResult } from '../factory/agent-profile'
 import type { Delegation } from '../factory/foreman-decision'
 import { registerFactoryProfile } from '../factory/transaction'
@@ -14,7 +15,7 @@ import { readTaskThreadRun } from '../thread-dispatch'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import type { StandaloneAdmission } from './standalone-input'
 
-type Continuation = Pick<StandaloneAdmission, 'userId' | 'workspaceId' | 'botId' | 'machine' | 'threadId'> & {
+type Continuation = Pick<StandaloneAdmission, 'userId' | 'workspaceId' | 'botId' | 'machine' | 'threadId' | 'repositoryKey' | 'environmentId'> & {
   foremanAttemptId: string
   previousRunId?: string
   workerModel?: ThreadModelChoice
@@ -42,6 +43,7 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
       AND h.output->>'foremanOutcome'='execution' AND h.output->'delegation'=${JSON.stringify(decision)}::jsonb
     JOIN factory_tasks t ON t.id=${prior.taskId} AND t."userId"=f.owner_id AND t."workspaceId"=f.workspace_id
       AND t."botId"=f.bot_id AND t."issueId"=${issueId} AND t.stage=${prior.currentStage} AND t.status=${prior.status}
+      AND (NOT t.route ? 'outcome' OR t.route->>'outcome'=${decision.outcome})
       AND t."attemptId"=${prior.currentAttemptId} AND t.revision=${prior.revision}
       AND t."candidateId" IS NOT DISTINCT FROM ${prior.candidateId}::uuid
     JOIN factory_attempts a ON a."taskId"=t.id AND a.id=${prior.attemptId}
@@ -61,6 +63,14 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
   const previous = await readTaskThreadRun(client, userId, previousRunId)
   if (!run?.finishedAt || !previous || previous.threadId !== threadId || previous.agentId !== run.agentId)
     throw new ActionFailureError('threadCannotContinue')
+  if (!input.repositoryKey) {
+    const execution = run.agentDefinition?.projectExecution
+    if (execution?.repositoryKey !== null || execution.workspaceId !== workspaceId || execution.environment?.id !== input.environmentId ||
+        run.agentDefinition?.repositoryAdmission || previous.remoteUrl !== null || !run.deviceRepoId)
+      throw new ActionFailureError('threadCannotContinue')
+    if (!workerModel && (await revalidateExecutionIdentity(client, run).catch(rethrowIdentityFailure))?.workspaceId !== workspaceId)
+      throw new ActionFailureError('executionAccountUnavailable')
+  }
   if (!previous.runModel) throw new ActionFailureError('threadModelUnavailable')
   const selection = await resolveContinuationRunModel(userId, run, previous, workerModel, true)
   if (machine.kind === 'device' ? previous.cloud || run.deviceId !== machine.deviceId || (machine.agentId && machine.agentId !== run.agentId)
@@ -85,7 +95,7 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
     ? { kind: 'device' as const, model, entry, deviceId: machine.deviceId, agentId: run.agentId, subscriptionBindingId }
     : { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
   const dispatch: AgentProfileDispatchResult = { target, selectionMode: modelDispatch.mode, agentProfile }
-  return { previousRunId, dispatch, modelDispatch, agentId: run.agentId, readOnly: previous.readOnly, subscriptionBindingId,
+  return { previousRunId, dispatch, modelDispatch, agentId: run.agentId, deviceRepoId: run.deviceRepoId, readOnly: previous.readOnly, subscriptionBindingId,
     threadSubmission: workerModel && {
       mode: 'continuation', requestedRunId: previousRunId, requestId: receipt.requestId,
       modelKey: threadModelKey(workerModel), modelEffort: workerModel.effort, modelActor: 'human',

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { blueprintDigest, CORE_FACTORY_BLUEPRINT, type FactoryBlueprint } from './blueprint-spec'
 import { evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
-import { blueprintWorker } from './blueprint-authority'
+import { answeredWorker, blueprintWorker } from './blueprint-authority'
 import { FactoryError, FACTORY_OUTCOMES } from './contract'
 
 // Server-only predecessor binding. An owner reply is evaluated in the context
@@ -43,8 +43,11 @@ function followUpDecision(prior: z.infer<typeof continuation>, outcome: Delegati
     if (prior.issueId) throw new FactoryError('factoryTransition')
     return resolveBlueprintIntake(definition,{outcome,needsSpec:false})
   }
-  const source = blueprintWorker(prior.stage, prior.path, definition)
-  if (!prior.issueId || (prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId)) {
+  const currentExecution = prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId
+  const source = prior.issueId && currentExecution && prior.stage === 'execute' && prior.status === 'passed' && outcome === 'answer'
+    ? answeredWorker(prior.path, definition)
+    : blueprintWorker(prior.stage, prior.path, definition)
+  if (!prior.issueId || currentExecution) {
     if (source.stage !== 'execute') throw new FactoryError('factoryTransition')
     return { stage:source.stage, transitionIds:[] as string[], resumedVia:source.via }
   }

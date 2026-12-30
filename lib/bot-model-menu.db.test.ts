@@ -104,9 +104,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     };
     const claude = await connection("alice", workspace, "claude", "connected", quota(0.2, FUTURE));
     const codex = await connection("alice", workspace, "codex");
-    await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id=$1`, [claude]);
     const gone = await connection("alice", workspace, "claude", "disconnected");
     const bobs = await connection("bob", workspace, "claude");
+    await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id IN ($1,$2)`, [claude, bobs]);
     const otherWs = await connection("alice", elsewhere, "claude");
     const sonnet = await binding("alice", workspace, claude, "claude-sonnet-fixture", "claude_cpa");
     const opus = await binding("alice", workspace, claude, "claude-opus-fixture", "claude_cpa");
@@ -391,6 +391,31 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(picked.current.id, optionFor(picked, "claude-opus-fixture"));
     assert.equal(picked.current.chosen, true);
 
+    await t.test("matching subscription names distinguish every route and the current account", async () => {
+      await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id=$1`, [otherWs]);
+      try {
+        const { groups, current } = await botModelMenu(pool, settings, alice, botA);
+        const [first, second] = groups;
+        assert.notEqual(first.credentialLabel, second.credentialLabel);
+        for (const [group, id] of [[first, claude], [second, otherWs]] as const) {
+          assert.ok(group.credentialLabel?.startsWith("alice-claude@example.test …"));
+          assert.ok(group.credentialLabel?.endsWith(id.slice(-6)));
+          for (const option of group.options) assert.equal(option.route?.label, group.credentialLabel);
+        }
+        assert.equal(current.credentialLabel, first.credentialLabel);
+        assert.equal(current.route?.label, first.credentialLabel);
+        // A saved binding resolves independently even if no model from that connection is listed.
+        await pool.query(`UPDATE byos_connections SET "modelCatalog"='{"revision":"1","models":[]}' WHERE id=$1`, [claude]);
+        const unlisted = await botModelMenu(pool, settings, alice, botA);
+        assert.ok(!unlisted.groups.some(group => group.options.some(option => option.route?.connectionId === claude)));
+        assert.equal(unlisted.current.credentialLabel, first.credentialLabel);
+        assert.equal(unlisted.current.route?.label, first.credentialLabel);
+      } finally {
+        await pool.query('UPDATE byos_connections SET "modelCatalog"=NULL WHERE id=$1', [claude]);
+        await pool.query('UPDATE byos_connections SET "accountLabel"=NULL WHERE id=$1', [otherWs]);
+      }
+    });
+
     // 5. A disconnected account remains selected until the owner picks another.
     await settings.setBotModel(alice, botB, gpt);
     const savedB = await botModelPreference(pool, alice, botB);
@@ -658,13 +683,21 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal((await botModelPreference(pool, { ownerId: "bob", workspaceId: workspace }, bobBot)).key?.keyId, teamKey.id);
     await assert.rejects(freezeBotModel({ ownerId: "bob", botId: bobBot, workspaceId: workspace }, dependencies), { code: "executionModelUnknown" });
     // Same model from two keys remains two identifiable credentials.
-    const secondKey = await addApiKey(pool, "alice", { provider: "kimi", apiKey: `test-second-${randomUUID()}` }, { env, fetch: listing });
+    const secondKey = await addApiKey(pool, "alice", { provider: "kimi", apiKey: `test-second-${randomUUID()}-${key.last4}` }, { env, fetch: listing });
     const twoKeys = (await botModelMenu(pool, settings, alice, defaultBot)).groups.filter(group => group.kind === "apiKey" && group.options.some(option => option.modelId === "deepseek-v4-pro"));
     assert.equal(twoKeys.length, 2);
     assert.deepEqual(new Set(twoKeys.map(group => group.options[0].modelKey)), new Set(["deepseek/deepseek-v4-pro", "moonshotai/deepseek-v4-pro"]));
-    assert.deepEqual(new Set(twoKeys.map(group => group.credentialLabel)), new Set([`····${key.last4}`, `····${secondKey.last4}`]));
+    assert.notEqual(twoKeys[0].credentialLabel, twoKeys[1].credentialLabel);
+    for (const group of twoKeys) {
+      const route = group.options[0].route!;
+      assert.ok(group.credentialLabel?.startsWith(`····${key.last4} …`));
+      assert.ok(group.credentialLabel?.endsWith(route.connectionId!.slice(-6)));
+      assert.equal(route.label, group.credentialLabel);
+    }
     // A saved key no longer offering this model blocks the turn, even with another matching key.
-    await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
+    const { current } = await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
+    assert.equal(current.credentialLabel, twoKeys.find(group => group.options[0].route?.connectionId === key.id)!.credentialLabel);
+    assert.equal(current.route?.label, current.credentialLabel);
     await pool.query(`UPDATE model_api_keys SET models='[]'::jsonb WHERE id=$1`, [key.id]);
     const lostKeyMenu = await botModelMenu(pool, settings, alice, defaultBot);
     assert.deepEqual([lostKeyMenu.current.kind, lostKeyMenu.current.chosen, lostKeyMenu.current.available], ["none", true, false]);

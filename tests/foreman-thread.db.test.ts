@@ -61,6 +61,24 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(menu?.current.route?.source,'device')
   const id=menu!.current.id
   const otherModel=menu!.groups[0].options[1].id
+  await t.test('two equally named machines offering the same model have distinct labels and keep the original selection',async () => {
+    const another=randomUUID()
+    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled)
+      SELECT $2,"ownerId",name,'local',true FROM devices WHERE id=$1`,[deviceId,another])
+    try {
+      await pool.query(`INSERT INTO device_foremen(device_id,owner_id,model,models)
+        SELECT $2,owner_id,model,models FROM device_foremen WHERE device_id=$1`,[deviceId,another])
+      const paired=await deviceModelMenu(owner,botId)
+      assert.equal(paired?.current.id,id)
+      const same=paired!.groups.flatMap(group=>group.options).filter(option=>option.modelId==='qwen')
+      assert.equal(same.length,2)
+      assert.equal(new Set(same.map(option=>option.route?.label)).size,2)
+      assert.equal(paired?.current.route?.label,same.find(option=>option.id===id)?.route?.label)
+      for (const option of same) assert.ok(option.route?.label.endsWith(option.route.connectionId!.slice(-6)))
+    } finally {
+      await pool.query('DELETE FROM devices WHERE id=$1 AND "ownerId"=$2',[another,p.id])
+    }
+  })
   const submission={...identity,requestId:randomUUID(),botId,message:'What is in this project?',foremanModel:{id}}
   await assert.rejects(startFactoryThread(owner,{...submission,expectedOwnerId:other.id}),{code:'authRequired'})
   await assert.rejects(startFactoryThread(owner,{...submission,machine:{kind:'cloud'}}),{code:'executionPlaceInvalid'})
@@ -260,7 +278,12 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const {writeTransaction}=await import('../lib/operations/write-transaction')
   await writeTransaction(pool, tx=>syncDirectTurn(tx,active.id,p.id))
   await assert.rejects(sendThreadMessage(p.id,active.id,'late steer','user',randomUUID()),{code:'threadReplaced'})
+  const {readThreadHistory}=await import('../lib/thread-history-read')
+  const delivered = async () => (await readThreadHistory([active.id],'latest',undefined,true))
+    .chunks.filter(row => row.chunk.type === 'text').map(row => row.chunk.text)
+  assert.deepEqual(await delivered(), ['Wrote the document.'])
   assert.equal(await deliverQueuedThreadReply(pool,p.id,active.id),true)
+  assert.deepEqual(await delivered(), ['Wrote the document.'], 'an active Foreman does not hide a Worker result')
   const explanation = (await next())!
   assert.ok(explanation)
   assert.equal(explanation.threadId,replied.threadId)
@@ -274,6 +297,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(section.threadId,explanation.threadId)
   assert.deepEqual((await queueView()).queued,[])
   await complete(section,'answer','The opening section.')
+  assert.deepEqual(await delivered(), ['Wrote the document.'], 'answers keep earlier Worker results')
   assert.equal(await next(),null)
   await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
   assert.equal(await next(),null)
@@ -285,6 +309,19 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const {rows:[sent]}=await pool.query('SELECT status,"sentRunId" FROM thread_queued_messages WHERE "userId"=$1 AND "requestId"=$2',[p.id,queuedId])
   assert.deepEqual(sent,{status:'sent',sentRunId:null})
 
+  const { threadActionSession, inRequest } = await import('./support/thread-action-request')
+  const { getBotModelMenu, chooseBotModel } = await import('../app/actions/execution-settings')
+  const session = await threadActionSession(p.id,workspaceId)
+  const secondBot = await seedBoundBot(pool,workspaceId,p.id)
+  const privateThread = await startFactoryThread(owner,{...submission,requestId:randomUUID(),botId:secondBot,foremanModel:{id:otherModel}})
+  const privateTurn = (await next())!
+  await complete(privateTurn,'answer','Device only')
+  const menuForThread = () => getBotModelMenu(secondBot,workspaceId,privateThread.threadId)
+  assert.equal((await session.run(menuForThread)).current.route?.source,'device')
+  await assert.rejects(inRequest(new Request('https://install.test/'),menuForThread),{code:'authRequired'})
+  await assert.rejects(session.run(() => getBotModelMenu(botId,workspaceId,privateThread.threadId)),{code:'runNotFound'})
+  await assert.rejects(session.run(() => getBotModelMenu(botId,workspaceId,home.threadId)),{code:'runNotFound'})
+
   await bot('Stop this')
   const stopped=(await next())!
   assert.deepEqual(await post({action:'configure',model:null}),{configured:false})
@@ -294,10 +331,47 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const unavailable = await deviceModelMenu(owner,botId)
   assert.deepEqual([unavailable?.current.kind, unavailable?.current.chosen, unavailable?.current.available], ['none',true,false])
   await assert.rejects(bot('No fallback'),{code:'threadModelUnavailable'})
+  const { apiKeyOptionId } = await import('../lib/bot-model-menu-view')
+  const hosted = { id:apiKeyOptionId(claude.id,two.model) }
+  await assert.rejects(startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:hosted}),{code:'threadModelUnavailable'})
+  // This Bot has no saved default. Its thread must still stay on the device.
+  assert.deepEqual((await session.run(menuForThread)).groups,[])
+  await assert.rejects(replyFactoryThread(owner,{...identity,threadId:privateThread.threadId,expectedTurnId:privateTurn.attemptId,
+    requestId:randomUUID(),text:'Stay local',foremanModel:hosted,machine:{kind:'cloud'}}),{code:'threadModelUnavailable'})
+  await assert.rejects(startFactoryThread(owner,{...submission,foremanModel:hosted}),{code:'submissionConflict'})
+  await t.test('an identical device cannot replace the private Foreman or its chosen model', async t => {
+    const twin = randomUUID()
+    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled)
+      SELECT $2,"ownerId",name,'local',true FROM devices WHERE id=$1`,[deviceId,twin])
+    const { relayForeman } = await import('../lib/threads/device-relay')
+    const actor = { ownerId:p.id,deviceId:twin,tokenId:randomUUID() }
+    await relayForeman(actor,{ ...setup,action:'configure' })
+    t.after(async () => { await relayForeman(actor,{action:'configure',model:null}) })
+    const otherMenu = await session.run(() => getBotModelMenu(secondBot,workspaceId))
+    assert.equal(otherMenu.current.route?.connectionId,twin)
+    const replacement = otherMenu.groups.flatMap(group=>group.options).find(option=>option.modelId==='llama')!
+    const unavailable = await session.run(menuForThread)
+    assert.deepEqual([unavailable.current.kind,unavailable.current.chosen,unavailable.groups],['none',true,[]])
+    const followUp = {...identity,threadId:privateThread.threadId,expectedTurnId:privateTurn.attemptId,
+      requestId:randomUUID(),text:'Stay on the same device'}
+    const move = {...followUp,foremanModel:{id:replacement.id},machine:{kind:'device',deviceId:twin}}
+    await assert.rejects(replyFactoryThread(owner,move),{code:'threadModelUnavailable'})
+    await post(setup)
+    const restored = await session.run(menuForThread)
+    assert.equal(restored.current.id,otherModel)
+    assert.deepEqual(restored.groups.flatMap(group=>group.options.map(option=>option.id)),[id,otherModel])
+    await assert.rejects(replyFactoryThread(owner,move),{code:'threadModelUnavailable'})
+    await replyFactoryThread(owner,{...followUp,foremanModel:{id}})
+    const sameDevice=(await next())!
+    assert.deepEqual([sameDevice.threadId,sameDevice.model],[privateThread.threadId,'qwen'])
+    await complete(sameDevice,'answer','Still here')
+    assert.equal((await session.run(menuForThread)).current.id,id)
+  })
   assert.deepEqual(await post({ ...setup, model:'llama', models:['llama'] }),{configured:true})
   assert.equal((await deviceModelMenu(owner,botId))?.current.kind,'none')
   await assert.rejects(startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:undefined}),{code:'threadModelUnavailable'})
-  await deviceModelMenu(owner,botId,otherModel)
+  assert.deepEqual(await session.run(() => chooseBotModel(botId,'')),{error:'threadModelUnavailable',params:undefined})
+  await session.run(() => chooseBotModel(botId,otherModel))
   await post(setup)
   await assert.rejects(bot('Stale option'),{code:'threadModelUnavailable'})
   assert.equal((await deviceModelMenu(owner,botId))?.current.id,otherModel)
@@ -310,9 +384,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     [['Which user?','qwen'],['Start with sign-in.','qwen'],['Done','llama']])
 
   await t.test('page earlier answers by their real Factory turns, including the opening exchange', async () => {
-    const { threadActionSession } = await import('./support/thread-action-request')
     const { getIssueThread, getOlderIssueThread } = await import('../app/actions/agents')
-    const session = await threadActionSession(p.id,workspaceId)
     const opened = await startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:{id:otherModel},message:'Q0'})
     const answer = async (n: number) => {
       const turn = await next()
@@ -346,6 +418,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual(cancelled.foreman.turns.map(turn=>[turn.outcome,turn.modelLabel]),[['answer','qwen'],['cancelled',undefined]])
     await assert.rejects(older(threadId),{code:'runNotFound'})
     const peer = await threadActionSession(other.id,other.workspaceId)
+    await assert.rejects(peer.run(() => getBotModelMenu(other.botId,other.workspaceId,opened.threadId)),{code:'runNotFound'})
     await assert.rejects(peer.run(() => getOlderIssueThread(null,opened.threadId,{turnId:before})),{code:'runNotFound'})
   })
 

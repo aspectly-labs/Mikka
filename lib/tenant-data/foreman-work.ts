@@ -44,10 +44,10 @@ export async function firstWorkerAnchor(client: Pick<PoolClient,'query'>,
     settings:{machine, repositoryKey:row.repositoryKey ?? undefined}, question:row.question }
 }
 
-/** Reuse a repository thread only when this is still its latest completed
+/** Reuse an issue thread only when this is still its latest completed
  * worker. Triage may have taken time while the task moved on. Never attach a
  * new request by repository name, or overwrite a pending plan decision. */
-export async function existingIssue(client: PoolClient, input: { userId:string; workspaceId:string; botId:string; environmentId:string; threadId?:string; previousRunId?:string; repositoryKey:string; machine: TaskDestination }) {
+export async function existingIssue(client: PoolClient, input: { userId:string; workspaceId:string; botId:string; environmentId:string; threadId?:string; previousRunId?:string; repositoryKey?:string; machine: TaskDestination }) {
   const { userId, workspaceId, botId, environmentId, threadId, previousRunId, machine, repositoryKey } = input
   const { rows: [issue] } = await client.query(...pgStatement(sql`SELECT i.id,i.title,i.content FROM threads t
     JOIN ${issues} i ON i.id=t.issue_id AND i."workspaceId"=t.workspace_id
@@ -59,7 +59,8 @@ export async function existingIssue(client: PoolClient, input: { userId:string; 
     WHERE t.id=${threadId} AND t.owner_id=${userId} AND t.workspace_id=${workspaceId} AND t.bot_id=${botId} AND t.environment_id=${environmentId}
       AND t.kind='work' AND t.archived_at IS NULL AND r.id=${previousRunId} AND r."finishedAt" IS NOT NULL
       AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."conversationArchivedAt" IS NULL
-      AND r."agentDefinition"#>>'{projectExecution,repositoryKey}'=${repositoryKey} AND ft.stage NOT IN ('spec','publish')
+      AND r."agentDefinition"#>'{projectExecution,repositoryKey}'=${JSON.stringify(repositoryKey ?? null)}::jsonb
+      AND ft.stage NOT IN ('spec','publish')
       AND (${machine.kind === 'device' ? machine.deviceId : null}::uuid IS NULL OR r."deviceId"=${machine.kind === 'device' ? machine.deviceId : null})
       AND NOT EXISTS (SELECT 1 FROM ${agentRuns} fresh WHERE fresh.thread_id=t.id AND fresh."deletedAt" IS NULL
         AND fresh."finishedAt" IS NULL)

@@ -222,6 +222,30 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       'the previous worker credential cannot operate after handoff')
   })
 
+  await t.test('a computer task continues only with its own desktop, account and non-PR route', async t => {
+    const { submitHostedWorker } = await import('./support/hosted-thread')
+    for (const [reason, change, code] of [
+      ['missing binding', `UPDATE agent_runs SET "agentDefinition"="agentDefinition"#-'{projectExecution,repositoryKey}' WHERE id=$1`, 'threadCannotContinue'],
+      ['PR route', `UPDATE factory_tasks SET route=route||'{"outcome":"pull_request"}' WHERE id=(SELECT "taskId" FROM factory_attempts WHERE "runId"=$1)`, 'threadCannotContinue'],
+      ['invalid outcome', `UPDATE factory_tasks SET route=route||'{"outcome":"unknown"}' WHERE id=(SELECT "taskId" FROM factory_attempts WHERE "runId"=$1)`, 'threadCannotContinue'],
+      ['lost sandbox', `UPDATE thread_machines SET "sandboxId"=NULL WHERE "runId"=$1`, 'executionPlaceInvalid'],
+      ['different workspace', `UPDATE device_repos SET "repoPath"='/unrelated' WHERE id=(SELECT "deviceRepoId" FROM agent_runs WHERE id=$1)`, 'executionPlaceInvalid'],
+      ['different payer', `UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,billingAccount,model,resourceId}','"other"') WHERE id=$1`, 'executionAccountUnavailable'],
+    ] as const) await t.test(reason, async t => {
+      const { id, workspaceId, botId, issueId, binding } = await person('desktop-composer')
+      const first = await steps.dispatchComputerThread(id, { botId, issueId, harness: 'codex' }, randomUUID())
+      assert.ok('runId' in first, JSON.stringify(first))
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [first.runId])
+      await recordNativeExit(first.runId)
+      assert.equal((await pool.query(change, [first.runId])).rowCount, 1)
+      const turn = await submitHostedWorker(t, pool, { ownerId: id, workspaceId, botId, runId: first.runId,
+        text: 'Update the document on this desktop.', modelId: binding })
+      assert.partialDeepStrictEqual(turn, { outcome: 'failed', failure_code: code, worker_run_id: null })
+      assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 1)
+      assert.equal(await count('SELECT count(*)::int AS n FROM run_publications WHERE "issueId"=$1', [issueId]), 0)
+    })
+  })
+
   await t.test('the public computer API rejects manual providers before delivery and keeps its repository after parent device replacement', async () => {
     const a = await person('public-composer');
     const issueId = await anotherTask(a.id,39);
@@ -278,6 +302,85 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(await count(`SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1 AND harness='codex'`, [a.botId]), 0)
     } finally { httpOwner=null; }
   });
+
+  for (const repository of [true, false]) await t.test(`a submitted answer keeps its verified Worker and read-only authority across further inspections (repository: ${repository})`, async t => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { resumeHostedWorker } = await import('./support/hosted-thread')
+    const a = await person('cloud-answered-' + repository)
+    const { runId } = (repository
+      ? await steps.dispatchRun(a.id, {
+        model: { harness: 'codex' }, issueId: a.issueId, repo: 'octo/repo',
+        readOnly: true, requestKey: `dispatch:${randomUUID()}`,
+      }, undefined, a.botId)
+      : await steps.dispatchComputerThread(a.id, {
+        botId: a.botId, issueId: a.issueId, harness: 'codex', readOnly: true,
+      }, `call-${randomUUID()}`, undefined, undefined, a.botId)) as unknown as { runId: string }
+    const runtime = factoryRuntimeForBot(a.botId)
+    const state = async (id:string) => (await pool.query(`SELECT r."agentDefinition" AS worker,r."continuesRunId",r.thread_id,t.id,
+        t.status,t.stage,t.route,t."candidateId",att.output->'blueprint' AS path,m.state AS machine,i.status AS board
+      FROM agent_runs r JOIN factory_attempts att ON att."runId"=r.id
+      JOIN factory_tasks t ON t.id=att."taskId" JOIN issues i ON i.id=t."issueId"
+      JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1 AND r."userId"=$2`, [id,a.id])).rows[0]
+    const original = await state(runId)
+    const complete = async (previous:string) => {
+      await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`,
+        [previous, 'read-' + previous])
+      await persistRunCompletion(a.id, previous, { stopReason:'submitted', report: emptyRunReport('I traced the call.') })
+      await runtime.reconcile.run(a.id, previous)
+      await recordNativeExit(previous)
+      const done = await state(previous)
+      assert.deepEqual([done.status, done.stage, done.route.outcome, done.candidateId], ['passed','execute','answer',null])
+      assert.equal(done.board, 'done')
+      return done
+    }
+    let previous = runId
+    for (const text of ['Check the other call site.', 'Inspect the desktop caller too.']) await t.test(text, async step => {
+      const done = await complete(previous)
+      if (previous === runId && repository) {
+        const { threadForemanHost } = await import('../lib/threads/foreman-intake')
+        const { deviceModelMenu } = await import('../lib/threads/device-models')
+        const { relayForeman } = await import('../lib/threads/device-relay')
+        const actor = {ownerId:a.id,workspaceId:a.workspaceId,deviceId:randomUUID(),tokenId:randomUUID()}
+        await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,$2,'Local','local')`,[actor.deviceId,a.id])
+        await relayForeman(actor,{action:'configure',model:'device-eve'})
+        try {
+          const host = await threadForemanHost(actor,a.botId,done.thread_id)
+          const local = await deviceModelMenu(actor,a.botId,{host})
+          assert.deepEqual(local?.groups, [], 'a cloud Worker does not offer a mismatched local machine')
+          assert.equal(local?.current.available,false)
+        } finally {
+          await relayForeman(actor,{action:'configure',model:null})
+        }
+      }
+      const next = await resumeHostedWorker(step, pool, {
+        ownerId: a.id, workspaceId: a.workspaceId, botId: a.botId, runId: previous, text, modelId: a.binding,
+      })
+      const started = await state(next.runId)
+      assert.deepEqual([started.machine,started.board], ['running','todo'])
+      assert.deepEqual([started.id, started.thread_id, started.continuesRunId], [original.id, original.thread_id, previous])
+      assert.deepEqual([started.route.outcome, started.worker.readOnly, started.worker.subscription], ['answer', true, original.worker.subscription])
+      assert.deepEqual((await state(previous)).path, done.path, 'the completed path is immutable')
+      previous = next.runId
+    })
+    await complete(previous)
+    const { rows: versions } = await pool.query(`SELECT status,actor_type FROM issue_versions WHERE "issueId"=$1 AND revision>1 ORDER BY revision`,[a.issueId])
+    assert.deepEqual(versions.map(v=>[v.status,v.actor_type]),[
+      ['done','system'],['todo','user'],['done','system'],['todo','user'],['done','system'],
+    ])
+    // The owner touched the board after the automated close. A stale request
+    // has no right to overwrite the newer revision or to allocate a machine.
+    const status = repository ? 'canceled' : 'done'
+    await pool.query(`UPDATE issues SET status=$2,revision=revision+1 WHERE id=$1`, [a.issueId,status])
+    const { submitHostedWorker } = await import('./support/hosted-thread')
+    const refused = await submitHostedWorker(t,pool,{
+      ownerId:a.id,workspaceId:a.workspaceId,botId:a.botId,runId:previous,text:'Check it again.',modelId:a.binding,
+    })
+    assert.partialDeepStrictEqual(refused,{outcome:'failed',failure_code:'threadCannotContinue',worker_run_id:null})
+    assert.equal((await state(previous)).board,status)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE thread_id=$1',[original.thread_id]),3)
+  })
 
   await t.test('the public computer API names an Agent with no usable model as agentNoModel, linking to 模型与订阅', async () => {
     // Only a Codex subscription is connected: Claude Code has nothing in 优先使用的模型 and no subscription or key.
@@ -1428,7 +1531,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     })
   })
 
-  for (const parentState of ['running', 'sleeping'] as const) await t.test(`a no-repository desktop deliverable gets independent checks and human acceptance with its parent ${parentState}`, async () => {
+  for (const parentState of ['running', 'sleeping'] as const) await t.test(`a no-repository desktop deliverable gets independent checks and human acceptance with its parent ${parentState}`, async t => {
     const personState = await person(`factory-desktop-${parentState}`)
     await dispatch(personState.id, personState.issueId, personState.botId)
     const issueId = await seedIssue(pool, personState.id)
@@ -1528,6 +1631,20 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }))
     assert.equal(accepted.status, 'accepted')
     assert.deepEqual([(await current()).stage, (await current()).status], ['approval', 'passed'])
+    if (parentState === 'sleeping') {
+      await recordNativeExit(review.runId)
+      const placement = await machinePlacement(review.runId)
+      const next = await (await import('./support/hosted-thread')).resumeHostedWorker(t, pool, {
+        ownerId: personState.id, workspaceId: personState.workspaceId, botId: personState.botId, runId: review.runId,
+        text: 'Update the desktop delivery with another section.', modelId: personState.binding,
+      })
+      assert.partialDeepStrictEqual(await current(), { id: pending.id, stage: 'execute', runId: next.runId })
+      assert.deepEqual(await machinePlacement(next.runId), placement)
+      const { rows: [continued] } = await pool.query(`SELECT n."continuesRunId",n."deviceRepoId"=p."deviceRepoId" AS workspace,
+        n."agentDefinition"->'subscription'=p."agentDefinition"->'subscription' AS account
+        FROM agent_runs n JOIN agent_runs p ON p.id=$2 WHERE n.id=$1`, [next.runId, result.runId])
+      assert.deepEqual(continued, { continuesRunId: result.runId, workspace: true, account: true })
+    }
   })
 
   // These regressions drive the ordinary cloud entry points. The real PG

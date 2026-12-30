@@ -41,7 +41,7 @@ export async function queueLocalFactoryEntry(input: Admission, workspaceId: stri
   try {
     const result = await queueFactoryTask(pool, userId, {
       issueId, botId, agentId, deviceRepoId, key, note, sourceEventId, previousRunId, fork,
-      independent: previousRunId ? undefined : true,
+      readOnly: definition.readOnly, independent: previousRunId ? undefined : true,
       selection: [definition.model, definition.apiKey?.keyId, definition.subscription?.bindingId, definition.readOnly,
         input.sourceRunId, input.delegation, input.threadSubmissionId, input.pinnedEnvironmentId, input.refreshTaskEnvironment],
       queue: async (tx, _user, _request, _bot, context) => {

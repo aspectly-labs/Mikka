@@ -528,7 +528,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
 
     await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model, source: { kind: 'subscription', connectionId: claude.connection } }))
     const foremanModel = { id: 'device:' + deviceId + ':device-eve' }
-    await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async () => {
+    await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async t => {
       const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
       const { relayForeman } = await import('../lib/threads/device-relay')
       const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
@@ -556,6 +556,16 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         const runtime=(await import('../lib/factory/runtime')).factoryRuntimeForBot(botId)
         await runtime.reconcile.run(ownerId,runId)
         const initial=await prior()
+        const other = { ownerId, deviceId:randomUUID(), tokenId:randomUUID() }
+        await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled)
+          SELECT $2,"ownerId",name,'local',true FROM devices WHERE id=$1`,[deviceId,other.deviceId])
+        await relayForeman(other,{action:'configure',model:'device-eve'})
+        t.after(async () => { await relayForeman(other,{action:'configure',model:null}) })
+        const { getBotModelMenu } = await import('../app/actions/execution-settings')
+        const menu = await withActivitySession(ownerId,() => getBotModelMenu(botId,workspaceId,threadId),workspaceId)
+        assert.deepEqual(menu.groups.flatMap(group => group.options.map(option => option.id)),[foremanModel.id])
+        await assert.rejects(replyFactoryThread(scope,{...request,foremanModel:{id:'device:'+other.deviceId+':device-eve'}}),
+          {code:'threadModelUnavailable'})
         await Promise.all([replyFactoryThread(scope,request),replyFactoryThread(scope,request)])
         const claimed=await relayForeman(actor,{action:'next'})
         assert.ok('job' in claimed && claimed.job)

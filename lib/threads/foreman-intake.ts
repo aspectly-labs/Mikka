@@ -23,7 +23,7 @@ import { readOwnedThread } from '../thread-lifecycle-owner'
 import { factoryThreadStart, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
 import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
-import { deviceModelForTurn } from './device-models'
+import { deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -35,7 +35,7 @@ type Request = {
   hash: string
 }
 type Target = ForemanScope & { environmentId: string }
-type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null }
+type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null; host?: ForemanHost }
 type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; device?:boolean }
 
 function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string }, message: string): Request {
@@ -58,7 +58,7 @@ async function replay(client: Pick<PoolClient,'query'>, req: Request): Promise<R
   return { input: { ...req.owner, botId: row.bot_id, threadId: row.thread_id, attemptId: row.attempt_id }, duplicate: true, settled: row.settled, device:row.device }
 }
 
-async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string, runId?: string, revalidate=false): Promise<Previous> {
+async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string, runId?: string, purpose: 'reply' | 'menu' | 'revalidate' = 'reply'): Promise<Previous> {
   const { rows: [row] } = await client.query<Previous & { runtime: HostedRuntimeSnapshot; execution_device_id: string | null }>(`SELECT f.attempt_id AS "attemptId",f.bot_id AS "botId",f.thread_id AS "threadId",
       f.environment_id AS "environmentId",f.settings,f.outcome,f.runtime,f.execution_device_id
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id
@@ -67,20 +67,34 @@ async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: 
     ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1`, [threadId,owner.ownerId,owner.workspaceId])
   if (row) {
     row.settings.foremanModel ??= frozenForemanModel({ ...owner, botId: row.botId }, row.runtime, row.execution_device_id)
-    return { ...row, ...owner }
+    const host: ForemanHost = row.execution_device_id
+      ? { kind:'device', deviceId:row.execution_device_id, optionId:row.settings.foremanModel?.id ?? null }
+      : { kind:'hosted' }
+    return { ...row, ...owner, host }
   }
+  if (purpose === 'menu') runId = (await readOwnedThread(client, { ...owner, threadId }))?.latestRunId
   const first = runId && await firstWorkerAnchor(client, owner.ownerId, threadId, runId)
-  if (!first || first.workspaceId !== owner.workspaceId) throw new ActionFailureError(revalidate ? 'threadReplaced' : 'runNotFound')
+  if (!first || first.workspaceId !== owner.workspaceId) throw new ActionFailureError(purpose === 'revalidate' ? 'threadReplaced' : 'runNotFound')
   if (first.question) throw new ActionFailureError('factoryQuestionNeedsAnswerTool')
-  return { ...first, attemptId:null, outcome:null }
+  const { machine } = first.settings
+  return { ...first, attemptId:null, outcome:null,
+    host: { kind:'worker', deviceId:machine.kind === 'device' ? machine.deviceId : null } }
 }
 
-async function prepare(req: Request, botId: string, settings: ForemanSettings) {
+/** The owner's thread menu and admission use the same persisted binding.
+ * A Worker-originated thread has no private Foreman selection yet. */
+export async function threadForemanHost(owner: Owner, botId: string, threadId: string) {
+  const previous = await latest(pool, owner, threadId, undefined, 'menu')
+  if (previous.botId !== botId) throw new ActionFailureError('runNotFound')
+  return previous.host
+}
+
+async function prepare(req: Request, botId: string, settings: ForemanSettings, host?: ForemanHost) {
   const { ownerId, workspaceId } = req.owner
   await assertCredentialSafeChat(ownerId, req.message)
   if (messageReferences(req.message).length &&
       (await unavailableReferences({ userId: ownerId, workspaceId }, req.message)).length) throw new ActionFailureError('referenceBroken')
-  const device = await deviceModelForTurn(req.owner,botId,settings)
+  const device = await deviceModelForTurn(req.owner,botId,settings,host)
   if(device) return { runtime: { harness: 'ai_sdk' as const, model:device.model }, deviceId:device.deviceId }
   const runtime = await freezeBotModel({ ownerId, workspaceId, botId }, {
     service: () => subscriptionRuntime(), workspace: authorizeSubscriptionWorkspace,
@@ -127,9 +141,11 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     let continuation: Awaited<ReturnType<typeof boundWorkerContext>> | undefined
     if (target.threadId) {
       await client.query('SELECT id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 FOR UPDATE', [threadId,ownerId,workspaceId])
-      const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, true)
+      const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
+      const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
+      if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')
       if (current.attemptId && !current.outcome) throw new ActionFailureError('threadCannotContinue')
       const chain = await readOwnedThread(client, { ownerId, workspaceId, threadId })
       if (chain?.latestRunId !== target.expectedLatestRunId) throw new ActionFailureError('threadReplaced')
@@ -187,7 +203,7 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   if (settings.delivery === 'plan') settings.delivery = 'pull_request'
   delete settings.workerModel
   if (prior.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
-  const runtime = await prepare(req,prior.botId,settings)
+  const runtime = await prepare(req,prior.botId,settings,prior.host)
   return deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId:prior.attemptId, expectedLatestRunId:runId, botId:prior.botId, environmentId:prior.environmentId,
   }))
@@ -231,7 +247,7 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
     await assertWorkerOffer(owner,threadId,expectedLatestRunId,settings.workerModel)
   if (foremanModel) settings.foremanModel = foremanModel
   if (previous.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
-  const runtime = await prepare(req, previous.botId, settings)
+  const runtime = await prepare(req, previous.botId, settings, previous.host)
   return deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId, expectedLatestRunId, botId: previous.botId, environmentId: previous.environmentId,
   }))

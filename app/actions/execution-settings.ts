@@ -1,6 +1,6 @@
 "use server";
 import { clearInactiveDeviceChoice } from "@/lib/tenant-data/device-turns";
-import { deviceModelMenu } from "@/lib/threads/device-models";
+import { deviceModelMenu, type ForemanHost } from "@/lib/threads/device-models";
 import { headers } from "@/lib/server-runtime/headers";
 import { auth } from "@/lib/auth";
 import { ActionFailureError, runAction } from "@/lib/action-error";
@@ -33,10 +33,16 @@ async function chatScope(chatBot: string | null, workspaceId?: string) {
   return { botId, scope: await botModelScope(session.user.id, botId, workspaceId) };
 }
 /** The composer's model menu for a bot, or the Coordinator (`null`). */
-export async function getBotModelMenu(chatBot: string | null, workspaceId?: string) {
+export async function getBotModelMenu(chatBot: string | null, workspaceId?: string, threadId?: string) {
   const { botId, scope } = await chatScope(chatBot, workspaceId);
-  const local = await deviceModelMenu(scope, botId);
-  if (local?.groups.length) return local;
+  let host: ForemanHost | undefined;
+  if (threadId !== undefined) {
+    if (!chatBot || !workspaceId || !z.uuid().safeParse(threadId).success) throw new ActionFailureError("runNotFound");
+    const { threadForemanHost } = await import("@/lib/threads/foreman-intake");
+    host = await threadForemanHost(scope, botId, threadId);
+  }
+  const local = await deviceModelMenu(scope, botId, { host });
+  if (local && (host || local.groups.length)) return local;
   const settings = new ExecutionSettings(pool);
   if (local) return { ...await botModelMenu(pool, settings, scope, botId), current: local.current, chat: undefined };
   // A valid catalogue is immediately usable; optional Fast metadata refreshes in the owned after queue.
@@ -60,7 +66,8 @@ export async function refreshBotModelMenuAction(chatBot: string | null) {
 export async function chooseBotModel(chatBot: string | null, id: string): Promise<ActionResult<BotModelMenu>> {
   return runAction(async () => {
     const { botId, scope } = await chatScope(chatBot);
-    const local = await deviceModelMenu(scope, botId, id);
+    if (typeof id !== "string" || !id) throw new ActionFailureError("threadModelUnavailable");
+    const local = await deviceModelMenu(scope, botId, { save: id });
     if (local) return local;
     const menu = await chooseBotModelFor(pool, new ExecutionSettings(pool), scope, botId, id);
     if (menu.current.kind !== "none") await clearInactiveDeviceChoice(pool, scope, botId);

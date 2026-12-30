@@ -1,3 +1,5 @@
+import { reopenCompletedIssue } from '../tenant-data/factory-board'
+import { boardStatusChanged } from './acceptance'
 import { continuingRequest } from '../tenant-data/foreman-work'
 import { threadModelChoice, threadModelKey } from '../thread-model-choice'
 import { verifiedDelegation } from './foreman-decision'
@@ -101,6 +103,9 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   if (submission?.modelKey && !(task.stage === 'execute' && source.canSelectModel) &&
       !(decision?.stage === 'execute' && source.isProducer && (task.stage === 'review' || task.stage === 'approval')))
     throw new ActionFailureError('threadCannotContinue')
+  const board = decision && task.status === 'passed' ? await reopenCompletedIssue(tx,task) : undefined
+  if (board === 'closed') throw new ActionFailureError('threadCannotContinue')
+  if (board === 'reopened') await boardStatusChanged(tx,task.issueId)
   const previousEpoch = task.sourceEventId
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.
@@ -139,7 +144,7 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
     reason='Owner continued this task with a new request',"updatedAt"=now() WHERE id=$1 RETURNING *`, [task.id, sourceEventId, attemptId])
   await tx.query('INSERT INTO factory_events("taskId","eventId",request,result) VALUES($1,$2,$3,$4)',
     [task.id, eventId, JSON.stringify({ kind: 'request_epoch', sourceEventId, previousEpoch, previousRunId: source.payload.previousRunId, supersededRunIds: stoppedRunIds }),
-      JSON.stringify({ task: next, requestEpoch: sourceEventId })])
+      JSON.stringify({ task: next, requestEpoch: sourceEventId, ...(board === 'reopened' ? {reopened:true} : {}) })])
   await factoryChanged(tx, next)
   return next
 }

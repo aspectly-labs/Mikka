@@ -20,6 +20,12 @@ The reviewed [core definition](../../../lib/factory/core-blueprint.json) supplie
 6. Keep a review read-only. Resolve a requested repair from the producer of the current candidate. The last visible response can belong to an independently configured reviewer. Verify both the last response and the candidate against the locked task and request before using the producer's account. A change requires the pending owner selection for that exact submission and a new provider session.
 7. Reject a missing or changed native credential at admission, claim and device startup. An ambient CLI login cannot supply it. Show the observed model for the original worker attempt, or the recorded model of the Foreman's response. Leave copied or unverified history without a model label.
 
+## Follow-up after completion
+
+A direct reply finishes at handoff. Inspecting files on the user's behalf requires a Worker with a read-only assignment. Its submitted report completes the answer without a candidate, a pull request or a human approval. Retain both the authorized arrival and the exact completion edges. Never reissue a completed grant.
+
+A new inspection or an amendment after acceptance requires a new, verified owner request. Reopen the board only if the completed attempt itself closed that exact revision. Record who requested the new work. Preserve the previous answer or accepted artifact, use the producer's account and working directory, and keep the normal startup checks. An explanation, a retry, or a delayed completion cannot reopen the task. If the person has since closed, cancelled or marked the issue as a duplicate, leave that decision intact.
+
 ## Rationale and evidence
 
 Warp documents [ordered routes](https://docs.warp.dev/factories/blueprints/routes/), [per-worker configuration](https://docs.warp.dev/factories/factory-agents/configuration/) and [credentials for harnesses](https://docs.warp.dev/factories/harnesses/authentication/). Mikka requires explicit account changes to preserve consent, billing and session isolation. An ordered list alone would allow a retry to spend against a different source after a preference change.

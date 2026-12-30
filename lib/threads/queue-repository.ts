@@ -2,6 +2,7 @@ import { existingIssue, bindEmptyWorkThread } from '../tenant-data/foreman-work'
 import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
+import type { Harness } from '@mikka/protocol/harness'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ActionFailureError } from '@/lib/action-error'
 import { activityActor } from '@/lib/activity-actor'
@@ -33,7 +34,6 @@ import type { StandaloneAdmission } from './standalone-input'
 import { verifiedDelegation, type Delegation } from '../factory/foreman-decision'
 
 type RepositoryStart = Omit<StandaloneAdmission, 'sourceRun' | 'selection'> & {
-  repositoryKey: string
   delegation: Delegation
   foremanAttemptId: string
   previousRunId?: string
@@ -47,6 +47,8 @@ function repositoryDelegation(input: RepositoryStart) {
   const decision = verifiedDelegation(input.delegation)
   if (!input.foremanAttemptId || !input.threadId || input.previousRunId !== decision.continuation?.runId ||
       (input.workerModel && (!input.previousRunId || input.model)) || (!input.previousRunId && decision.outcome !== 'pull_request') ||
+      (!input.repositoryKey && (!decision.continuation?.issueId || decision.outcome === 'pull_request' ||
+        decision.stage !== 'execute' || input.machine.kind !== 'cloud')) ||
       (decision.stage !== 'execute' && decision.stage !== 'spec'))
     throw new ActionFailureError('threadCannotContinue')
   return decision
@@ -62,6 +64,21 @@ async function verifyQueuedStage(client: PoolClient, runId: string, sourceEventI
   if (rowCount !== 1) throw new ActionFailureError('threadCannotContinue')
 }
 
+/** The Bot host supplies the registered agent for repository work.
+ * A desktop continuation must already have its own registered checkout. */
+async function cloudWorkspace(client: PoolClient, actor: { userId: string; workspaceId: string }, botId: string,
+  harness: Harness, remote: string | undefined, continuation: Awaited<ReturnType<typeof repositoryWorkerChoice>>) {
+  if (!remote) {
+    if (!continuation?.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+    return { agentId: continuation.agentId, deviceRepoId: continuation.deviceRepoId }
+  }
+  await ensureBotTaskRuntime(pool, actor, botId, client)
+  const runtime = await ensureRecordedBotHarnessRuntime(client, actor, botId, harness, { freshTask: true })
+  if (!runtime || (continuation && continuation.agentId !== runtime.agentId)) throw new ActionFailureError('executionPlaceInvalid')
+  const repo = await ensureDeviceRepository(actor.userId, runtime.deviceId, remote, client)
+  return { agentId: runtime.agentId, deviceRepoId: repo.id }
+}
+
 /** The caller owns the request lock, workspace lease and Factory transaction.
  * Only the admitted Factory queue can allocate this work thread. */
 export async function queueRepositoryThread(client: PoolClient, input: RepositoryStart) {
@@ -70,9 +87,10 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   const planning = decision.stage === 'spec'
   const { needsSpec } = decision
   const scope = { ownerId: userId, workspaceId, botId }
-  const remote = repositoryKey.slice('v2/github.com/'.length)
-  if (!repositoryKey.startsWith('v2/github.com/') || !repositoryBindingMatches(repositoryKey, remote)
-    || !('repo' in await resolveRepository(userId, remote))) throw new ActionFailureError('projectRepositoryDenied')
+  const remote = repositoryKey?.slice('v2/github.com/'.length)
+  if (repositoryKey !== undefined && (!remote || !repositoryKey.startsWith('v2/github.com/') ||
+    !repositoryBindingMatches(repositoryKey, remote) || !('repo' in await resolveRepository(userId, remote))))
+    throw new ActionFailureError('projectRepositoryDenied')
 
   // A team Task may be shared while its thread is private. Keep the person's
   // words in the authenticated source and run note, including on later stages.
@@ -89,7 +107,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   const previous = continuation?.previousRunId ?? input.previousRunId
   const defaults = continuation ? undefined : await readOwnedBotSettings(client, scope, botId)
   const factoryExecution = buildFactoryExecutionEnvelope({
-    entrypoint: 'thread', issueId, requestedOutcome: decision.outcome, hasRepository: true,
+    entrypoint: 'thread', issueId, requestedOutcome: decision.outcome, hasRepository: Boolean(remote),
     needsSpec, readOnly: continuation?.readOnly,
   })
   const writes = !planning && !factoryExecution.readOnly && factoryExecution.githubWriteAllowed
@@ -132,7 +150,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   }
   let runId: string
   if (target.kind === 'device') {
-    if (!device || target.deviceId !== device.deviceId || (device.agentId && target.agentId !== device.agentId))
+    if (!remote || !device || target.deviceId !== device.deviceId || (device.agentId && target.agentId !== device.agentId))
       throw new ActionFailureError('executionPlaceInvalid')
     const local = await queueTaskRun(userId, {
       ...common, agentId: target.agentId, pinnedDeviceId: target.deviceId, repo: remote,
@@ -142,16 +160,12 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   } else {
     if (device) throw new ActionFailureError('executionPlaceInvalid')
     const actor = { userId, workspaceId }
-    await ensureBotTaskRuntime(pool, actor, botId, client)
-    // Repository work runs on its Thread machine, including a parked one.
-    // The Bot host supplies the registered Agent, never the harness install.
-    const runtime = await ensureRecordedBotHarnessRuntime(client, actor, botId, target.harness, { freshTask: true })
-    if (!runtime || (continuation && continuation.agentId !== runtime.agentId)) throw new ActionFailureError('executionPlaceInvalid')
-    const repo = await ensureDeviceRepository(userId, runtime.deviceId, remote, client)
+    const { agentId, deviceRepoId } = await cloudWorkspace(client, actor, botId, target.harness, remote, continuation)
     const subscriptionBindingId = continuation ? continuation.subscriptionBindingId : source.kind === 'subscription'
-      ? await bindAgentToConnection(client, scope, runtime.agentId, target.harness, source.connectionId, target.model) : undefined
+      ? await bindAgentToConnection(client, scope, agentId, target.harness, source.connectionId, target.model) : undefined
     const cloud = await queueFactoryCloudRun(pool, actor, {
-      ...common, botId, agentId: runtime.agentId, deviceRepoId: repo.id, subscriptionBindingId,
+      ...common, botId, agentId, deviceRepoId, subscriptionBindingId,
+      ...(!remote ? { desktopSourceRunId: input.previousRunId, allowGitHubWrite: false } : {}),
       title: issue.title, body: tiptapToText(issue.content), sourceEventId, idempotencyKey: key, origin: 'web',
     }, { client })
     runId = cloud.runId
@@ -173,8 +187,9 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
       eq(agentRuns.issueId, issueId), eq(agentRuns.botId, botId), eq(agentRuns.status, 'queued'),
       eq(agentRuns.kind, planning ? 'plan' : 'implement'),
       previous ? eq(agentRuns.continuesRunId, previous) : isNull(agentRuns.continuesRunId), isNull(agentRuns.retryOf),
-      eq(jsonbText(project, 'repositoryKey'), repositoryKey), eq(jsonbText(jsonbPath(project, 'environment'), 'id'), environmentId),
-      writes ? eq(admission, repositoryKey) : isNull(admission),
+      eq(jsonbPath(project, 'repositoryKey'), sql`${JSON.stringify(repositoryKey ?? null)}::jsonb`),
+      eq(jsonbText(jsonbPath(project, 'environment'), 'id'), environmentId),
+      writes && repositoryKey ? eq(admission, repositoryKey) : isNull(admission),
       factoryExecution.readOnly ? eq(jsonbText(agentRuns.agentDefinition, 'readOnly'), 'true') : undefined,
       sql`${agentRuns.promptTaskLength} >= ${length} and substr(${agentRuns.prompt}, ${start} + 1, ${length}) = ${note}`))
     .returning({ threadId: agentRuns.threadId })

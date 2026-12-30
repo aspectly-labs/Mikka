@@ -24,6 +24,8 @@ A person may sign in to Mikka Cloud or a Mikka server they operate. The selected
 
 Scope account data by the canonical server URL including its base path, the authenticated account and, where applicable, the workspace and device. On switching servers or accounts, close the old session's streams and clear its in-memory state. Start with empty defaults and load settings only from the selected server after login. Never reuse an earlier account's cached configuration while waiting or after a failed load. Never forward credentials across issuers, even if their email addresses or account IDs match. Provider and device secrets remain in the issuing account's protected storage. Clients receive only the configuration and scoped capabilities they need.
 
+A new device registration cannot relocate a previous turn. Resolve the thread's Foreman separately from the machine that runs an assigned Worker. Display only models available to that Foreman. Removing an idle device retires its registration in the same transaction. Keep the selected identity unavailable until its owner explicitly replaces it. Active turns must finish or be stopped first.
+
 ## Acceptance
 
 - Sign in to the official service, change a model, sign out and use a self-hosted account with the same account ID. Before the self-hosted configuration arrives, no cloud preferences, keys, tabs or running jobs are visible. Afterward only the self-hosted configuration is active. Disconnect the server and verify zero requests to Mikka Cloud.

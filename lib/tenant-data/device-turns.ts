@@ -15,9 +15,9 @@ type Job = ThreadForemanInput & { quote: string | null; leaseId: string; message
 
 export async function readDeviceModels(client: Query, scope: DeviceModelOwner, botId: string) {
   const result = await client.query<DeviceRow>(...pgStatement(sql`SELECT f.device_id AS id,d.name,f.model,f.models,
-      d.enabled AND d."removedAt" IS NULL AND f.seen_at>clock_timestamp()-interval '60 seconds' AS available,
+      d.enabled AND f.seen_at>clock_timestamp()-interval '60 seconds' AS available,
       p.device_id AS picked,p.model AS preferred
-    FROM device_foremen f JOIN ${devices} d ON d.id=f.device_id AND d."ownerId"=f.owner_id AND d.kind='local'
+    FROM device_foremen f JOIN ${devices} d ON d.id=f.device_id AND d."ownerId"=f.owner_id AND d.kind='local' AND d."removedAt" IS NULL
     JOIN ${bots} b ON b.id=${botId} AND b."workspaceId"=${scope.workspaceId} AND b."ownerId"=f.owner_id AND b."archivedAt" IS NULL
     LEFT JOIN bot_device_models p ON p.bot_id=b.id AND p.owner_id=f.owner_id AND p.workspace_id=b."workspaceId"
     WHERE f.owner_id=${scope.ownerId} ORDER BY f.configured_at,f.device_id`))
@@ -34,7 +34,8 @@ export async function deviceChoiceStored(client: Query, scope: DeviceModelOwner,
  * replacement. A concurrently paired device still takes precedence. */
 export async function clearInactiveDeviceChoice(client: Query, scope: DeviceModelOwner, botId: string) {
   await client.query(`DELETE FROM bot_device_models p WHERE p.bot_id=$1 AND p.owner_id=$2 AND p.workspace_id=$3
-    AND NOT EXISTS (SELECT 1 FROM device_foremen f WHERE f.owner_id=p.owner_id)`, [botId, scope.ownerId, scope.workspaceId])
+    AND NOT EXISTS (SELECT 1 FROM device_foremen f JOIN devices d ON d.id=f.device_id
+      AND d."ownerId"=f.owner_id AND d.kind='local' AND d."removedAt" IS NULL WHERE f.owner_id=p.owner_id)`, [botId, scope.ownerId, scope.workspaceId])
 }
 
 export function saveDeviceModel(client: Query, scope: DeviceModelOwner, botId: string, deviceId: string, model: string, onlyIfUnset = false) {
