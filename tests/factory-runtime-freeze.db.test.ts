@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { runInputTextLimit } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
@@ -20,22 +21,13 @@ function issueDocument(text: string) {
   })
 }
 
-/** Enough SQL characters to reach the post-stage truncation boundary, with an
- * emoji prefix exercising the UTF-16/SQL character-count edge. Once this SQL
- * truncation removes the tail role text, the remaining prompt is already at the
- * cap in the worker-facing JavaScript representation, so the correct shared
- * freeze result is a transactional refusal rather than a partial silent role. */
-function boundaryIssueText() {
-  return `${'🙂'.repeat(12_000)}${'A'.repeat(90_000)}`
-}
-
 test('factoryRuntimeForBot uses the shared post-stage freeze contract on real PostgreSQL', { skip: !dbUrl, timeout: 90_000 }, async t => {
   assert.ok(dbUrl)
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
   overrideDeploymentSwitch('factoryRouting', true)
   overrideDeploymentSwitch('factoryLifecycle', true)
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
-  const [{ pool: appPool }, { workspacePool }, { factoryRuntimeForBot }, { factoryBinding }, { AgentProfileStore }] = await Promise.all([
+  const [{ pool: appPool, db }, { workspacePool }, { factoryRuntimeForBot }, { factoryBinding }, { AgentProfileStore }] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'), import('../lib/factory/runtime'), import('../lib/factory/dispatch'), import('../lib/factory/agent-profile'),
   ])
   const owners: string[] = []
@@ -89,14 +81,18 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
     const issueId = randomUUID()
     await pool.query(`INSERT INTO issues (id,"userId","workspaceId","ownershipState",scope,title,content,status,priority)
       VALUES ($1,$2,$3,'bound','workspace','Factory freeze prompt boundary',$4,'todo','normal')`, [issueId, userId, workspace.id, issueDocument(text)])
-    const sourceEventId = randomUUID()
-    await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
-      VALUES ($1,$2,$3,$4,'user_message',$5,$6)`, [sourceEventId, userId, botId, issueId, `factory-freeze:${sourceEventId}`, JSON.stringify({ text: 'Implement the long factory task.' })])
     const scope = { ownerId: userId, workspaceId: workspace.id }
-    const profile = await new AgentProfileStore(pool).create(scope, {
-      name: 'Frozen sentinel role', description: 'fixture', instructions: sentinel, skills: [],
+    const { createWorkspaceWorker } = await import('../lib/factory/worker-service')
+    const profile = await createWorkspaceWorker(new AgentProfileStore(pool), scope, {
+      name: 'Frozen sentinel role', description: 'fixture', instructions: sentinel,
+      routing: { place: 'device', deviceId, agentId, harness: 'codex', model: 'gpt-5',
+        source: { kind: 'subscription', connectionId: connection }, provider: null, effort: null },
     })
-    return { userId, workspaceId: workspace.id, botId, agentId, deviceRepoId, issueId, sourceEventId, profileId: profile.id }
+    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+    const { eventId: sourceEventId } = await recordPersonalSubmission(db, userId, 'Implement the long factory task.', {
+      botId, submissionId: randomUUID(), profileId: profile.id,
+    })
+    return { userId, workspaceId: workspace.id, botId, deviceRepoId, issueId, sourceEventId, profileId: profile.id }
   }
 
   async function dispatch(text: string) {
@@ -107,22 +103,22 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
       rationale: 'Exercise the production runtime dispatch freeze.', needsSpec: false,
     })
     const result = await runtime.dispatch(f.userId, {
-      binding: factoryBinding(routed.task), agentId: f.agentId, deviceRepoId: f.deviceRepoId,
-      note: 'Implement it now.', profileId: f.profileId,
+      binding: factoryBinding(routed.task), deviceRepoId: f.deviceRepoId,
+      note: 'Implement it now.',
     })
     const { rows: [run] } = await pool.query('SELECT id,prompt,"agentDefinition" FROM agent_runs WHERE id=$1', [result.runId])
     return { ...f, result, run }
   }
 
-  const boundary = await fixture(boundaryIssueText())
+  const boundary = await fixture('x'.repeat(runInputTextLimit + 1))
   const boundaryRuntime = factoryRuntimeForBot(boundary.botId)
   const boundaryRouted = await boundaryRuntime.store.route(boundary.userId, {
     issueId: boundary.issueId, eventId: randomUUID(), sourceEventId: boundary.sourceEventId,
     rationale: 'Exercise the production refusal boundary.', needsSpec: false,
   })
   await assert.rejects(boundaryRuntime.dispatch(boundary.userId, {
-    binding: factoryBinding(boundaryRouted.task), agentId: boundary.agentId, deviceRepoId: boundary.deviceRepoId,
-    note: 'Implement it now.', profileId: boundary.profileId,
+    binding: factoryBinding(boundaryRouted.task), deviceRepoId: boundary.deviceRepoId,
+    note: 'Implement it now.',
   }), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'factoryCheckBindingMismatch')
     return true
@@ -144,16 +140,24 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
       rationale: 'An unbound Bot must not write a partial Thread.', needsSpec: false,
     })
     await assert.rejects(runtime.dispatch(f.userId, {
-      binding: factoryBinding(routed.task), agentId: f.agentId, deviceRepoId: f.deviceRepoId, profileId: f.profileId,
+      binding: factoryBinding(routed.task), deviceRepoId: f.deviceRepoId,
     }), { code: 'standard_bot_requires_environment' })
     assert.equal((await pool.query('SELECT id FROM threads WHERE issue_id=$1', [f.issueId])).rowCount, 0)
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rowCount, 0)
   })
 
-  const { run } = await dispatch('A short implementation brief.')
+  const issueText = '🙂'.repeat(12_000) + 'A'.repeat(90_000) + '末尾🧪'
+  const { run, result, profileId } = await dispatch(issueText)
   assert.ok(run, 'the real runtime dispatch queued a run')
+  assert.equal(run.agentDefinition.agentProfile.profileId, profileId)
   assert.equal(run.agentDefinition.agentProfile.instructions, sentinel)
-  assert.ok(run.prompt.includes(sentinel), 'the ordinary prompt still contains the frozen role instructions')
-  assert.ok(run.prompt.length <= 100_000)
+  assert.equal(run.prompt, 'Implement it now.')
+  const { readFactoryInput } = await import('../lib/factory/worker-input')
+  const turn = await readFactoryInput(pool, result.task.id, run.agentDefinition.inputDigest)
+  assert.ok(turn)
+  assert.equal(turn.prompt, 'Implement the long factory task.')
+  assert.ok(turn.inputContext.some(block => block.kind === 'task' && block.text === issueText))
+  assert.deepEqual(turn.inputContext.filter(block => block.text.includes(sentinel)), [{ kind: 'instructions', text: sentinel }])
+  assert.deepEqual(turn.inputContext.filter(block => block.kind === 'brief'), [{ kind: 'brief', text: run.prompt }])
   assert.equal(run.agentDefinition.promptDigest, createHash('sha256').update(JSON.stringify(run.prompt)).digest('hex'))
 })

@@ -50,7 +50,7 @@ attempt 和 Agent 共用以下展示字段：
 | --- | --- |
 | `stage` | 公开阶段：`triage`、`spec`、`implement`、`review`、`handoff`。 |
 | `role` | `plan`、`implement`、`review`、`fix`，或控制阶段的 `null`。 |
-| `title` | 已脱敏的一句话标题，最多 200 个字符；来自完成摘要、完成投影摘要或原因，缺失为 `null`。 |
+| `title` | 来自执行报告或完成记录的首行摘要，已脱敏，最多 200 个字符。没有摘要时返回 `null`，由客户端显示本地化的角色和状态。调度原因仅供运行记录使用。 |
 | `revisionOf` | 本次修复针对的先前 implementation attempt ID，或 `null`。 |
 | `candidateId` | 候选 ID，或 `null`。 |
 | `artifactIds` | 指向本响应 `artifacts[].id` 的关联数组。 |

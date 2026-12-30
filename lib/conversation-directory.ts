@@ -19,6 +19,7 @@ import { activeFactoryQuestion, factoryCandidateEvidence, factoryCompletionFacts
 import { directEvidenceSql } from './factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactorySubject } from './factory/issue-subject-sql'
 import { threadTitle } from './short-title'
+import { workThreadTitle } from './tenant-data/work-thread-state'
 import { resolvedSettingSql } from './settings/registry'
 import { needsYouKindOf, projectDirectoryWorkStatus, type DirectoryWorkStatusMeta } from './work-attention'
 
@@ -36,6 +37,7 @@ type Row = {
 const dialect = new PgDialect()
 const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline, (${runFailureBrief}) AS failure, ${correlatedColumn(agentRuns.status)} AS "runStatus", ${correlatedColumn(agentRuns.outcome)} AS "runOutcome", ${correlatedColumn(agentRuns.pauseReason)} AS "pauseReason", ${correlatedColumn(agentRuns.stopReason)} AS "stopReason", ${correlatedColumn(agentRuns.threadReplacedBy)} IS NOT NULL AS "runReplaced", COALESCE(${correlatedColumn(agentRuns.threadRelation)}, '')='fork' AS "runFork"`)
 const unread = dialect.sqlToQuery(threadUnread)
+const storedTitle = dialect.sqlToQuery(workThreadTitle).sql
 
 function directoryFactoryLateralSql(owner: string, workspace: string) {
   return `LEFT JOIN LATERAL (
@@ -111,7 +113,7 @@ function conversationQuery(groups = false, references?: string) {
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
-      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title,t.title) AS title, agents.name AS "agentName",
+      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, ${storedTitle} AS title, agents.name AS "agentName",
       root."issueId",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",agent_runs.status AS "runStatus",
       agent_runs."deviceId" AS "currentDeviceId", root."threadReplacedBy" IS NOT NULL AS replaced,
       root."conversationPinnedAt" IS NOT NULL AS pinned,root."conversationArchivedAt" AS manual,

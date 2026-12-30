@@ -84,9 +84,11 @@ verification grants exactly USD 1 once, not a periodically renewed credit.
 
 ### Frontend integration (#563)
 
-Signup and resend require the configured verification proof. The shared Web
-and desktop client reads the credit balance and transactions through
-`billing.getCreditBilling`. The server preserves fractional points.
+Signup and resend require the configured verification proof. Published
+Desktop build 2513 reads the credit balance and transactions through
+`GET /api/settings/credit-billing`. The server preserves fractional points.
+The current `Mikka-frontend` source uses `GET /api/workspaces/{workspaceId}/billing`
+for workspace billing.
 
 `app/actions/billing.ts` owns card verification and points checkout.
 `startPointsPurchase(workspaceId, amount)` accepts USD 10, 25 or 50.

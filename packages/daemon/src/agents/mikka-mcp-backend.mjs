@@ -116,14 +116,6 @@ const PR_STATUS_TOOL = {
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true },
 }
-const DELEGATE_SUBAGENT_TOOL = {
-  name: 'delegate_subagent',
-  description: 'Queue one bounded sub-agent run on this task. It runs on your own Agent, computer and repository with your `task` text appended after the task brief, is claimed through the normal device path, and reports on this task’s thread. Only one delegated run may be live at a time and retries must reuse `requestKey`. The call returns the child run id — track it with list_runs/get_run. It never names a different account, repository, credential or device.',
-  inputSchema: { type: 'object', properties: {
-    task: { type: 'string', minLength: 1, maxLength: 4000, description: 'The bounded work for the sub-agent.' },
-    requestKey: { type: 'string', minLength: 1, maxLength: 140, description: 'Idempotency key; a retry of this same call must reuse it.' },
-  }, required: ['task', 'requestKey'], additionalProperties: false },
-}
 const PR_WATCH_TOOLS = [
   { name: 'watch_pr', description: 'Watch CI and reviews for the PR opened by this thread. Continue other work while checks run.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, headSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' } },
@@ -132,7 +124,7 @@ const PR_WATCH_TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
 ]
 const PR_WATCH_NAMES = new Set(PR_WATCH_TOOLS.map(tool => tool.name))
-const WORKER_PROXY_TOOLS = new Set([PR_STATUS_TOOL.name, DELEGATE_SUBAGENT_TOOL.name, ...PR_WATCH_NAMES])
+const WORKER_PROXY_TOOLS = new Set([PR_STATUS_TOOL.name, ...PR_WATCH_NAMES])
 
 const stringArray = { type: "array", items: { type: "string" } }
 
@@ -304,7 +296,6 @@ const TOOLS = [
       type: "object",
       properties: {
         question: { type: "string" },
-        kind: { type: "string", enum: ["context", "decision", "external"] },
         summary: { type: "string", description: "Where you are so far." },
       },
       required: ["question"],
@@ -381,6 +372,7 @@ const PROFILE_SKILL_UNAVAILABLE = {
  */
 export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
   const environment = { ...(config.env ?? process.env) }
+  const nativeInput = config.nativeInput
   const lifetime = new AbortController()
   const pending = new Set()
   let closed = false, closing
@@ -866,7 +858,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         return reply(id, {})
       case "tools/list":
         return reply(id, { tools: toolCatalogue({
-          repositorySelection: repositoryRoot, profileSkills: profileSkillsDir,
+          repositorySelection: repositoryRoot, profileSkills: profileSkillsDir, nativeInput,
           captures: capturesDir, artifactInspection: artifactRoot,
         }, await decisionTools(), decisionMcpAvailable && preparedDecisionCatalogue !== undefined) })
       case "tools/call": {
@@ -877,10 +869,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         }
         if (decisionMcpAvailable && PR_WATCH_NAMES.has(params?.name)) {
           return reply(id, await workerCall(params.name, params.arguments ?? {}, 'The pull request subscription could not be updated.'))
-        }
-        if (decisionMcpAvailable && params?.name === DELEGATE_SUBAGENT_TOOL.name) {
-          return reply(id, await workerCall(DELEGATE_SUBAGENT_TOOL.name, params.arguments ?? {},
-            'The sub-agent could not be delegated. The run may have finished, a delegated run may already be live, or the server refused the request.'))
         }
         if (repositoryRoot && params?.name === REPOSITORY_TOOL.name) {
           try { return reply(id, selectRepository(params.arguments ?? {})) }
@@ -907,7 +895,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
           }
         }
         const kind = KINDS[params?.name]
-        if (!kind) return fail(id, -32602, `Unknown tool: ${params?.name}`)
+        if (!kind || (nativeInput && kind === 'ask')) return fail(id, -32602, `Unknown tool: ${params?.name}`)
         let planned
         try {
           planned = record(kind, params.arguments ?? {}, params.name)
@@ -964,7 +952,8 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
 
 function toolCatalogue(profile, decisions, includeWorkerTools) {
   return structuredClone([
-    ...TOOLS, ...decisions, ...(includeWorkerTools ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
+    ...TOOLS.filter(tool => !profile.nativeInput || KINDS[tool.name] !== 'ask'),
+    ...decisions, ...(includeWorkerTools ? [PR_STATUS_TOOL, ...PR_WATCH_TOOLS] : []),
     ...(profile.repositorySelection ? [REPOSITORY_TOOL] : []), ...(profile.profileSkills ? [LOAD_SKILL_TOOL] : []),
     ...(profile.captures ? [CAPTURE_TOOL] : []),
     ...(profile.artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),

@@ -4,14 +4,29 @@ import { evaluateBlueprintNextStage, stageRequiresGate } from './blueprint-engin
 import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import type { FactoryTask } from './store'
 
-/** The task lock serializes this read with every review/repair transition.
- * A question continuation remains the same review; an unstarted pending check
- * does not consume it. History is task-wide, even after a new owner request. */
-export async function factoryReviewPerformed(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id'>): Promise<boolean> {
-  const { rows: [row] } = await tx.query(`SELECT EXISTS(SELECT 1 FROM factory_attempts
-    WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL
-      AND status IN ('passed','failed','blocked','waiting')) AS reviewed`, [task.id])
+/** A submitted review and an occupied review are different facts. Waiting
+ * or blocked work keeps its lease protections but cannot skip a future check.
+ * A repair may close a finding once, only for the same owner request. */
+export async function factoryReviewPerformed(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id'>) {
+  const { rows: [row] } = await tx.query(`SELECT EXISTS(
+    SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+    WHERE t.id=$1 AND a.stage='review' AND a."runId" IS NOT NULL
+      AND a.output->>'requestEpoch'=t."sourceEventId"::text
+      AND (a.status='passed' OR (a.status='failed'
+        AND a.output#>>'{completion,reviewVerdict}'='changes_requested'
+        AND a.output#>>'{completion,trustedFailureProvenance}'='true'))
+    ) AS reviewed`, [task.id])
   return row?.reviewed === true
+}
+
+export async function activeOrReportedReview(tx: Pick<PoolClient,'query'>, task: Pick<FactoryTask,'id'>) {
+  const { rows: [row] } = await tx.query(`SELECT EXISTS(
+    SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+    WHERE t.id=$1 AND a.stage='review' AND a."runId" IS NOT NULL
+      AND a.output->>'requestEpoch'=t."sourceEventId"::text
+      AND a.status IN ('passed','failed','blocked','waiting','running')
+    ) AS occupied`, [task.id])
+  return row?.occupied === true
 }
 
 type RoutedTask = Pick<FactoryTask, 'stage' | 'route'>

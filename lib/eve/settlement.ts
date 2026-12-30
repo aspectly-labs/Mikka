@@ -8,7 +8,7 @@ import { assertSessionScope, type EveScope } from './scope'
 import { eveStreamId, projectTurnState } from './projection'
 import { completeScheduledRead, failScheduledRead, loadScheduledRead } from './scheduled-read'
 
-export interface EveTurnSettlement {sessionId:string;turnId:string;outcome:TurnOutcome;messages?:unknown[];executionId?:string|null}
+interface EveTurnSettlement {sessionId:string;turnId:string;outcome:TurnOutcome;messages?:unknown[];executionId?:string|null}
 type Receipt = {request_digest:string;occurrence:ScheduledRead|null;completed_at:Date|null}
 /** Runs only on the Mikka app host, whose Workflow world owns product timers. */
 export async function finishEveTurn(scope:EveScope,input:EveTurnSettlement) {
@@ -41,14 +41,6 @@ export async function finishEveTurn(scope:EveScope,input:EveTurnSettlement) {
         occurrence = {occurrenceId:row.id,leaseToken:row.lease_token,allowedActions:task.data.allowedActions,prompt:task.data.prompt}
       }
       receipt = (await client.query<Receipt>('INSERT INTO eve_turn_settlements(session_id,turn_id,request_digest,occurrence)VALUES($1,$2,$3,$4)RETURNING *',[input.sessionId,input.turnId,requestDigest,occurrence])).rows[0]
-    }
-    if (scope.surface === 'factory' && input.messages !== undefined) {
-      // #3082: a Factory role turn never projects into chat; its structured
-      // result becomes the bound run's completion through the ordinary
-      // run/factory reconciliation instead.
-      await (await import('./factory/adapter')).eveFactorySettleTurn(scope, input)
-      await client.query('UPDATE eve_turn_settlements SET completed_at=now() WHERE session_id=$1 AND turn_id=$2',[input.sessionId,input.turnId])
-      return {status:'accepted'}
     }
     if (input.messages !== undefined) {
       // A very fast native turn may settle before its accepting HTTP request

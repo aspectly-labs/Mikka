@@ -18,8 +18,8 @@
  *   server holds no text for them. Counting them as zero would understate.
  * - Skills mounted at claim time are unmeasured for the same reason: the
  *   daemon inlines them from the claim assignment, never into
- *   `agent_runs.prompt`. A skill body already inside the brief is measured,
- *   as part of `rules`.
+ *   `agent_runs.prompt`. Factory's separate native input blocks are also
+ *   outside this display-text estimate.
  */
 
 /**
@@ -54,7 +54,7 @@ export interface ContextUsage {
   windowTokens: null
 }
 
-/** The enforced cap on a run's brief, in characters (lib/run-prompt.ts `runPromptParts`). */
+/** Reference budget for the last user block (protocol/device runAssignmentSchema.prompt). */
 const PROMPT_MAX_CHARS = 100_000
 
 /** Characters a token is assumed to cover when ASCII; any other character counts as one. */

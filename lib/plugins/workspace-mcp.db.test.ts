@@ -176,7 +176,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
 
     const kit = new AgentKitStore(pool), scope = { ownerId: owner, botId: fixtures[owner].bot, workspaceId: workspace }
     const execution = await kit.beginExecution(scope, 'owner-mcp-execution', 'Owner instructions only', { harness: 'ai_sdk', model: 'fixture-no-model-call' }, DEFAULT_AGENT_DEFINITION, client => personal.snapshot(owner, client, workspace))
-    const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Owner task', prompt: 'Read my own resource', parent: execution.snapshot, executionId: execution.id, allowLocalRecovery: true })
+    const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Owner task', prompt: 'Read my own resource', parent: execution.snapshot, executionId: execution.id, pinnedDeviceId: fixtures[owner].device })
     definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId: fixtures[owner].bot, deviceId: fixtures[owner].device, agentDefinition: definition }, pool)
     const runId = await seedWorkRun(pool, { userId: owner, workspaceId: workspace, botId: scope.botId,
       deviceId: fixtures[owner].device, agentId: fixtures[owner].agent, issueId: fixtures[owner].issue, status: 'queued', agentDefinition: definition })

@@ -17,7 +17,7 @@ import { factoryEventId } from '../event-id'
 import { questionFingerprint } from './contract'
 import { questionExecutionContinuation } from './execution-continuation'
 import { checkFactoryRepairBudget } from '../check-recovery-evidence'
-import { appendFactoryCheckContinuationContext, producerCommandObservations } from '../checks'
+import { reviewContinuationEvidence, producerCommandObservations } from '../checks'
 import { completedQuestionExecution } from '../resumed-command-observations'
 import { questionExecutionObservations, questionExecutionObservationPrompt, type ExecutionObservationWatermark } from '../question-execution-observations'
 import { freezeWorkerDefinition } from '../../agent-kit/worker'
@@ -71,12 +71,19 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,'owner',$2,$3)`, [deviceId, `Device ${deviceId}`, options.local ? 'local' : 'cloud'])
       await pool.query(`INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,'owner',$2,$3,$4)`, [agentId, deviceId, harness, `Agent ${agentId}`])
       await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath") VALUES($1,$2,'owner','/tmp/fixture')`, [repoId, deviceId])
-      if (options.native) {
+      const apiKey = options.native ? undefined : { keyId: randomUUID(), model }
+      if (apiKey) {
+        await pool.query(`INSERT INTO model_api_keys(id,"workspaceId",provider,protocol,ciphertext,iv,"keyVersion",last4,models)
+          VALUES($1,$2,'deepseek','openai','synthetic-unopened','synthetic-unopened',1,'test',$3)`,
+        [apiKey.keyId, workspaceId, JSON.stringify([model])])
+      } else {
         await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES($1,'owner',$2,$3,'connected',2,$4,$5,'synthetic-subject')`, [connectionId, workspaceId, harness === 'codex' ? 'codex' : 'claude', `synthetic-no-secret-${connectionId}`, 'a'.repeat(64)])
         await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES($1,'owner',$2,$3,$4,2,$5,$6)`, [bindingId, workspaceId, agentId, connectionId, route, model])
       }
-      const definition = { schemaVersion: 1, harness, definitionDigest: 'd'.repeat(64), model,
-        ...(options.native ? { subscription: { bindingId, route, modelId: model } } : { apiKey: { credentialId: 'synthetic-reference' }, subscription: null }) }
+      const definition = freezeWorkerDefinition({
+        harness, model, instructions: '', prompt: 'Synthetic task', parent: null, executionId: null,
+        ...(apiKey ? { apiKey } : { subscription: { id: bindingId, connectionId, route, modelId: model } }),
+      })
       const store = createFactoryStore(pool, authorize, botId, {})
       let task = (await store.route('owner', { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic execution history' })).task
       const run = async (tx: Pick<PoolClient, 'query'>, parent: string | null = null) => {
@@ -260,8 +267,6 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
         SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,'paused',"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
       [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID()])
-      const humanSession = randomUUID()
-      await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,'owner',$1,now()+interval '1 hour',now(),now())`, [humanSession])
       const actor = { userId: 'owner', workspaceId: f.workspaceId }
       const enqueued: { runId: string; wake: import('./schema').QuestionWake; workflowRunId: string }[] = []
       const { submit, statuses } = isolateQuestionWakes(t, () => f.store)
@@ -304,14 +309,14 @@ test('real PG: question receipts preserve one execution without opening a repair
 
       assert.equal((await snapshot()).run.sessionId, null, 'a launch failure is not an actual native SID claim')
       assert.equal((await snapshot()).run.status, 'queued')
-      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original workflow must be terminal before replacement')
       assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 10 * 60_000))).launched, false)
       statuses.set(first.workflowRunId, 'failed')
       await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$1`, [child.runId])
-      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
+      const again = () => wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 10 * 60_000))
+      assert.equal((await again()).launched, false, 'a live lease still owns the child')
       await pool.query('UPDATE thread_machines SET "workerLeaseUntil"=NULL WHERE "runId"=$1', [child.runId])
-      const retries = await Promise.all([1, 2].map(() => wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation)))
-      assert.deepEqual(retries, [{ runId: child.runId, continued: false }, { runId: child.runId, continued: false }])
+      const retries = await Promise.all([again(), again()])
+      assert.equal(retries.filter(result => result.launched).length, 1)
       assert.equal(enqueued.length, 2)
       const second = enqueued[1]
       assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId), false, 'the old winner cannot regain its machine')
@@ -328,38 +333,35 @@ test('real PG: question receipts preserve one execution without opening a repair
       for (const minutes of [30, 40, 60]) assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + minutes * 60_000))).launched, false)
       assert.equal(enqueued.length, 3, 'three automatic launch attempts exhaust the retry budget')
       assert.deepEqual(await snapshot(), before, 'wake attempts cannot rewrite the answer, run, attempt, task, VM or session')
-      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: 'invalid' }, child.runId, third.wake.generation), { code: 'factoryHumanRequired' })
       assert.equal(await wake.questionWakeFailure(pool, 'other', child.runId), null)
       for (const [column, value] of [['stopRequestedAt', new Date()], ['startedAt', new Date()], ['sessionId', f.sessionId], ['status', 'failed']] as const) {
         await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, value])
         assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, column)
         assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 60 * 60_000))).launched, false)
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, column)
         await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, column === 'status' ? 'queued' : null])
       }
-      for (const [column, path, replacement, original] of [
-        ['agentDefinition', 'definitionDigest', 'wrong-digest', f.definition.definitionDigest],
-        ['questionContinuation', 'originSessionId', 'wrong-session', f.sessionId],
-        ['questionContinuation', 'requiredSandboxId', 'different-machine', sandboxId],
-      ] as const) {
-        await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], replacement])
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, path)
-        await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], original])
-      }
-      const originalReceipt = (await pool.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId])).rows[0].result
-      await pool.query(`UPDATE factory_events SET result=jsonb_set(result,'{task,sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [child.task.id, child.eventId, randomUUID()])
-      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original receipt must bind this current request epoch')
-      await pool.query('UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId, originalReceipt])
-      await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [f.questionId])
-      assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null)
-      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
-      await pool.query(`UPDATE factory_questions SET "expiresAt"=NULL WHERE id=$1`, [f.questionId])
-      submit.mock.mockImplementation(async (_actor, runId, intent) => {
-        enqueued.push({ runId, wake: intent, workflowRunId: 'response-lost' })
+      assert.equal((await wake.questionWakeFailure(pool, 'owner', child.runId))?.generation, third.wake.generation)
+      assert.equal(enqueued.length, 3)
+    })
+
+    await t.test('a lost wake receipt permits the original callback without a second claimant', async t => {
+      const wake = await import('./wake')
+      const f = await fixture({ native: true, separateChat: true }), child = await f.createContinuation()
+      const sandboxId = `original-${child.runId}`
+      await pool.query(`UPDATE agent_runs SET "questionContinuation"="questionContinuation" || jsonb_build_object('requiredSandboxId',$2::text) WHERE id=$1`, [child.runId, sandboxId])
+      await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
+        SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,'paused',"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
+      [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID()])
+      const actor = { userId: 'owner', workspaceId: f.workspaceId }
+      const { submit } = isolateQuestionWakes(t, () => f.store)
+      let submitted: import('./schema').QuestionWake | undefined
+      submit.mock.mockImplementation(async (_actor, _runId, intent) => {
+        submitted = intent
         throw new Error('synthetic enqueue acknowledgement lost')
       })
-      await wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation)
-      const unknown = enqueued.at(-1)!
+      await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)
+      assert.ok(submitted)
+      const unknown = { wake: submitted, workflowRunId: 'response-lost' }
       assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false, 'an unknown enqueue keeps its deadline')
       assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'a late callback can claim the same still-current generation')
       assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, 'duplicate-late-callback'), false)
@@ -370,10 +372,8 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query(`UPDATE factory_tasks SET status='passed' WHERE id=$1`, [child.task.id])
       await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=now() WHERE id=$1`, [child.task.attemptId])
       assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'lost handoff responses re-enter maintenance after actual claim, even after completion')
-      assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, first.wake, first.workflowRunId), false)
       await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, false)
       assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true)
-      assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, first.wake, first.workflowRunId), false)
       await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, true)
       assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'late failure cannot rewrite already completed work')
       await pool.query(`UPDATE factory_tasks SET status='cancelled' WHERE id=$1`, [child.task.id])
@@ -787,14 +787,14 @@ test('real PG: question receipts preserve one execution without opening a repair
         const { rows: tail } = await tx.query('DELETE FROM run_chunks WHERE "runId"=$1 AND seq>=5 RETURNING *', [child.runId])
         const input = { binding: factoryBinding(task), agentId: checkAgent, deviceRepoId: checkRepo }
         const incomplete = await dispatch('owner', input, tx)
-        const first = await appendFactoryCheckContinuationContext(tx, incomplete.task, incomplete.runId, 'Continue the same check.')
-        assert.match(first, /stream_not_closed/, 'an incomplete stream does not prevent an ordinary artifact check')
+        const first = await reviewContinuationEvidence(tx, incomplete.task, incomplete.runId)
+        assert.match(JSON.stringify(first), /stream_not_closed/, 'an incomplete stream does not prevent an ordinary artifact check')
         const frozen = (await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [incomplete.task.attemptId])).rows[0].output.check.questionExecutionObservation
         assert.deepEqual(frozen.watermark, { source: 7, producer: 4 })
         assert.match(frozen.commandsDigest, /^[a-f0-9]{64}$/)
         for (const chunk of tail) await tx.query('INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,$3,$4,$5)',
           [chunk.id, chunk.runId, chunk.seq, JSON.stringify(chunk.chunk), chunk.createdAt])
-        assert.equal(await appendFactoryCheckContinuationContext(tx, incomplete.task, incomplete.runId, 'Continue the same check.'), first,
+        assert.deepEqual(await reviewContinuationEvidence(tx, incomplete.task, incomplete.runId), first,
           'late output and terminal chunks cannot rewrite this attempt’s incomplete prefix')
         assert.equal((await dispatch('owner', input, tx)).replayed, true, 'dispatch replay retains its saved evidence descriptor')
         assert.deepEqual((await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [incomplete.task.attemptId])).rows[0].output.check.questionExecutionObservation, frozen)
@@ -804,10 +804,10 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.notEqual(refreshed.digest, frozen.digest)
       }, true)
       const checking = await dispatch('owner', { binding: factoryBinding(task), agentId: checkAgent, deviceRepoId: checkRepo })
-      const originalFollowUp = 'Continue only this original independent check.'
       const beforeFollowUp = await snapshot()
-      const followUp = await appendFactoryCheckContinuationContext(pool, checking.task, checking.runId, originalFollowUp)
-      assert.ok(followUp.startsWith(originalFollowUp + '\n\n'))
+      const blocks = await reviewContinuationEvidence(pool, checking.task, checking.runId)
+      assert.ok(blocks.length > 0 && blocks.every(block => block.kind === 'evidence'))
+      const followUp = blocks.map(block => block.text).join('\n')
       const delivered = JSON.parse(followUp.split('\n').at(-1)!)
       assert.deepEqual(delivered, observations, 'the delivered evidence retains the original stopped source and immutable resume receipt')
       assert.match(followUp, /run-chunk:<outputChunkId>/)
@@ -830,7 +830,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         ['records after a closed snapshot', `INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,8,'{"type":"text-delta","delta":"Late activity"}',$3)`, [randomUUID(), child.runId, at(539)]],
       ] as [string, string, unknown[]][]) await transaction(async tx => {
         await tx.query(sql, args)
-        await assert.rejects(appendFactoryCheckContinuationContext(tx, checking.task, checking.runId, originalFollowUp),
+        await assert.rejects(reviewContinuationEvidence(tx, checking.task, checking.runId),
           { code: 'factoryCheckBindingMismatch' }, label)
       }, true)
     })

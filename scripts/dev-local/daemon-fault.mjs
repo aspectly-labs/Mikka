@@ -1,18 +1,25 @@
 // Local acceptance only: suspend a verified, isolated daemon tree without
 // terminating the watched service or stopping Next/the independent cron.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export async function processTable() {
-  const rows = await Promise.all((await readdir('/proc')).filter(name => /^\d+$/.test(name)).map(async name => {
+  // Opening every stat file at once can drop members from a large process tree
+  // when the runner hits its file descriptor limit. Keep one descriptor open.
+  const rows = []
+  for (const name of await readdir('/proc')) {
+    if (!/^\d+$/.test(name)) continue
     try {
-      const value = await readFile(`/proc/${name}/stat`, 'utf8')
+      const value = readFileSync(`/proc/${name}/stat`, 'utf8')
       const fields = value.slice(value.lastIndexOf(')') + 2).trim().split(/\s+/)
-      return { pid: Number(name), state: fields[0], ppid: Number(fields[1]), pgid: Number(fields[2]), start: fields[19] }
-    } catch { return null } // A process may exit while the snapshot is read.
-  }))
-  return rows.filter(Boolean)
+      rows.push({ pid: Number(name), state: fields[0], ppid: Number(fields[1]), pgid: Number(fields[2]), start: fields[19] })
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+    }
+  }
+  return rows
 }
 
 export function ownedDaemonGroups(rows, { pid, parentPid, daemonPid, forbiddenPids = [] }) {

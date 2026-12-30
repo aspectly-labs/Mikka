@@ -7,13 +7,11 @@ import {
 import {
   handleFactoryWorkersCreate,
   handleFactoryWorkersList,
+  workerWorkspaceId,
 } from '@/lib/factory/worker-http'
 import { DEFAULT_MAX_BODY_BYTES, defineRoute } from '@/lib/primitives/define-route'
 
 const workerStore = new AgentProfileStore(pool)
-
-const queryWorkspaceId = ({ request }: { request: Request }) =>
-  new URL(request.url).searchParams.get('workspaceId')
 
 export const GET = defineRoute(
   {
@@ -22,7 +20,7 @@ export const GET = defineRoute(
     origin: 'any',
     workspace: 'member',
     freshSession: true,
-    workspaceId: queryWorkspaceId,
+    workspaceId: workerWorkspaceId,
   },
   ({ user, workspace, requestId }) =>
     handleFactoryWorkersList(workerStore, { ownerId: user.id, workspaceId: workspace.id }, requestId),
@@ -38,7 +36,7 @@ export const POST = defineRoute<'session', 'member', Record<string, string>, unk
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: workerCreateInputSchema,
-    workspaceId: queryWorkspaceId,
+    workspaceId: workerWorkspaceId,
   },
   ({ user, workspace, body, requestId, idempotencyKey }) =>
     handleFactoryWorkersCreate(workerStore, { ownerId: user.id, workspaceId: workspace.id }, body, requestId, idempotencyKey),

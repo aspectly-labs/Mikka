@@ -22,13 +22,15 @@ function writer(tx: Transaction) {
 // thread and one attempt per execution, including host-created successors.
 // No synthetic issue, Coordinator event, candidate or publication is needed.
 export async function admitDirectTurn(tx: Transaction, runId: string, userId: string, workspaceId: string | null,
-  foremanEventId?: string, retryRunId?: string) {
+  foremanEventId?: string) {
   if (!workspaceId) throw new ActionFailureError('runInvalid')
   const db = writer(tx)
   const { rows: [run] } = await db.execute<{
-    threadId: string; botId: string; priorRunId: string | null; root: boolean | null; continuation: boolean | null; retry: boolean
+    readOnly: boolean; threadId: string; botId: string; priorRunId: string | null; root: boolean | null; continuation: boolean | null; retry: boolean
   }>(sql`
-    SELECT r.thread_id AS "threadId", r."botId", coalesce(r."continuesRunId", r."retryOf") AS "priorRunId",
+    SELECT (r."agentDefinition"->>'readOnly'='true' AND r."agentDefinition"#>>'{factoryExecution,readOnly}'='true'
+        AND r."agentDefinition"#>>'{factoryExecution,outcome}'='answer') IS TRUE AS "readOnly",
+      r.thread_id AS "threadId", r."botId", coalesce(r."continuesRunId", r."retryOf") AS "priorRunId",
       r."retryOf" IS NOT NULL AS retry,
       r."dispatchKey" LIKE 'standalone:_%' AND r."dispatchFingerprint"<>'' AS root,
       r."continuesRunId" IS NOT NULL AND r."dispatchFingerprint"<>''
@@ -67,7 +69,7 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
     if (foremanEventId !== undefined || current.runId !== run.priorRunId || !current.finished) throw new ActionFailureError('runInvalid')
     // Ordinary replies need a new Eve handoff. Only the current worker's
     // question, host recovery or an explicit retry of that failure can resume it.
-    const recovery = current.failed && (run.retry || retryRunId === current.runId)
+    const recovery = current.failed && run.retry
     if (current.foremanEventId && !current.waiting && !recovery) throw new ActionFailureError('threadCannotContinue')
   } else if (current) {
     if (!current.delegated || !foremanEventId) throw new ActionFailureError('runInvalid')
@@ -80,13 +82,13 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
   if (!source) throw new ActionFailureError('runInvalid')
   const delegation=verifiedDelegation(current.delegation)
   const {stage,digest,transitionIds}=delegation
-  if(stage!=='execute')throw new ActionFailureError('threadCannotContinue')
+  if(stage!=='execute' || (delegation.outcome==='answer') !== run.readOnly) throw new ActionFailureError('threadCannotContinue')
   const path={digest,transitionIds,...(delegation.resumedVia?{resumedVia:delegation.resumedVia}:{})}
   const output = { foremanEventId: source, delegation, blueprint:current.runId ? resumeWorker(stage,path) : path }
   const id = current.id
   const attemptId = randomUUID()
   const position = current.position + 1
-  const route = sql`jsonb_build_object('outcome', 'deliverable','eventId',${source}::text,
+  const route = sql`jsonb_build_object('outcome', ${delegation.outcome}::text,'eventId',${source}::text,
     'factoryExecution',(SELECT "agentDefinition"->'factoryExecution' FROM ${agentRuns} WHERE id=${runId}))`
   if (current.runId) await syncDirectTurn(tx, current.runId, userId)
   await db.execute(sql`UPDATE ${factoryTasks} SET "attemptId"=${attemptId}, revision=revision+1, stage=${stage},
@@ -127,7 +129,7 @@ export async function syncDirectTurn(tx: Transaction, runId: string, userId: str
   const decision=verifiedDelegation(row.delegation)
   const stage=decision.stage
   const completed = status === 'passed' && (row.result === 'deliverable' || row.result === 'answer') ? row.result : undefined
-  const outcome = completed ?? 'deliverable'
+  const outcome = completed ?? decision.outcome
   await db.execute(sql`UPDATE ${factoryAttempts} SET stage=${stage}, status=${attemptStatus},
     "finishedAt"=(SELECT "finishedAt" FROM ${agentRuns} WHERE id=${runId}),
     output=output || ${JSON.stringify({ outcome, ...(completed ? {blueprint:directThreadReceipt(completed,decision)} : {}) })}::jsonb

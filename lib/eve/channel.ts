@@ -2,15 +2,14 @@ import { eveChannel, type EveAuthResult } from 'eve/channels/eve'
 import { HttpError } from 'eve/channels/auth'
 import { POST, type RouteHandlerArgs, type HttpRouteDefinition } from 'eve/channels'
 import { z } from 'zod'
+import { hostedModelRefusal } from '../billing/hosted-usage'
 import { ActionFailureError } from '../action-error'
 import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator/submission-body'
 import { SubmissionConflictError } from '../coordinator/record-submission'
 import { authenticateEveRequest, internalEveRequestScope, isRevokedEveScopeError, verifyActiveEveScope } from './auth'
 import { assertSessionScope, conversationAddress, eveEventAuth, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
-import { priorHistory } from './history'
 import { withSessionControlDelivery } from '@mikka/protocol/node-session-control-delivery'
 import { forwardEveRequest } from './forward-request'
-import { eveFactoryAttemptsRoute } from './factory/channel'
 import { eveGoalAuth } from './goal-auth'
 import { eveGoalRoutes } from './goal-channel'
 
@@ -31,7 +30,7 @@ async function readSessionBody(request: Request, allowEmpty: boolean) {
 }
 
 async function sessionFor(args: RouteHandlerArgs, scope: EveScope) {
-  const result = await args.from(conversationAddress(scope)).create({ auth: scopeAuth(scope), history: await priorHistory(scope) })
+  const result = await args.from(conversationAddress(scope)).create({ auth: scopeAuth(scope) })
   return result.session
 }
 
@@ -97,7 +96,8 @@ async function handleEveMessage(ctx: EveMessageCtx, message: EveMessageInput) {
     const code = error instanceof SubmissionConflictError ? 'submissionConflict' : error instanceof ActionFailureError ? error.code : undefined
     if (code === 'messageRequired' || code === 'validationGeneric') throw new HttpError(400, { code, message: code })
     if (code === 'submissionConflict' || code === 'threadModelUnavailable' || code === 'threadDeliveryUnavailable' || code === 'threadReplaced') {
-      throw new HttpError(409, { code, message: code })
+      const reason = error instanceof ActionFailureError ? hostedModelRefusal(error) ?? code : code
+      throw new HttpError(409, { code: reason, message: reason })
     }
     throw error
   })
@@ -207,6 +207,5 @@ export function mikkaEveChannel() {
     }),
     ...eveGoalRoutes,
     eveEventsRoute(),
-    eveFactoryAttemptsRoute(),
   ] }
 }

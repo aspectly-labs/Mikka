@@ -28,7 +28,7 @@ test('every configured fact reaches the prompt, with the rule not to ask about i
   assert.match(text, /Alex 的 MacBook \(online, Claude Code and Codex\)/)
   assert.match(text, /server \(offline, 参与调度 off, no Agent installed\)/)
   assert.match(text, /anthropic subscription, openai API key/)
-  assert.match(text, /Allowed models that cannot run right now: 2\. Codex gpt-codex \(quota\); 5\. Claude Code haiku \(paused\)\. The others can\./)
+  assert.match(text, /Allowed models that cannot run right now: 2\. Codex gpt-codex \(quota\); 5\. Claude Code haiku \(paused\)\./)
   assert.doesNotMatch(text, /Allowed models \(优先使用的模型\)/, 'the list itself is in the cached prefix, not the per-turn tail')
   assert.match(text, /no E2B key/)
   assert.match(text, /Mikka 默认 .* points_exhausted/)
@@ -37,7 +37,7 @@ test('every configured fact reaches the prompt, with the rule not to ask about i
 
 test('nothing connected says what dispatch does instead of inviting a question', () => {
   const text = executionContextText({ ...facts, order: { location: 'cloud', entries: [], credentials: [] }, hosted: 'ready', devices: [] })
-  assert.match(text, /No subscription or API key is connected for threads; dispatch_run returns a card/)
+  assert.match(text, /No subscription or API key is connected for threads\. The person can check their Worker settings/)
   assert.match(text, /no computer connected/)
   assert.doesNotMatch(text, /Mikka 默认/, 'a ready Mikka 默认 is not worth a line')
   assert.doesNotMatch(text, /Allowed models that cannot run/)
@@ -47,7 +47,7 @@ test('nothing connected says what dispatch does instead of inviting a question',
 test('the allowed models list names every entry, past three, with Agent, model id, credential and where it runs', () => {
   const text = modelListText(facts)
   const lines = text.split('\n')
-  assert.match(lines[0]!, /^Allowed models \(优先使用的模型\), in order; a new thread tries only the entries of the Agent it was dispatched to, never the other Agent's \(运行位置 本地: a server, then a computer\)\. dispatch_run and dispatch_bot_computer take only these\. Models are admitted by their credential's enabled catalogue\. On computers and servers, subscription runs need the installed Agent and subscription injection support; a reported subscription preflight failure blocks that device:$/)
+  assert.match(lines[0]!, /^Allowed models \(优先使用的模型\), for reference only\. The Factory uses each assigned Worker/)
   assert.deepEqual(lines.slice(1), [
     '1. Claude Code (claude_code) opus · anthropic subscription · runs on: Alex 的 MacBook (computer)',
     '2. Codex (codex) gpt-codex · openai API key (its models are the provider\'s list; a machine needs only the Agent) · runs on: Alex 的 MacBook (computer)',
@@ -94,7 +94,9 @@ test('a part that fails or is slow is left out, never claimed missing', async ()
 test('a failure the person can act on becomes the words the web keeps under the message', () => {
   assert.equal(failureLine('Error: points_exhausted'), 'Mikka 额度已用完')
   assert.equal(failureLine('free_allowance_used'), 'Mikka 额度已用完')
-  assert.equal(failureLine('verification_required'), 'Mikka 额度已用完')
+  assert.equal(failureLine('verification_required'), '请先验证计费账户。')
+  assert.equal(failureLine('usage_cost_unavailable'), '暂时无法确认价格，请稍后重试。')
+  assert.equal(failureLine('usage_cost_unavailable', 'en'), 'Pricing is unavailable. Try again later.')
   assert.equal(failureLine('usage_concurrency_limit'), '暂时不可用')
   assert.equal(failureLine('points_exhausted', 'en'), 'Out of Mikka credits')
   assert.equal(failureLine('executionModelUnknown'), '任务未启动：未选择模型。')
@@ -117,7 +119,7 @@ test('every failure kind has one message key, the one the web line reads', () =>
   assert.deepEqual(failureMessageKey({ kind: 'wake', code: 'wake_failed' }), { namespace: 'Coordinator', key: 'wakeErrors.wake_failed' })
   assert.deepEqual(failureMessageKey({ kind: 'failed' }), { namespace: 'Coordinator', key: 'failedTitle' })
   // Every key resolves in both languages, so no surface shows a raw key.
-  for (const error of ['points_exhausted', 'free_allowance_used', 'platform_paused', 'verification_required', 'usage_cost_unavailable', 'binding_required', 'pending_auth', 'quota_exhausted', 'backend_unavailable', 'wake_failed', 'wake_start_unconfirmed', 'wake_exhausted']) {
+  for (const error of ['points_exhausted', 'free_allowance_used', 'platform_paused', 'verification_required', 'usage_cost_unavailable', 'usage_budget_exhausted', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing', 'binding_required', 'pending_auth', 'quota_exhausted', 'backend_unavailable', 'wake_failed', 'wake_start_unconfirmed', 'wake_exhausted']) {
     const failure = chatFailure({ working: false, error })!
     assert.notEqual(failure.kind, 'failed', error)
     for (const locale of ['zh-CN', 'en'] as const) assert.ok(failureLine(error, locale), `${error} in ${locale}`)

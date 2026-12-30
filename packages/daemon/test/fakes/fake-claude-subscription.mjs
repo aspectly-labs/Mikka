@@ -98,7 +98,7 @@ lines.on("line", async (line) => {
   }
   if (text === 'ORIGINAL_QUESTION') {
     const question = { jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer', kind: 'external' } } }
+      params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer' } } }
     if (sdkServers.includes('mikka')) {
       const request_id = 'fixture-ask-human'
       const received = new Promise(resolve => pending.set(request_id, resolve))

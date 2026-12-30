@@ -4,15 +4,9 @@ import { AGENT_PROFILE_SKILL_ID } from './agent-profile-definition'
 import { PROFILE_COLORS, PROFILE_GLYPHS, profileMarkInputSchema } from './agent-profile-mark'
 import { blueprintIdentifierSchema, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { resolveBlueprintStageId } from './blueprint-engine'
-import { FactoryError, type FactoryStage } from './contract'
-import { resolveExecutionRoute, type ExecutionRoute } from './execution-route'
+import type { FactoryStage } from './contract'
 
-/**
- * Unified Factory Worker domain contract bridging Agent Profiles, Eve Factory's
- * 4 capability roles, and the #3081 place x harness/provider execution matrix.
- * Fail-closed: `eve_factory` / provider routes are cloud-only and `reviewer` is always `isolated`.
- */
-const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex', 'eve_factory'] as const
+const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex'] as const
 const WORKER_PLACES = ['inherit', 'cloud', 'device'] as const
 const WORKER_CONVERSATION_MODES = ['isolated', 'persistent'] as const
 type WorkerConversationMode = (typeof WORKER_CONVERSATION_MODES)[number]
@@ -22,32 +16,22 @@ export type WorkerCapabilityRole = (typeof WORKER_CAPABILITY_ROLES)[number]
 const WORKER_KINDS = ['builtin', 'custom'] as const
 const WORKER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
-const providerIdSchema = z.string().trim().min(1).max(128).regex(/^[a-z0-9][a-z0-9_.:/-]*$/i)
-
 const workerRoutingSchema = z.strictObject({
   harness: z.enum(WORKER_HARNESSES).default('inherit'),
   place: z.enum(WORKER_PLACES).default('inherit'),
-  provider: providerIdSchema.nullable().default(null),
+  deviceId: z.uuid().optional(),
+  agentId: z.uuid().optional(),
+  provider: z.null().default(null),
   model: z.string().trim().min(1).max(200).nullable().default(null),
   source: modelCredentialSource.optional(),
   effort: z.enum(WORKER_EFFORTS).nullable().default(null),
-}).superRefine((routing, ctx) => {
-  if (routing.harness === 'eve_factory' && routing.place === 'device') {
-    ctx.addIssue({ code: 'custom', path: ['place'], message: 'eve_factory workers execute on cloud only and cannot target a local device' })
-  }
-  if (routing.provider !== null && routing.place === 'device') {
-    ctx.addIssue({ code: 'custom', path: ['place'], message: 'Provider routes execute on cloud only and cannot target a local device' })
-  }
-  if (routing.provider !== null && (routing.harness === 'claude_code' || routing.harness === 'codex')) {
-    ctx.addIssue({ code: 'custom', path: ['provider'], message: 'Native CLI harnesses cannot combine with an eve_factory provider' })
-  }
 })
 export type WorkerRouting = z.infer<typeof workerRoutingSchema>
 
 export const DEFAULT_WORKER_ROUTING: WorkerRouting = { harness: 'inherit', place: 'inherit', provider: null, model: null, effort: null }
 
 function validateWorkerInvariants(
-  worker: { capabilityRole: WorkerCapabilityRole; conversationMode: WorkerConversationMode; stageIds: readonly string[]; skills: readonly string[] },
+  worker: { capabilityRole?: WorkerCapabilityRole; conversationMode: WorkerConversationMode; stageIds: readonly string[]; skills: readonly string[] },
   ctx: z.RefinementCtx,
 ): void {
   if (worker.capabilityRole === 'reviewer' && worker.conversationMode !== 'isolated') {
@@ -61,18 +45,27 @@ function validateWorkerInvariants(
   }
 }
 
-/** A Worker selects a model within the task's execution boundary. The machine,
- * owner, repository and credentials stay with the authorized request. */
+/** The empty built-in is visible in setup but cannot dispatch. Each configured
+ * device has its own Agent registration, even for identical harnesses. */
 export function validWorkerRouting(routing: WorkerRouting): boolean {
-  if (routing.place !== 'inherit' || routing.provider !== null) return false
-  if (routing.harness === 'inherit') return routing.model === null && routing.effort === null && routing.source === undefined
-  return (routing.harness === 'codex' || routing.harness === 'claude_code') && routing.model !== null && !!routing.source
+  if (routing.place === 'inherit') return routing.harness === 'inherit' && !routing.deviceId &&
+    !routing.agentId && !routing.model && !routing.effort && !routing.source
+  if (!routing.model || !routing.source || (routing.harness !== 'codex' && routing.harness !== 'claude_code')) return false
+  if (routing.source.kind === 'local_cli' && (routing.place !== 'device' || routing.model === 'auto' || routing.model.length > 128)) return false
+  return routing.place === 'cloud' ? !routing.deviceId && !routing.agentId : !!routing.deviceId && !!routing.agentId
 }
 export const savedWorkerRouting = workerRoutingSchema.refine(validWorkerRouting)
 
+export const WORKER_STAGE = {
+  analyst: 'spec',
+  implementer: 'implement',
+  classifier: 'triage',
+  reviewer: 'review',
+} as const satisfies Record<WorkerCapabilityRole, string>
+
 function validateCustomWorkerMutation(
   input: {
-    capabilityRole: WorkerCapabilityRole
+    capabilityRole?: 'analyst' | 'implementer'
     conversationMode: WorkerConversationMode
     stageIds: readonly string[]
     skills: readonly string[]
@@ -81,18 +74,14 @@ function validateCustomWorkerMutation(
   ctx: z.RefinementCtx,
 ): void {
   validateWorkerInvariants(input, ctx)
-  const { routing } = input
-  if (!validWorkerRouting(routing)) {
-    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Choose an available harness, model and account or inherit the task model' })
+  if (!validWorkerRouting(input.routing)) {
+    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Choose an execution location, Agent, model and account' })
   }
-  if (input.conversationMode !== 'isolated') {
-    ctx.addIssue({ code: 'custom', path: ['conversationMode'], message: 'Custom workers use isolated conversation mode' })
-  }
-  if (input.capabilityRole !== 'implementer') {
-    ctx.addIssue({ code: 'custom', path: ['capabilityRole'], message: 'Custom workers persist content-only implementer profiles' })
-  }
-  if (input.stageIds.length > 0 && !(input.stageIds.length === 1 && input.stageIds[0] === 'implement')) {
-    ctx.addIssue({ code: 'custom', path: ['stageIds'], message: 'Custom workers cannot persist custom stage bindings' })
+  // Accept an echo of the assigned stage, never a client-supplied binding.
+  // A PATCH without a role is checked against the stored Worker by the service.
+  const [stage] = input.stageIds
+  if (stage && (input.capabilityRole ? WORKER_STAGE[input.capabilityRole] !== stage : stage !== 'spec' && stage !== 'implement')) {
+    ctx.addIssue({ code: 'custom', path: ['stageIds'], message: 'The stage must match the Worker role' })
   }
 }
 
@@ -121,9 +110,9 @@ export type FactoryWorker = z.infer<typeof factoryWorkerSchema>
 const workerMutationFields = {
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(600).default(''),
-  capabilityRole: z.enum(WORKER_CAPABILITY_ROLES).default('implementer'),
-  stageIds: z.array(blueprintIdentifierSchema).max(16).default([]),
-  conversationMode: z.enum(WORKER_CONVERSATION_MODES).default('isolated'),
+  conversationMode: z.literal('isolated').default('isolated'),
+  capabilityRole: z.enum(['analyst', 'implementer']).default('implementer'),
+  stageIds: z.array(blueprintIdentifierSchema).max(1).default([]),
   routing: workerRoutingSchema.default(DEFAULT_WORKER_ROUTING),
   instructions: z.string().max(24_000).default(''),
   skills: z.array(z.string().max(160).regex(AGENT_PROFILE_SKILL_ID)).max(12).default([]),
@@ -138,6 +127,7 @@ export type WorkerCreateInput = z.infer<typeof workerCreateInputSchema>
 const customWorkerUpdate = z.strictObject({
   ...workerMutationFields,
   version: z.number().int().positive().optional(),
+  capabilityRole: workerMutationFields.capabilityRole.removeDefault().optional(),
   routing: workerRoutingSchema.optional(),
   description: workerMutationFields.description.removeDefault().optional(),
   instructions: workerMutationFields.instructions.removeDefault().optional(),
@@ -145,7 +135,7 @@ const customWorkerUpdate = z.strictObject({
   skills: workerMutationFields.skills.removeDefault().optional(),
 }).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, routing: input.routing ?? DEFAULT_WORKER_ROUTING, skills: input.skills ?? [] }, ctx))
 
-const stageWorkerUpdate = z.strictObject({version:z.number().int().positive(), routing:savedWorkerRouting})
+const stageWorkerUpdate = z.strictObject({version:z.number().int().positive(), routing:savedWorkerRouting.refine(route => route.place !== 'inherit')})
 export const workerUpdateInputSchema = z.union([customWorkerUpdate,stageWorkerUpdate])
 export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
@@ -155,7 +145,7 @@ function assignedStages(workerId: string) {
   return CORE_FACTORY_BLUEPRINT.stages.filter(stage => stage.workerId === workerId).map(stage => stage.id)
 }
 
-/** Built-in stage workers matching the Core Factory work stages and Eve capability roles. */
+/** Built-in stage workers matching the Core Factory work stages. */
 export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
   factoryWorkerSchema.parse({
     id: 'triager', name: 'Triager', description: 'Classifies requests, answers direct questions, and clarifies missing context or permissions.',
@@ -166,7 +156,7 @@ export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
     kind: 'builtin', capabilityRole: 'analyst', stageIds: assignedStages('planner'), conversationMode: 'isolated', icon: 'lines', color: 'violet',
   }),
   factoryWorkerSchema.parse({
-    id: 'implementer', name: 'Implementer', description: 'Implements changes and repairs in the task workspace. Eve opens an isolated session for each attempt.',
+    id: 'implementer', name: 'Implementer', description: 'Implements changes and repairs in the task workspace.',
     kind: 'builtin', capabilityRole: 'implementer', stageIds: assignedStages('implementer'), conversationMode: 'persistent', icon: 'chevrons', color: 'emerald',
   }),
   factoryWorkerSchema.parse({
@@ -183,24 +173,4 @@ export function resolveWorkerForStage(
   const targetStageId = resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, stage as FactoryStage) ?? stage
   if (targetStageId === 'handoff') return null
   return workers.find(worker => worker.enabled && !worker.archivedAt && worker.stageIds.includes(targetStageId)) ?? null
-}
-
-/** Resolve a worker's routing against task defaults via the #3081 `resolveExecutionRoute` matrix. */
-export function resolveWorkerExecutionRoute(
-  worker: Pick<FactoryWorker, 'routing'>,
-  defaults: { place: 'cloud' | 'device'; harness?: string | null; provider?: string | null },
-): ExecutionRoute {
-  const { routing } = worker
-  const effectivePlace = routing.place === 'inherit' ? defaults.place : routing.place
-  if (routing.harness === 'eve_factory') {
-    if (effectivePlace !== 'cloud') throw new FactoryError('factoryRouteUnavailable')
-    return resolveExecutionRoute({ place: 'cloud', provider: routing.provider ?? defaults.provider })
-  }
-  if (routing.harness === 'claude_code' || routing.harness === 'codex') {
-    return resolveExecutionRoute({ place: effectivePlace, harness: routing.harness })
-  }
-  if (routing.provider) {
-    return resolveExecutionRoute({ place: effectivePlace, provider: routing.provider })
-  }
-  return resolveExecutionRoute({ place: effectivePlace, harness: defaults.harness, provider: defaults.provider })
 }

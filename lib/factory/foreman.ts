@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { sql, type SQLWrapper } from 'drizzle-orm'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
@@ -127,7 +128,7 @@ export async function authorizeForemanDelegation(tx:Transaction,scope:ForemanSco
   const decision=foremanDelegation(task.continuation ? {...facts, continuation:task.continuation} : facts)
   if(task.delegation) {
     const saved=verifiedDelegation(task.delegation)
-    if(saved.outcome!==facts.outcome || saved.needsSpec!==facts.needsSpec) throw new FactoryError('factoryStale')
+    if(!isDeepStrictEqual(saved,decision)) throw new FactoryError('factoryStale')
     return saved
   }
   await db.execute(sql`UPDATE ${factoryAttempts}

@@ -21,14 +21,12 @@ test('response disposal starts independent callbacks concurrently and joins thei
   assert.throws(() => queue.add(() => {}), /API_RESPONSE_LIFETIME_ENDED/)
 })
 
-test('nested callbacks start while another task waits; early promise and callback failures do not abandon the lifetime', async () => {
+test('nested callbacks start while another task waits and callback failures do not abandon the lifetime', async () => {
   const parent = Promise.withResolvers<void>(), nested = Promise.withResolvers<void>(), slow = Promise.withResolvers<void>()
   const nestedStarted = Promise.withResolvers<void>(), errors: unknown[] = []
-  const earlyFailure = new Error('early promise fixture'), callbackFailure = new Error('callback fixture')
+  const asyncFailure = new Error('async callback fixture'), callbackFailure = new Error('callback fixture')
   const queue = new AfterQueue(error => { errors.push(error) })
-  queue.add(Promise.reject(earlyFailure))
-  await Promise.resolve()
-  assert.deepEqual(errors, [earlyFailure])
+  queue.add(async () => { throw asyncFailure })
   queue.add(async () => {
     await parent.promise
     queue.add(async () => { nestedStarted.resolve(); await nested.promise })
@@ -45,5 +43,5 @@ test('nested callbacks start while another task waits; early promise and callbac
     assert.equal(done, false, 'the nested callback still owns the request lifetime')
   } finally { parent.resolve(); nested.resolve(); slow.resolve(); await finished }
   assert.equal(done, true)
-  assert.deepEqual(errors, [earlyFailure, callbackFailure])
+  assert.deepEqual(errors, [asyncFailure, callbackFailure])
 })

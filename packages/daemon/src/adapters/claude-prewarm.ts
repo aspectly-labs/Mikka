@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import type { Query, SDKUserMessage, SpareProcess } from '@anthropic-ai/claude-agent-sdk'
+import { userTexts } from '../agents/run-input'
 import type { AgentSession, PreparedAgentStart, StartOptions } from './types'
 import { daemonTracer, runIdHash, type DaemonPreparationTiming } from '../tracing'
 
@@ -69,18 +70,20 @@ export interface ClaudePrewarmBinding {
   readonly policyHash: string | null
 }
 
+type PromptOptions = { clientComposed?: true; inputContext?: StartOptions['inputContext'] }
+
 /** The SDK reads the same user frames for ordinary and claimed sessions. */
 export class ClaudePrompts implements AsyncIterable<SDKUserMessage> {
   private readonly items: SDKUserMessage[] = []
   private wake: (() => void) | undefined
   private closed = false
   constructor(private readonly sessionId: string) {}
-  push(text: string, opts?: { clientComposed?: true }) {
+  push(text: string, opts?: PromptOptions) {
     if (this.closed) throw Error('The Claude session already ended')
     const uuid = randomUUID()
     this.items.push({ type: 'user', uuid, session_id: this.sessionId, parent_tool_use_id: null,
       ...(opts?.clientComposed ? { client_composed: true } : {}),
-      message: { role: 'user', content: [{ type: 'text', text }] } })
+      message: { role: 'user', content: userTexts(text, opts?.inputContext).map(text => ({ type: 'text', text })) } })
     this.wake?.(); this.wake = undefined
     return uuid
   }
@@ -122,7 +125,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
   const prompts = new ClaudePrompts(binding.sessionId)
   let state: State = 'preparing', consumed = false, exited = false
   let spare: SpareProcess | undefined, closing: Promise<void> | undefined
-  let verification: Promise<void> | undefined
+  let claimedQuery: Query | undefined, verification: Promise<void> | undefined
   const assertOpen = () => {
     lifetime.signal.throwIfAborted()
     if (state === 'closed' || exited) throw Error('Claude prepared session is closed')
@@ -144,7 +147,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
     // Publish before abort: SDK/lease callbacks may re-enter cancellation.
     closing = Promise.resolve().then(async () => {
       await starting.catch(() => undefined)
-      try { spare?.close() }
+      try { (claimedQuery ?? spare)?.close() }
       finally {
         try { await options.stop() }
         finally {
@@ -200,11 +203,12 @@ export function prepareClaudeSession(options: PreparedOptions) {
         assertOpen()
         if (claimed.sessionId !== binding.sessionId || claimed.cwd !== binding.cwd)
           throw Error('Claude claimed session binding changed')
+        claimedQuery = query
         verification = Promise.resolve().then(() => input.verify(query, lifetime.signal))
         await verification
         assertOpen()
         state = 'ready'
-        return { query, close: cancel, send(text: string, opts?: { clientComposed?: true }) {
+        return { query, close: cancel, send(text: string, opts?: PromptOptions) {
           try { assertOpen(); return prompts.push(text, opts) }
           catch (error) { abort(); throw error }
         } }

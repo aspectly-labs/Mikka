@@ -2,7 +2,8 @@ import { inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCheckpoints, runChunks, runPublications } from '../db/schema'
+import { agentRuns, devices, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCheckpoints, runChunks, runPublications } from '../db/schema'
+import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
 import { currentTaskThreadRunSql } from '../task-thread-run'
 
@@ -12,7 +13,6 @@ export type FactoryProgress = {
   progressAt: Date
   activeRun: boolean
   uncertainEffect: boolean
-  providerPending?: boolean
   watchdog?: { reasonCode?: string; requestEpoch?: string; stoppedAt?: string }
 }
 
@@ -79,16 +79,14 @@ export async function readAcceptedIssueStart(tx: PoolClient, task: {
 }
 
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
+  CASE WHEN r.status='queued' AND r."startedAt" IS NULL THEN
+    (SELECT d."sessionOpenedAt" FROM ${devices} d WHERE d.id=r."deviceId" AND d."ownerId"=r."userId"
+      AND d.kind='local' AND ${sql.raw(deviceSessionOpenSql('d'))}) END,
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
 
 export async function readFactoryProgress(tx: PoolClient, task: { id: string; userId: string; issueId: string }) {
   const query = dialect.sqlToQuery(sql`
     SELECT a."runId",r.status AS "runStatus",a.output->'watchdog' AS watchdog,
-    (r."stopRequestedAt" IS NULL AND (
-      (r.status='failed' AND r."stopReason"='provider_failure' AND r.report->'modelFallback'->>'state'='pending')
-      OR (r.status='queued' AND previous.status='failed' AND previous."stopReason"='provider_failure' AND previous."stopRequestedAt" IS NULL
-        AND previous.report->'modelFallback'->>'state'='switched' AND previous.report->'modelFallback'->>'retryRunId'=r.id::text
-        AND previous.report->'modelFallback'->>'nextDefinitionDigest'=r."agentDefinition"->>'definitionDigest'))) AS "providerPending",
     r."questionContinuation" IS NOT NULL AS "originalSessionOnly",
     ${factoryProgressAtSql} AS "progressAt",
     EXISTS(SELECT 1 FROM ${factoryAttempts} prior JOIN ${agentRuns} active ON active.id=prior."runId"
@@ -101,10 +99,6 @@ export async function readFactoryProgress(tx: PoolClient, task: { id: string; us
         WHERE op."taskId"=t.id AND p."userId"=t."userId" AND p.status='processing')) AS "uncertainEffect"
     FROM ${factoryTasks} t JOIN ${factoryAttempts} a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    LEFT JOIN LATERAL (SELECT source.id FROM ${factoryEvents} e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
-      WHERE e."taskId"=t.id AND e.result->>'runId'=r.id::text AND t.stage='review'
-        AND source.report->'modelFallback'->>'retryRunId'=r.id::text LIMIT 1) provider_check ON r."retryOf" IS NULL
-    LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(r."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     LEFT JOIN ${factoryCandidates} c ON c.id=t."candidateId" AND c."taskId"=t.id
     LEFT JOIN ${runCheckpoints} cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=${task.id} AND t."userId"=${task.userId}
       AND t."issueId"=${task.issueId}`)

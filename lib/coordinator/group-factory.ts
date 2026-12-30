@@ -68,7 +68,7 @@ export function groupExecutionRemedy(reason:string,locale:GroupLocale='zh-CN'):s
   if (['repositoryRequired','agentRepoMissing','repositoryNotFound'].includes(reason)) return copy.repositoryRemedy
   if (['noDevice','machineUnavailable','deviceOffline','agentNoDevice','cloudComputerUnavailable','cloudNotConfigured','cloudTemporarilyUnavailable'].includes(reason)) return copy.runtimeRemedy
   if (reason==='task_tool_disabled') return copy.toolRemedy
-  if (reason==='agentRequired') return copy.agentRemedy
+  if (['agentRequired','workerSetupRequired','agentProfileModelUnavailable','agentHarnessMissing'].includes(reason)) return copy.agentRemedy
   return copy.authorizationRemedy
 }
 
@@ -76,9 +76,8 @@ export type GroupFactoryAdapters = {
   authorize(scope:Scope):Promise<void>
   executionBot(scope:Scope):Promise<{botId:string;reporterOwnerId:string;repository:string|null}>
   create(userId:string,eventId:string,title:string):Promise<string>
-  dispatch(userId:string,input:{issueId:string;repo?:string;note:string;requestKey:string;sourceEventId:string;agent?:'claude_code'|'codex'},botId:string):Promise<{runId?:string;thread?:string;status?:string;error?:string}>
+  dispatch(userId:string,input:{issueId:string;repo?:string;note:string;requestKey:string;sourceEventId:string},botId:string):Promise<{runId?:string;thread?:string;status?:string;error?:string}>
   latest(userId:string,issueId:string):Promise<{id:string;remoteUrl?:string|null}|null>
-  continuation(userId:string,runId:string,text:string,eventId:string):Promise<unknown>
   stop(userId:string,task:TaskState,botId:string,eventId:string):Promise<void>
 }
 
@@ -163,19 +162,18 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
   if (!(task.requestEpoch===eventId && task.runId)) {
     const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
     const continueRepository = operation === 'continue'
-      ? (previous?.remoteUrl ?? (await runtime.executionBot(scope)).repository ?? null)
+      ? (previous ? previous.remoteUrl : (await runtime.executionBot(scope)).repository)
       : repository
     const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
     await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})
     await runtime.authorize(scope)
-    const agent=groupMessageAgent(scope.text)
-    const result=await runtime.dispatch(scope.userId,{issueId,...(repository?{repo:repository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId,...(agent?{agent}:{})},botId)
-    if (result.error) {
-      task=await currentTask();await reported()
-      return finish({...groupTaskReport(task,copy.newRunNotStarted.replace('{remedy}',groupExecutionRemedy(result.error,locale)),locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'blocked',reportTiming:'now'}})
+    const result=await runtime.dispatch(scope.userId,{issueId,...(continueRepository?{repo:continueRepository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId},botId)
+    if (result.error || result.thread==='working') {
+      task=await currentTask()
+      const message=result.error ? copy.newRunNotStarted.replace('{remedy}',groupExecutionRemedy(result.error,locale)) : copy.alreadyWorking
+      return finish({...groupTaskReport(task,message,locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'blocked',reportTiming:'now'}})
     }
     if (!result.runId) throw Error('group_task_dispatch_unconfirmed')
-    if (result.thread==='message' && result.status==='messageSent') await runtime.continuation(scope.userId,result.runId,scope.text,eventId)
     task=await currentTask()
     if (!task.taskId) throw Error('group_task_dispatch_unconfirmed')
     task={...task,runId:task.runId ?? result.runId}
@@ -244,16 +242,12 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
     },
     async create(userId,sourceEventId,title) { return (await (await import('./issue-create')).createIssueFromRequest(userId,{sourceEventId,title})).issueId },
     async dispatch(userId,input,botId) {
-      const {latestTaskRun}=await import('@/lib/thread-dispatch')
-      const previous=await latestTaskRun(pool,userId,input.issueId)
-      const {agent,...request}=input
-      if (input.repo || previous?.remoteUrl) return (await import('@/workflows/coordinator/steps')).dispatchRun(userId,{...request,repo:input.repo ?? previous!.remoteUrl!,...(agent && !previous?{model:{harness:agent}}:{})},undefined,botId)
+      if (input.repo) return (await import('@/workflows/coordinator/steps')).dispatchRun(userId,input,undefined,botId)
       return (await import('@/workflows/coordinator/steps')).dispatchComputerThread(userId,
-        {botId,issueId:input.issueId,note:input.note,sourceEventId:input.sourceEventId,...(agent&&!previous?{harness:agent}:{})},
+        {botId,issueId:input.issueId,note:input.note,sourceEventId:input.sourceEventId},
         `group:${input.sourceEventId}`)
     },
     async latest(userId,issueId) { return (await import('@/lib/thread-dispatch')).latestTaskRun(pool,userId,issueId) },
-    async continuation(userId,runId,text,eventId) { return (await import('@/lib/factory/request-epoch')).continueActiveFactoryRequest(pool,userId,runId,text,eventId) },
     async stop(userId,task,botId,eventId) {
       const {factoryRuntimeForBot}=await import('@/lib/factory/runtime')
       const {factoryBinding}=await import('@/lib/factory/dispatch')
@@ -266,12 +260,6 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
       }
     },
   }
-}
-
-/** The Agent a group message names: exactly one of Claude Code and Codex, else let the stage Worker supply it. */
-export function groupMessageAgent(text:string):'claude_code'|'codex'|undefined {
-  const claude=/claude/i.test(text), codex=/codex/i.test(text)
-  return claude===codex ? undefined : claude ? 'claude_code' : 'codex'
 }
 
 /** Bound tasks with a reportable revision their group has not been told (b: group_task_bindings, t: factory_tasks). */

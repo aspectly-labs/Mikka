@@ -100,7 +100,7 @@ export async function queueCloudQuestionContinuation(
   if (!admitted) return null;
   const { origin, binding, entry } = admitted, originId = origin.id;
   const runId = randomUUID();
-  const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`);
+  const copied = copyRunPrompt(origin);
   const { prompt } = copied;
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, runId, userId, 'created')

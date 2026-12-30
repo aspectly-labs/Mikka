@@ -16,7 +16,6 @@ import { issueDeviceToken } from '@/lib/device-link'
 import { enqueueDeviceCommand, type DeviceCommandKind } from '@/lib/device-management'
 import { removeOwnedDevice, renameOwnedDevice, setOwnedDeviceDescription, setOwnedDeviceEnabled } from '@/lib/device-removal'
 import { runtimeEnv } from '@/lib/env/server'
-import { factoryEventId } from '@/lib/factory/event-id'
 import { withFreshSession } from '@/lib/fresh-session'
 import { issueThreadListText } from '@/lib/issue-thread-list-projection'
 import { ISSUE_THREAD_LIMIT, isReadOnlyForHuman, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
@@ -31,7 +30,7 @@ import {
   readableThread, requireThreadMembers, threadColumns, threadIdentityColumns, threadListColumns,
   threadReviewActor, withOwnWorkspaceRun,
   type AgentView, type DeviceView,
-  type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
+  type ThreadMessageInput,
 } from './_internal/agents-auth'
 import {
   decodeCheckpointDiff, readContextUsage, readIssueThreadImpl, readOlderIssueThreadImpl,
@@ -52,24 +51,6 @@ async function assertHumanWritableThread(userId: string, row: { id: string; issu
   const target = await readHumanControlTarget(db, userId, chain.latestRunId, chain.rootRunId, row.issueId)
   if (!target || isReadOnlyForHuman(target)) throw new ActionFailureError('threadCannotContinue')
   return chain
-}
-
-async function originalSessionRetry(userId: string, runId: string, issueId: string) {
-  const requestId = factoryEventId('question-owner-retry', runId)
-  const eventId = factoryEventId('question-recover', requestId)
-  const { rows: [question] } = await pool.query<writes.OriginalSessionQuestion>(`SELECT q.id AS "questionId",q.revision AS "questionRevision",
-    q.status AS "questionStatus",q."continuationRunId",q."originRunId",q."originSessionId",t."botId",t.status AS "taskStatus",r.status AS "runStatus",
-    jsonb_build_object('taskId',t.id,'issueId',t."issueId",'attemptId',t."attemptId",'candidateId',t."candidateId",'revision',t.revision) AS binding,
-    e.request AS "recoveryRequest"
-    FROM factory_questions q JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=$1
-    JOIN agent_runs r ON r.id=$2 AND r."userId"=$1 AND r."issueId"=$3
-    LEFT JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$4 AND e.request->>'kind'='question_recover'
-      AND e.request->>'userId'=$1 AND e.request->'input'->>'expectedFailedRunId'=r.id::text
-      AND e.request->'input'->'reference'->>'questionId'=q.id::text
-    WHERE q."userId"=$1 AND q."issueId"=$3 AND t."issueId"=$3
-      AND r."questionContinuation"->>'requireSessionResume'='true'
-      AND (q."continuationRunId"=r.id OR e."eventId" IS NOT NULL OR q.id::text=r."questionContinuation"->>'questionId')`, [userId, runId, issueId, eventId])
-  return { requestId, question }
 }
 
 async function refuseUnavailableReferences(userId: string, runId: string, text: string) {
@@ -206,18 +187,13 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-// Keep the legacy history lookup here until the thread ownership cutover.
 export const btwIssueThreadMessage = writes.executeBtwThreadMessage.bind(null, assertHumanWritableThread)
 export const compactThread = writes.executeCompactThread.bind(null, assertHumanWritableThread)
 export const setThreadCodexPlan = writes.executeSetThreadCodexPlan.bind(null, assertHumanWritableThread)
 export const pauseThreadGoal = writes.executePauseThreadGoal.bind(null, assertHumanWritableThread)
 export const resumeThreadGoal = writes.executeResumeThreadGoal.bind(null, assertHumanWritableThread)
 export const clearThreadGoal = writes.executeClearThreadGoal.bind(null, assertHumanWritableThread)
-export const createThreadReplyVersion = writes.executeCreateThreadReplyVersion.bind(null, assertHumanWritableThread)
 
-async function sendIssueThreadMessage(input: SendIssueThreadMessageInput): Promise<SendIssueThreadMessageResult> {
-  return writes.executeSendIssueThreadMessage({ assertWritable: assertHumanWritableThread, readOriginalSessionRetry: originalSessionRetry, refuseUnavailableReferences }, input)
-}
 export async function getThreadContextStats(input: { issueId: string | null; runId: string }) {
   const owned = await readOwnerChainRunIds(input.issueId, input.runId)
   if (!owned) throw new ActionFailureError('runNotFound')
@@ -270,10 +246,6 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
   return { dispatched: true, eventId: inserted?.id ?? null }
 }
 
-export async function sendIssueThreadReply(input: SendIssueThreadMessageInput): Promise<ActionResult<{ sent: true } & SendIssueThreadMessageResult>> {
-  return runAction(async () => ({ sent: true as const, ...await sendIssueThreadMessage(input) }))
-}
-
 export async function getThreadMachineDetail(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/machine-detail', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-workspace')).getThreadMachineDetail(pool, user.id, row.workspaceId ?? null, row.id)))
 }
@@ -282,10 +254,6 @@ export async function pauseOrResumeThreadMachine(issueId: string | null, runId: 
 }
 export async function setThreadMachineKeepAwake(issueId: string | null, runId: string, keepAwake: boolean) {
   return withDatabaseOperation('/actions/threads/machine-keep-awake', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-workspace')).setThreadMachineKeepAwake(pool, user.id, row.workspaceId ?? null, row.id, keepAwake)))
-}
-export async function moveThreadToTarget(issueId: string | null, runId: string, target: { deviceId: string }) {
-  return withDatabaseOperation('/actions/threads/move', async () =>
-    (await import('@/lib/thread-lifecycle-owner')).moveThread(await getWorkspaceReader(), runId, target, issueId))
 }
 export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
@@ -341,13 +309,13 @@ export async function startThread(input: import('@/lib/threads/foreman-input').F
   return actAs(reader, () => startFactoryThread({ ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, input))
 }
 
-type ThreadReplyInput = Omit<SendIssueThreadMessageInput, 'issueId' | 'runId'> & { threadId: string }
+type ThreadReplyInput = Omit<ThreadMessageInput, 'runId'> & { threadId: string }
 
-export async function replyToThread({ threadId, ...reply }: ThreadReplyInput | import('@/lib/threads/foreman-input').ForemanReply) {
+export async function replyToThread({ threadId, ...reply }: ThreadReplyInput | import('@/lib/threads/native-input').NativeReply | import('@/lib/threads/foreman-input').ForemanReply) {
   return runAction(async () => {
-    const reader = await getWorkspaceReader()
+    const session = await requireThreadHumanSession()
+    const reader = await getWorkspaceReader(session)
     if ('expectedTurnId' in reply) {
-      await requireThreadHumanSession(reader.id)
       const { replyFactoryThread } = await import('@/lib/threads/foreman-intake')
       const receipt = await actAs(reader, () => replyFactoryThread(
         { ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, { threadId, ...reply },
@@ -355,6 +323,15 @@ export async function replyToThread({ threadId, ...reply }: ThreadReplyInput | i
       const accepted: { sent: true; threadId: string; duplicate: boolean; continued?: never; runId?: never } =
         { sent: true, threadId: receipt.threadId, duplicate: receipt.duplicate }
       return accepted
+    }
+    if ('nativeAnswer' in reply) {
+      const workspaceId = reader[tokenWorkspace]
+      if (reply.expectedOwnerId !== reader.id || reply.expectedWorkspaceId !== workspaceId)
+        throw new ActionFailureError('runNotFound')
+      const chain = await linkedThread(reader.id, workspaceId, threadId)
+      if (!chain || reply.expectedLatestRunId !== chain.latestRunId) throw new ActionFailureError('threadReplaced')
+      const { answerInput } = await import('@/lib/threads/native-input')
+      return answerInput(reader.id, workspaceId, chain.latestRunId, reply.nativeAnswer)
     }
     if (reply.modelChoice && (!reply.expectedLatestRunId || !reply.expectedOwnerId || !reply.expectedWorkspaceId))
       throw new ActionFailureError('validationGeneric')
@@ -366,7 +343,9 @@ export async function replyToThread({ threadId, ...reply }: ThreadReplyInput | i
     // message has already advanced the Thread.
     if (reply.expectedLatestRunId && reply.expectedLatestRunId.toLowerCase() !== runId)
       throw new ActionFailureError('threadReplaced')
-    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId })
+    const result = await actAs(reader, () => writes.executeThreadReply({
+      assertWritable: assertHumanWritableThread, refuseUnavailableReferences, reader, sessionId: session.session.id,
+    }, { ...reply, runId }))
     return { sent: true as const, ...result }
   })
 }

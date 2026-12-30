@@ -30,7 +30,9 @@ import { isNoLooserThan, modelNameSchema, readOnlyRunPolicy, runPolicySchema } f
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema, type Harness } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
-import { RUN_KINDS, codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
+import { nativeAnswer } from "./run-patch"
+export { nativeAnswer, nativeQuestion, answersNativeQuestion, runPatchSchema, type NativeAnswer, type NativeQuestion, type RunPatch } from "./run-patch"
+import { RUN_KINDS, codexGoalBindingSchema, runBenchmarkContext } from "./run"
 import { runRecoveryCheckpointSchema } from "./run-checkpoint"
 import { MAX_PROFILE_SKILLS_PER_RUN, MAX_SKILLS_PER_RUN, profileRunSkillSchema, runSkillSchema } from "./skill"
 import { skillAssignmentReceiptSchema } from './skill-artifact'
@@ -39,8 +41,10 @@ import { nativeBrokerContextSchema, nativeLeaseSchema } from './subscription'
 import { mailboxCatalogueSchema } from './mailbox'
 import { taskSecretAccessSchema } from './task-secrets'
 import { taskBranchSchema } from './orchestrator'
+import { blueprintWorkerGrantSchema, runInputContextSchema } from './worker-input'
 import { deviceForemanModel, deviceForemanOwner } from './device-foreman'
 
+export * from './worker-input'
 export * from './device-foreman'
 export * from "./run-checkpoint"
 
@@ -397,7 +401,7 @@ export const runModelCredentialSchema = z.discriminatedUnion("kind", [
 ])
 export type RunModelCredential = z.infer<typeof runModelCredentialSchema>
 
-/** Native CLIs use a scoped model gateway credential for every account source. */
+/** Server-managed model sources use a scoped gateway credential. */
 export function isSubscriptionGatewayCredential(credential: RunModelCredential | undefined, protocol: 'anthropic' | 'openai'): credential is Extract<RunModelCredential, { kind: 'provider' }> {
   if (credential?.kind !== 'provider' || credential.protocol !== protocol ||
       !/^mkg_[A-Za-z0-9_-]{43}$/.test(credential.key) || !runModelCredentialSchema.safeParse(credential).success) return false
@@ -405,7 +409,8 @@ export function isSubscriptionGatewayCredential(credential: RunModelCredential |
   return URL.parse(credential.baseUrl)?.pathname.endsWith(path) === true
 }
 
-export function hasRequiredModelCredential({ harness, modelCredential }: { harness: Harness; modelCredential?: RunModelCredential }) {
+export function hasRequiredModelCredential({ harness, modelCredential, localCli }: { harness: Harness; modelCredential?: RunModelCredential; localCli?: true }) {
+  if (localCli) return !modelCredential && (harness === 'codex' || harness === 'claude_code')
   if (harness === 'codex') return isSubscriptionGatewayCredential(modelCredential, 'openai')
   if (harness === 'claude_code') return isSubscriptionGatewayCredential(modelCredential, 'anthropic')
   return true
@@ -473,15 +478,6 @@ export const deviceReposResponse = z.object({
 /** `GET /v1/devices/:deviceId/runs?state=queued` */
 export const pendingRunsResponse = z.object({ runIds: z.array(id) })
 
-/** Only the authenticated claim supplies this reference to the server's
- * locked Blueprint attempt. A prompt or a run kind cannot supply one. */
-export const blueprintWorkerGrantSchema = z.strictObject({
-  taskId: z.uuid(), attemptId: z.uuid(),
-  stage: z.enum(['spec', 'execute', 'review']),
-  workerId: z.union([z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/), z.uuid()]),
-  digest: z.string().regex(/^[a-f0-9]{64}$/),
-})
-
 /** `POST /v1/devices/:deviceId/runs/:runId/claim`: what the daemon gets. */
 export const runAssignmentSchema = z.object({
   blueprint: blueprintWorkerGrantSchema.optional(),
@@ -508,6 +504,9 @@ export const runAssignmentSchema = z.object({
   }).strict().optional(),
   expectedRepoRemote: z.string().max(2_000).optional(),
   harness: harnessSchema,
+  /** Preceding user blocks for a new session. Requires RUN_INPUT_CONTEXT_HEADER. */
+  inputContext: runInputContextSchema.optional(),
+  /** Last user block of the first turn, separate from any historical evidence. */
   prompt: z.string().max(100_000),
   /**
    * The model the harness's CLI is asked to run, from the per-harness
@@ -533,6 +532,8 @@ export const runAssignmentSchema = z.object({
    * The daemon passes it to the selected CLI and never journals it.
    */
   modelCredential: runModelCredentialSchema.optional(),
+  /** Explicit owner-selected local CLI. The device handles login without exporting credentials. */
+  localCli: z.literal(true).optional(),
   /** Local host authority comes only from the server's owner-bound Bot run. */
   localComputer: z.object({
     botId: z.uuid(), ownerId: z.string().min(1).max(128), workspaceId: z.uuid(),
@@ -635,8 +636,8 @@ export const runAssignmentSchema = z.object({
    */
   resumeFrom: runRecoveryCheckpointSchema.optional(),
   /**
-   * The harness session to continue. A daemon that cannot resume starts a
-   * new session with `prompt`, which always carries the full brief.
+   * When supplied, the original native session is required. A fresh turn
+   * without a session ID uses the ordered `inputContext` and final `prompt`.
    */
   resumeSessionId: z.string().max(500).optional(),
   requireSessionResume: z.boolean().optional(),
@@ -645,9 +646,11 @@ export const runAssignmentSchema = z.object({
   /**
    * What this run adds on top of the brief (a person's message, an answer,
    * a fix request). A resumed session gets only this as its next message;
-   * a new session gets `prompt`, which already includes it.
+   * a new session receives the entire first turn instead.
    */
   followUp: z.string().max(100_000).optional(),
+  /** Only new evidence for this specific resumed turn. Never replay the full inputContext. */
+  followUpContext: runInputContextSchema.optional(),
   /** Optional control directive for `followUp` (compact, allowed slash command, or literal client_composed). */
   followUpControl: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('compact'), instructions: z.string().max(10_000).optional() }).strict(),
@@ -692,6 +695,9 @@ export const runAssignmentSchema = z.object({
   /** Resolved personal/workspace Git commit author & committer identity (#3110). */
   gitIdentity: runGitIdentitySchema.optional(),
 }).refine(value => !(value.modelCredential && value.subscriptionBinding && !value.subscriptionContext), { message: "A run has one model credential", path: ["modelCredential"] })
+  .refine(value => !value.localCli || (hasRequiredModelCredential(value) && !!value.model && value.model !== 'auto' &&
+    !value.computer && !value.portableTaskWorkspace && !value.subscriptionBinding && !value.subscriptionContext && !value.subscriptionLease),
+  { message: 'A local CLI requires its own model and no hosted credentials or workspace', path: ['localCli'] })
   .refine(value => !value.subscriptionContext || Boolean(value.subscriptionBinding && !value.subscriptionLease &&
     value.subscriptionBinding.route === value.subscriptionContext.route &&
     (value.harness === 'codex' ? value.subscriptionContext.route === 'codex_cli' && isSubscriptionGatewayCredential(value.modelCredential, 'openai')
@@ -718,7 +724,7 @@ export const runAssignmentSchema = z.object({
     { message: 'A standalone CLI requires a frozen model', path: ['model'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' ||
     ((value.harness === 'codex' || value.harness === 'claude_code') && hasRequiredModelCredential(value)),
-  { message: 'A standalone CLI requires its matching gateway credential', path: ['modelCredential'] })
+  { message: 'A standalone CLI needs its selected login source', path: ['modelCredential'] })
   .refine(value => value.issueId !== null || (
     (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
     value.github?.subscribePr === undefined && value.github?.draft === undefined &&
@@ -751,36 +757,8 @@ export function hasBlueprintWorker(assignment: Pick<RunAssignment, 'harness' | '
 export const deviceClaimSchema = runAssignmentSchema.refine(hasBlueprintWorker, {
   path: ['blueprint'], message: 'A native worker requires a matching Blueprint execution grant',
 }).refine(value => value.issueId === null || hasRequiredModelCredential(value), {
-  path: ['modelCredential'], message: 'A native worker requires a matching model gateway credential',
+  path: ['modelCredential'], message: 'A native worker needs its selected login source',
 })
-
-/**
- * Daemon-local run states (`RUN_STATES` in ./daemon) as sent in a patch.
- * The server only takes non-terminal states from patches; a run's end is
- * recorded by `POST /v1/runs/:runId/complete`.
- */
-export const runPatchSchema = z.object({
-  state: z.enum([
-    "queued",
-    "preparing",
-    "running",
-    "waiting_input",
-    "finishing",
-    "succeeded",
-    "stopped",
-    "failed",
-    "cancelled",
-  ]),
-  sessionId: z.string().max(500).nullable().optional(),
-  worktree: z.string().max(4_000).nullable().optional(),
-  error: z.string().max(10_000).nullable().optional(),
-  /** An observation-only patch never transitions the run state. */
-  observedModel: z.string().trim().min(1).max(500).optional(),
-  /** Set on every terminal state. */
-  stopReason: runStopReason.optional(),
-}).refine(patch => patch.observedModel === undefined || Boolean(patch.sessionId && patch.state === "running"),
-  { message: "A model observation requires the running session", path: ["observedModel"] })
-export type RunPatch = z.infer<typeof runPatchSchema>
 
 /**
  * `POST /v1/runs/:runId/events`: a batch of the run's AI SDK
@@ -831,18 +809,24 @@ const slashCommandRefSchema = z.object({
   args: z.string().max(10_000).optional(),
 })
 
+const runMessageFields = {
+  runId: id,
+  messageId: z.uuid(),
+  text: z.string().min(1).max(100_000),
+  inputContext: runInputContextSchema.optional(),
+}
+
 export const runCommandSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("answer"), runId: id, answer: nativeAnswer }),
   z.object({
     kind: z.literal("input"),
-    runId: id,
-    messageId: z.uuid(),
-    text: z.string().min(1).max(100_000),
+    ...runMessageFields,
     /** Deliver text literally with no slash-command dispatch (`client_composed: true` on Claude SDK). */
     clientComposed: z.literal(true).optional(),
-    /** Execute an allowed harness slash command directly without Mikka JSON source wrapper. */
+    /** Execute an allowed harness slash command directly. */
     slashCommand: slashCommandRefSchema.optional(),
   }),
-  z.object({ kind: z.literal("steer"), runId: id, messageId: z.uuid(), text: z.string().min(1).max(100_000) }),
+  z.object({ kind: z.literal("steer"), ...runMessageFields }),
   z.object({
     kind: z.literal("compact"),
     runId: id,

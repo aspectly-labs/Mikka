@@ -535,7 +535,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
         const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
         assert.equal(args[0], bot.issueId)
         return rpc({ thread: { issueId: bot.issueId, threadId: bot.threadId, ownedByCurrentUser: true,
-          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded' }, chunks: [] })
       }
       if (name === 'replyToThread') {
         const bot = bots.find(row => row.threadId === value.threadId)

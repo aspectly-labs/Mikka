@@ -5,6 +5,16 @@ import { reply, scriptContext } from './model-scripts.mjs'
 export function nativeLocalModelAnswer(request) {
   const c = scriptContext(request)
   if (!c.has('submit')) return null
+  const probe = /Owner acceptance marker ((?:offline|watchdog)-[a-f0-9-]{36})\./.exec(c.all)?.[1]
+  if (probe) {
+    const calls = c.results('Bash', true)
+    if (!calls.length) return c.call('Bash', {
+      command: `printf '%s\\n' '${probe}' > '${probe}.txt' && cat '${probe}.txt'`,
+      description: 'Write and read the local device marker',
+    })
+    if (calls.length !== 1 || !JSON.stringify(calls[0]).includes(probe)) return { status: 422, code: 'fixture_device_probe_incomplete' }
+    return c.call('Bash', { command: 'sleep 300', timeout: 600000, description: 'Wait once for the local fault exercise' })
+  }
   const marker = /local acceptance ([a-f0-9-]{36})/.exec(c.all)?.[1]
   const readOnly = /验收标记：[a-f0-9-]{36}-item[23]/.test(c.all)
   const worker = /Personal mailbox notification acceptance (worker-mailbox-[a-f0-9-]{36})/.exec(c.all)?.[1]

@@ -2,7 +2,7 @@ import 'server-only'
 import type { PoolClient } from 'pg'
 import { pool } from '../db'
 import { readOwnedBotSettings } from '../bot-settings-store'
-import { assertFrozenModelTarget, assertProfileSelection, profileFixedModel, resolveAgentProfileDispatch,
+import { assertProfileSelection, profileFixedModel, resolveAgentProfileDispatch,
   type AgentProfileDispatchResult } from '../factory/agent-profile'
 import { registerFactoryProfile } from '../factory/transaction'
 import { bindAgentToConnection, resolveModelDispatch } from '../model-dispatch'
@@ -22,11 +22,13 @@ export async function selectThreadWorker(client:PoolClient,input:StandaloneAdmis
   const selection=await resolveAgentProfileDispatch(pool,scope,{
     issueId:null,stage,profileId:assigned.defaultProfileId??undefined,
     defaultHarness:assigned.defaultAgent??undefined,
-    location:local?'local':'cloud',withoutCloud:local,deviceId:local?machine.deviceId:undefined,
+    location:local?'local':'cloud',withoutCloud:local,deviceId:local?machine.deviceId:undefined,agentId:local?machine.agentId:undefined,
     cloudPurpose:input.repositoryKey?'task':'desktop',
   },{transaction:client, resolve:(db,owner,ask,location,id,options)=>
     resolveModelDispatch(db,owner,ask,location,id,{...options,skipCatalogueRefresh:true,probeQuota:false})})
   const {target}=selection
+  if (target.kind==='none' && (target.reason==='noDevice' || target.reason==='pickedNoDevice'))
+    throw new ActionFailureError('executionPlaceInvalid')
   if (target.kind==='none' && target.reason==='namedDevice') throw new ActionFailureError('agentHarnessMissing')
   if (target.kind==='none' || (local ? target.kind!=='device'||target.deviceId!==machine.deviceId : target.kind!=='cloud'))
     throw new ActionFailureError('threadModelUnavailable')
@@ -41,7 +43,8 @@ export async function selectThreadAccount(client: PoolClient, input: StandaloneA
   const previous = sourceRun?.agentDefinition
   const harness = previous?.harness
   const profile = previous?.agentProfile
-  if (!sourceRun || !previous || (harness !== 'codex' && harness !== 'claude_code') ||
+  if (!sourceRun || !previous || !profile?.targetEntry || profile.targetEntry.harness !== harness ||
+      (harness !== 'codex' && harness !== 'claude_code') ||
       profileFixedModel(profile) || sourceRun.questionContinuation?.requireSessionResume)
     throw new ActionFailureError('threadCannotContinue')
   const scope = { ownerId, workspaceId, botId }
@@ -51,16 +54,15 @@ export async function selectThreadAccount(client: PoolClient, input: StandaloneA
     local ? machine.deviceId : undefined, {
       harness, agentId: sourceRun.agentId, bindSubscription: false, skipCatalogueRefresh: true, probeQuota: false,
       exactEntry: { harness, model, source, id: threadModelKey(choice) },
-      requestedModel: { id: model, effort }, frozenEffort: profile?.effort,
+      requestedModel: { id: model, effort }, frozenEffort: profile.effort,
       cloudPurpose: previous.projectExecution?.repositoryKey ? 'task' : 'desktop',
     })
   if (target.kind === 'none' || target.model !== model || target.entry.harness !== harness ||
-      !sameModelSource(target.entry.source, source) || (effort && (target.pro || (profile?.effort ?? target.effort) !== effort)) ||
+      !sameModelSource(target.entry.source, source) || (effort && (target.pro || (profile.effort ?? target.effort) !== effort)) ||
       (local ? target.kind !== 'device' || target.deviceId !== machine.deviceId || target.agentId !== sourceRun.agentId
         : target.kind !== 'cloud')) throw new ActionFailureError('threadModelUnavailable')
-  const agentProfile = profile && { ...profile, targetEntry: target.entry }
-  if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
-  else await assertFrozenModelTarget(client, scope, target.entry)
+  const agentProfile = { ...profile, targetEntry: target.entry }
+  await assertProfileSelection(client, scope, agentProfile)
   registerFactoryProfile(client, scope, agentProfile)
   if (target.kind === 'device' && source.kind === 'subscription')
     target.subscriptionBindingId = await bindAgentToConnection(client, scope, target.agentId, harness, source.connectionId, model)

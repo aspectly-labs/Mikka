@@ -5,6 +5,7 @@ import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort } from './model-routing'
 export const modelCredentialSource = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('subscription'), connectionId: z.uuid() }),
   z.strictObject({ kind: z.literal('api_key'), keyId: z.uuid() }),
+  z.strictObject({ kind: z.literal('local_cli') }),
 ])
 
 /** The model and exact funding source the owner selected for a new continuation. */
@@ -26,5 +27,5 @@ export type ThreadModelMenu = {
  * The submission separately binds the requested effort. */
 export function threadModelKey(choice: ThreadModelChoice) {
   return JSON.stringify([choice.model, choice.source.kind,
-    choice.source.kind === 'subscription' ? choice.source.connectionId : choice.source.keyId])
+    choice.source.kind === 'subscription' ? choice.source.connectionId : choice.source.kind === 'api_key' ? choice.source.keyId : null])
 }

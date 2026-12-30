@@ -34,8 +34,12 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
   const route = run.agentDefinition?.factoryExecution
   if (route?.entrypoint !== 'thread' || route.initialStage !== 'execute' || report.verify.status === 'failed' ||
     report.blockedOn || report.question || report.openQuestions.length || report.providerFailure || report.awaitingCi) return
-  const delivered = Boolean(hasArtifact || report.filesChanged.length || report.deliverableCommit || report.publish?.commit ||
-    report.publish?.pushed || report.plan || report.reviewVerdict || report.check || report.visualEvidence?.length)
+  const changed = report.filesChanged.length || report.deliverableCommit || report.publish?.commit || report.publish?.pushed
+  // A screenshot or a check can substantiate a finding. Neither upgrades a
+  // read-only assignment to a delivery, even when an artifact was attached.
+  if (route.outcome === 'answer' && changed) return
+  const delivered = route.outcome !== 'answer' && (hasArtifact || changed || report.plan || report.reviewVerdict ||
+    report.check || report.visualEvidence?.length)
   if (!delivered && !report.summary.trim() && !run.lastReply?.trim()) return
   const outcome = delivered ? 'deliverable' : 'answer'
   if (turnCompletion(outcome, run.issueId === null).matchedTransition.to === 'completed') return outcome
@@ -52,7 +56,8 @@ function turnCompletion(outcome: TurnOutcome, standalone: boolean) {
  * direct answers in the Foreman transaction, without entering this path. */
 export function directThreadReceipt(outcome: TurnOutcome, decision: Delegation) {
   const exit = turnCompletion(outcome, true)
-  if (decision.stage !== 'execute' || exit.matchedTransition.to !== 'completed')
+  if (decision.stage !== 'execute' || exit.matchedTransition.to !== 'completed' ||
+    (decision.outcome === 'answer' && outcome !== 'answer'))
     throw new FactoryError('factoryTransition')
   return blueprintReceipt([...decision.transitionIds, ...exit.transitionIds])
 }

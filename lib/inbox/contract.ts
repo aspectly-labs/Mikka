@@ -21,12 +21,12 @@ export class InboxError extends Error {
 export type InboxSource = { id: string; type: 'task' | 'conversation' | 'suggestion'; source: string; title: string; issueId: string | null; ownerId: string; pending: boolean; rejectedAt?: Date | null; rejectedBy?: string | null; canReply?: boolean; runId?: string | null; reason?: InboxAttentionReason | null }
 
 export type InboxEntry = Omit<InboxSource, 'rejectedAt'> & {
-  occurredAt: string;
+  occurredAt: string; question?: string;
   rejectedAt: string | null; status: 'pending' | 'snoozed' | 'done'; snoozedUntil: string | null; actions: string[];
   workStatus: UserWorkStatus; attentionKind: WorkAttentionKind | null;
   threadId?: string | null; botId?: string | null; factoryTaskId?: string | null; factoryRevision?: number | null;
   factoryStage?: FactoryPublicStage | null; needsYouKind?: FactoryNeedsYou['kind'] | null;
-  completion?: { id: string; action: string; actorId: string; at: string; runId: string | null }
+  completion?: { id: string; action: string; actorId: string; at: string; runId: string | null; answer?: string }
 }
 export type InboxPage = { items: InboxEntry[]; nextCursor: string | null; historySince: string }
 

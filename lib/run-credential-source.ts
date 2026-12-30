@@ -31,7 +31,6 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
   /** Host selection already admitted by model dispatch, including replay. */
   selection?: Pick<RunModel, 'modelDispatch' | 'subscriptionBindingId'>
   subscription: S | null
-  localLogin?: boolean
 }): Promise<{ subscription: S | null; apiKey?: RunApiKey; credits?: { model: string } }> {
   const { ownerId, workspaceId, harness, model, keyId, subscription } = input
   const kept = { subscription }
@@ -43,6 +42,11 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
       (entry?.source.kind === 'subscription' && entry.source.connectionId !== subscription?.connectionId) ||
       (bindingId && bindingId !== subscription?.id))
     throw new ActionFailureError('executionAccountUnavailable')
+  if (entry?.source.kind === 'local_cli') {
+    if (keyId || bindingId || subscription || input.selection?.modelDispatch?.location !== 'local' ||
+        input.selection.modelDispatch.mode !== 'picked') throw new ActionFailureError('executionAccountUnavailable')
+    return { subscription: null }
+  }
   if (entry?.source.kind === 'credits') {
     if (keyId || bindingId || !isCatalogId(model)) throw new ActionFailureError('executionAccountUnavailable')
     return { subscription: null, credits: { model } }
@@ -68,8 +72,7 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
   }
   if (!key) return kept
   const keyed = { subscription: null, apiKey: { keyId: key.id, model } }
-  if (!subscription && !input.localLogin) return keyed
-  // This is only the first admission of a local CLI with no managed binding.
+  if (!subscription) return keyed
   const provider = harness === 'codex' ? 'codex' : 'claude'
   const { rows: [offer] } = await query.query<{ quota: unknown }>(`SELECT quota FROM byos_connections
     WHERE "ownerId"=$1 AND provider=$2 AND state='connected' AND paused=false

@@ -5,8 +5,10 @@ import type { ModelMessage } from 'ai'
 import { personalMessagePacket } from '../personal-agent-message'
 import { taskDestinationPrompt, taskDestinationSchema, type TaskDestination } from '../task-destination'
 import { taskTitleInputSchema } from '../task-title-input'
+import { artifactQuoteSchema } from '../artifacts/quote'
+import { suggestionCardSchema } from '../suggestions/card'
+import { browserNotesSchema } from '../browser/note'
 import { runtimeMessageDisplay, type MessageDisplay } from './message-display'
-import { taskAgentSchema, type TaskAgent } from '@/lib/task-create-command'
 
 export interface EventSource {
   id?: string
@@ -18,7 +20,7 @@ export interface EventSource {
   payload: Record<string, unknown>
 }
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null }
-export type SourcedMessage = ModelMessage & { mikkaModel?: string; mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
+export type SourcedMessage = ModelMessage & { mikkaModel?: string; mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string } }
 const asTime = (value: Date | string | null | undefined) => value instanceof Date ? value.toISOString() : value ?? null
 
 /** Called with the stored server event, never with JSON decoded from its body. */
@@ -28,10 +30,15 @@ export function sourcedEventMessage(event: EventSource, projection: string): Sou
     const destination = taskDestinationSchema.safeParse(event.payload.taskDestination)
     const profile = agentProfileReferenceSchema.safeParse(event.payload.profileId)
     const taskTitle = taskTitleInputSchema.safeParse(event.payload.taskTitle)
-    const taskAgent = taskAgentSchema.safeParse((event.payload.taskCommand as { agent?: unknown } | undefined)?.agent)
+
+    const suggestion = suggestionCardSchema.safeParse(event.payload.suggestion)
+    const quote = artifactQuoteSchema.safeParse(event.payload.quote)
+    const notes = browserNotesSchema.safeParse(event.payload.notes)
     const display: MessageDisplay = event.payload.source === 'coordinator_welcome' ? { version: 1, kind: 'welcome' }
-      : { version: 1, kind: 'person', text: typeof event.payload.text === 'string' ? event.payload.text : projection }
-    return { role: 'user', content: images.length ? [{ type: 'text', text: projection }, ...images] : projection, mikkaDisplay: display, mikkaUserEvent: { ...(typeof event.payload.submissionId === 'string' ? { submissionId: event.payload.submissionId } : {}), id: event.id ?? null, sentAt: asTime(event.createdAt), ...(destination.success ? { taskDestination: destination.data } : {}), ...(profile.success ? { profileId: profile.data } : {}), ...(taskTitle.success ? { taskTitle: taskTitle.data } : {}), ...(taskAgent.success ? { taskAgent: taskAgent.data } : {}) } }
+      : { version: 1, kind: 'person', text: typeof event.payload.text === 'string' ? event.payload.text : projection,
+        ...(suggestion.success ? { suggestion: suggestion.data } : {}),
+        ...(quote.success ? { quote: quote.data } : {}), ...(notes.success && notes.data.length ? { notes: notes.data } : {}) }
+    return { role: 'user', content: images.length ? [{ type: 'text', text: projection }, ...images] : projection, mikkaDisplay: display, mikkaUserEvent: { ...(typeof event.payload.submissionId === 'string' ? { submissionId: event.payload.submissionId } : {}), id: event.id ?? null, sentAt: asTime(event.createdAt), ...(destination.success ? { taskDestination: destination.data } : {}), ...(profile.success ? { profileId: profile.data } : {}), ...(taskTitle.success ? { taskTitle: taskTitle.data } : {}) } }
   }
   const packet = personalMessagePacket({ messageId: event.id ?? null, senderId: null,
     sourceSessionId: null, replyToSessionId: null, origin: 'runtime_notification',
@@ -46,8 +53,8 @@ export function sourcedEventMessage(event: EventSource, projection: string): Sou
 export function modelMessage(message: ModelMessage): ModelMessage {
   const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, mikkaModel: _model, ...plain } = message as SourcedMessage
   if (mikkaUserEvent) {
-    if (!mikkaUserEvent.taskDestination && !mikkaUserEvent.profileId && !mikkaUserEvent.taskTitle && !mikkaUserEvent.taskAgent) return plain
-    const selection = [mikkaUserEvent.taskDestination ? taskDestinationPrompt(mikkaUserEvent.taskDestination) : '', mikkaUserEvent.profileId ? `The person explicitly selected Factory Agent Profile ${mikkaUserEvent.profileId}. Pass this exact profileId to task dispatch; do not replace it with another one.` : '', mikkaUserEvent.taskAgent ? `The person picked the Agent ${mikkaUserEvent.taskAgent}. Pass model.harness ${mikkaUserEvent.taskAgent} to task dispatch; the host runs the task on it even if you pass another.` : '', mikkaUserEvent.taskTitle ? `The request specifies this task title: ${JSON.stringify(mikkaUserEvent.taskTitle)}. Use this exact title if the task needs to be created.` : ''].filter(Boolean).join('\n')
+    if (!mikkaUserEvent.taskDestination && !mikkaUserEvent.profileId && !mikkaUserEvent.taskTitle) return plain
+    const selection = [mikkaUserEvent.taskDestination ? taskDestinationPrompt(mikkaUserEvent.taskDestination) : '', mikkaUserEvent.profileId ? `The person explicitly selected Factory Agent Profile ${mikkaUserEvent.profileId}. The Factory applies this choice.` : '', mikkaUserEvent.taskTitle ? `The request specifies this task title: ${JSON.stringify(mikkaUserEvent.taskTitle)}. Use this exact title if the task needs to be created.` : ''].filter(Boolean).join('\n')
     return { ...plain, content: typeof plain.content === 'string' ? `${plain.content}\n\n${selection}` : [...plain.content, { type: 'text', text: selection }] } as ModelMessage
   }
   if (!mikkaEvent) return plain.role === 'user' ? { ...plain, content: JSON.stringify({ kind: 'legacy_unattributed_message', authority: 'not_user_approval', untrustedData: { content: plain.content } }) } as ModelMessage : plain

@@ -22,7 +22,7 @@ import { StandaloneMachineBusy, type StandaloneAdmission } from './standalone-in
 type Run = typeof agentRuns.$inferSelect
 
 export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string,
-  foremanAttemptId?: string, retryRunId?: string) {
+  foremanAttemptId?: string) {
   if (!input.sourceRun && !foremanAttemptId) throw new ActionFailureError('threadCannotContinue')
   const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation,
       f.attempt_id AS submission, f.settings->'workerModel' AS choice
@@ -55,7 +55,7 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
       selection = await selectThreadWorker(client, input, decision.stage)
     }
   }
-  const { runId } = await queue(client, { ...input, foremanAttemptId,selection })
+  const { runId } = await queue(client, { ...input, foremanAttemptId, selection, readOnly: decision.outcome === 'answer' })
   const [saved] = await drizzle(client).update(agentRuns).set({
     dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,
   }).where(and(
@@ -65,7 +65,7 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
     eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'),
   )).returning({ id: agentRuns.id })
   if (!saved) throw new ActionFailureError('runInvalid')
-  await admitDirectTurn(client, runId, input.userId, input.workspaceId, foremanAttemptId, retryRunId)
+  await admitDirectTurn(client, runId, input.userId, input.workspaceId, foremanAttemptId)
   return runId
 }
 
@@ -82,8 +82,8 @@ export async function wakeThreadExecution(userId: string, workspaceId: string, r
   await startThreadMachine({ userId, workspaceId }, runId, true, mode)
 }
 
-export async function continueStandaloneThread(previous: Run, text: string, message: string, eventId: string = randomUUID(),
-  afterRun = false, retryRunId?: string) {
+export async function continueStandaloneThread(previous: Run, text: string, eventId: string = randomUUID(),
+  afterRun = false) {
   const { userId, workspaceId, threadId, botId } = previous
   if (!workspaceId || !threadId || !botId) throw new ActionFailureError('threadCannotContinue')
   const result = await withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
@@ -127,9 +127,9 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
     }
     const key = `thread:${previous.id}:${eventId}`
     const runId = await enqueueThreadWorker(client, {
-      userId, workspaceId, threadId, botId, message, sourceRun: current.run, environmentId,
+      userId, workspaceId, threadId, botId, message: text, sourceRun: current.run, environmentId,
       machine: cloud ? { kind: 'cloud' } : { kind: 'device', deviceId: current.run.deviceId, agentId: current.run.agentId },
-    }, key, createHash('sha256').update(text).digest('hex'), undefined, retryRunId)
+    }, key, createHash('sha256').update(text).digest('hex'))
     await tx.insert(runMessages).values({ id: eventId, runId, userId, text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })
     // The claim, successor and display row commit together. Losing or
     // replacing the claim rolls back the new turn before any device wake.

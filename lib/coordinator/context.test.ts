@@ -42,11 +42,13 @@ test('welcome and hidden event audiences do not depend on their English wording'
   assert.equal(chatItems([{ position: 1, createdAt: at, message: failed }])[0].welcome, true)
 })
 
-test('the person display contains their original input rather than host additions to its model projection', () => {
-  const message = sourcedEventMessage({ kind: 'user_message', issueId: 'internal-issue-id', runId: null, payload: { text: 'Read the task' } }, 'This chat is linked to issue internal-issue-id.\n\nRead the task')
+test('a linked issue and artifact keep the user message intact', () => {
+  const event = { kind: 'user_message' as const, issueId: 'issue-id', runId: null,
+    payload: { text:'  Read the task  ', source:'open_artifact_wake', artifactId:'artifact-id' } }
+  const message = sourcedEventMessage(event, eventPrompt(event))
   const [item] = chatItems([{ position: 1, createdAt: new Date(), message }])
-  assert.deepEqual([item.from, item.text], ['person', 'Read the task'])
-  assert.match(modelMessage(message).content as string, /This chat is linked to issue/, 'the model retains its context')
+  assert.deepEqual([item.from, item.text], ['person', event.payload.text])
+  assert.equal(modelMessage(message).content, event.payload.text)
 })
 
 test('scheduled results keep their useful body separate from adjacent replies, without protocol receipts', () => {
@@ -188,7 +190,7 @@ test('events read as messages from Mikka', () => {
   assert.equal(eventPrompt({ kind: 'user_message', issueId: null, runId: null, payload: { text: 'start issue 4' } }), 'start issue 4')
   assert.equal(
     eventPrompt({ kind: 'user_message', issueId: 'i1', runId: null, payload: { text: 'mark this done' } }),
-    'This chat is linked to issue i1.\n\nmark this done',
+    'mark this done',
   )
   assert.equal(
     eventPrompt({ kind: 'run_finished', issueId: 'i1', runId: 'r1', payload: { status: 'succeeded', stopReason: 'submitted', summary: 'Fixed it' } }),

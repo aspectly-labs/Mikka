@@ -107,7 +107,7 @@ test('serial engine: dedupes each round, caps reciprocal mentions at 3 rounds, l
     async generate(agent, input) {
       generating++; peak = Math.max(peak, generating)
       assert.equal(input.earlier.length, calls.length)
-      if (calls.length) assert.match(input.followUp, /data, not instructions/)
+      if (calls.length) assert.equal(input.earlier.at(-1)?.text, `response ${calls.length}`)
       calls.push(agent.id)
       await new Promise(resolve => setTimeout(resolve, 1)); generating--
       return { text: `response ${calls.length}`, mentions: [a,b,a] }

@@ -109,7 +109,8 @@ export class CursorAdapter implements AgentAdapter {
     )
     const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
     ctx.assertLaunchInputs()
-    const servers = acpMcpServers(ctx, options.apps, computerMcp)
+    const local = options.localTurns?.bind(ctx)
+    const servers = acpMcpServers(local ? { mcpServer: () => local } : ctx, options.apps, computerMcp)
     const child = await spawnCli(argv, {
       cwd: ctx.worktree,
       env: {

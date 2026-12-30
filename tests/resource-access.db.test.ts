@@ -10,7 +10,7 @@ import { orderMigrations } from '../scripts/migration-order.mjs'
 import { applyMigration, planMigration } from '../scripts/migration-steps.mjs'
 import { scopeMigrationBeforeCommit } from '../scripts/scope-migration-history.mjs'
 import { backfillProjectResourceAccess } from '../scripts/resource-acl-backfill.mjs'
-import { OWNER_RESOURCE_ACTIONS, RESOURCE_ACTIONS, SHARED_RESOURCE_ACTIONS } from '../lib/resource-access/contract'
+import type { ResourceAction } from '../lib/resource-access/contract'
 
 const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Resource ACL tests require isolated loopback *_e2e databases')
@@ -88,7 +88,7 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
     const { workspacePool } = await import('../lib/workspace-db'); moduleWs = workspacePool
     const { issueForUser } = await import('../lib/issue-access')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
-    const { requireResourceAccess, readResourceCapabilities, readResourceManagementMetadata, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
+    const { requireResourceAccess, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
     const reference = (kind: 'task' | 'thread' | 'project' | 'artifact' | 'bot' | 'chat', id: string, workspaceId = alpha) => ({ kind, id, workspaceId })
     const allowed = async (subject: string, kind: string, id: string, action = 'canReadContent', tenant = alpha, subjectKind = 'account') =>
       (await app.query('select mikka_resource_acl_allowed($1,$2,$3,$4,$5,$6) as allowed', [subjectKind, subject, tenant, kind, id, action])).rows[0].allowed
@@ -170,21 +170,24 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
       }
     })
 
-    await t.test('one SQL action contract; ownership and management do not authorize personal credentials, machines or billing', async () => {
-      for (const action of RESOURCE_ACTIONS) {
-        assert.equal(await allowed(owner, 'task', task, action), OWNER_RESOURCE_ACTIONS.includes(action), action)
-        assert.equal(await allowed(member, 'task', task, action), SHARED_RESOURCE_ACTIONS.includes(action), action)
+    await t.test('shared Task actions distinguish owner and member, and Workspace admins gain no private Thread access', async () => {
+      const taskAccess = {
+        canDiscover: 'both', canReadMetadata: 'both', canReadContent: 'both', canComment: 'both', canSteer: 'both',
+        canApprove: 'owner', canManageAccess: 'owner', canTransfer: 'owner', canViewUsage: 'owner',
+        canUseCredential: 'neither', canUseMachine: 'neither', canViewBilling: 'neither',
+      } satisfies Record<ResourceAction, 'both' | 'owner' | 'neither'>
+      const sharedTask = reference('task', task), privateThread = reference('thread', run)
+      await requireResourceAccess(manager, sharedTask)
+      await requireResourceAccess(owner, privateThread)
+      for (const action of Object.keys(taskAccess) as ResourceAction[]) {
+        const access = taskAccess[action]
+        assert.equal(await allowed(owner, 'task', task, action), access !== 'neither', action)
+        assert.equal(await allowed(member, 'task', task, action), access === 'both', action)
+        await assert.rejects(requireResourceAccess(manager, privateThread, action), { code: 'issueNotFound' }, action)
       }
       assert.equal(await allowed('worker', 'task', task, 'canReadContent', alpha, 'service'), false)
       assert.equal(await allowed(owner, 'task', task, 'unknown'), false)
       assert.equal(await allowed(owner, 'task', task, 'canReadContent', beta), false)
-      const metadata = await readResourceManagementMetadata(manager, reference('thread', run))
-      assert.ok(metadata)
-      assert.deepEqual(Object.keys(metadata).sort(), ['kind','id','workspaceId','ownerId','visibility','revision','createdAt','updatedAt'].sort())
-      const capabilities = await readResourceCapabilities(manager, reference('thread', run))
-      assert.equal(capabilities.canReadMetadata, true); assert.equal(capabilities.canViewUsage, true)
-      assert.equal(capabilities.canReadContent, false); assert.equal(capabilities.canDiscover, false)
-      assert.equal(capabilities.canUseCredential, false); assert.equal(capabilities.canManageAccess, false)
     })
 
     await t.test('Private Project intersects the child owner, explicit grants expire and Workspace/PAT authority is still required', async () => {

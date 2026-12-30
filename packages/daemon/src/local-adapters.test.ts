@@ -164,7 +164,9 @@ it.each(['codex', 'claude_code'] as const)('%s answers a suspended Factory quest
     .toEqual([assignment.prompt, next.followUp, recovery.followUp])
 })
 
-it.each(['codex', 'claude_code'] as const)('%s local supervisor carries the ask_human question through restart', async harness => {
+for (const harness of ['codex', 'claude_code'] as const)
+it.each(['question', 'turn'])(`${harness} local supervisor carries a %s through restart`, async kind => {
+  const question = kind === 'question'
   const { Daemon } = await import('./main')
   const { binary, assignment, options } = await fixture(harness)
   const dataDir = tempDir('local-question-')
@@ -185,14 +187,21 @@ it.each(['codex', 'claude_code'] as const)('%s local supervisor carries the ask_
       return new RunJournal(join(dataDir, 'runs.json')).get(id)!
     } finally { await daemon.stop() }
   }
-  const input = { ...assignment, runId: randomUUID(), prompt: 'ORIGINAL_QUESTION', baseBranch: 'main', preserveQuestionWorktree: true }
+  const input = { ...assignment, runId: randomUUID(), threadId: randomUUID(), baseBranch: 'main',
+    ...(question ? { kind: 'acceptance' as const, blueprint: blueprintGrant('review'), prompt: 'ORIGINAL_QUESTION', preserveQuestionWorktree: true }
+      : { kind: 'implement' as const, blueprint: blueprintGrant(), prompt: 'FIRST_TURN' }) }
   const first = await run(input)
-  expect(first.waitingQuestionId).toBeTruthy()
+  if (question) expect(first.waitingQuestionId).toBeTruthy()
   expect(first.sessionId).toBeTruthy()
   const next = await run({
-    ...input, runId: randomUUID(), blueprint: { ...assignment.blueprint!, attemptId: randomUUID() },
-    continuesRunId: input.runId, questionId: first.waitingQuestionId, requireSessionResume: true,
+    ...input, runId: randomUUID(), blueprint: { ...input.blueprint, attemptId: randomUUID() },
+    continuesRunId: input.runId, questionId: first.waitingQuestionId, requireSessionResume: question,
     resumeSessionId: first.sessionId!, followUp: 'OWNER_ANSWER', prompt: 'Full brief must never replay',
   })
-  expect(next).toMatchObject({ questionResumeState: 'accepted', sessionId: first.sessionId, worktree: first.worktree })
+  expect(next).toMatchObject({ sessionId: first.sessionId, worktree: first.worktree })
+  if (question) expect(next.questionResumeState).toBe('accepted')
+  const history = join(dataDir, 'adapters', 'runs', next.assignment.runId, harness === 'codex'
+    ? 'codex-home/sessions/fixture-subscription-thread.json'
+    : 'native-home/.claude/projects/fixture-question.json')
+  expect(JSON.parse(readFileSync(history, 'utf8')).messages).toEqual([input.prompt, 'OWNER_ANSWER'])
 })

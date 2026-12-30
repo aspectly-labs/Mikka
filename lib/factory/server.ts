@@ -121,7 +121,8 @@ export function factoryDispatchForStore(store: typeof factoryStore, botId: strin
       configure: { ...defaultFactoryDispatchAdapters.configure, ...configure },
       lockAdmission: async (tx, userId, input, questionOriginRunId) => {
         const worker = questionOriginRunId ? undefined : await (await import('./device-worker')).deviceWorkerAdmission(tx, userId, botId, input)
-        await lockCliAgentPolicy(tx, userId, worker?.agentId ?? input.agentId, botId)
+        const agentId = worker?.agentId ?? input.agentId
+        if (agentId) await lockCliAgentPolicy(tx, userId, agentId, botId)
         return worker
       },
     });

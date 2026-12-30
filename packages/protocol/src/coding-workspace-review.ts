@@ -201,15 +201,18 @@ export const taskReviewPullRef = z.strictObject({ runId: z.uuid(), repoId: z.uui
 export type TaskReviewPullRef = z.infer<typeof taskReviewPullRef>
 export const taskReviewLineComment = z.strictObject({ path, line: z.number().int().positive().max(1_000_000),
   side: z.enum(['old', 'new']), body: z.string().trim().min(1).max(4000) })
-export const taskReviewSubmission = z.strictObject({ reviewRef: taskReviewRef,
+// A PR is a source of code. Publishing review comments is a separate, explicit user action.
+export const taskReviewSubmission = z.strictObject({ reviewRef: taskReviewRef, targetRunId: z.uuid().optional(),
+  githubEvent: z.literal('REQUEST_CHANGES').optional(),
   comments: z.array(taskReviewLineComment).max(50), note: z.string().max(4000).optional(),
   attachedChecks: z.array(z.string().min(1).max(2000)).max(100), idempotencyKey: z.string().min(1).max(200) })
+  .refine(value => !(value.targetRunId && value.githubEvent))
   .refine(value => value.comments.length > 0 || Boolean(value.note?.trim()) || value.attachedChecks.length > 0)
 export type TaskReviewSubmission = z.infer<typeof taskReviewSubmission>
 
-/** A native draft freezes a complete PR manifest without naming an archive.
- * Keep the legacy parser and its serialized property order unchanged. */
+/** This endpoint always publishes to the PR. A reference alone cannot authorize that. */
 export const taskNativeReviewSubmission = z.strictObject({ nativeRef: taskReviewNativeRef, sourceVersion: digest,
+  githubEvent: z.literal('REQUEST_CHANGES'),
   comments: taskReviewSubmission.shape.comments, note: taskReviewSubmission.shape.note,
   attachedChecks: taskReviewSubmission.shape.attachedChecks, idempotencyKey: taskReviewSubmission.shape.idempotencyKey })
   .refine(value => value.comments.length > 0 || Boolean(value.note?.trim()) || value.attachedChecks.length > 0)

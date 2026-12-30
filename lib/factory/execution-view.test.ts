@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { FactoryTask } from './store'
 import { projectFactoryExecution, FACTORY_EXECUTION_VIEW_VERSION } from './execution-view'
-import { EXECUTION_ROUTE_VERSION } from './execution-route'
 
 const task: FactoryTask = {
   id: randomUUID(), userId: 'owner', botId: null, issueId: randomUUID(), sourceEventId: randomUUID(),
@@ -37,7 +36,7 @@ function fakeTx(rows: unknown[]) {
 }
 
 test('#3087 envelope: task + attempt + run + route + cost assemble into one shape', async () => {
-  const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null }
+  const recorded = { version: 1, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
   const threadId = randomUUID()
@@ -83,12 +82,13 @@ test('an invalid route receipt leaves the executor and harness unavailable', asy
   assert.equal(execution.harness, null)
 })
 
-test('an Eve receipt keeps its provider and null harness even on a native agent', async () => {
-  const recordedRoute = { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture' }
+test('a retired provider receipt cannot turn into a native execution', async () => {
+  const recordedRoute = { version: 1, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture' }
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', recordedRoute }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
-  assert.equal(execution.executor, 'eve_factory')
-  assert.equal(execution.provider, 'fixture')
+  assert.equal(execution.route, null)
+  assert.equal(execution.executor, null)
+  assert.equal(execution.provider, null)
   assert.equal(execution.harness, null)
 })
 

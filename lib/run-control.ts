@@ -1,5 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
 import { syncDirectTurn } from './factory/direct-turn-store'
-import { personalRunMessageText } from './personal-run-message'
 import { MAILBOX_NOTIFICATION_LIMIT } from './mailbox-notification-budget'
 import { and, eq, sql } from 'drizzle-orm'
 import { ActionFailureError } from './action-error'
@@ -29,7 +29,7 @@ export async function sendOwnedRunMessage(database: RunControlDatabase, userId: 
 /** Compose with an existing authorization transaction. The caller owns its
  * commit and the subsequent device wake; no second inbox or nested commit. */
 export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, userId: string,
-  input: { runId: string; text: string; messageId?: string }, origin: 'user' | 'peer' = 'user') {
+  input: { runId: string; text: string; messageId?: string; fileContext?: typeof runMessages.$inferInsert.fileContext }, origin: 'user' | 'peer' = 'user') {
   const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt,
     agentDefinition: agentRuns.agentDefinition, deviceRepoId: agentRuns.deviceRepoId, deviceId: agentRuns.deviceId,
     issueId: agentRuns.issueId, threadId: agentRuns.threadId, agentId: agentRuns.agentId, botId: agentRuns.botId, workspaceId: agentRuns.workspaceId })
@@ -39,7 +39,8 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
     const [prior] = await tx.select().from(runMessages).where(eq(runMessages.id, input.messageId)).limit(1)
     if (prior) {
       if (prior.runId !== run.id || prior.userId !== userId || prior.origin !== (origin === 'user' ? 'owner' : 'peer')
-        || prior.text !== personalRunMessageText(input.messageId, input.text, origin)) throw new ActionFailureError('submissionConflict')
+        || prior.text !== input.text
+        || !isDeepStrictEqual(prior.fileContext, input.fileContext ?? null)) throw new ActionFailureError('submissionConflict')
       return null
     }
   }
@@ -73,7 +74,8 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
     }
   }
   const id = input.messageId ?? crypto.randomUUID()
-  await tx.insert(runMessages).values({ id, runId: run.id, userId, text: personalRunMessageText(id, input.text, origin),
+  await tx.insert(runMessages).values({ id, runId: run.id, userId, text: input.text,
+    fileContext: input.fileContext,
     origin: origin === 'user' ? 'owner' : 'peer', mailboxWakeDepth: origin === 'user' ? -1 : MAILBOX_NOTIFICATION_LIMIT })
   await runChanged(tx, run.id)
   return run.deviceId

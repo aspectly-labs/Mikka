@@ -1,4 +1,4 @@
-import { existingIssue, bindEmptyWorkThread } from '../tenant-data/foreman-work'
+import { existingIssue, bindEmptyWorkThread, type AcceptedWork } from '../tenant-data/foreman-work'
 import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
@@ -28,7 +28,6 @@ import { jsonbPath, jsonbText } from '@/lib/primitives/jsonb-predicates'
 import { backlogTaskDraft } from '@/lib/task-draft'
 import { tiptapToText } from '@/lib/tiptap-text'
 import type { ThreadModelChoice } from '@/lib/thread-model-choice'
-import { preferredThreadHarness } from './queue-admission'
 import { repositoryWorkerChoice } from './repository-worker'
 import type { StandaloneAdmission } from './standalone-input'
 import { verifiedDelegation, type Delegation } from '../factory/foreman-decision'
@@ -39,16 +38,20 @@ type RepositoryStart = Omit<StandaloneAdmission, 'sourceRun' | 'selection'> & {
   previousRunId?: string
   workerModel?: ThreadModelChoice
   ownerMessage?: string
+  workerBrief?: string
+  acceptedWork?: AcceptedWork
   key: string
   fingerprint: string
 }
 
 function repositoryDelegation(input: RepositoryStart) {
   const decision = verifiedDelegation(input.delegation)
+  const freshDesktop = input.acceptedWork && !input.previousRunId && decision.outcome === 'deliverable'
   if (!input.foremanAttemptId || !input.threadId || input.previousRunId !== decision.continuation?.runId ||
-      (input.workerModel && (!input.previousRunId || input.model)) || (!input.previousRunId && decision.outcome !== 'pull_request') ||
-      (!input.repositoryKey && (!decision.continuation?.issueId || decision.outcome === 'pull_request' ||
-        decision.stage !== 'execute' || input.machine.kind !== 'cloud')) ||
+      (input.acceptedWork && input.previousRunId) ||
+      (input.workerModel && !input.previousRunId) || (!input.previousRunId && !['pull_request','answer','deliverable'].includes(decision.outcome)) ||
+      (!input.repositoryKey && (input.machine.kind !== 'cloud' || (!freshDesktop &&
+        (!decision.continuation?.issueId || decision.outcome === 'pull_request' || decision.stage !== 'execute')))) ||
       (decision.stage !== 'execute' && decision.stage !== 'spec'))
     throw new ActionFailureError('threadCannotContinue')
   return decision
@@ -68,13 +71,16 @@ async function verifyQueuedStage(client: PoolClient, runId: string, sourceEventI
  * A desktop continuation must already have its own registered checkout. */
 async function cloudWorkspace(client: PoolClient, actor: { userId: string; workspaceId: string }, botId: string,
   harness: Harness, remote: string | undefined, continuation: Awaited<ReturnType<typeof repositoryWorkerChoice>>) {
-  if (!remote) {
-    if (!continuation?.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!remote && continuation) {
+    if (!continuation.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
     return { agentId: continuation.agentId, deviceRepoId: continuation.deviceRepoId }
   }
-  await ensureBotTaskRuntime(pool, actor, botId, client)
+  if (remote) await ensureBotTaskRuntime(pool, actor, botId, client)
   const runtime = await ensureRecordedBotHarnessRuntime(client, actor, botId, harness, { freshTask: true })
   if (!runtime || (continuation && continuation.agentId !== runtime.agentId)) throw new ActionFailureError('executionPlaceInvalid')
+  // A new desktop task starts from this Bot's registered private workspace.
+  // Its own task machine is allocated after commit, independently of the old one.
+  if (!remote) return { agentId:runtime.agentId, deviceRepoId:runtime.repoId }
   const repo = await ensureDeviceRepository(actor.userId, runtime.deviceId, remote, client)
   return { agentId: runtime.agentId, deviceRepoId: repo.id }
 }
@@ -82,7 +88,7 @@ async function cloudWorkspace(client: PoolClient, actor: { userId: string; works
 /** The caller owns the request lock, workspace lease and Factory transaction.
  * Only the admitted Factory queue can allocate this work thread. */
 export async function queueRepositoryThread(client: PoolClient, input: RepositoryStart) {
-  const { userId, workspaceId, botId, environmentId, machine, model, repositoryKey, message, key } = input
+  const { userId, workspaceId, botId, environmentId, machine, repositoryKey, message, key } = input
   const decision = repositoryDelegation(input)
   const planning = decision.stage === 'spec'
   const { needsSpec } = decision
@@ -95,7 +101,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   // A team Task may be shared while its thread is private. Keep the person's
   // words in the authenticated source and run note, including on later stages.
   const issue = input.previousRunId ? await existingIssue(client, input) : await factoryDispatchDatabase(client).transaction(tx => createIssueForUserInTransaction(
-    tx, userId, backlogTaskDraft('Pull request', ''), activityActor(userId), { workspaceId },
+    tx, userId, backlogTaskDraft(decision.outcome === 'pull_request' ? 'Pull request' : decision.outcome === 'answer' ? 'Report' : 'Deliverable', ''), activityActor(userId), { workspaceId },
   ))
   if (!issue) throw new ActionFailureError('runInvalid')
   const issueId = issue.id
@@ -116,21 +122,22 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
     tier: 'background', deliveredAt: new Date(),
     payload: {
       source: previous ? 'thread_continuation' : 'thread_start', text: input.ownerMessage ?? message,
-      previousRunId: previous, foremanAttemptId: input.foremanAttemptId,
-      profileId: continuation ? continuation.dispatch.agentProfile?.profileId ?? BUILTIN_AGENT_PROFILE_ID : defaults?.defaultProfileId ?? undefined,
+      previousRunId: previous, foremanAttemptId: input.foremanAttemptId, workerBrief: input.workerBrief, acceptedWork:input.acceptedWork,
+      profileId: continuation ? continuation.dispatch.agentProfile?.profileId ?? BUILTIN_AGENT_PROFILE_ID : defaults?.defaultProfileId ?? BUILTIN_AGENT_PROFILE_ID,
+      plannerId: planning ? defaults?.defaultPlannerId ?? BUILTIN_AGENT_PROFILE_ID : undefined,
       threadSubmission: continuation?.threadSubmission,
       postedToChat: true, taskDestination: machine,
-      threadRunSettings: { environmentId, model },
+      threadRunSettings: { environmentId },
       factoryExecution,
     },
   })
 
   const device = machine.kind === 'device' ? machine : undefined
   const { target, selectionMode, agentProfile } = continuation?.dispatch ?? await resolveAgentProfileDispatch(pool, scope, {
-    issueId, stage: decision.stage, profileId: planning ? undefined : defaults?.defaultProfileId ?? undefined,
-    defaultHarness: model ? await preferredThreadHarness(client, scope, model.id) : defaults?.defaultAgent ?? undefined,
-    requestedModel: model, withoutCloud: Boolean(device), location: device ? 'local' : 'cloud', deviceId: device?.deviceId, agentId: device?.agentId,
-    cloudPurpose: machine.kind === 'cloud' && (machine.provider === 'cloudflare' || taskProviderSelectionConfigured(workspaceId))
+    issueId, stage: decision.stage, profileId: (planning ? defaults?.defaultPlannerId : defaults?.defaultProfileId) ?? undefined,
+    defaultHarness: defaults?.defaultAgent ?? undefined,
+    withoutCloud: Boolean(device), location: device ? 'local' : 'cloud', deviceId: device?.deviceId, agentId: device?.agentId,
+    cloudPurpose: !remote ? 'desktop' : machine.kind === 'cloud' && (machine.provider === 'cloudflare' || taskProviderSelectionConfigured(workspaceId))
       ? 'repository_admission' : 'task',
   }, {
     transaction: client,
@@ -139,13 +146,13 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
     resolve: (pool, scope, asked, location, deviceId, options) =>
       resolveModelDispatch(pool, scope, asked, location, deviceId, { ...options, skipCatalogueRefresh: true }),
   })
-  if (target.kind === 'none' || (model && (target.matchedCatalogId ?? target.model) !== model.id))
+  if (target.kind === 'none' || !selectionMode)
     throw new ActionFailureError('threadModelUnavailable')
   const source = target.entry.source
   const note = maskFactoryNote(message)
   const common = {
     issueId, needsSpec, note, model: target.model, agentProfile, threadRunId: previous, readOnly: factoryExecution.readOnly,
-    modelDispatch: continuation?.modelDispatch ?? workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: device ? 'local' : 'cloud' }),
+    modelDispatch: continuation?.modelDispatch ?? workerModelDispatchFromTarget(target, { mode: selectionMode, location: device ? 'local' : 'cloud' }),
     apiKeyId: source.kind === 'api_key' ? source.keyId : undefined,
   }
   let runId: string
@@ -173,15 +180,10 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
 
   await verifyQueuedStage(client, runId, sourceEventId, decision)
 
-  // The Factory brief ends its trusted task range with the person's note.
-  // Expose only that exact suffix as the opening message, never the generic
-  // issue title, stage guidance or standing instructions.
-  const length = Array.from(note).length
-  const start = sql`${agentRuns.promptTaskStart} + ${agentRuns.promptTaskLength} - ${length}`
   const project = jsonbPath(agentRuns.agentDefinition, 'projectExecution')
   const admission = jsonbText(jsonbPath(agentRuns.agentDefinition, 'repositoryAdmission'), 'remoteKey')
   const [saved] = await db.update(agentRuns).set({
-    dispatchKey: key, dispatchFingerprint: input.fingerprint, promptTaskStart: start, promptTaskLength: length,
+    dispatchKey: key, dispatchFingerprint: input.fingerprint,
   })
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
       eq(agentRuns.issueId, issueId), eq(agentRuns.botId, botId), eq(agentRuns.status, 'queued'),
@@ -191,7 +193,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
       eq(jsonbText(jsonbPath(project, 'environment'), 'id'), environmentId),
       writes && repositoryKey ? eq(admission, repositoryKey) : isNull(admission),
       factoryExecution.readOnly ? eq(jsonbText(agentRuns.agentDefinition, 'readOnly'), 'true') : undefined,
-      sql`${agentRuns.promptTaskLength} >= ${length} and substr(${agentRuns.prompt}, ${start} + 1, ${length}) = ${note}`))
+      eq(agentRuns.prompt, note), eq(agentRuns.promptTaskStart, 0), eq(agentRuns.promptTaskLength, Array.from(note).length)))
     .returning({ threadId: agentRuns.threadId })
   if (saved?.threadId !== input.threadId) throw new ActionFailureError('runInvalid')
   return { threadId: saved.threadId, runId, duplicate: false as const }

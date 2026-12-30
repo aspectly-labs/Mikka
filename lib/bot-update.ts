@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-shapes'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, assertBotWorkerDefaults, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { db, pool } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { botGroupsChanged, botListChanged } from './live/lists'
@@ -44,7 +44,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   // A stale profile assignment or clear must also lose to an archive that
   // commits between the ownership check and the write.
   const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId),
-    settings.defaultProfileId !== undefined ? isNull(bots.archivedAt) : undefined)
+    settings.defaultProfileId !== undefined || settings.defaultPlannerId !== undefined ? isNull(bots.archivedAt) : undefined)
   const findMine = () => db.select({ id: bots.id }).from(bots).where(owned).limit(1)
   let binding: SQL | undefined
   if (Object.keys(settings).length) {
@@ -60,9 +60,15 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   }
   let row: { id: string; name: string; color: string; shape: string; publicRole: string } | undefined
   try {
-    [row] = await db.update(bots).set({ ...patch, ...settings, updatedAt: new Date() })
-      .where(and(owned, binding))
-      .returning(returned)
+    const write = (executor: Pick<typeof db, 'update'>) => executor.update(bots)
+      .set({ ...patch, ...settings, updatedAt: new Date() }).where(and(owned, binding)).returning(returned)
+    const rows = settings.defaultPlannerId || settings.defaultProfileId
+      ? await db.transaction(async tx => {
+        await assertBotWorkerDefaults(tx, owner, settings)
+        return write(tx)
+      })
+      : await write(db)
+    row = rows[0]
   } catch (error) {
     throw botConflict(error) ?? error
   }

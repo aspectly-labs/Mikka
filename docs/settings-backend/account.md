@@ -17,10 +17,10 @@ uploadAvatar(form: FormData): Promise<ActionResult<{ image: string }>>
 
 - 入参：`FormData`，文件放在 `avatar` 字段。客户端先缩到 ≤256px 再上传。
 - 校验（服务端）：声明的类型必须是 `image/png`、`image/jpeg`、`image/webp`，且文件头签名与声明一致（SVG 或改了扩展名的文件都拒绝）；大小 ≤ 200 KB。
-- 返回：`image` 是新的 `user.image`，形如 `/api/avatars/<userId>/<sha256>`。显示时照旧走 `avatarImageSrc()`（`lib/default-avatar.ts`，已支持这类路径，会加 base path）。iOS 端 `Avatar` 组件对 `/` 开头的路径会拼 `API_URL`，无需改动。
+- 返回：`image` 是新的 `user.image`，形如 `/api/avatars/<userId>/<sha256>`。
 - 错误码：`avatarInvalidType`（类型不对、不是文件、空文件）、`avatarTooLarge`、`authRequired`。
 - 副作用：写 `user_avatars`（每人一行，覆盖旧的），更新 Better Auth `user.image`。旧图的 URL 立即 404；配置了 R2 时旧对象尽力删除。
-- 存储方式与理由：仓库已有 R2（`lib/artifacts/storage.ts`，私有 artifacts 桶），头像存到 `avatars/<userId>/<sha256>.<ext>`；未配置对象存储时存 `user_avatars.inlineContent`（bytea，≤200 KB，表上有 CHECK）。**没有用 data URL 写进 `user.image`**：`user.image` 会随每次 `getSession`、成员列表和 RSC payload 下发，200 KB 的 data URL 会让每个请求都变重。
+- 存储方式与理由：仓库已有 R2（`lib/artifacts/storage.ts`，私有 artifacts 桶），头像存到 `avatars/<userId>/<uuid>.<ext>`；未配置对象存储时存 `user_avatars.inlineContent`（bytea，≤200 KB，表上有 CHECK）。**没有用 data URL 写进 `user.image`**：`user.image` 会随每次 `getSession`、成员列表和 RSC payload 下发，200 KB 的 data URL 会让每个请求都变重。
 - 读取：`GET /api/avatars/:userId/:sha256`（`app/api/avatars/[userId]/[hash]/route.ts`），不需要登录（队友、iOS 端都要能显示，和 Google 头像一样是公开图片；URL 含内容哈希）。`cache-control: public, max-age=86400`，`nosniff` + `sandbox` CSP。
 
 ## 名称

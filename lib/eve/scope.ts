@@ -4,8 +4,7 @@ import type { AuthResult } from 'eve/channels/auth'
 
 export const eveScopeSchema = z.object({
   ownerId: z.string().min(1), botId: z.uuid(), workspaceId: z.uuid(),
-  /** 'factory' is the #3082 Software Factory role surface: sessions opened by
-   * /eve/v1/mikka/factory-attempts for a bound Factory run, never chat. */
+  // The internal Factory channel is reserved for the thread Foreman.
   surface: z.enum(['web','slack','factory']).default('web'),
 })
 export type EveScope = z.infer<typeof eveScopeSchema>
@@ -39,7 +38,7 @@ export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = 
 }
 
 export function scopeFromAuth(auth: AuthResult | null | undefined): EveScope {
-  if (auth?.authenticator !== 'mikka' || auth.principalType !== 'user') throw new Error('authRequired')
+  if (auth?.authenticator !== 'mikka' || auth.principalType !== 'user' || auth.attributes?.surface === 'factory') throw new Error('authRequired')
   return eveScopeSchema.parse({ ownerId: auth.principalId, ...auth.attributes })
 }
 

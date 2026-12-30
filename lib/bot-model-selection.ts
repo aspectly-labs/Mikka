@@ -1,12 +1,11 @@
 import "server-only";
 import { SubscriptionRefusal } from "@mikka/protocol/subscription";
-import { isCloudEdition } from "./edition";
 import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
 import { apiKeyCapabilities, creditsCapabilities, subscriptionCapabilityReader } from "./model-capabilities-server";
 import { cyberAccessProgram, type ModelCapabilities } from "./model-capabilities";
 import { ExecutionSettings, executionWorkspace } from "./execution-settings";
-import { reserveBotModelChoice, reserveTurnModelChoice, type TurnModelPreference } from "./bot-model-choice";
+import { assertHostedModelCredits, reserveBotModelChoice, reserveTurnModelChoice, type TurnModelPreference } from "./bot-model-choice";
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort } from "./model-routing";
 import {
   freezeHostedModelSelection,
@@ -62,8 +61,7 @@ async function freezeBotModelChoice(
   const settings = new ExecutionSettings(pool);
   const { choice, chat } = pick ? await reserveTurnModelChoice(settings, scope, pick) : await reserveBotModelChoice(settings, scope);
   if (choice.kind === "hosted") {
-    if (isCloudEdition() && await (await import("./points-fallback")).hostedPointsRefusal(workspaceId))
-      throw new ActionFailureError("threadModelUnavailable");
+    await assertHostedModelCredits(workspaceId);
     return { snapshot: { harness: "ai_sdk", model: choice.model.id }, chat, capabilities: creditsCapabilities(choice.model) };
   }
   // Nothing chosen and nothing to fall back to: the chat asks for a model first (decision 2026-11-15-1900).

@@ -45,24 +45,11 @@ export async function deleteThreadEnvVar(input: { issueId: string | null; runId:
   return { deleted: true }
 }
 
-export async function getReferencePreview(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
-  const refsMod = await import('@/lib/thread-references-server')
-  const refs = z.array(refsMod.threadReference).max(20).safeParse(input.references)
-  if (!refs.success) throw new ActionFailureError('validationGeneric')
-  return { references: await refsMod.resolveThreadReferences(pool, user.id, row.workspaceId ?? null, refs.data) }
-}
-
 export async function getThreadCommands(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   const result = await (await import('@/lib/thread-commands')).readThreadAvailableCommands(pool, user.id, row.id)
   if (!result) throw new ActionFailureError('runNotFound')
   return result
-}
-
-export async function getThreadReplyVersions(issueId: string | null, runId: string) {
-  const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool, user.id, row.id)
 }
 
 export async function getThreadName(runId: string): Promise<string | null> {

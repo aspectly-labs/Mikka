@@ -156,11 +156,11 @@ export async function readCloudflareComputeMeter(grant: TaskMachineGrant, index:
 /** Read the same immutable, writer-free guest file twice. Reject credentials
  * and verify its receipt before the caller uploads any bytes to Mikka R2. */
 export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: TaskMachineActor,
-  runId: string, operationId: string, mask: Masker, signal: AbortSignal) {
+  runId: string, operationId: string, worktreeRunId: string, mask: Masker, signal: AbortSignal) {
   const grant = { ...await releaseGrant(pool, actor, runId, operationId), archiveOnly: true }
   const id = randomUUID()
   const call = (operation: 'capture' | 'read' | 'delete', abort: AbortSignal) =>
-    post('portable-archive', { grant, operation, id }, abort)
+    post('portable-archive', { grant, operation, id, ...(operation === 'capture' ? { worktreeRunId } : {}) }, abort)
   const dispose = async () => { await (await call('delete', AbortSignal.timeout(5000))).body?.cancel() }
   try {
     const receipt = portableTaskWorkspaceReceiptSchema.parse(await (await call('capture', signal)).json())

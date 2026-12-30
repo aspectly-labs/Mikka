@@ -51,22 +51,18 @@ export async function handleEveProductRequest(request: Request, services: EvePro
     if (!scope) return Response.json({ error: 'authRequired' }, { status: 401 })
     const parsed = requestSchema.safeParse(await boundedBody(request))
     if (!parsed.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
-    if (parsed.data.operation === 'validateChatAttachments' && scope.surface === 'factory')
-      return Response.json({ error: 'notFound' }, { status: 404 })
+    // Private Foreman turns bind to factory_thread_turns. They never own a
+    // Bot chat session, its product tools, or its settlement operation.
+    const foreman = parsed.data.operation === 'threadForeman'
+    if (foreman !== (scope.surface === 'factory')) return Response.json({ error: 'notFound' }, { status: 404 })
     if (parsed.data.operation === 'execute' && parsed.data.webSearchModel !== undefined) {
       const frozen = parsed.data.webSearchModel && selectionScope(parsed.data.webSearchModel)
       // Eve passes its concrete Bot ID to freezeBotModel, including the Coordinator chat.
-      if (parsed.data.name !== 'web_search' || scope.surface === 'factory'
+      if (parsed.data.name !== 'web_search'
           || (frozen && (frozen.ownerId !== scope.ownerId || frozen.botId !== scope.botId || frozen.workspaceId !== scope.workspaceId)))
         return Response.json({ error: 'notFound' }, { status: 404 })
     }
-    if (parsed.data.operation === 'catalogue' && scope.surface === 'factory')
-      return Response.json({ error: 'notFound' }, { status: 404 })
-    // Private work threads bind to factory_thread_turns. They must never
-    // acquire the public eve_sessions row used by Bot chat and product tools.
-    if (parsed.data.operation === 'threadForeman') {
-      if (scope.surface !== 'factory') return Response.json({ error: 'notFound' }, { status: 404 })
-    } else await services.assertSession(scope, parsed.data.sessionId)
+    if (parsed.data.operation !== 'threadForeman') await services.assertSession(scope, parsed.data.sessionId)
     const result = await services.run(scope, parsed.data, request.signal, request)
     return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {

@@ -223,14 +223,3 @@ export function expandStructuredMentions(resolved: readonly ResolvedStructuredMe
     : `- [${r.kind}] <unavailable>`)
   return `<mentions>\n${lines.join('\n')}\n</mentions>\n\n`
 }
-
-/** The context block the expanded references add in front of the message the
- * machine sees: one line per reference, broken ones marked so the agent does
- * not guess at a dead link. */
-export function expandReferences(resolved: readonly ResolvedReference[]): string {
-  if (!resolved.length) return ''
-  const lines = resolved.map(r => r.state === 'ok'
-    ? `- [${r.type}] ${r.title ?? r.id}${r.detail ? ` (${r.detail})` : ''}`
-    : `- [${r.type}] <unavailable>`)
-  return `<references>\n${lines.join('\n')}\n</references>\n\n`
-}

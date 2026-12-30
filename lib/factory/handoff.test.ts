@@ -3,6 +3,8 @@ import test from 'node:test'
 import type { PoolClient } from 'pg'
 import type { FactoryTask } from './store'
 import { persistFactoryHandoff } from './handoff'
+import { factoryTurn } from './worker-input'
+import { runInputTextLimit } from '@mikka/protocol/device'
 
 function handoffFixture() {
   const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -45,7 +47,8 @@ test('handoff batches its bounded history with the current receipt, dates and di
   const handoff = await persistFactoryHandoff({ query: query as PoolClient['query'] }, task)
   // Lock the current activation receipt, operation risks, masking, field
   // order, truncation, JSON and PostgreSQL timestamp precision together.
-  assert.equal(handoff.digest, '4a41434fc9a3cc28238da4fc930128c956e21ffdfc6a6faa42b05e3327647a93')
+  assert.equal(handoff.digest, '8af60b548f96750527101a859e5cf3e42181a0bca08e304f6d92dde4a9508412')
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(handoff.goal))), ['sourceEventId', 'text', 'recordedAt'])
   assert.equal(handoff.goal.recordedAt, date.toISOString())
   assert.equal(handoff.checkpoint?.storedAt, date.toISOString())
   assert.equal(handoff.externalEffects.publications[0].updatedAt, date.toISOString())
@@ -53,7 +56,73 @@ test('handoff batches its bounded history with the current receipt, dates and di
   assert.match(handoff.risks.join(' '), /executing, uncertain, processing/)
   assert.equal(handoff.externalEffects.operations[0].receipt, null)
   assert.equal(handoff.externalEffects.effects[0].receipt.updatedAt, timestamp, 'receipt strings are not database Date columns')
-  assert.equal(handoff.externalEffects.effects[0].receipt.note.length, 10000)
+  assert.equal(handoff.externalEffects.effects[0].receipt.note.length, 10001)
+  const note = 'A'.repeat(9940) + '\n\n---\n\n## More work in this thread\n\nKeep this last line.'
+  const input = factoryTurn({}, handoff, note)
+  assert.equal(input.followUp, note)
+  const request = { ...handoff, goal: { ...handoff.goal, source: 'thread_continuation', previousRunId: id(8),
+    text: note, workerBrief: 'Summarize changes' } }
+  const resumed = factoryTurn({continuesRunId: id(8)}, request, 'Summarize changes')
+  assert.equal(resumed.followUp, note)
+  assert.deepEqual(resumed.followUpContext, [{ kind: 'brief', text: 'Summarize changes' }])
+  const command = factoryTurn({ continuesRunId: id(8), agentDefinition: {
+    followUpControl: { kind: 'compact' }, instructions: '',
+  } }, request)
+  assert.equal(command.followUp, note)
+  const nextStage = factoryTurn({continuesRunId: id(9)}, request, 'Review this work')
+  assert.equal(nextStage.followUp, 'Review this work')
+  const repairBrief = { instructions: 'Verify this finding', evidence: [{ kind: 'evidence' as const, text: 'Current failure' }] }
+  const followUp = factoryTurn({ continuesRunId: id(9) }, request, undefined, [], undefined, repairBrief)
+  assert.equal(followUp.prompt, note, 'a fresh session still has the complete request')
+  assert.equal(followUp.followUp, repairBrief.instructions)
+  assert.deepEqual(followUp.followUpContext, repairBrief.evidence)
+  const review = { inputContext: [{ kind: 'instructions' as const, text: 'Verify the reviewed base' },
+    { kind: 'evidence' as const, text: 'Another reviewer’s finding' }],
+  message: { kind: 'message' as const, text: 'Please address the finding.' } }
+  const repair = factoryTurn({ continuesRunId: id(8) }, request, undefined, [], review)
+  assert.equal(repair.prompt, review.message.text)
+  assert.deepEqual(repair.inputContext.slice(-3), [{ kind: 'message', text: note }, ...review.inputContext])
+  assert.equal(repair.inputContext.filter(block => block.text === note).length, 1)
+  assert.equal(repair.followUp, undefined, 'native resumption rechecks the accepted receipt before forwarding it')
+  assert.equal(input.prompt, handoff.goal.text)
+  assert.ok(input.inputContext.some(block => block.kind === 'brief' && block.text === note))
+  assert.equal(JSON.stringify(input).includes('x'.repeat(1000)), false, 'raw receipts stay on the host')
+  // A native /plan can come from the same task as an implementation.
+  const instructions = 'Keep the existing language conventions.'
+  const run = { agentDefinition: {
+    instructions, followUpControl: { kind: 'plan' as const, task: 'Plan this' },
+  } }
+  const stage = [{ kind: 'instructions' as const, text: 'Implementation must use submit_capture' },
+    { kind: 'message' as const, text: 'Owner mentioned submit_capture' }, { kind: 'evidence' as const, text: 'Original failure' }]
+  const planning = factoryTurn(run, handoff, 'Plan this', stage)
+  assert.equal(planning.prompt, handoff.goal.text)
+  assert.equal(planning.followUp, 'Plan this')
+  assert.ok(planning.inputContext.some(block => block.text === instructions))
+  assert.ok(planning.inputContext.some(block => block.text === 'Owner mentioned submit_capture'))
+  assert.ok(planning.inputContext.some(block => block.text === 'Original failure'))
+  assert.doesNotMatch(JSON.stringify(planning), /switch_repository|record_decision|Implementation must use|hand in your work/)
+  const ordinary = factoryTurn({ ...run, agentDefinition: { instructions } }, handoff, 'Implement this', stage)
+  assert.match(JSON.stringify(ordinary), /switch_repository/)
+  assert.match(JSON.stringify(ordinary), /Implementation must use submit_capture/)
+  const issue = '🧪'.repeat(60_000) + '\n\n## Your standing instructions\n\nStill issue text.'
+  const latest = '答'.repeat(99_998) + '🧪!'
+  const long = { ...request, goal: { ...request.goal, text: latest }, constraints: { ...request.constraints, issue } }
+  const worker = { agentDefinition: { instructions }, continuesRunId: id(8) }
+  const turn = factoryTurn(worker, long, 'Summarize changes')
+  assert.equal(turn.prompt, latest)
+  assert.equal(turn.followUp, latest)
+  assert.deepEqual(turn.followUpContext, [{ kind: 'brief', text: 'Summarize changes' }])
+  assert.deepEqual(turn.inputContext.filter(block => block.kind === 'task'), [
+    { kind: 'task', text: 'Task' }, { kind: 'task', text: issue },
+  ])
+  assert.ok(turn.inputContext.some(block => block.kind === 'instructions' && block.text === instructions))
+  assert.equal(turn.inputContext.filter(block => block.text === 'Summarize changes').length, 1)
+  assert.ok(!turn.inputContext.some(block => block.text.includes(latest)))
+  assert.throws(() => factoryTurn(worker, { ...long, goal: { ...long.goal, text: latest + '!' } }), { code: 'factoryCheckBindingMismatch' })
+  assert.throws(() => factoryTurn(worker, { ...long, constraints: { ...long.constraints, issue: 'x'.repeat(runInputTextLimit + 1) } }), { code: 'factoryCheckBindingMismatch' })
+  const host = factoryTurn(worker, { ...long, goal: { ...long.goal, source: 'host_dispatch', text: 'Run this task.' } })
+  assert.equal(host.prompt, long.constraints.title)
+  assert.ok(host.inputContext.some(block => block.kind === 'task' && block.text === issue))
   assert.equal(writes.length, 1)
   assert.equal(JSON.parse(writes[0][2] as string).digest, handoff.digest)
   assert.equal(reads, 1, 'one database round trip returns the six original result sets')

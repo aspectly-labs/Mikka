@@ -2611,13 +2611,6 @@
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
   },
-  "lib/thread-reply-versions.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read historical inputs and start immutable reply versions after rechecking conversation and workspace ownership in PostgreSQL.",
-    "test": "tests/thread-continue.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
   "lib/ui-overlay.mjs": {
     "mode": "built-in",
     "environment": [
@@ -3973,7 +3966,7 @@
     "environment": [
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "Expose the inlined build and check the minimum desktop version. A removed action stops same-origin application requests while leaving the public version endpoint available.",
+    "behavior": "Expose the inlined build and check the minimum desktop version.",
     "test": "lib/app-build.test.ts",
     "suite": "test:platform"
   },
@@ -4042,13 +4035,6 @@
     "behavior": "Exposes the workspace MCP server store on the existing application pool. No new environment input.",
     "test": "lib/plugins/workspace-servers.db.test.ts",
     "suite": "test:plugins-db"
-  },
-  "app/api/threads/[runId]/spawn.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Thread forks and side threads use the installation database and reject mismatched idempotency keys.",
-    "test": "lib/legacy-p0-perf.test.ts",
-    "suite": "test:lib-units"
   },
   "app/api/workspaces/[workspaceId]/mcp-servers/route.ts": {
     "mode": "built-in",
@@ -4268,8 +4254,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Derive queue run IDs locally and resolve owned task machines in the existing PostgreSQL database.",
-    "test": "lib/eve/factory/contract.test.ts",
-    "suite": "test:eve"
+    "test": "lib/factory/execution-route.test.ts",
+    "suite": "test:factory"
   },
   "lib/computer/queue-run.ts": {
     "mode": "built-in",

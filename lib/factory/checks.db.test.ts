@@ -1,3 +1,5 @@
+import { runTaskText } from '../run-prompt';
+import { tiptapToText } from '../tiptap-text';
 import { seedBoundBot } from '../../tests/support/workspace-admin-db';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
@@ -66,7 +68,7 @@ import { resourceBoundFactoryDispatch, factoryResourceWorkspace } from '../../te
 import { factoryCheckIndependent } from "./check-independence";
 import { observeFactoryCheckDispatch } from "./check-dispatch";
 import {
-  appendFactoryCheckContinuationContext,
+  reviewContinuationEvidence,
   configureFactoryCheck,
   producerCommandObservations,
   factoryCheckAssignment,
@@ -140,6 +142,14 @@ test(
       });
       observePoolCommits(pool);
       const db = pool;
+      const { readFactoryInput } = await import('./worker-input');
+      async function workerText(runId: string) {
+        const { rows: [row] } = await db.query(`SELECT a."taskId",r."agentDefinition"->>'inputDigest' AS hash
+          FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE r.id=$1`, [runId]);
+        const input = await readFactoryInput(db, row.taskId, row.hash);
+        assert.ok(input);
+        return [...input.inputContext.map(block => block.text), input.prompt].join('\n');
+      }
       modelDatabase = createRequestDatabaseScope(isolated.toString());
       closeWorkspaceDatabase = await bindFixtureWorkspaceDatabase(db);
       const directory = new URL("../../drizzle/", import.meta.url);
@@ -209,8 +219,10 @@ test(
       });
       const queue: FactoryQueue = async (tx, user, input, botId, context) => {
         const id = randomUUID();
+        const { rows: [issue] } = await tx.query('SELECT title,content FROM issues WHERE id=$1', [input.issueId]);
+        const { prompt, promptTaskLength } = runTaskText(issue.title, tiptapToText(issue.content), input.note);
         await tx.query(
-          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt,origin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Synthetic queue input, no provider','web')`,
+          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt,origin,"workspaceId","promptTaskStart","promptTaskLength") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$10,'web',$9,0,$11)`,
           [
             id,
             user,
@@ -220,11 +232,13 @@ test(
             input.deviceRepoId,
             botId,
             context.previousRunId,
+            billingWorkspaceId, prompt, promptTaskLength,
           ],
         );
         return { runId: id };
       };
       let selectedPolicy: RunPolicy | undefined;
+      const creditTasks = new Set<string>();
       const dispatch = createFactoryDispatch(db, store, queue, {
         configure: {
           execute: factoryRepairBrief,
@@ -235,7 +249,7 @@ test(
             return configureFactoryCheck(tx, task, id, selectedPolicy);
           },
         },
-        freeze: async (tx, _task, id) => {
+        freeze: async (tx, task, id) => {
           const {
             rows: [run],
           } = await tx.query("SELECT prompt FROM agent_runs WHERE id=$1", [id]);
@@ -247,7 +261,9 @@ test(
                 freezeWorkerDefinition({
                   harness: "codex",
                   instructions: "Frozen fixture",
-                  model: "fixture-model",
+                  ...(creditTasks.has(task.id)
+                    ? { credits: { model: "openai/fixture-model" } }
+                    : { model: "fixture-model" }),
                   prompt: run.prompt,
                   parent: null,
                   executionId: null,
@@ -383,12 +399,13 @@ test(
       const reconcile = createFactoryReconciler(db, store, questions, {
         review: reconcileFactoryCheck,
       }, coordinatorBot);
-      async function pendingReview(kind: 'repository' | 'report' | 'deliverable' = 'repository', producer?: (runId: string, issueId: string) => Promise<void>, options: { visual?: boolean; publication?: boolean } = {}) {
+      async function pendingReview(kind: 'repository' | 'report' | 'deliverable' = 'repository', producer?: (runId: string, issueId: string) => Promise<void>, options: { visual?: boolean; publication?: boolean; repository?: string; taskText?: string } = {}) {
         const issueId = randomUUID(),
           sourceEventId = randomUUID();
         await db.query(
           `INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope) VALUES ($1,'owner','Check fixture',$2,'todo','normal',$3,'bound','workspace')`,
-          [issueId,JSON.stringify({type:'doc',content:[]}),billingWorkspaceId],
+          [issueId,JSON.stringify({type:'doc',content: options.taskText
+            ? [{ type: 'paragraph', content: [{ type: 'text', text: options.taskText }] }] : []}),billingWorkspaceId],
         );
         await db.query(
           `INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,'owner',$3,'user_message',$2,'{"text":"Check original request"}')`,
@@ -406,7 +423,7 @@ test(
         const execute = await dispatch("owner", {
           binding: factoryBinding(state.task),
           agentId,
-          deviceRepoId: repoId,
+          deviceRepoId: options.repository ?? repoId,
         });
         await db.query(
           `UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,"startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
@@ -701,7 +718,7 @@ test(
         // these repairs retain the original repository identity and PR gate.
         const repairRepoId=randomUUID();
         await db.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl","verifyCommand") VALUES($1,$2,'owner','/fixture/public-evidence-repair','/fixture/repo',$3)`,[repairRepoId,deviceId,command]);
-        const pending=await pendingReview('repository');
+        const pending=await pendingReview('repository', undefined, { repository: repairRepoId });
         const review=await start(pending.task);
         await terminal(review.runId,`public-retry-review-${pending.task.id}`);
         await reconcile.run('owner',review.runId);
@@ -833,7 +850,7 @@ test(
       await t.test('review receives the producer’s recorded validation before handoff without a command grant', async () => {
         const pending = await pendingReview('repository', async id => toolChunks(id));
         const review = await start(pending.task);
-        const prompt = (await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId])).rows[0].prompt;
+        const prompt = await workerText(review.runId);
         assert.match(prompt, /Persisted producer command observations/);
         assert.match(prompt, /Fixture child output/);
         const extras = await factoryCheckAssignment(db, 'owner', review.runId);
@@ -854,7 +871,7 @@ test(
         await db.query('UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1', [repoId]);
         try {
           const review = await start(pending.task);
-          const { rows: [queued] } = await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [review.runId]);
+          const queued = { prompt: await workerText(review.runId) };
           assert.doesNotMatch(queued.prompt, /report_blocked or request_help with the missing evidence|asking the person to reply with the exact command/);
           await terminal(review.runId, `unverified-review-${pending.task.id}`, false, report => {
             report.verify = { status: 'not_run' };
@@ -932,7 +949,7 @@ test(
               VALUES ($1,'owner',$2,$3,$4,'image','image/png','local','ready','Synthetic fixture image',1,$5,$6,'synthetic/fixture.png')`,[captureId,runId,issueId,coordinatorBot,'1'.repeat(64),Buffer.from([0])]);
           });
           const review = await start(initial.task);
-          const reviewPrompt=(await db.query('SELECT prompt FROM agent_runs WHERE id=$1',[review.runId])).rows[0].prompt;
+          const reviewPrompt = await workerText(review.runId);
           assert.match(reviewPrompt,/Acceptance Artifact receipt/);
           assert.ok(reviewPrompt.includes((await readFactoryFlow(db,initial.task)).acceptance!.artifactId));
           await db.query("UPDATE agent_runs SET status='waiting_input' WHERE id=$1",[review.runId]);
@@ -1109,27 +1126,146 @@ test(
         } finally {emitPresentation=false;for(const tx of transactions){forgetFactoryTransaction(tx);tx.release();}}
       });
 
-      await t.test('completed specifications wait for a real browser approval receipt; stale and replayed requests cannot bypass it', async () => {
+      await t.test('completed specifications wait for a real browser approval receipt; stale and replayed requests cannot bypass it', async subtest => {
         const issueId=randomUUID(),sourceEventId=randomUUID();
         await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope) VALUES($1,'owner','Spec fixture','{"type":"doc","content":[]}','todo','normal',$2,'bound','workspace')`,[issueId,billingWorkspaceId]);
         await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1::uuid,'owner',$2,'user_message',$1::uuid::text,'{"text":"Plan first"}')`,[sourceEventId,coordinatorBot]);
         const routed = await store.route('owner',{issueId,sourceEventId,eventId:randomUUID(),rationale:'Plan first',missingInformation:[],missingPermissions:[],needsSpec:true});
         const specDispatch = createFactoryDispatch(db,store,queue,defaultFactoryDispatchAdapters);
         const planned = await specDispatch('owner',{binding:factoryBinding(routed.task),agentId,deviceRepoId:repoId});
+        const spec = { title: 'Upgrade the parser', summary: 'Keep the existing API.',
+          sections: [{ heading: 'Scope', items: ['Parse quoted values', 'Mask token=fixture-value'] },
+            { heading: 'Validation', items: ['Exercise legacy inputs'] }] };
+        const split = { issues: [
+          { key: 'parser', title: 'Parser', criteria: [{ body: 'Quoted commas stay together', checkCommand: 'private-check' },
+            { body: 'Empty input is accepted' }], verifyCommand: 'private-verify' },
+          { key: 'tests', title: 'Coverage', criteria: [{ body: 'Examples pass with password=fixture-password' }] },
+        ] };
+        const report = { summary: 'Internal submission summary', filesChanged: [], verify: { status: 'not_run', output: 'private-log' },
+          openQuestions: [], nextStep: null, plan: { specId: randomUUID(), spec, split } };
         await db.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,"startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
-          [planned.runId,'plan-fixture',JSON.stringify({summary:'Specification ready',filesChanged:[],verify:{status:'not_run'},openQuestions:[],nextStep:null})]);
+          [planned.runId,'plan-fixture',JSON.stringify(report)]);
         await reconcile.run('owner',planned.runId);
         const ready = await store.read('owner',routed.task.id);
         assert.equal(ready.task.stage,'spec'); assert.equal(ready.task.status,'passed');
-        assert.equal((await readFactoryFlow(db,ready.task)).needsYou?.kind,'spec_review');
+        const publicFlow = await readFactoryFlow(db, ready.task);
+        assert.equal(publicFlow.needsYou?.kind, 'spec_review');
+        assert.equal('specification' in publicFlow, false);
         await assert.rejects(store.apply('owner',factoryBinding(ready.task),randomUUID(),{action:'advance',stage:'execute',reason:'Agent cannot approve'}),{code:'factory_spec_approval_required'});
         let dispatched=0;
         const approve = createFactorySpecApproval(db,store,async()=>{dispatched++;return undefined;});
-        const input={binding:{taskId:ready.task.id,revision:ready.task.revision},eventId:randomUUID()};
-        await assert.rejects(approve({userId:'owner',sessionId:'fixture-browser'},{...input,binding:{...input.binding,revision:1}}),{code:'factoryStale'});
-        const results=await Promise.all([approve({userId:'owner',sessionId:'fixture-browser'},input),approve({userId:'owner',sessionId:'fixture-browser'},input)]);
+        const input={binding:{taskId:ready.task.id,revision:ready.task.revision},eventId:randomUUID(),specificationDigest:''};
+        const actor = { userId: 'owner', sessionId: 'fixture-browser' };
+        const flow = (method = 'GET', userId = 'owner') => handleFactoryFlow(db, store, approve, {
+          actor: { ...actor, userId }, authorization: null, method, taskId: ready.task.id,
+          origin: 'https://app.invalid', url: `https://app.invalid/api/factory/tasks/${ready.task.id}/flow`,
+          ...(method === 'POST' ? { body: { operation: 'approve_spec', input } } : {}),
+        });
+        const preview = async () => {
+          const result = await flow();
+          assert.equal(result.status, 200);
+          return result.body;
+        };
+        assert.equal((await flow('GET', 'other')).status, 404);
+        const initial = await preview();
+        input.specificationDigest = initial.specification.digest;
+        assert.match(input.specificationDigest, /^[0-9a-f]{64}$/);
+        assert.deepEqual(initial, { ...publicFlow, specification: {
+          digest: input.specificationDigest, runId: planned.runId, title: 'Upgrade the parser', summary: 'Keep the existing API.',
+          sections: [{ heading: 'Scope', items: ['Parse quoted values', 'Mask token=[REDACTED]'] },
+            { heading: 'Validation', items: ['Exercise legacy inputs'] }],
+          criteria: [{ heading: 'Parser', items: ['Quoted commas stay together', 'Empty input is accepted'] },
+            { heading: 'Coverage', items: ['Examples pass with password=[REDACTED]'] }],
+        } });
+        const setReport = (value: unknown) => db.query('UPDATE agent_runs SET report=$2 WHERE id=$1',
+          [planned.runId, value === null ? null : JSON.stringify(value)]);
+        await setReport({ summary: '  Check quoted values before release.  ' });
+        const { digest: changed, ...summaryOnly } = (await preview()).specification;
+        assert.notEqual(changed, input.specificationDigest);
+        assert.deepEqual(await flow('POST'), { status: 409, body: { error: 'factoryStale' } });
+        assert.deepEqual(summaryOnly, { runId: planned.runId, title: null,
+          summary: 'Check quoted values before release.', sections: [], criteria: [] });
+        await subtest.test('the browser also masks saved workspace values in the submitted text', async () => {
+          const { sealSecret, secretAad } = await import('../secrets/crypto');
+          const saved = process.env.WORKSPACE_SECRETS_KEY, id = randomUUID();
+          process.env.WORKSPACE_SECRETS_KEY = createHash('sha256').update(randomUUID()).digest('hex');
+          try {
+            const secret = 'synthetic-plan-value';
+            const sealed = sealSecret(secret, secretAad({ workspaceId: billingWorkspaceId, kind: 'secret', scopeType: 'workspace', scopeRef: '', name: 'PLAN_FIXTURE' }));
+            await db.query(`INSERT INTO workspace_secrets (id,"workspaceId",name,kind,"scopeType",ciphertext,iv,"keyVersion","createdBy","updatedBy")
+              VALUES ($1,$2,'PLAN_FIXTURE','secret','workspace',$3,$4,$5,'owner','owner')`,
+              [id, billingWorkspaceId, sealed.ciphertext, sealed.iv, sealed.keyVersion]);
+            await setReport({ summary: 'Do not publish ' + secret });
+            const { specification } = await preview();
+            assert.match(specification.summary, /^Do not publish /);
+            assert.equal(specification.summary.includes(secret), false);
+          } finally {
+            if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY;
+            else process.env.WORKSPACE_SECRETS_KEY = saved;
+            await db.query('DELETE FROM workspace_secrets WHERE id=$1', [id]);
+          }
+        });
+
+        const cannotApprove = async () => {
+          assert.equal('specification' in await preview(), false);
+          assert.deepEqual(await flow('POST'), { status: 409, body: { error: 'factoryEvidenceRequired' } });
+        };
+        for (const invalid of [null, { summary: '  ' }, { summary: { text: 'Invalid' } },
+          { ...report, plan: { spec: { ...spec, sections: [] }, split } },
+          { ...report, plan: { spec, split: { issues: [...split.issues, { key: 'incomplete' }] } } }]) {
+          await setReport(invalid);
+          await cannotApprove();
+        }
+        const longSection = { heading: 'Long plan', items: Array(40).fill('x'.repeat(1600)) };
+        await setReport({ ...report, plan: { spec: { ...spec, sections: [longSection] } } });
+        const longPlan = (await preview()).specification;
+        assert.ok(longPlan.digest, 'a 64k plan is preserved as a native content block');
+        assert.deepEqual(longPlan.sections, [longSection]);
+        for (const plan of [
+          { spec, split: { issues: Array.from({ length: 5 }, (_,i) => ({ key: 'issue'+i, title: 'Group',
+            criteria: Array.from({ length: 41 }, (_,j) => ({ body: 'Criterion '+j })) })) } },
+        ]) {
+          await setReport({ ...report, plan });
+          assert.equal((await preview()).specification.digest, null);
+          assert.deepEqual(await flow('POST'), { status: 409, body: { error: 'factoryEvidenceRequired' } });
+        }
+        await assert.rejects(approve(actor, { ...input, binding: { ...input.binding, revision: 1 } }), { code: 'factoryStale' });
+        await setReport(report);
+        for (const [session, epoch] of [['another-session', sourceEventId], ['plan-fixture', randomUUID()]]) {
+          await db.query(`UPDATE factory_attempts SET "sessionId"=$2,output=jsonb_set(output,'{requestEpoch}',to_jsonb($3::text)) WHERE id=$1`,
+            [ready.task.attemptId, session, epoch]);
+          await cannotApprove();
+        }
+        await db.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`,
+          [ready.task.attemptId, sourceEventId]);
+        await db.query(`UPDATE agent_runs SET kind='implement' WHERE id=$1`, [planned.runId]);
+        await cannotApprove();
+        await db.query(`UPDATE agent_runs SET kind='plan',"botId"=NULL WHERE id=$1`, [planned.runId]);
+        await cannotApprove();
+        await db.query(`UPDATE agent_runs SET "botId"=$2 WHERE id=$1`, [planned.runId, coordinatorBot]);
+        assert.equal(dispatched, 0);
+        const longSpec = { ...spec, sections: [{ heading: 'Detailed plan', items: Array(19).fill('a'.repeat(1400)) }] };
+        await setReport({ ...report, plan: { ...report.plan, spec: longSpec } });
+        input.specificationDigest = (await preview()).specification.digest;
+        assert.ok(input.specificationDigest);
+        const results = await Promise.all([approve(actor, input), approve(actor, input)]);
         assert.equal(dispatched,1); assert.equal(results.filter(result=>result.replayed).length,1);
         assert.equal((await store.read('owner',ready.task.id)).task.stage,'execute');
+        assert.equal('specification' in await preview(), false);
+        await setReport(null);
+        assert.equal((await approve(actor, input)).replayed, true);
+        await assert.rejects(approve(actor, { ...input, specificationDigest: changed }), { code: 'factoryReplayMismatch' });
+        const { persistFactoryHandoff } = await import('./handoff');
+        const execution = (await store.read('owner', ready.task.id)).task;
+        const history = await persistFactoryHandoff(db, execution);
+        const { factoryTurn } = await import('./worker-input');
+        const prompt = factoryTurn({}, history).inputContext.find(block => block.kind === 'plan')!.text;
+        assert.match(prompt, /Quoted commas stay together/);
+        assert.match(prompt, /Examples pass with password=\[REDACTED\]/);
+        assert.doesNotMatch(prompt, /private-log|fixture-value|Internal submission summary/);
+        assert.equal(history.approvedSpecification?.digest, input.specificationDigest);
+        assert.equal(history.approvedSpecification?.plan.criteria.flatMap(group => group.items).length, 3);
+        assert.equal(dispatched, 1);
         assert.equal((await db.query('SELECT count(*)::int AS n FROM factory_spec_approvals WHERE "taskId"=$1',[ready.task.id])).rows[0].n,1);
       });
 
@@ -1268,8 +1404,8 @@ test(
         const originalThreadId = randomUUID();
         await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [originalThreadId,prior.workspaceId,prior.issueId]);
         await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);
-        await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",thread_id)
-          SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
+        await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"promptTaskStart","promptTaskLength","baseBranch","agentDefinition","retryOf",thread_id)
+          SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"promptTaskStart","promptTaskLength","baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
         if (stage === "sibling") {
           const siblingId = randomUUID();
           await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [siblingId,prior.workspaceId,prior.issueId]);
@@ -1403,9 +1539,9 @@ test(
       await t.test(
         "dispatch freezes exact assignment and real snapshot; actual local claim joins token transaction",
         async () => {
-          const r = await pendingReview(),
-            d = await start(r.task),
-            tx = await db.connect();
+          const r = await pendingReview();
+          creditTasks.add(r.task.id);
+          const d = await start(r.task), tx = await db.connect();
           try {
             await tx.query("BEGIN");
             const extras = await claim(
@@ -1583,7 +1719,7 @@ test(
             await db.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,1,$3,$4),($5,$2,2,$6,$7)`,
               [randomUUID(), producer.id, JSON.stringify({ type: 'tool-input-available', toolName: 'shell', toolCallId: 'persisted-producer-command', input: { command: 'wc -c REPORT.md' } }), new Date(producer.startedAt.getTime() + 100),
                 outputChunkId, JSON.stringify({ type: 'tool-output-available', toolCallId: 'persisted-producer-command', output: { exitCode: 0, output: '52 REPORT.md' } }), new Date(producer.finishedAt.getTime() - 100)]);
-            const oldPrompt = (await db.query('SELECT prompt FROM agent_runs WHERE id=$1', [origin.runId])).rows[0].prompt;
+            const oldPrompt = await workerText(origin.runId);
             assert.match(oldPrompt, /"records":\[\],"inheritedRecords":\[\]/);
             assert.ok(!oldPrompt.includes(outputChunkId));
           }
@@ -1661,11 +1797,14 @@ test(
           assert.equal(run.questionContinuation.requiredSandboxId, sandboxId);
           assert.equal(run.agentDefinition.definitionDigest, definition.definitionDigest);
           assert.deepEqual(run.agentDefinition.subscription, definition.subscription);
+          assert.equal(run.questionContinuation.followUp, answer.text);
+          const context = run.questionContinuation.followUpContext.map((block: { text: string }) => block.text).join('\n');
+          assert.match(context, /mikka_execution_answer_source/);
           if (outputChunkId) {
-            assert.ok(run.questionContinuation.followUp.includes(outputChunkId));
-            assert.match(run.questionContinuation.followUp, /52 REPORT.md/);
-            assert.doesNotMatch(run.questionContinuation.followUp, /Original issue and standing instructions|Producing run report \(observations/);
-          } else assert.match(run.questionContinuation.followUp, /Current host-recorded command evidence/);
+            assert.ok(context.includes(outputChunkId));
+            assert.match(context, /52 REPORT.md/);
+            assert.doesNotMatch(context, /Original issue and standing instructions|Producing run report \(observations/);
+          }
           assert.equal((await state(pending.task.id)).task.candidateId, pending.task.candidateId);
           assert.deepEqual((await db.query('SELECT to_jsonb(r) AS run FROM agent_runs r WHERE id=$1', [origin.runId])).rows, beforeRun);
           assert.deepEqual((await db.query('SELECT to_jsonb(c) AS candidate FROM factory_candidates c WHERE id=$1', [pending.task.candidateId])).rows, beforeCandidate);
@@ -1721,18 +1860,19 @@ test(
               assert.deepEqual(extras.factoryCheck, { stage: 'review', inferCommand: false, reportOnly: true });
               assert.equal(extras.verifyCommand, undefined);
               assert.equal((extras.policy as RunPolicy).readOnly, true);
-              assert.equal(extras.followUp, run.questionContinuation.followUp, 'the actual native message receives the fresh host evidence');
+              assert.equal(extras.followUp, answer.text);
+              assert.deepEqual(extras.followUpContext, run.questionContinuation.followUpContext);
               if (outputChunkId) {
                 for (const drift of [
                   { userId: 'other' }, { issueId: randomUUID() }, { candidateId: randomUUID() },
                   { attemptId: randomUUID() }, { sourceEventId: randomUUID() },
-                ]) await assert.rejects(appendFactoryCheckContinuationContext(tx, { ...resumed.task, ...drift }, run.id, 'Original answer'),
+                ]) await assert.rejects(reviewContinuationEvidence(tx, { ...resumed.task, ...drift }, run.id),
                   { code: 'factoryCheckBindingMismatch' });
                 for (const sources of [null, {}, [{ outputChunkId: randomUUID() }]]) {
                   await tx.query('SAVEPOINT evidence_binding');
                   await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{check,questionCommandSources}',$2::jsonb) WHERE id=$1`,
                     [resumed.task.attemptId, JSON.stringify(sources)]);
-                  await assert.rejects(appendFactoryCheckContinuationContext(tx, resumed.task, run.id, 'Original answer'),
+                  await assert.rejects(reviewContinuationEvidence(tx, resumed.task, run.id),
                     { code: 'factoryCheckBindingMismatch' }, 'malformed or mismatched citation sources must not be delivered');
                   await tx.query('ROLLBACK TO SAVEPOINT evidence_binding');
                 }
@@ -1758,7 +1898,7 @@ test(
             await db.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [resumed.task.attemptId, original.output]);
             const recovered = await cloudQuestions.recover(actor, recovery);
             const recoveryRun = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [recovered.continuationRunId])).rows[0];
-            assert.ok(recoveryRun.questionContinuation.followUp.includes(outputChunkId!));
+            assert.ok(JSON.stringify(recoveryRun.questionContinuation.followUpContext).includes(outputChunkId!));
             assert.doesNotMatch(recoveryRun.questionContinuation.followUp, /Answer to execution question|Original issue and standing instructions/);
             assert.equal(recoveryRun.questionContinuation.originSessionId, nativeSession);
             assert.equal(recoveryRun.questionContinuation.requiredSandboxId, sandboxId);
@@ -1777,6 +1917,7 @@ test(
                 await tx.query("UPDATE thread_machines SET state='running' WHERE \"runId\"=$1", [recoveryRun.id]);
                 const extras = await createFactoryClaim(store, assignment)(tx, 'owner', childDevice, recoveryRun.id);
                 assert.equal(extras.followUp, recoveryRun.questionContinuation.followUp);
+                assert.deepEqual(extras.followUpContext, recoveryRun.questionContinuation.followUpContext);
                 assert.equal(extras.continuesRunId, run.id);
                 assert.equal(extras.resumeSessionId, nativeSession);
                 assert.equal(extras.requireSessionResume, true);
@@ -2052,8 +2193,9 @@ test(
                 'SELECT prompt,"agentDefinition" FROM agent_runs WHERE id=$1',
                 [repair.runId],
               );
-              assert.match(run.prompt, new RegExp(failedAttempt.id));
-              assert.match(run.prompt, /ACTUAL_FIXTURE_EXIT_17/);
+              const instructions = await workerText(repair.runId);
+              assert.match(instructions, new RegExp(failedAttempt.id));
+              assert.match(instructions, /ACTUAL_FIXTURE_EXIT_17/);
               assert.ok(run.agentDefinition.promptDigest);
             } else
               assert.equal(
@@ -2063,11 +2205,12 @@ test(
           },
         );
       await t.test(
-        "unadopted retry, cancel and access loss reject before claim and token callback",
+        "no account, unadopted retry, cancel and access loss reject before claim and token callback",
         async () => {
-          for (const mode of ["retry", "cancel", "access"] as const) {
-            const r = await pendingReview(),
-              d = await start(r.task);
+          for (const mode of ["account", "retry", "cancel", "access"] as const) {
+            const r = await pendingReview();
+            if (mode !== "account") creditTasks.add(r.task.id);
+            const d = await start(r.task);
             let id = d.runId;
             if (mode === "retry") {
               id = randomUUID();
@@ -2305,12 +2448,8 @@ test(
             },
             undefined,
           );
-          const repair = await start(selected.task),
-            {
-              rows: [run],
-            } = await db.query("SELECT prompt FROM agent_runs WHERE id=$1", [
-              repair.runId,
-            ]);
+            const repair = await start(selected.task);
+            const run = { prompt: await workerText(repair.runId) };
           assert.match(run.prompt, /\[REDACTED\]/);
           assert.doesNotMatch(run.prompt, /synthetic-private-fixture/);
           assert.match(run.prompt, /ACTUAL_FIXTURE_EXIT_17/);
@@ -2336,14 +2475,11 @@ test(
       // definition freeze. Provider-facing role selection and the local queue are fixtures.
       const originalRepairRequest = 'Only acceptance.txt: exact UTF-8 "mikka-production-20261101-847\\n\\n", 31 bytes. Keep all standing constraints.';
       const failedRepairClaim = 'Expected "mikka-production-acceptance-20261101-847\\n\\n", 42 bytes; actual file is 31 bytes.';
-      let queuedRepairPrompt = originalRepairRequest;
       let lastQueueSelection: Record<string, unknown> | undefined;
       const queueModule = t.mock.module(new URL("../agent-runs.ts", import.meta.url).href, { namedExports: {
         queueFactoryRun: async (...args: Parameters<FactoryQueue>) => {
           lastQueueSelection = (args as unknown[])[6] as Record<string, unknown> | undefined;
-          const queued = await queue(...args);
-          await args[0].query('UPDATE agent_runs SET prompt=$2,"promptTaskStart"=0,"promptTaskLength"=char_length($2) WHERE id=$1', [queued.runId, queuedRepairPrompt]);
-          return queued;
+          return queue(...args);
         },
       } });
       try {
@@ -2370,7 +2506,8 @@ test(
           const workspaceTransaction=t.mock.method((await import('../workspace-db')).workspaceDb,'transaction',fixtureWorkspace.transaction.bind(fixtureWorkspace));
           const workspaceSelect=t.mock.method((await import('../workspace-db')).workspaceDb,'select',fixtureWorkspace.select.bind(fixtureWorkspace));
           try {
-            await modelDatabase!.run(()=>createFactorySpecApproval(db,store,automaticFactoryDispatch(db))({userId:'owner',sessionId:'fixture-browser'},{binding:{taskId:planned.task.id,revision:planned.task.revision},eventId:randomUUID()}));
+            const specificationDigest = await (await import('../../tests/helpers/plan-approval')).previewDigest(db,planned.task);
+            await modelDatabase!.run(()=>createFactorySpecApproval(db,store,automaticFactoryDispatch(db))({userId:'owner',sessionId:'fixture-browser'},{binding:{taskId:planned.task.id,revision:planned.task.revision},eventId:randomUUID(),specificationDigest}));
           } finally {workspaceSelect.mock.restore();workspaceTransaction.mock.restore();profileModule.restore();}
           assert.equal(selections,1);
           assert.equal(lastQueueSelection?.model,'fixture-executor');
@@ -2382,16 +2519,16 @@ test(
           const runId=current.attempts.find(attempt=>attempt.id===current.task.attemptId)!.runId;
           const run=(await db.query('SELECT "continuesRunId",prompt,"promptTaskStart" FROM agent_runs WHERE id=$1',[runId])).rows[0];
           assert.equal(run.continuesRunId,null);
-          assert.match(run.prompt,/Factory implementation owns validation/);
-          // The thread’s task range moved past the prepended Factory guidance (lib/thread-prompt.ts).
-          assert.ok(Array.from(run.prompt as string).slice(run.promptTaskStart).join('').startsWith(queuedRepairPrompt));
+          assert.match(await workerText(runId!), /Factory implementation owns validation/);
+          assert.equal(run.promptTaskStart, 0);
+          assert.equal(run.prompt, 'Approved specification');
         });
         await t.test('saved Owner answer survives automatic repair and the new candidate handoff through canonical same-epoch ancestry', async () => {
-          const pending = await pendingReview();
+          const originalTarget = 'Original issue target: exactly 56 bytes.';
+          const pending = await pendingReview('repository', undefined, { taskText: originalTarget });
           const candidate = pending.candidates.find(c => c.id === pending.task.candidateId)!;
           const producerAttempt = pending.attempts.find(a => a.runId === candidate.runId)!;
           const originId = randomUUID(), originAttemptId = randomUUID(), questionId = randomUUID(), questionEventId = randomUUID(), answerId = randomUUID();
-          const originalTarget = 'Original issue target: exactly 56 bytes.';
           const expectedHash = createHash('sha256').update('x'.repeat(84) + '\n').digest('hex');
           const ownerText = `The answered target is exactly 85 bytes, SHA256 ${expectedHash}. Keep all other requirements. token=fixture-private`;
           const nativeSession = `execute-${pending.task.issueId}`;
@@ -2427,14 +2564,13 @@ test(
           const failedRun = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [check.runId])).rows[0];
           const finishId = factoryEventId('check-completion', check.runId);
           assert.equal((await db.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [pending.task.id, finishId])).rows[0].result.task.status, 'failed');
-          queuedRepairPrompt = originalTarget;
           const tx = await db.connect();
           try {
             await tx.query('BEGIN');
             const afterCommit = await automaticFactoryDispatch(db)(tx, store, failed.task, failedRun);
             assert.equal(typeof afterCommit, 'function');
             await tx.query('COMMIT');
-          } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release(); queuedRepairPrompt = originalRepairRequest; }
+          } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release(); }
           const repairing = await state(pending.task.id);
           assert.equal(repairing.task.candidateId, null, 'the normal repair transition clears the current candidate');
           const repairReceipt = (await db.query('SELECT request FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
@@ -2448,9 +2584,10 @@ test(
             assert.match(prompt, /supersedes conflicting original issue wording/);
             assert.doesNotMatch(prompt, /fixture-private|UNRELATED PRIVATE RFI CONTEXT/);
           };
-          assertAnswer(repairRun.prompt);
-          assert.ok(repairRun.prompt.indexOf('exactly 85 bytes') < repairRun.prompt.indexOf(originalTarget));
-          assert.ok(repairRun.prompt.includes('Expected 56 bytes; observed 85 bytes.'), 'the incorrect finding remains failure evidence, not the target');
+          const repairContext = await workerText(repairAttempt.runId!);
+          assertAnswer(repairContext);
+          assert.ok(repairRun.prompt.includes(originalTarget));
+          assert.ok(repairContext.includes('Expected 56 bytes; observed 85 bytes.'), 'the incorrect finding remains failure evidence, not the target');
           assert.equal(repairRun.continuesRunId, candidate.runId);
           assert.equal(repairRun.questionContinuation, null, 'a new repair session does not impersonate the original native answer consumer');
           assert.equal(repairRun.agentDefinition.promptDigest, (await import('../agent-kit/definition')).digest(repairRun.prompt));
@@ -2487,7 +2624,9 @@ test(
             } finally { await guard.query('ROLLBACK'); guard.release(); }
           }
           assert.equal(repaired.attempts.filter(a => a.stage === 'review').length, 1);
-          assertAnswer(await currentFactoryRequest(db, repaired.task));
+          const ownerContext = await currentFactoryRequest(db, repaired.task);
+          assertAnswer(ownerContext.map(block => block.text).join('\n'));
+          assert.ok(ownerContext.some(block => block.kind === 'message' && block.text.includes(expectedHash) && !block.text.includes('Saved Owner answer')));
           assert.deepEqual(await originalHistory(), before, 'the native producer, original execute attempt and saved Owner answer are immutable');
           assert.deepEqual((await state(pending.task.id)).attempts.find(a => a.id === failedAttempt.id), failedAttempt);
           assert.deepEqual((await db.query('SELECT * FROM agent_runs WHERE id=$1', [check.runId])).rows[0], failedRun);
@@ -2495,9 +2634,9 @@ test(
         await t.test(
           "automatic review repair keeps original criteria separate from false findings and preserves immutable history",
           async () => {
-            const pending = await pendingReview();
+            const pending = await pendingReview('repository', undefined, { taskText: originalRepairRequest });
             const producerId = pending.candidates.find(c => c.id === pending.task.candidateId)!.runId;
-            const [producer] = await drizzle(db).select({ prompt: agentRuns.prompt }).from(agentRuns).where(eq(agentRuns.id, producerId));
+            const producer = { prompt: await workerText(producerId) };
             assert.match(producer.prompt, /Every implementation must produce at least one ready visual capture, video by default/);
             assert.match(producer.prompt, /report_blocked with the specific reason/);
             assert.match(producer.prompt, /submit_result\.visualEvidence/);
@@ -2534,14 +2673,14 @@ test(
               await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
               assert.equal(await readPrompt(), originalRepairRequest, 'a missing host repository leaves the prompt untouched');
               await runs.update(agentRuns).set({ deviceRepoId: repoId, prompt: full }).where(eq(agentRuns.id, id));
-              await assert.rejects(factoryRepairBrief(tx, next.task, id), { code: 'factoryCheckBindingMismatch' });
+              const prepared = await factoryRepairBrief(tx, next.task, id);
               assert.equal(await readPrompt(), full, 'mandatory guidance cannot displace the admitted request');
+              assert.ok(prepared.inputs.some(block => block.kind === 'instructions'));
               const long = originalRepairRequest + 'x'.repeat(96_000) + '\nKeep the final constraint.';
               await runs.update(agentRuns).set({ prompt: long }).where(eq(agentRuns.id, id));
-              assert.deepEqual(await factoryRepairBrief(tx, next.task, id), { preservePrompt: true });
-              const prompt = await readPrompt();
-              assert.ok(prompt.length <= 100_000 && prompt.endsWith(long));
-              assert.match(prompt, /Failure excerpt truncated/);
+              const { inputs } = await factoryRepairBrief(tx, next.task, id);
+              assert.equal(await readPrompt(), long);
+              assert.ok(inputs.some(block => block.kind === 'evidence' && block.text.includes(JSON.stringify(failedRepairClaim).slice(1, -1))));
               await tx.query('ROLLBACK TO SAVEPOINT brief');
               const afterCommit = await automaticFactoryDispatch(db)(tx, store, failed.task, oldRun);
               assert.equal(typeof afterCommit, 'function', 'the local device wake remains deferred until the owner commits');
@@ -2558,33 +2697,35 @@ test(
             assert.equal(repairAttempt.position, failedAttempt.position + 1);
             assert.equal(repairAttempt.output.recovery, undefined, "automatic repair must not invent a Coordinator model choice");
             const { rows: [repairRun] } = await db.query('SELECT * FROM agent_runs WHERE id=$1', [repairAttempt.runId]);
-            assert.equal(repairRun.prompt.includes('Factory implementation owns validation'), true);
-            assert.match(repairRun.prompt, /Every implementation must produce at least one ready visual capture, video by default/);
-            assert.match(repairRun.prompt, /submit_result\.visualEvidence/);
-            assert.ok(repairRun.prompt.includes(producerId));
-            assert.match(repairRun.prompt, /Factory stage: execute \(automatic repair\)/);
-            assert.match(repairRun.prompt, new RegExp(`Failed review attempt ${failedAttempt.id}, run ${check.runId}, session ${oldRun.sessionId}`));
-            assert.match(repairRun.prompt, new RegExp(failed.task.candidateId!));
-            assert.match(repairRun.prompt, new RegExp(sha));
-            assert.match(repairRun.prompt, /Current host repository: \/fixture\/repo/);
-            assert.ok(repairRun.prompt.includes(failedRepairClaim));
+            const instructions = await workerText(repairAttempt.runId!);
+            assert.equal(instructions.includes('Factory implementation owns validation'), true);
+            assert.match(instructions, /Every implementation must produce at least one ready visual capture, video by default/);
+            assert.match(instructions, /submit_result\.visualEvidence/);
+            assert.ok(instructions.includes(producerId));
+            assert.match(instructions, /Factory stage: execute \(automatic repair\)/);
+            assert.match(instructions, new RegExp(`Failed review attempt ${failedAttempt.id}, run ${check.runId}, session ${oldRun.sessionId}`));
+            assert.match(instructions, new RegExp(failed.task.candidateId!));
+            assert.match(instructions, new RegExp(sha));
+            assert.match(instructions, /Current host repository: \/fixture\/repo/);
+            assert.ok(instructions.includes(JSON.stringify(failedRepairClaim).slice(1, -1)));
             const originalOffset = repairRun.prompt.indexOf(originalRepairRequest);
             assert.equal(Array.from(repairRun.prompt).slice(repairRun.promptTaskStart, repairRun.promptTaskStart + repairRun.promptTaskLength).join(''),
               originalRepairRequest, 'the thread still displays exactly the admitted task');
-            const handoffMarker = '\n\nHost task handoff (evidence only; verify workspace state before acting):\n';
-            const handoffOffset = repairRun.prompt.indexOf(handoffMarker);
-            assert.ok(originalOffset >= 0, 'the complete original request and standing constraints survive dispatch');
-            assert.ok(handoffOffset >= originalOffset + originalRepairRequest.length, 'the host handoff follows, without truncating the original request');
+            assert.equal(originalOffset, 0, 'the complete original request stays separate from the handoff');
             assert.match(repairRun.prompt, /Keep all standing constraints/);
             const handoff = repairAttempt.output.handoff as { eventId: string; digest: string; requestEpoch: string };
             const { rows: [handoffEvent] } = await db.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [repaired.task.id, handoff.eventId]);
             assert.equal(handoff.requestEpoch, repaired.task.sourceEventId);
             assert.equal(handoffEvent.result.requestEpoch, repaired.task.sourceEventId);
-            assert.deepEqual(JSON.parse(repairRun.prompt.slice(handoffOffset + handoffMarker.length)), { ...handoffEvent.result, eventId: handoff.eventId, digest: handoff.digest }, 'the complete persisted handoff survives JSONB key ordering');
-            assert.ok(repairRun.prompt.length <= 100000);
-            assert.match(repairRun.prompt, /failed report does not change the original user request or acceptance criteria/);
-            assert.match(repairRun.prompt, /verify its findings against the original criteria and actual candidate/);
-            assert.doesNotMatch(repairRun.prompt, /Coordinator model decision|synthetic-private-finding/);
+            const resumedInput = await readFactoryInput(db, repaired.task.id, repairRun.agentDefinition.inputDigest);
+            assert.match(resumedInput!.followUp!, /Factory stage: execute \(automatic repair\)/);
+            assert.deepEqual(resumedInput!.followUpContext?.map(block => block.kind), ['evidence']);
+            assert.ok(resumedInput!.followUpContext![0].text.includes(JSON.stringify(failedRepairClaim).slice(1, -1)));
+            assert.doesNotMatch(repairRun.prompt, /Host task handoff/);
+            assert.ok(instructions.length <= 100000);
+            assert.match(instructions, /failed report does not change the original user request or acceptance criteria/);
+            assert.match(instructions, /verify its findings against the original criteria and actual candidate/);
+            assert.doesNotMatch(instructions, /Coordinator model decision|synthetic-private-finding/);
             assert.equal(repairRun.agentDefinition.promptDigest, (await import('../agent-kit/definition')).digest(repairRun.prompt));
             assert.equal(modelCalls, callsBefore, "host repair must not fabricate or call a Decisions-model receipt");
             assert.deepEqual(repaired.attempts.find(a => a.id === failedAttempt.id), failedAttempt);
@@ -2594,34 +2735,31 @@ test(
           },
         );
 
-        await t.test('automatic repair rolls back when the complete request and persisted handoff exceed the prompt budget', async () => {
-          const pending = await pendingReview();
+        await t.test('a large repair request keeps its exact tail independently of the persisted handoff', async () => {
+          const queuedRepairPrompt = originalRepairRequest + 'x'.repeat(120_000) + '\nFinal standing constraint: never change the exact target. 🧪';
+          const pending = await pendingReview('repository', undefined, { taskText: queuedRepairPrompt });
           const check = await start(pending.task);
           await terminal(check.runId, `bounded-repair-${pending.task.id}`, true);
           await toolChunks(check.runId);
           await reconcile('owner');
           const failed = await state(pending.task.id);
           assert.equal(failed.task.status, 'failed');
-          // The required request fits the repair brief itself. Its recorded host
-          // handoff makes the complete dispatched prompt exceed the existing cap.
-          await db.query('UPDATE issues SET content=$2 WHERE id=$1', [failed.task.issueId, JSON.stringify({ recordedConstraint: 'h'.repeat(9000) })]);
           const runsBefore = (await db.query('SELECT * FROM agent_runs WHERE "issueId"=$1 ORDER BY id', [failed.task.issueId])).rows;
           const eventsBefore = (await db.query('SELECT * FROM factory_events WHERE "taskId"=$1 ORDER BY "eventId"', [failed.task.id])).rows;
           const oldRun = runsBefore.find(r => r.id === check.runId)!;
-          queuedRepairPrompt = originalRepairRequest + 'x'.repeat(93000) + '\nFinal standing constraint: never change the exact target.';
           const tx = await db.connect();
           try {
             await tx.query('BEGIN');
-            await assert.rejects(automaticFactoryDispatch(db)(tx, store, failed.task, oldRun),
-              (error: unknown) => error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch');
+            await automaticFactoryDispatch(db)(tx, store, failed.task, oldRun);
             const { rows: [uncommitted] } = await tx.query('SELECT prompt,"agentDefinition" FROM agent_runs WHERE "issueId"=$1 AND NOT(id=ANY($2::uuid[]))', [failed.task.issueId, runsBefore.map(r => r.id)]);
-            assert.ok(uncommitted.prompt.endsWith(queuedRepairPrompt), 'failure occurs after complete repair configuration, before handoff truncation or freezing');
-            assert.ok(uncommitted.prompt.length <= 100000);
-            assert.equal(uncommitted.agentDefinition, null);
+            assert.equal(uncommitted.prompt, queuedRepairPrompt);
+            const input = await readFactoryInput(tx, failed.task.id, uncommitted.agentDefinition.inputDigest);
+            assert.ok(input);
+            assert.equal(input.prompt, 'Check original request');
+            assert.deepEqual(input.inputContext.filter(b => b.text === queuedRepairPrompt), [{ kind: 'task', text: queuedRepairPrompt }]);
           } finally {
             await tx.query('ROLLBACK');
             tx.release();
-            queuedRepairPrompt = originalRepairRequest;
           }
           assert.deepEqual(await state(failed.task.id), failed, 'no repair attempt or task change commits');
           assert.deepEqual((await db.query('SELECT * FROM agent_runs WHERE "issueId"=$1 ORDER BY id', [failed.task.issueId])).rows, runsBefore, 'no truncated or orphan run commits');
@@ -2636,7 +2774,6 @@ test(
           await reconcile('owner');
           const failed = await state(pending.task.id);
           assert.equal(failed.task.status, 'failed');
-          await db.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{text}',$2::jsonb) WHERE id=$1`, [failed.task.sourceEventId, JSON.stringify('Standing constraint: never change unrelated files.')]);
           const sourceEventId = randomUUID(), nextRepoId = randomUUID();
           const currentRequest = 'Use /fixture/new-repo for this new request, with an exact 44 byte target.';
           await db.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
@@ -2649,15 +2786,19 @@ test(
             current = await (await import('./request-epoch')).advanceFactoryRequest(tx, await store.lockTask(tx, 'owner', failed.task.id), sourceEventId);
             await tx.query('COMMIT');
           } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release(); }
+          const { factoryNextStage, factoryReviewPerformed } = await import('./flow');
+          assert.equal(await factoryReviewPerformed(db, current), false, 'a new owner request has no review yet');
+          assert.equal(await factoryNextStage(db, current), 'review', 'the previous request’s review cannot waive a new check');
           const oldAttempt = (await state(current.id)).attempts.find(a => a.id === failed.task.attemptId)!;
           assert.equal(oldAttempt.output.requestEpoch, failed.task.sourceEventId);
           const next = await dispatch('owner', { binding: factoryBinding(current), agentId, deviceRepoId: nextRepoId });
           const { rows: [run] } = await db.query('SELECT * FROM agent_runs WHERE id=$1', [next.runId]);
           assert.equal(run.deviceRepoId, nextRepoId);
-          assert.ok(run.prompt.includes(currentRequest));
-          assert.match(run.prompt, /Standing constraint: never change unrelated files/);
-          assert.doesNotMatch(run.prompt, /Factory stage: execute \(automatic repair\)|Fixed candidate of failed check/);
-          assert.match(run.prompt, /Host task handoff/);
+          const currentText = await workerText(next.runId);
+          assert.equal(currentText.split(currentRequest).length - 1, 1);
+          assert.doesNotMatch(currentText, /Check original request/);
+          assert.doesNotMatch(currentText, /Factory stage: execute \(automatic repair\)|Fixed candidate of failed check/);
+          assert.doesNotMatch(run.prompt, /Host task handoff/);
           assert.equal(run.agentDefinition.promptDigest, (await import('../agent-kit/definition')).digest(run.prompt));
           const finalState = await state(current.id);
           assert.deepEqual(finalState.attempts.find(a => a.id === oldAttempt.id), oldAttempt);
@@ -2986,6 +3127,8 @@ test(
               { fetch: (async () => Response.json({ data: [{ id: 'deepseek-flash' }] })) as typeof fetch });
             await changeOrder(db, scope, { kind: 'location', location: 'cloud' });
             await changeOrder(db, scope, { kind: 'add', entries: [{ harness: 'codex', model: 'deepseek-flash', source: { kind: 'api_key', keyId: key.id } }] });
+            const { seedWorkerAssignments } = await import('../../tests/support/worker-routing');
+            await seedWorkerAssignments(db, scope, { place:'cloud', harness:'codex', model:'deepseek-flash', source: { kind:'api_key', keyId:key.id } });
             const runtime = await ensureBotCloudRuntime(db, actor, botId, { harness: 'codex' });
             assert.ok(runtime);
             const otherBot = randomUUID();
@@ -3236,7 +3379,8 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     const { text: bounded } = await producerCommandObservations(db, task, candidate)
     assert.ok(bounded.length < 24200)
     assert.match(bounded, /"earlierRecordsOmitted":true/)
-    assert.match(bounded, /Producer command observations truncated; missing observations cannot establish a pass/)
+    assert.equal(JSON.parse(bounded).earlierRecordsOmitted, true)
+    assert.ok(JSON.parse(bounded).records.length < 32)
   } finally {
     await db.end()
     await admin.query(`DROP SCHEMA "${schema}" CASCADE`)

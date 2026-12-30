@@ -178,14 +178,13 @@ export async function queueGitHubThreadEvent(pool: Pool, userId: string, rootRun
 }
 
 export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId: string, latestRunId: string): Promise<import('./thread-delivery').ThreadDeliveryView> {
-  const { rows: [run] } = await drizzle(pool).execute<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
+  const { rows: [run] } = await drizzle(pool).execute<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string | null; canSteer: boolean; continuable: boolean }>(
     replyCapabilities(ownerId, latestRunId))
   if (!run?.workspaceId) return { modes: [], queued: [] }
   const modes: import('./thread-delivery').ThreadDeliveryMode[] = []
   if (['preparing','running','finishing','queued'].includes(run.status) && !run.stopRequestedAt) {
     if (run.continuable) modes.push('queue')
     if (run.status === 'running' && run.harness === 'codex' && run.canSteer) modes.push('steer')
-    if (run.interrupt) modes.push('interrupt')
   }
   const { rows } = await pool.query<Pick<QueueRow,'id'|'text'|'status'|'failureCode'|'requestId'> & { canSendNow: boolean }>(
     pendingReplyRows, [ownerId, run.workspaceId, rootRunId])

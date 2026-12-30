@@ -34,7 +34,7 @@ export async function queueLocalQuestionContinuation(
     throw new FactoryError('factoryQuestionContinuationUnavailable')
   const entry = runOriginEntrySchema.safeParse({ origin: origin.origin, originRef: origin.originRef })
   if (!entry.success) throw new FactoryError('factoryQuestionContinuationUnavailable')
-  const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`)
+  const copied = copyRunPrompt(origin)
   const { prompt } = copied
   const definition = retryWorkerDefinition(origin.agentDefinition, prompt)!
   // Revalidate the frozen executionIdentity (including its original workspace,

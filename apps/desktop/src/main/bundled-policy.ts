@@ -1,5 +1,4 @@
 import { DESKTOP_SESSION_ACTIVE_HEADER } from '@mikka/protocol/version'
-import { resolve, sep } from 'node:path'
 import generated from '../../../api/generated/routes.json'
 
 export const RENDERER_ORIGIN = 'mikka://app'
@@ -63,13 +62,6 @@ export function forwardableApiPath(path: string): boolean {
 /** The template of the route that would serve this path, for reports that must not carry its ids. */
 export function desktopRouteTemplate(path: string): string | null {
   return SERVER_ROUTES.find(route => route.pattern.test(path))?.template ?? null
-}
-
-export function rendererAssetPath(root: string, urlPath: string): string | null {
-  const path = normalizedRendererPath(urlPath)
-  if (!path || path.startsWith('/api/')) return null
-  const absolute = resolve(root, `.${path}`)
-  return absolute === resolve(root) || absolute.startsWith(`${resolve(root)}${sep}`) ? absolute : null
 }
 
 export function safeAppNext(value: unknown): string {

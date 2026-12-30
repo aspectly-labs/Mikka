@@ -553,7 +553,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(await hostedPointsRefusal(scope.workspaceId), 'points_exhausted')
     assert.deepEqual(await hostedPointsHere(scope.workspaceId), { points: 0 }, 'nothing to spend on Mikka 额度')
     assert.equal(await initialBotKey(pool, scope), null, 'nothing else to run on')
-    await assert.rejects(freeze(), { code: 'threadModelUnavailable' })
+    await assert.rejects(freeze(), { code: 'threadModelUnavailable', params: { reason: 'points_exhausted' } })
     const claude = await subscribe(scope, 'claude', ['acct-opus-p'])
     const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'key-deepseek-p' }] })) as unknown as typeof fetch })
     assert.equal(await initialBotKey(pool, scope), null)
@@ -654,13 +654,15 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       { fetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch, resolve: async () => ['93.184.216.34'] })
     assert.notEqual(second.id, key.id)
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const source = (keyId?: string, model = 'key-model-c') => runCredentialSource(pool, { ...scope, harness: 'claude_code', model, keyId, subscription: null, localLogin: true })
+    const source = (keyId?: string, model = 'key-model-c') => runCredentialSource(pool, { ...scope, harness: 'claude_code', model, keyId, subscription: null })
     assert.equal((await source(second.id)).apiKey?.keyId, second.id)
     assert.equal((await source()).apiKey?.keyId, key.id, 'no key named: the first that lists it')
     assert.deepEqual(await source(randomUUID()), { subscription: null }, 'another key cannot replace a named key')
     assert.deepEqual(await source(key.id, 'deepseek/key-model-c'), { subscription: null }, 'a named key cannot substitute a preset alias')
     assert.equal((await source(second.id, 'acct-sonnet-c')).apiKey?.keyId, second.id)
-    assert.deepEqual(await source(undefined, 'acct-sonnet-c'), { subscription: null }, 'an unbound local CLI keeps its login with a current offer')
+    assert.deepEqual(await runCredentialSource(pool, { ...scope, harness: 'claude_code', model: 'acct-sonnet-c', subscription: null,
+      selection: { modelDispatch: { location: 'local', mode: 'picked', entry: { id: randomUUID(), harness: 'claude_code',
+        model: 'acct-sonnet-c', source: { kind: 'local_cli' } } } } }), { subscription: null }, 'an explicitly selected local CLI ignores a matching key and subscription')
     await keys.removeApiKey(pool, scope.ownerId, second.id)
     const named = await resolveModelDispatch(pool, ctx, { harness: 'claude_code', model: 'acct-sonnet-c' })
     assert.equal(named.kind === 'device' && named.model, 'acct-sonnet-c')
@@ -841,21 +843,21 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const blocked = await order.orderView(pool, scope)
     assert.equal(blocked.entries[0].block?.reason, 'gatewayNotConfigured')
     assert.equal(blocked.first, null)
-    assert.deepEqual(blocked.threadDevices, [])
+    assert.ok(!('threadDevices' in blocked))
     const dispatch = () => resolveModelDispatch(pool, { ...scope, botId: null }, null, 'local', local.id, { agentId: local.agents.codex, harness: 'codex', skipCatalogueRefresh: true })
     assert.equal((await dispatch()).kind, 'none')
     const connectionId = await subscribe(scope, 'codex', ['subscription-only'])
     await order.changeOrder(pool, scope, { kind: 'add', at: 1, entries: [{ model: 'subscription-only', harness: 'codex', source: { kind: 'subscription', connectionId } }] })
-    const { threadDevices, entries } = await order.orderView(pool, scope)
+    const { first, entries } = await order.orderView(pool, scope)
     assert.equal(entries[1].block, null)
-    assert.deepEqual(threadDevices.map(row => row.id), [local.id])
+    assert.equal(first?.kind === 'device' && first.id, local.id)
     const result = await dispatch()
     assert.equal(result.kind === 'device' && result.model, 'subscription-only')
     process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-restored'
     assert.equal((await order.orderView(pool, scope)).entries[0].block, null)
   })
 
-  await t.test('a local thread can select an installed non-default Agent without changing automatic dispatch', async () => {
+  await t.test('Worker settings distinguish duplicate device names and keep the preferred harness', async () => {
     const scope = await person('explicit-thread-target')
     await subscribe(scope, 'claude', ['claude-work'])
     await subscribe(scope, 'codex', ['codex-work'])
@@ -868,14 +870,12 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const view = await order.orderView(pool, scope)
     assert.equal(view.preferredHarness, 'claude_code')
     assert.equal(view.places.devices.find(d => d.id === local.id)?.stage, 'notInstalled')
-    assert.deepEqual(view.threadDevices, [{ id: local.id, name: 'Codex workstation', harnesses: ['codex'] }])
+    assert.equal(view.places.devices.find(d => d.id === local.id)?.name, 'Codex workstation')
     const other = await device(scope.ownerId, [cli], true, { name: 'Codex workstation' })
     const sameName = await order.orderView(pool, scope)
-    assert.equal(sameName.threadDevices.length, 2)
     for (const {id} of [local,other]) {
-      const label = sameName.threadDevices.find(device=>device.id===id)?.name
+      const label = sameName.places.devices.find(device=>device.id===id)?.name
       assert.ok(label?.startsWith('Codex workstation …') && label.endsWith(id.slice(-6)))
-      assert.equal(sameName.places.devices.find(device=>device.id===id)?.name, label)
     }
   })
 

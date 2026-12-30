@@ -3,7 +3,8 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
-import { agentRuns, agents, bots, deviceRepos, devices, issues, coordinatorMessages, threads } from '../db/schema'
+import { agentRuns, agents, bots, botModelChoices, deviceRepos, devices, issues, coordinatorMessages, threads } from '../db/schema'
+import type { projectOwnedBotSettings } from '../bot-projection'
 import type { DispatchTaskIntent } from '../task-create-command'
 
 type Query = Pick<PoolClient, 'query'>
@@ -28,8 +29,17 @@ export function lockOwnedBot(q: Query, owner: Owner, botId: string) {
   return rows<{id: string}>(q, sql`SELECT id FROM ${bots} WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid FOR UPDATE`)
 }
 
+export async function readOwnedBotConfiguration(q: Query, owner: Owner, botId: string) {
+  const { rows: [bot] } = await rows<ReturnType<typeof projectOwnedBotSettings>>(q, sql`
+    SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."defaultPlannerId",b."runsOn",b.instructions,c.effort
+    FROM ${bots} b LEFT JOIN ${botModelChoices} c
+      ON c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botKey"=b.id::text
+    WHERE b.id=${botId}::uuid AND b."ownerId"=${owner.ownerId} AND b."workspaceId"=${owner.workspaceId}::uuid`)
+  return bot
+}
+
 export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string, lock?: 'share') {
-  const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
+  const { rows: [bot] } = await rows<{environmentId: string | null; repository: string | null}>(q, sql`SELECT "environmentId",repository FROM ${bots}
     WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL${lock === 'share' ? sql` FOR SHARE` : sql``}`)
   return bot
 }
@@ -46,8 +56,8 @@ export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string
   const { rows: [event] } = await rows<{
     payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
     system: boolean; deliveredAt: Date | null; issueId: string | null; activeBot: boolean
-    commandIssueId: string | null; defaultAgent: typeof bots.$inferSelect.defaultAgent
-  }>(q, sql`SELECT e.payload,e.kind<>'user_message' AS system,e."deliveredAt",e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent",b.id IS NOT NULL AS "activeBot"
+    commandIssueId: string | null
+  }>(q, sql`SELECT e.payload,e.kind<>'user_message' AS system,e."deliveredAt",e."issueId",c."taskId" AS "commandIssueId",b.id IS NOT NULL AS "activeBot"
     FROM coordinator_events e
     LEFT JOIN ${bots} b ON b.id=e."botId" AND b."ownerId"=e."userId" AND b."workspaceId"=${scope.workspaceId} AND b."archivedAt" IS NULL
     LEFT JOIN task_creation_receipts c ON c."taskId"=e."issueId" AND c."userId"=e."userId" AND c."workspaceId"=b."workspaceId"

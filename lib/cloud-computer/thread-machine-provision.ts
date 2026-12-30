@@ -184,12 +184,12 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
     || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
     const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
-    const newThread = (run.threadRelation === 'fork' || run.threadRelation === 'side') && !run.retryOf && !run.continuesRunId
+    const sideRoot = run.threadRelation === 'side' && !run.retryOf && !run.continuesRunId
     let adopted
     if (standaloneSource) {
-      if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
+      if (!kind || sideRoot) throw new RetainedTaskMachineUnavailable()
       adopted = await adoptStandaloneMachine(client, actor, runId, run.runtimeBotId, standaloneSource)
-    } else if (!newThread && !requiresPortableSource && run.issueId && kind) {
+    } else if (!sideRoot && !requiresPortableSource && run.issueId && kind) {
       adopted = await adoptTaskMachine(client, actor, runId, run, kind, checkPlacement && !run.continuesRunId ? machineSize : undefined)
     }
     if (adopted) { machine = adopted; st.retainedSandboxId = adopted.sandboxId }
@@ -399,7 +399,7 @@ export async function ensureThreadMachine(
 ): Promise<ThreadMachineActionResult> {
   z.uuid().parse(runId)
   const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(THREAD_MACHINE_SQL.ensureLookupRun, [runId, actor.userId, actor.workspaceId])
-  if (!run || run.deletedAt) throw new ComputerError(404, 'Thread unavailable')
+  if (!run || run.deletedAt || run.threadRelation === 'fork') throw new ComputerError(404, 'Thread unavailable')
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.
   return withRunProjectResources(pool, run, async () => {

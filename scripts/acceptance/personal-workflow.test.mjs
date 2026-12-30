@@ -135,7 +135,7 @@ test('a blocked personal execute stops before Bot/profile/run creation and does 
   assert.equal(report.error, 'startup_personal_readiness_blocked')
   assert.equal(report.readiness.checks[0].model, undefined)
   assert.deepEqual(report.samples, [])
-  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
+  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('/factory/workers')), false)
 })
 
 test('unverified quota recovery stops execution before any Bot, profile or run', async () => {
@@ -145,14 +145,14 @@ test('unverified quota recovery stops execution before any Bot, profile or run',
   assert.equal(report.status, 'failed')
   assert.ok(report.readiness.checks[0].codes.includes('startup_personal_quota_recovery_unverified'))
   assert.deepEqual(report.samples, [])
-  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
+  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('/factory/workers')), false)
   assert.ok(io.calls.some(call => call.action === 'model-api-keys.getApiKeys'))
 })
 
 test('personal subscription evidence requires requester ownership and owner access, preserving the shared proof fence', async () => {
   const botId = id(20), profileId = id(21), bindingId = id(22), runId = id(23), issueId = id(24)
   const io = fixture(), scope = { ...(await selectAcceptancePersonal(await io.client(), { ownerId, workspace })), botId }
-  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), model: { model: PERSONAL_MODELS.codex, source: { connectionId: id(11) } } }
+  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), routing: { model: PERSONAL_MODELS.codex, source: { kind: 'subscription', connectionId: id(11) } } }
   const identity = { version: 1, requester: ownerId, executionPrincipal: ownerId, botId, botOwner: ownerId, outputOwner: ownerId,
     workspaceId: workspace, personalResourcePolicy: 'requester_only', resourceBindings: [
       { kind: 'device', id: deviceId, ownerId, access: 'owner' }, { kind: 'subscription', id: bindingId, ownerId, access: 'owner', revision: '1' }],
@@ -192,7 +192,7 @@ test('personal cases select the own subscription menu for each fixed harness bef
         assert.equal(action, 'issues.saveIssue')
         throw Error('startup_issue_create_failed')
       } }
-    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64), subscription: { model: modelId, source: { kind: 'subscription', connectionId: route.connectionId } } },
+    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64), routing: { model: modelId, source: { kind: 'subscription', connectionId: route.connectionId } } },
       harness, deviceId, agentId, pinBuild: async () => {} }
     const record = await runSubscriptionCase(input)
     assert.deepEqual(chosen, [ownOption])

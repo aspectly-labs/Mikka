@@ -1,7 +1,16 @@
+import { resourceBoundFactoryDispatch, seedFactoryDevice } from '../../tests/helpers/factory-resource-boundary';
+import { startFactoryRun } from '../../tests/helpers/start-factory-run';
+import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
+import { withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
+import { builtinGateway } from '../builtin-gateway/runtime';
+import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
+import { overrideDeploymentSwitch } from '../deployment-switches';
+import { queueFactoryRun } from '../agent-runs';
+import { bindFactoryQuestionsWorkspace, factoryTaskWorkspaceBoundary } from './background-workspace';
+import { queueLocalQuestionContinuation } from './questions/queue-local-continuation';
 import type { RunQuestion } from '@mikka/protocol/run';
 import { and, eq } from 'drizzle-orm';
-import { agentRuns } from '../db/schema';
-import { personalRunMessageText } from '../personal-run-message';
+import { agentRuns, runMessages } from '../db/schema';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { sendOwnedRunMessage } from '../run-control';
 import { createServer } from 'node:http';
@@ -13,7 +22,7 @@ import type { TestContext } from 'node:test';
 import type { Pool } from 'pg';
 import { FactoryError, type FactoryRoute } from './contract';
 import { createFactoryStore, type FactoryAuthorize } from './store';
-import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch';
+import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from './dispatch';
 import { createFactoryQuestions } from './questions/store';
 import { createFactoryClaim } from './claim';
 import { factoryCheckAssignment } from './checks';
@@ -22,48 +31,62 @@ import { createFactoryReconciler } from './reconcile';
 import { LOOPBACK_IPV4, loopbackUrl } from '@/lib/env/hosts';
 
 export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAuthorize,fixture:()=>Promise<FactoryRoute>) {
+  const previousWake = coordinatorWakeTransport.wake;
+  coordinatorWakeTransport.wake = async () => undefined;
+  overrideDeploymentSwitch('byos', true);
+  try {
+    await withFixtureAppDatabase(pool, () => runLifecycleCases(t, pool, authorize, fixture));
+  } finally {
+    coordinatorWakeTransport.wake = previousWake;
+    overrideDeploymentSwitch('byos', undefined);
+    await builtinGateway()?.stop();
+  }
+}
+
+async function runLifecycleCases(t: TestContext, pool: Pool, authorize: FactoryAuthorize, fixture: () => Promise<FactoryRoute>) {
   const denies=(fn:()=>Promise<unknown>,code:string)=>assert.rejects(fn,e=>e instanceof FactoryError&&e.code===code);
-  const deviceId=randomUUID(),agentId=randomUUID(),repoId=randomUUID();
-  await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Disposable lifecycle',now(),'[{"harness":"codex","installed":true}]',now())`,[deviceId]);
-  await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture','codex',$2)`,[agentId,deviceId]);
-  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','/fixture/repo','https://example.invalid/owner/fixture.git')`,[repoId,deviceId]);
-  const store=createFactoryStore(pool,authorize,null,{});
-  let rejectConfiguration=false;
-  const queue:FactoryQueue=async(tx,userId,input,botId)=>{
-    const runId=randomUUID();
-    await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Fixture')`,[runId,userId,input.issueId,input.agentId,deviceId,input.deviceRepoId,botId]);
-    return {runId};
-  };
-  const dispatch=createFactoryDispatch(pool,store,queue,{configure:{execute:async()=>{if(rejectConfiguration)throw new Error('configuration failed');}},freeze:async(tx,_task,id)=>{await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',[id,JSON.stringify({schemaVersion:1,definitionDigest:'fixture',harness:'codex'})]);}});
-  const questions=createFactoryQuestions(pool,store,dispatch);
-  const stopWithQuestion = async (runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
+  const workspaceId = await seedFixtureWorkspace(pool, 'owner');
+  const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId, { configureWorkers: true });
+  const store = createFactoryStore(pool, authorize, null, {});
+  const queue: FactoryQueue = async (...args) => await queueLocalQuestionContinuation(...args) ?? queueFactoryRun(...args);
+  const queueDispatch = createFactoryDispatch(pool, store, queue);
+  const dispatch = resourceBoundFactoryDispatch(pool, queueDispatch);
+  const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, store, queueDispatch), null);
+  const workspace = factoryTaskWorkspaceBoundary(pool, null);
+  const reconcile = createFactoryReconciler(pool, store, questions, {}, null, undefined, workspace);
+  const claim = createFactoryClaim(store, (tx, task, runId) => factoryCheckAssignment(tx, task.userId, runId));
+
+  // Only the structured business question is a synthetic worker hand-in. A
+  // native input request keeps its live session and never enters this store.
+  const stopWithQuestion = async (runId: string, kind: RunQuestion['kind'], question: string) => {
+    await startFactoryRun(pool, 'owner', deviceId, runId);
     const questionId = randomUUID();
-    await drizzle(pool).update(agentRuns).set({
-      status: 'stopped', stopReason: 'asked_human', sessionId,
+    const [stopped] = await drizzle(pool).update(agentRuns).set({
+      status: 'stopped', stopReason: 'asked_human', finishedAt: new Date(),
       report: { question: { questionId, kind, question, options: [] } },
-    }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, 'owner')));
-    return questionId;
+    }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, 'owner'), eq(agentRuns.status, 'running')))
+      .returning({ sessionId: agentRuns.sessionId });
+    assert.ok(stopped?.sessionId);
+    return { questionId, sessionId: stopped.sessionId };
   };
-  const recordQuestion = async (service: typeof questions, runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
-    await stopWithQuestion(runId, sessionId, kind, question);
-    return service.record('owner', runId);
-  };
-  const ask = async (sessionId: string, kind: RunQuestion['kind'], text: string, beforeStop?: (runId: string) => Promise<void>) => {
+  const ask = async (kind: RunQuestion['kind'], text: string, beforeStop?: (runId: string) => Promise<void>) => {
     const r = await store.route('owner', await fixture());
     const d = await dispatch('owner', { binding: factoryBinding(r.task), agentId, deviceRepoId: repoId });
     if (beforeStop) await beforeStop(d.runId);
-    return { r, d, q: await recordQuestion(questions, d.runId, sessionId, kind, text) };
+    const { sessionId } = await stopWithQuestion(d.runId, kind, text);
+    return { r, d, sessionId, q: await questions.record('owner', d.runId) };
   };
-  const claim=createFactoryClaim(store,(tx,task,runId)=>factoryCheckAssignment(tx,task.userId,runId));
   const input=await fixture();
   let state=await store.route('owner',input);
   const request={binding:factoryBinding(state.task),agentId,deviceRepoId:repoId};
   let dispatched!:Awaited<ReturnType<typeof dispatch>>;
   await t.test('transactional dispatch rollback, ten-way replay and complete payload fence',async()=>{
-    rejectConfiguration=true;
-    await assert.rejects(dispatch('owner',request),/configuration failed/);
+    const failingDispatch = resourceBoundFactoryDispatch(pool, createFactoryDispatch(pool, store, queue, {
+      ...defaultFactoryDispatchAdapters,
+      configure: { execute: async () => { throw new Error('configuration failed'); } },
+    }));
+    await assert.rejects(failingDispatch('owner',request),/configuration failed/);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[input.issueId])).rows[0].n,0);
-    rejectConfiguration=false;
     const results=await Promise.all(Array.from({length:10},()=>dispatch('owner',request)));
     assert.equal(new Set(results.map(r=>r.runId)).size,1);
     assert.equal(results.filter(r=>!r.replayed).length,1);
@@ -75,24 +98,29 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
   await t.test('actual local claim and token callback commit atomically; cancellation revokes before further claim',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
+    const [queued] = await drizzle(pool).select({ definition: agentRuns.agentDefinition }).from(agentRuns)
+      .where(and(eq(agentRuns.id, d.runId), eq(agentRuns.userId, 'owner'), eq(agentRuns.workspaceId, workspaceId)));
+    const bindingId = queued.definition?.subscription?.bindingId;
+    assert.ok(bindingId);
     const lease=new Date(Date.now()+60000),tokenId=randomUUID();
     const before=async(tx:import('pg').PoolClient)=>{
       try{await claim(tx,'owner',deviceId,d.runId);return true;}
       catch(error){if(error instanceof FactoryError)return false;throw error;}
     };
     const token=async(tx:import('pg').PoolClient)=>{await tx.query('INSERT INTO run_tokens(id,"runId","userId","tokenHash","expiresAt") VALUES ($1,$2,$3,$4,$5)',[tokenId,d.runId,'owner',randomUUID(),lease]);};
-    await assert.rejects(claimLocalRun(pool,d.runId,deviceId,lease,undefined,before,async tx=>{await token(tx);throw new Error('token callback interrupted');}),/interrupted/);
+    await assert.rejects(claimLocalRun(pool,d.runId,deviceId,lease,bindingId,before,async tx=>{await token(tx);throw new Error('token callback interrupted');}),/interrupted/);
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[d.runId])).rows[0].status,'queued');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_tokens WHERE id=$1',[tokenId])).rows[0].n,0);
-    assert.equal(await claimLocalRun(pool,d.runId,deviceId,lease,undefined,before,token),'claimed');
+    assert.equal(await claimLocalRun(pool,d.runId,deviceId,lease,bindingId,before,token),'claimed');
     await store.apply('owner',d.binding,randomUUID(),{action:'cancel',reason:'Cancel before worker proceeds'});
     assert.ok((await pool.query('SELECT "revokedAt" FROM run_tokens WHERE id=$1',[tokenId])).rows[0].revokedAt);
     let issuedAgain=false;
-    assert.equal(await claimLocalRun(pool,d.runId,deviceId,lease,undefined,before,async()=>{issuedAgain=true;}),'unavailable');
+    assert.equal(await claimLocalRun(pool,d.runId,deviceId,lease,bindingId,before,async()=>{issuedAgain=true;}),'unavailable');
     assert.equal(issuedAgain,false);
   });
   await t.test('question context facts, persisted waiting, continuation CAS and session fence',async()=>{
-    const q=await recordQuestion(questions, dispatched.runId, 'original-session', 'context', 'Which request?');
+    const { sessionId } = await stopWithQuestion(dispatched.runId, 'context', 'Which request?');
+    const q = await questions.record('owner', dispatched.runId);
     state=await store.read('owner',state.task.id);
     assert.equal(state.task.status,'waiting');
     assert.equal(q.waitingBinding.revision,q.originRevision+1);
@@ -100,24 +128,27 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{...answer,facts:[{...answer.facts[0],quote:'invented'}]}),'factoryQuestionFactMismatch');
     const result=await questions.answer({source:'orchestrator',userId:'owner'},answer);
     assert.equal(result.task.revision,q.waitingBinding.revision+2);
-    assert.equal((await pool.query('SELECT text FROM run_messages WHERE id=$1',[answer.answerId])).rows[0].text,personalRunMessageText(answer.answerId,answer.facts[0].quote,'peer'));
+    assert.deepEqual(await drizzle(pool).select({ text: runMessages.text, origin: runMessages.origin }).from(runMessages)
+      .where(and(eq(runMessages.id, answer.answerId), eq(runMessages.userId, 'owner'))), [{ text: answer.facts[0].quote, origin: 'peer' }]);
     assert.equal((await questions.answer({source:'orchestrator',userId:'owner'},answer)).continuationRunId,result.continuationRunId);
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{...answer,answerId:randomUUID()}),'factoryQuestionAnswerConflict');
     const tx=await pool.connect();
     try {
       await tx.query('BEGIN');
       const assignment=await claim(tx,'owner',deviceId,result.continuationRunId);
-      assert.equal(assignment.resumeSessionId,'original-session');
+      assert.equal(assignment.resumeSessionId,sessionId);
       assert.equal(assignment.requireSessionResume,true);
       assert.equal(assignment.preserveQuestionWorktree,true);
       await tx.query('ROLLBACK');
     } finally {tx.release();}
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='different-session' WHERE id=$1`,[result.continuationRunId]);
+    // A Worker that started a fresh session instead of resuming must be fenced.
+    const restarted = await stopWithQuestion(result.continuationRunId, 'decision', 'Which scope?');
+    assert.notEqual(restarted.sessionId, sessionId);
     await questions.settle('owner',result.continuationRunId);
     assert.equal((await store.read('owner',state.task.id)).task.status,'blocked');
   });
   await t.test('a decision requires a human answer and cancellation blocks a later reply',async()=>{
-    const { r, q } = await ask('decision-session', 'decision', 'Which release should this go into?');
+    const { r, q } = await ask('decision', 'Which release should this go into?');
     assert.equal(q.kind,'decision');
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionHumanRequired');
     const current=await store.read('owner',r.task.id);
@@ -126,7 +157,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal((await questions.read('owner',q.id)).status,'cancelled');
   });
   await t.test('real loopback HTTP: authenticated human only, origin, strict body, duplicate and cancelled answer fences',async()=>{
-    const { r, q } = await ask('human-session', 'decision', 'Which scope should this change cover?');
+    const { r, q } = await ask('decision', 'Which scope should this change cover?');
     const sessionId = randomUUID();
     await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`,[sessionId,randomUUID()]);
     let origin='';
@@ -171,7 +202,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const messages=async(id:string)=>(await pool.query('SELECT "runId","userId","deliveredAt",text FROM run_messages WHERE id=$1',[id])).rows;
     const runs=async(issueId:string)=>(await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[issueId])).rows[0].n;
     // Failure path first: continuation unavailable rolls back the whole answer.
-    const bad=await ask('be8-bad-session', 'context', 'Which branch?');
+    const bad=await ask('context', 'Which branch?');
     await pool.query('UPDATE agent_runs SET "agentDefinition"=NULL WHERE id=$1',[bad.d.runId]);
     const badAnswer={reference:bad.q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},badAnswer),'factoryQuestionContinuationUnavailable');
@@ -181,7 +212,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(badQ.continuationRunId,null);
     assert.ok(['open','waiting_user'].includes(badQ.status));
     // Success path: ten concurrent identical answers deliver exactly once.
-    const {r,d,q}=await ask('be8-session', 'context', 'Which branch?');
+    const {r,d,q,sessionId}=await ask('context', 'Which branch?');
     const answer={reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     const results=await Promise.all(Array.from({length:10},()=>questions.answer({source:'orchestrator',userId:'owner'},answer)));
     assert.equal(new Set(results.map(x=>x.continuationRunId)).size,1);
@@ -199,13 +230,13 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.deepEqual([cont.deviceId,cont.agentId,cont.deviceRepoId],[deviceId,agentId,repoId]);
     assert.equal(cont.c.questionId,q.id);
     assert.equal(cont.c.originRunId,d.runId);
-    assert.equal(cont.c.originSessionId,'be8-session');
+    assert.equal(cont.c.originSessionId,sessionId);
     assert.equal(cont.c.requireSessionResume,true);
     assert.equal(typeof cont.c.followUp,'string');
     const stored=(await pool.query('SELECT status,"continuationRunId" FROM factory_questions WHERE id=$1',[q.id])).rows[0];
     assert.deepEqual(stored,{status:'resuming',continuationRunId});
     const ordinaryId = randomUUID();
-    const conflicting = await ask('be8-conflicting-answer-id', 'context', 'Which branch?', runId =>
+    const conflicting = await ask('context', 'Which branch?', runId =>
       sendOwnedRunMessage(drizzle(pool), 'owner', { runId, messageId: ordinaryId, text: 'Existing ordinary message' }));
     const questionState = async () => (await pool.query(
       'SELECT status,revision,"answerId","continuationRunId" FROM factory_questions WHERE id=$1', [conflicting.q.id],
@@ -229,13 +260,13 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     try {
       await tx.query('BEGIN');
       const assignment=await claim(tx,'owner',deviceId,continuationRunId);
-      assert.equal(assignment.resumeSessionId,'be8-session');
+      assert.equal(assignment.resumeSessionId,sessionId);
       assert.equal(assignment.requireSessionResume,true);
       await tx.query('ROLLBACK');
     } finally {tx.release();}
   });
   await t.test('expired questions refuse new answers while another task progresses independently',async()=>{
-    const { r, q } = await ask('expired-session', 'context', 'Need source?');
+    const { r, q } = await ask('context', 'Need source?');
     assert.ok(q.expiresAt);
     const other=await store.route('owner',await fixture());
     const progressing=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});
@@ -283,16 +314,16 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"='missing-consumer' WHERE id=$1`,[d.runId]);
     const other=await store.route('owner',await fixture());
     const queued=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});
-    await stopWithQuestion(queued.runId, 'independent-question', 'decision', 'Need input');
-    await createFactoryReconciler(pool,store,questions)('owner');
+    await stopWithQuestion(queued.runId, 'decision', 'Need input');
+    await reconcile('owner');
     assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[r.task.id])).rows[0].status,'running');
     assert.equal((await store.read('owner',other.task.id)).task.status,'waiting');
   });
   await t.test('asked_human completion reconciles into waiting rather than cancelled',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-    const questionId = await stopWithQuestion(d.runId, 'reconcile-session', 'decision', 'Need input');
-    await createFactoryReconciler(pool,store,questions)('owner');
+    const { questionId } = await stopWithQuestion(d.runId, 'decision', 'Need input');
+    await reconcile('owner');
     assert.equal((await store.read('owner',r.task.id)).task.status,'waiting');
     assert.equal((await questions.record('owner', d.runId)).id, questionId);
   });
@@ -300,12 +331,13 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     for (const stopReason of ['asked_human', 'blocked'] as const) {
       const r = await store.route('owner', await fixture());
       const d = await dispatch('owner', { binding: factoryBinding(r.task), agentId, deviceRepoId: repoId });
+      await startFactoryRun(pool, 'owner', deviceId, d.runId);
       await drizzle(pool).update(agentRuns).set({
-        status: 'stopped', stopReason, sessionId: 'missing-handoff',
+        status: 'stopped', stopReason, finishedAt: new Date(),
         report: { openQuestions: ['Need input'], blockedOn: 'External dependency' },
       }).where(eq(agentRuns.id, d.runId));
       await denies(() => questions.record('owner', d.runId), 'factoryInvalid');
-      await createFactoryReconciler(pool, store, questions).run('owner', d.runId);
+      await reconcile.run('owner', d.runId);
       const { task } = await store.read('owner', r.task.id);
       assert.equal(task.status, 'blocked');
       assert.match(task.reason, /factoryInvalid/);

@@ -1,4 +1,5 @@
 import 'server-only'
+import { stopUnfundedRun } from '../tenant-data/computer-task'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
@@ -48,7 +49,7 @@ type Handoff = {
   registrationAt: Date
   tokenHash: string
   bootstrap: string
-  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string; required: boolean }
+  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string }
 }
 
 async function resolveSponsoredRestoreCheckpoint(
@@ -193,13 +194,12 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
   try {
     // Machine time is paid from Mikka 额度 before the machine opens (decision 2026-11-15-1900).
     const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: handoff.operationId, index: 0, size: handoff.size }
-    if (!await holdCloudflareCompute(pool, chunk))
-      throw new PaidResourceError('points_exhausted')
+    await holdCloudflareCompute(pool, chunk)
     await beginCloudflareEnvironmentBuild(pool, actor, runId)
     const archiveSignal = AbortSignal.timeout(120_000)
     const archive = handoff.portableSource
       ? await loadTaskWorkspaceArchive(pool, handoff.portableSource.scope, handoff.portableSource.runId, archiveSignal) : null
-    if (handoff.portableSource?.required && !archive)
+    if (handoff.portableSource && !archive)
       throw new TaskWorkspaceArchiveUnavailable()
     try {
       const { connection, instanceId, portableWorkspace } = await openOwnedCloudflareTaskMachine(pool, actor, runId, archive ?? undefined, archiveSignal, handoff.blueprint)
@@ -286,15 +286,12 @@ async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId:
   // Until renewal succeeds the existing provider deadline still applies.
   const sample = index > 0 ? await settleCloudflareCompute(pool, { ...chunk, index: index - 1 }, true) : null
   if (!sample) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
-  const funded = await holdCloudflareCompute(pool, chunk)
-  if (!funded) {
-    // Out of Mikka 额度: the run stops at the end of what is paid, with its reason in the thread.
-    await pool.query(
-      `UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"stopReason"=COALESCE("stopReason",'cloud_machine_unfunded'),
-        error=COALESCE(error,'cloud_machine_unfunded'),"updatedAt"=now()
-      WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled')`,
-      [runId, actor.userId],
-    )
+  try {
+    await holdCloudflareCompute(pool, chunk)
+  } catch (error) {
+    if (!(error instanceof PaidResourceError)) throw error
+    // Preserve an earlier stop and the reason this renewal was refused.
+    await pool.query(...stopUnfundedRun(actor, runId, error.code))
     await pool.query(
       `UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('sponsoredUnfunded',true)
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND "operationId"=$5`,

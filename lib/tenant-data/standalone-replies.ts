@@ -43,6 +43,7 @@ export async function factoryReplyTarget(db: Pick<Pool, 'query'>, ownerId: strin
     FROM ${agentRuns} r JOIN factory_thread_turns f ON f.thread_id=r.thread_id AND f.owner_id=r."userId"
       AND f.workspace_id=r."workspaceId" AND f.bot_id=r."botId"
     WHERE r.id=${runId} AND r."userId"=${ownerId} AND r.thread_id=${threadId}
+      AND r."threadRelation" IS DISTINCT FROM 'fork'
     ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1`))
   if (target) return {...target, started:true}
   const first = await firstWorkerAnchor(db, ownerId, threadId, runId)
@@ -62,16 +63,12 @@ export function failRemainingReplies(client: Pick<Pool, 'query'>,
 }
 
 export function replyCapabilities(ownerId: string, latestRunId: string) {
-  return sql`SELECT target."workspaceId",target.status,target."stopRequestedAt",coalesce(target."agentDefinition"->>'harness',a.harness) AS harness,
+  return sql`SELECT target."workspaceId",target.status,target."stopRequestedAt",target."agentDefinition"->>'harness' AS harness,
        EXISTS (SELECT 1 FROM devices d WHERE d.id=target."deviceId" AND d."ownerId"=target."userId" AND d.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb) AS "canSteer",
        (${queueSupported} OR (target."issueId" IS NULL AND EXISTS (
-         ${standaloneRunBinding(ownerId, { workspaceFrom: 'target' }, latestRunId)}))) AS continuable,
-       NOT EXISTS (SELECT 1 FROM factory_thread_turns ft WHERE ft.owner_id=target."userId"
-         AND ft.workspace_id=target."workspaceId" AND ft.thread_id=target.thread_id)
-       AND EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=target.id
-         AND t."userId"=target."userId" AND t."workspaceId"=target."workspaceId" AND t."issueId"=target."issueId"
-         AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND t.stage<>'spec') AS interrupt
-       FROM ${agentRuns} target JOIN agents a ON a.id=target."agentId" WHERE target.id=${latestRunId} AND target."userId"=${ownerId}`
+         ${standaloneRunBinding(ownerId, { workspaceFrom: 'target' }, latestRunId)}))) AS continuable
+       FROM ${agentRuns} target JOIN agents a ON a.id=target."agentId" WHERE target.id=${latestRunId} AND target."userId"=${ownerId}
+         AND target."threadRelation" IS DISTINCT FROM 'fork'`
 }
 
 // Rotate every selected root before delivery so one unavailable machine cannot starve others.

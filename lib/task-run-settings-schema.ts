@@ -3,11 +3,8 @@ import { MODEL_ROUTING_EFFORTS } from './model-routing'
 import { MACHINE_SIZES, type MachineSize } from './cloud-computer/machine-pricing'
 import { workVisibilitySchema } from '@mikka/protocol/work-visibility'
 
-/**
- * How a dispatched task's new thread is set up, beyond the request itself: chosen by an automation (or another host
- * command) and stored on the request event's `taskCommand.run`. The run-creation paths read it from that authenticated
- * event, never from the dispatching model's tool input.
- */
+/** The authenticated event's threadRunSettings are the only source for
+ * request settings. A Bot tool cannot attach them to a dispatch command. */
 export const taskRunSettingsSchema = z.strictObject({
   /** An authenticated choice for this new root thread, never a model tool argument. */
   visibility: workVisibilitySchema.optional(),

@@ -59,7 +59,7 @@ test('a host automation binds one task and reuses its delivered execution receip
     const { botId, workspaceId } = await seedCoordinator(user)
     const scope = { ownerId: user, workspaceId, botId, surface: 'web' as const }
     const requestId = randomUUID(), description = 'Check the release notes'
-    const schedule = { scheduleId: randomUUID(), occurrenceId: requestId }
+    const schedule = { scheduleId: randomUUID(), occurrenceId: requestId, event: true as const, evidence: '<github_event>Release requested</github_event>' }
     const create = async () => {
       const { eventId } = await recordPersonalSubmission(db, user, description, {
         botId, submissionId: requestId, schedule, taskCommand: { version: 1, intent: 'create_and_dispatch', description },
@@ -106,14 +106,16 @@ test('a host automation binds one task and reuses its delivered execution receip
     assert.equal((await pool.query('select count(*)::int n from issues where "userId"=$1', [user])).rows[0].n, 1)
     assert.deepEqual((await pool.query('select "issueId" from factory_tasks where "userId"=$1', [user])).rows, [{ issueId: receipt.taskId }])
     const { requestedTaskSelection } = await import('../lib/factory/profile-request')
-    const selection = await requestedTaskSelection(pool, { ...scope, issueId: receipt.taskId }, eventId, undefined, {})
+    const selection = await requestedTaskSelection(pool, { ...scope, issueId: receipt.taskId }, eventId)
     assert.equal(selection.dispatch?.creation, true)
     const { seedAgent, seedWorkRun } = await import('./support/workspace-admin-db')
     const agentId = await seedAgent(pool, user)
     const runId = await seedWorkRun(pool, { userId: user, agentId, workspaceId, botId, issueId: receipt.taskId, status: 'done' })
     const { rows: [boundFactory] } = await pool.query('select id from factory_tasks where "userId"=$1 and "issueId"=$2', [user, receipt.taskId])
-    await pool.query('insert into factory_events ("taskId","eventId",request,result) values ($1,$2,$3,$4)', [boundFactory.id, randomUUID(),
-      JSON.stringify({ key: 'fixture-physical-queue', digest: 'fixture', sourceEventId: eventId }), JSON.stringify({ runId })])
+    const { factoryEventId } = await import('../lib/factory/event-id')
+    const command = selection.dispatch!
+    await pool.query('insert into factory_events ("taskId","eventId",request,result) values ($1,$2,$3,$4)', [boundFactory.id,
+      factoryEventId('host-dispatch', `${user}:${command.key}`), { key: command.key, sourceEventId: eventId, command }, { runId }])
     const { dispatchToTask } = await import('../lib/thread-dispatch')
     const again = () => dispatchToTask(user, receipt.taskId, { command: selection.dispatch, note: 'Regenerated tool note',
       start: async () => { throw new Error('must not run again') } })

@@ -1,12 +1,11 @@
 import type { Pool } from 'pg'
-import { deviceSessionOpenSql } from './device-presence'
 import { ENDED_RUN_STATUSES } from './run-outcome'
 import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
 import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
 import { standaloneReplyDueSql } from './tenant-data/standalone-replies'
-import { machineOwnedRetrySql } from './tenant-data/thread-bindings'
+import { queuedLocalStopSql, waitingForLocalDeviceSql } from './tenant-data/thread-bindings'
 
 /** Mirrors OUTCOME_WINDOW_DAYS in lib/run-outcome-judge.ts (kept import-free for this query). */
 const OUTCOME_WINDOW_DAYS = 7
@@ -35,11 +34,8 @@ export const RUN_RECOVERY_DUE_SQL = `
     -- sweepExpiredRunLeases: a lease is lost once leaseExpiresAt < now (a closed device session ends it at once).
     -- Tombstones stay unrestored until the person restores them; recovery must not arm or retry them.
     SELECT min("leaseExpiresAt") + interval '1 millisecond' AS at, 'leases' AS sweep FROM agent_runs WHERE status = ANY($1::text[]) AND "leaseExpiresAt" IS NOT NULL AND "deletedAt" IS NULL
-    -- ... and a queued retry whose device has no open session: due at once (reclaimLostRuns moves or ends it).
-    UNION ALL SELECT min(now()), 'leases'
-      FROM agent_runs r LEFT JOIN devices d ON d.id = r."deviceId" WHERE r.status = 'queued' AND r."retryOf" IS NOT NULL AND r."deletedAt" IS NULL
-        AND NOT coalesce(${deviceSessionOpenSql('d')}, false)
-        AND NOT ${machineOwnedRetrySql}
+    -- A queued local stop needs no daemon acknowledgement.
+    UNION ALL SELECT min(now()), 'leases' FROM agent_runs r WHERE r."deletedAt" IS NULL AND ${queuedLocalStopSql}
     -- reconcileCloudMachines: a running machine is checked with E2B once idle for an hour, then every MACHINE_RECHECK.
     UNION ALL SELECT min(CASE WHEN greatest("lastActiveAt" + interval '1 hour', "provisionLeaseUntil") > now()
         THEN greatest("lastActiveAt" + interval '1 hour', "provisionLeaseUntil") + interval '1 millisecond' ELSE now() + interval '${MACHINE_RECHECK}' END), 'machines'
@@ -93,7 +89,7 @@ export const RUN_RECOVERY_DUE_SQL = `
         WHERE e."taskId" = t.id AND e.request->>'kind' = 'task_watchdog' AND e.request->>'attemptId' = t."attemptId"::text) w ON true
       WHERE $3 AND t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
         AND t.stage IN ('spec','execute','review') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
-        AND live.report->>'awaitingCi' IS NULL
+        AND live.report->>'awaitingCi' IS NULL AND NOT ${waitingForLocalDeviceSql}
 `
 
 export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]
@@ -104,9 +100,8 @@ export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_R
  * (#1212 D). Each term matches the condition its sweep selects on
  * (lib/run-recovery.ts), so the run-recovery due timer wakes when the first one
  * flips. Work that depends on outside state (a sandbox E2B may still run) is
- * re-checked every 60 s while it exists, as the minute sweep did; device
- * presence is the session columns, which a gateway report changes (and arms
- * this timer). One statement; at idle every term is empty.
+ * re-checked every 60 s while it exists, as the minute sweep did; a device
+ * reconnect can make queued work eligible for the watchdog again. One statement; at idle every term is empty.
  */
 export async function nextRunRecoveryDue(pool: Pick<Pool, 'query'>, options: { factoryLifecycle: boolean }): Promise<number | null> {
   const { rows } = await pool.query<{ at: string | null }>(`SELECT ceil(extract(epoch FROM min(at))*1000)::bigint::text AS at FROM (${RUN_RECOVERY_DUE_SQL}) due`, runRecoveryDueParams(options.factoryLifecycle))

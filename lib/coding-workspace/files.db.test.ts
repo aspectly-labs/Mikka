@@ -6,8 +6,10 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
-import { runAssignmentSchema } from '@mikka/protocol'
+import { deviceClaimSchema, runAssignmentSchema, runCommandSchema } from '@mikka/protocol'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, WORKSPACE_MAX_FILE_BYTES, type WorkspaceReadCommand, type WorkspaceReadRequest,
   type WorkspaceReadReceipt, type WorkspaceReadResult } from '@mikka/protocol/coding-workspace'
@@ -17,6 +19,7 @@ import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { seedBoundBot } from '../../tests/support/workspace-admin-db'
+import { admitRepositoryTask } from '../repository-admission'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), E2E_DB_RULE)
@@ -76,7 +79,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       for (const user of [owner, member]) await pool.query('INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$3,\'member\',\'active\')', [id, user, `${user}@example.invalid`])
     }
     const actor = { userId: owner, workspaceId }
-    async function fixture(cloud = false, tenant: string = workspaceId) {
+    async function fixture(cloud = false, tenant: string = workspaceId, worker?: { issueId: string; botId: string; threadId: string }) {
       const runId = randomUUID(), repoId = randomUUID(), deviceId = randomUUID(), tokenId = randomUUID(), agentId = randomUUID()
       const worktree = join(root, runId), remote = `https://github.com/mikka-fixtures/${runId}.git`, repositoryKey = remoteKey(remote)
       await mkdir(join(worktree, 'src'), { recursive: true })
@@ -91,12 +94,20 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       await pool.query('INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,$3,\'codex\',$4)', [agentId, owner, `Fixture ${runId}`, deviceId])
       await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl") VALUES($1,$2,$3,$4,$5)', [repoId, owner, deviceId, repositoryKey, remote])
       await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") VALUES($1,$2,$3,$4,$5,now()+interval \'1 hour\')', [tokenId, owner, hash(randomUUID()), deviceId, tenant])
-      const definition = { executionIdentity: { workspaceId: tenant }, repositoryAdmission: { workspaceId: tenant, remoteKey: repositoryKey } }
-      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","leaseExpiresAt","agentDefinition")
-        VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '10 minutes',$8)`, [runId, owner, agentId, deviceId, repoId, tokenId, worktree, definition])
+      const targetBranch = 'mikka/file-context-1'
+      if (worker) await execute('git', ['-C', worktree, 'switch', '-c', targetBranch])
+      const repositoryAdmission = worker ? admitRepositoryTask({ userId: owner, issueId: worker.issueId, deviceId, agentId,
+        remoteKey: repositoryKey, remoteUrl: remote, targetBranch, workspaceId: tenant, now: new Date() })
+        : { workspaceId: tenant, remoteKey: repositoryKey }
+      assert.ok(repositoryAdmission)
+      const definition = { executionIdentity: { workspaceId: tenant }, repositoryAdmission }
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","leaseExpiresAt","agentDefinition",
+        "workspaceId","issueId","botId",thread_id,prompt,kind)
+        VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '10 minutes',$8,$9,$10,$11,$12,'Read synthetic fixture','implement')`,
+      [runId, owner, agentId, deviceId, repoId, tokenId, worktree, definition, tenant, worker?.issueId, worker?.botId, worker?.threadId])
       if (cloud) await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId",epoch)
         VALUES($1,$2,$3,$4,'synthetic-snapshot',$5,'running',$6,1)`, [runId, tenant, owner, `synthetic-${runId}`, randomUUID(), deviceId])
-      const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: randomUUID(), repoId, deviceId, remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Read synthetic fixture', kind: 'implement', leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() }),
+      const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: worker?.issueId ?? randomUUID(), threadId: worker?.threadId, repoId, deviceId, remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Read synthetic fixture', kind: 'implement', leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() }),
         state: 'running', sessionId: null, worktree, baseCommit: head, lastSeq: 0, error: null, updatedAt: new Date().toISOString() }
       return { runId, repoId, deviceId, tokenId, worktree, repositoryKey, entry, caller: { userId: owner, tokenId } }
     }
@@ -167,77 +178,52 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         barrier.resolve(); wakeBarriers.delete(f.deviceId); controller.abort(); subscription.close(); await outcome
       }
     }
-    async function submissionFixture(mode: 'local' | 'cloud' | 'issue' = 'local') {
-      const cloud = mode === 'cloud'
-      const f = await fixture(cloud)
-      const { freezeWorkerDefinition } = await import('../agent-kit/worker')
-      const { freezeExecutionIdentity } = await import('../execution-identity')
-      const { buildFactoryExecutionEnvelope } = await import('../factory/execution-envelope')
-      const { admitDirectTurn, syncDirectTurn } = await import('../factory/direct-turn-store')
-      const { writeTransaction } = await import('../operations/write-transaction')
+    async function submissionFixture(mode: 'local' | 'cloud' = 'local') {
+      const { factoryRuntimeForBot } = await import('../factory/runtime')
+      const { factoryBinding } = await import('../factory/contract')
+      const { authorizeBlueprintWorker } = await import('../factory/blueprint-authority')
+      const { createThread } = await import('../threads/store')
       const botId = await seedBoundBot(pool, workspaceId, owner)
-      const agentDefinition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: f.entry.assignment.prompt,
-        parent: null, executionId: null, credits: cloud ? { model: 'openai/gpt-5' } : null })
-      const executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId, deviceId: f.deviceId, agentDefinition }, pool)
-      const thread = await writeTransaction(pool, async client => {
-        const { rows: [row] } = await client.query(`INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id)
-          SELECT gen_random_uuid(),"workspaceId","ownerId",id,"environmentId" FROM bots WHERE id=$1 RETURNING id,environment_id`, [botId])
-        const projectExecution = { workspaceId, repositoryKey: f.repositoryKey, environment: { id: row.environment_id } }
-        const direct = mode !== 'issue'
-        const factoryExecution = direct ? buildFactoryExecutionEnvelope({ entrypoint: 'thread', issueId: null, requestedOutcome: 'deliverable' }) : undefined
-        await client.query(`UPDATE agent_runs SET thread_id=$2,"botId"=$3,"agentDefinition"=$4,
-          "dispatchKey"=$5,"dispatchFingerprint"=$6,status=$7 WHERE id=$1`, [f.runId, row.id, botId,
-          { ...agentDefinition, executionIdentity, projectExecution, factoryExecution },
-          direct ? `standalone:${f.runId}` : null, direct ? hash(f.runId) : null, direct ? 'queued' : 'running'])
-        if (direct) {
-          await admitDirectTurn(client, f.runId, owner, workspaceId)
-          await client.query("UPDATE agent_runs SET status='running' WHERE id=$1", [f.runId])
-          await syncDirectTurn(client, f.runId, owner)
-        }
-        return row
-      })
+      const issueId = randomUUID(), teamId = randomUUID(), sourceEventId = randomUUID()
+      await pool.query(`INSERT INTO mikka_teams(id,"workspaceId","userId",name,identifier) VALUES($1,$2,$3,'Factory context fixture',$4)`,
+        [teamId, workspaceId, owner, `F${randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase()}`])
+      await pool.query(`INSERT INTO mikka_team_members("teamId","userId",role) VALUES($1,$2,'owner')`, [teamId, owner])
+      await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope,"ownershipState")
+        VALUES($1,$2,$3,'Factory context fixture','{"type":"doc","content":[]}','doing','normal','workspace','bound')`, [issueId, owner, workspaceId])
+      await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issueId, teamId, workspaceId, owner])
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [sourceEventId, owner, botId, issueId, { text: 'Read synthetic fixture' }])
+      const store = factoryRuntimeForBot(botId).store
+      const { task } = await store.route(owner, { issueId, sourceEventId, eventId: randomUUID(), needsSpec: false,
+        rationale: 'Use the selected source in the current execution.' })
+      assert.equal(task.stage, 'execute')
+      const { id: threadId } = await createThread(drizzle(pool), { workspaceId, ownerId: owner, issueId })
+      const f = await fixture(mode === 'cloud', workspaceId, { issueId, botId, threadId })
+      const bound = await store.apply(owner, factoryBinding(task), randomUUID(), { action: 'bind_run', runId: f.runId })
+      assert.equal(bound.task.revision, task.revision + 1)
+      const blueprint = await authorizeBlueprintWorker(pool, { userId: owner, workspaceId, deviceId: f.deviceId, runId: f.runId })
+      assert.ok(blueprint)
+      const { id: taskId, attemptId } = task
+      assert.equal(blueprint.taskId, taskId)
+      assert.equal(blueprint.attemptId, attemptId)
+      assert.equal(blueprint.stage, 'execute')
+      f.entry.assignment = deviceClaimSchema.parse({ ...f.entry.assignment, blueprint, modelCredential: {
+        kind: 'provider', protocol: 'openai', baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1', key: 'mkg_' + 'a'.repeat(43),
+      } })
       const { auth } = await import('../auth')
       const session = await (await auth.$context).internalAdapter.createSession(owner)
       assert.ok(session)
       const { value: mention } = await exchange(f, signal => createFileMention(pool, pool, actor, f.runId, f.repoId,
         { kind: 'file', path: 'src/example.ts', range: { startLine: 1, endLine: 1 } }, signal))
       const { value: resolved } = await exchange(f, signal => resolveFileMentions(pool, pool, actor, f.runId, f.repoId, [mention.id], signal))
-      return { f, threadId: thread.id, session, resolved, submitActor: { ...actor, sessionId: session.id } }
-    }
-    async function factorySubmissionFixture() {
-      const base = await submissionFixture('issue')
-      const issueId = randomUUID(), teamId = randomUUID(), taskId = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
-      const client = await pool.connect()
-      try {
-        await client.query('BEGIN')
-        await client.query('INSERT INTO mikka_teams(id,"workspaceId","userId",name,identifier) VALUES($1,$2,$3,\'Factory context fixture\',$4)',
-          [teamId, workspaceId, owner, `F${randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase()}`])
-        await client.query('INSERT INTO mikka_team_members("teamId","userId",role) VALUES($1,$2,\'owner\')', [teamId, owner])
-        await client.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope)
-          VALUES($1,$2,$3,'Factory context fixture','{"type":"doc","content":[]}','doing','normal','workspace')`, [issueId, owner, workspaceId])
-        await client.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issueId, teamId, workspaceId, owner])
-        await client.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [base.threadId, issueId])
-        await client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [base.f.runId, issueId])
-        await client.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
-          VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [sourceEventId, owner, issueId, { text: 'Implement the synthetic Factory task' }])
-        // The task/attempt pair uses the production deferred foreign key,
-        // matching the existing Factory database fixtures.
-        await client.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason)
-          VALUES($1,$2,$3,$4,$5,'execute','running',7,$6,'Synthetic active Factory context')`,
-        [taskId, owner, issueId, sourceEventId, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner request', missingInformation: [], missingPermissions: [], needsSpec: false }, attemptId])
-        await client.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason,output)
-          VALUES($1,$2,'execute',1,1,'running',$3,'Synthetic active attempt',$4)`, [attemptId, taskId, base.f.runId, { requestEpoch: sourceEventId }])
-        await client.query('COMMIT')
-      } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-      base.f.entry.assignment.issueId = issueId
-      const { value: resolved } = await exchange(base.f, signal => resolveFileMentions(pool, pool, actor, base.f.runId, base.f.repoId, base.resolved.ids, signal))
       const snapshot = async () => ({
         task: (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [taskId])).rows[0],
         attempts: (await pool.query('SELECT * FROM factory_attempts WHERE "taskId"=$1 ORDER BY position', [taskId])).rows,
         events: (await pool.query('SELECT * FROM factory_events WHERE "taskId"=$1 ORDER BY "eventId"', [taskId])).rows,
         sources: (await pool.query('SELECT * FROM coordinator_events WHERE "userId"=$1 AND "issueId"=$2 ORDER BY id', [owner, issueId])).rows,
       })
-      return { ...base, resolved, issueId, taskId, attemptId, sourceEventId, snapshot }
+      return { f, threadId, botId, session, resolved, submitActor: { ...actor, sessionId: session.id },
+        issueId, taskId, attemptId, sourceEventId, revision: bound.task.revision, snapshot }
     }
 
     await t.test('owner reads the exact same Run Git worktree through queue, NOTIFY, daemon and receipt', async () => {
@@ -846,18 +832,61 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       assert.equal(rows[0].runId, f.runId)
       assert.equal(rows[0].userId, owner)
       assert.equal(rows[0].origin, 'owner')
-      assert.ok(rows[0].text.includes(input.text))
-      assert.ok(rows[0].text.includes(f.runId) && rows[0].text.includes(f.repoId) && rows[0].text.includes(f.entry.baseCommit!))
-      assert.ok(rows[0].text.includes('export const answer = 42'))
+      assert.equal(rows[0].text, input.text)
       assert.deepEqual(await submitFileMentions(pool, pool, submitActor, input, resolved), first)
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, { ...input, text: 'A different instruction under the same id' }, resolved),
         (error: unknown) => error instanceof ActionFailureError && error.code === 'submissionConflict')
       assert.deepEqual((await pool.query('SELECT id,"runId","userId",origin,text FROM run_messages WHERE "runId"=$1', [f.runId])).rows, rows)
     })
 
+    await t.test('the submit route keeps the full message in chat and delivers only the selected ranges as separate evidence', async () => {
+      const { POST } = await import('../../app/api/runs/[runId]/workspace/mentions/route')
+      const { readRunMessages } = await import('../agent-runs-messages')
+      const { deviceWork } = await import('../device-link')
+      const { f, session, submitActor, resolved } = await submissionFixture()
+      const content = `[mikka-file:${randomUUID()}:code.ts] [[issue:${randomUUID()}]] ${'selected '.repeat(1500)}end`
+      const readme = `unselected first line\n${content}\nunselected last line\n`
+      await writeFile(join(f.worktree, 'README.md'), readme)
+      const { value: mention } = await exchange(f, signal => createFileMention(pool, pool, actor, f.runId, f.repoId,
+        { kind: 'file', path: 'README.md', range: { startLine: 2, endLine: 2 } }, signal))
+      const origin = 'http://127.0.0.1:3199'
+      const text = '  Explain the two selections.\n'.padEnd(9999, 'a') + '\n', requestId = randomUUID()
+      const body = { action: 'submit', workspaceId, repoId: f.repoId, ids: [...resolved.ids, mention.id], text, requestId }
+      const { value: response } = await exchange(f, signal => POST(new Request(`${origin}/api/runs/${f.runId}/workspace/mentions`, {
+        method: 'POST', signal, headers: { authorization: `Bearer ${session.token}`, origin, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }), { params: Promise.resolve({ runId: f.runId }) }))
+      assert.equal(response.status, 200)
+      const receipt = await response.json()
+      assert.deepEqual(receipt, { ok: true, runId: f.runId, continued: false, messageId: receipt.messageId })
+      await assert.rejects(() => submitFileMentions(pool, pool, submitActor, { runId: f.runId, repoId: f.repoId, text, requestId }, resolved),
+        (error: unknown) => error instanceof ActionFailureError && error.code === 'submissionConflict',
+        'the same text and request ID cannot replay a different file selection')
+      const history = await readRunMessages(owner, [f.runId])
+      assert.deepEqual(history.map(row => row.text), [text])
+      assert.equal(JSON.stringify(history).includes('selected selected'), false)
+      const { commands } = await deviceWork(f.deviceId, [])
+      assert.equal(commands.length, 1)
+      const command = runCommandSchema.parse(commands[0])
+      assert.ok(command.kind === 'input' && command.inputContext)
+      assert.equal(command.runId, f.runId)
+      assert.equal(command.messageId, receipt.messageId)
+      assert.equal(command.text, text)
+      assert.equal(splitChatFiles(command.text).files.length, 0)
+      assert.deepEqual(command.inputContext.map(block => block.kind), ['evidence', 'evidence', 'evidence'])
+      const [source, ...files] = command.inputContext.map(block => JSON.parse(block.text))
+      assert.equal(source.source.id, receipt.messageId)
+      const identity = { runId: f.runId, repoId: f.repoId, headSha: f.entry.baseCommit }
+      assert.deepEqual(files, [
+        { ...identity, path: 'src/example.ts', sha256: resolved.files[0]!.contentSha256, startLine: 1, endLine: 1, content: 'export const answer = 42' },
+        { ...identity, path: 'README.md', sha256: hash(readme), startLine: 2, endLine: 2, content },
+      ])
+    })
+
     await t.test('context observed on Run A never follows its successor or becomes a message to Run B', async () => {
-      const { f: a, threadId, resolved, submitActor } = await submissionFixture(), b = await fixture()
-      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId, threadId])
+      const { f: a, issueId, threadId, botId, resolved, submitActor } = await submissionFixture()
+      const b = await fixture(false, workspaceId, { issueId, threadId, botId })
+      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId])
       const input = { runId: a.runId, repoId: a.repoId, text: 'Use the source observed on A', requestId: randomUUID() }
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, input, resolved), errorCode('workspace_version_conflict'))
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, { ...input, runId: b.runId, repoId: b.repoId }, resolved), errorCode('workspace_not_found'))
@@ -884,11 +913,11 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     })
 
     await t.test('an active Factory current attempt accepts source context without advancing its request epoch or revision', async () => {
-      const { f, resolved, submitActor, attemptId, sourceEventId, snapshot } = await factorySubmissionFixture()
+      const { f, resolved, submitActor, attemptId, sourceEventId, revision, snapshot } = await submissionFixture()
       const before = await snapshot()
       assert.equal(before.task.sourceEventId, sourceEventId)
       assert.equal(before.task.attemptId, attemptId)
-      assert.equal(before.task.revision, 7)
+      assert.equal(before.task.revision, revision)
       assert.equal(before.task.status, 'running')
       assert.equal(before.attempts.length, 1)
       assert.equal(before.attempts[0].runId, f.runId)
@@ -903,11 +932,15 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       assert.equal(messages[0].id, result.messageId)
       assert.equal(messages[0].runId, f.runId)
       assert.equal(messages[0].origin, 'owner')
-      assert.ok(messages[0].text.includes('export const answer = 42'))
+      assert.equal(messages[0].text, 'Use this source in the current Factory attempt')
+      const { deviceWork } = await import('../device-link')
+      const [command] = (await deviceWork(f.deviceId, [])).commands
+      assert.ok(command?.kind === 'input' && command.messageId === result.messageId)
+      assert.equal(JSON.parse(command.inputContext![1]!.text).content, 'export const answer = 42')
     })
 
     await t.test('a Factory task moved to attempt B rejects still-active A without writing to either Run', async () => {
-      const { f: a, resolved, submitActor, issueId, taskId, attemptId, snapshot } = await factorySubmissionFixture()
+      const { f: a, resolved, submitActor, issueId, taskId, attemptId, revision, snapshot } = await submissionFixture()
       const b = await fixture(), nextAttempt = randomUUID(), nextSource = randomUUID()
       const client = await pool.connect()
       try {
@@ -930,7 +963,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       const before = await snapshot()
       assert.equal(before.task.attemptId, nextAttempt)
       assert.equal(before.task.sourceEventId, nextSource)
-      assert.equal(before.task.revision, 8)
+      assert.equal(before.task.revision, revision + 1)
       assert.equal(before.attempts[1].runId, b.runId)
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor,
         { runId: a.runId, repoId: a.repoId, text: 'Stale context for the old Factory attempt', requestId: randomUUID() }, resolved), errorCode('workspace_version_conflict'))

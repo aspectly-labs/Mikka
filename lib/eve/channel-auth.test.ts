@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
-import { eveModelIssuer, evePlanIssuer, scopeFromAuth } from './scope'
+import { conversationAddress, eveModelIssuer, evePlanIssuer, scopeAuth, scopeFromAuth } from './scope'
 import { internalEveAuthorization } from './auth'
 import { ActionFailureError } from '../action-error'
 
@@ -14,6 +14,7 @@ const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
+let refusalReason: string | undefined
 let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | 'threadModelUnavailable' | undefined
 let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
@@ -23,6 +24,8 @@ let eventQueries = 0
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
 let nativeAuth: (request: Request) => unknown
+const admittedSessions: (string | undefined)[] = []
+const sentKeys: (string | undefined)[] = []
 const sentAuth: NonNullable<Parameters<typeof scopeFromAuth>[0]>[] = []
 const admittedOwners: string[] = []
 
@@ -66,12 +69,12 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
     return { rowCount: matches ? 1 : 0, rows: [] }
   },
 } } })
-mock.module(new URL('./history.ts', import.meta.url).href, { namedExports: { priorHistory: async () => [] } })
 mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
-  async acceptEveMessage(scope: { ownerId: string }, message: unknown, context: { expectedModelId?: string } | undefined, request: Request) {
-    if (refusal) throw new ActionFailureError(refusal)
+  async acceptEveMessage(scope: { ownerId: string }, message: unknown, context: { expectedModelId?: string } | undefined, request: Request, _policy: unknown, id?: string) {
+    if (refusal) throw new ActionFailureError(refusal, refusalReason ? { reason: refusalReason } : undefined)
     forwarded = request
     admittedOwners.push(scope.ownerId)
+    admittedSessions.push(id)
     return { eventId: 'fixture-event', context: [], expectedModelId: context?.expectedModelId, planMode: message === '/plan Compare options', planReceipt: savedPlanReceipt }
   },
   commitEveIngress: async () => {},
@@ -96,9 +99,10 @@ const args = {
   from: () => ({ create: async () => ({ session: { id: sessionId } }) }),
   attachSession: () => ({
     id: sessionId,
-    async send(_message: unknown, options: { auth: (typeof sentAuth)[number] }) {
+    async send(_message: unknown, options: { auth: (typeof sentAuth)[number], idempotencyKey?: string }) {
       if (sendFails) throw new Error('fixture admission failure')
       sentAuth.push(options.auth)
+      sentKeys.push(options.idempotencyKey)
       return { sessionId, deliveryId: 'fixture-delivery' }
     },
     getLineStream: async () => new ReadableStream({ start(controller) { controller.close() } }),
@@ -118,13 +122,16 @@ beforeEach(() => {
   sessionReads = 0
   revoked = sendFails = false
   refusal = undefined
+  refusalReason = undefined
   scopeReadFailure = undefined
   taskWorkspaceError = undefined
   botExists = true
   eventQueries = 0
   pauseAuthentication = undefined
   admittedOwners.length = 0
+  admittedSessions.length = 0
   sentAuth.length = 0
+  sentKeys.length = 0
 })
 
 test('native submission rejects oversized or malformed bodies before delivery', async () => {
@@ -163,12 +170,26 @@ test('an authenticated send cannot use captured expectations to start another ow
   }
 })
 
-test('native existing and create-message routes authenticate once, including submission rewrites', async () => {
+test('a hosted Bot opens its native address without importing messages from the display transcript', async () => {
+  const scope = { ownerId: 'alice', workspaceId, botId, surface: 'web' as const }
+  const create = mock.fn(async (_options: unknown) => ({ session: { id: sessionId } }))
+  const from = mock.fn((_address: string) => ({ create }))
+  const hosted = { ...args, from } as unknown as RouteHandlerArgs
+  const response = await route('POST', '/eve/v1/session').handler(request('', {}, 'Continue here'), hosted)
+  assert.equal(response.status, 202)
+  assert.deepEqual(from.mock.calls.map(call => call.arguments), [[conversationAddress(scope)]])
+  assert.deepEqual(create.mock.calls.map(call => call.arguments), [[{ auth: scopeAuth(scope) }]])
+})
+
+test('native existing and create-message routes authenticate once and forward the same key as event recovery', async () => {
   for (const current of [sendRoute, route('POST', '/eve/v1/session')]) {
     sessionReads = 0
-    const response = await current.handler(request(sessionId, { 'x-mikka-submission-id': '33333333-3333-4333-8333-333333333333' }), args)
+    const submissionId = 'AAAA3333-3333-4333-8333-333333333333'
+    const response = await current.handler(request(sessionId, { 'x-mikka-submission-id': submissionId }), args)
     assert.equal(response.status, 202)
     assert.equal(sessionReads, 1)
+    assert.equal(admittedSessions.at(-1), sessionId)
+    assert.equal(sentKeys.at(-1), submissionId.toLowerCase())
     assert.equal(forwarded.headers.get('cookie'), 'owner=alice')
     assert.deepEqual(admittedOwners.at(-1), 'alice')
     revoked = true
@@ -200,6 +221,17 @@ test('an expected account scopes delivery and stale selections return 409 before
   assert.equal(denied.status, 409)
   assert.deepEqual(await denied.json(), { ok: false, code: refusal, error: refusal })
   assert.equal(sentAuth.length, 1)
+})
+
+test('model admission returns only known billing reasons without sending a turn', async () => {
+  refusal = 'threadModelUnavailable'
+  for (const [reason, code] of [['usage_budget_exhausted', 'usage_budget_exhausted'], ['private', refusal]]) {
+    refusalReason = reason
+    const response = await sendRoute.handler(request(sessionId, {}, 'Continue'), args)
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { ok: false, code, error: code })
+  }
+  assert.deepEqual(sentAuth, [])
 })
 
 test('native admission exposes typed planning validation errors without sending a turn', async () => {
@@ -291,6 +323,20 @@ test('Goal Resume reuses the exact Eve delivery when its initial acknowledgment 
   await assert.rejects(async () => resume(), error => error instanceof Error && error.cause === failure)
   assert.equal((await resume()).status, 200)
   assert.deepEqual(keys, [`mikka-goal-resume:${operationId}`, `mikka-goal-resume:${operationId}`])
+})
+
+test('the Bot channel exposes no Worker endpoint and rejects private Factory deliveries', async () => {
+  assert.equal(route('POST', '/eve/v1/mikka/factory-attempts'), undefined)
+  const scope = { ownerId: 'alice', botId, workspaceId, surface: 'factory' as const }
+  const headers = { authorization: internalEveAuthorization(scope), 'content-type': 'application/json' }
+  const events = route('POST', '/eve/v1/mikka/events')
+  const sent = await events.handler(new Request('https://app.test/eve/v1/mikka/events', {
+    method: 'POST', headers, body: JSON.stringify({ eventId: operationId }),
+  }), args)
+  assert.equal(sent.status, 401)
+  assert.equal((await sendRoute.handler(request(sessionId, headers), args)).status, 401)
+  assert.equal(eventQueries, 0)
+  assert.equal(sessionReads, 0)
 })
 
 test('internal events route returns 401 on revoked scope before reading events and preserves DB failures', async () => {

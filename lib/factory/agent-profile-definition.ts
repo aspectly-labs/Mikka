@@ -46,6 +46,23 @@ export const agentProfileDefinitionSchema = z.strictObject({
   for (const field of ['skills', 'roles'] as const) if (new Set(value[field]).size !== value[field].length) ctx.addIssue({ code: 'custom', path: [field], message: 'Duplicate reference' })
 })
 export type AgentProfileDefinition = z.infer<typeof agentProfileDefinitionSchema>
+
+/** Legacy profile tags are read here only. Worker writes use a single canonical role. */
+export function profileWorkerRole({ roles }: Pick<AgentProfileDefinition, 'roles'>) {
+  const lowered = new Set(roles.map(role => role.trim().toLowerCase()))
+  if (lowered.has('reviewer') || lowered.has('review')) return 'reviewer'
+  if (lowered.has('analyst') || lowered.has('planner') || lowered.has('spec') || lowered.has('research')) return 'analyst'
+  if (lowered.has('classifier') || lowered.has('triage') || lowered.has('triager')) return 'classifier'
+  return 'implementer'
+}
+
+export function profileStage(definition: Pick<AgentProfileDefinition, 'roles'>): 'spec' | 'execute' {
+  const role = profileWorkerRole(definition)
+  if (role === 'analyst') return 'spec'
+  if (role === 'implementer') return 'execute'
+  throw new AgentProfileError('agentProfileUnavailable')
+}
+
 export type AgentProfileSkillSource = 'official' | 'personal' | 'workspace' | 'repository'
 export interface AgentProfileSkill {
   id: string; name: string; description: string; version: number; digest: string; content: string
@@ -94,10 +111,11 @@ export function profileHarness(selection: Pick<AgentProfileSelection, 'definitio
   return selection && !selection.contentOnly && selection.definition.harness !== 'auto' ? selection.definition.harness : undefined
 }
 /** What a person saves: the name, description, instructions and Skills. The
- * model fields stay in the schema only so older stored rows still parse. */
-export function contentOnlyAgentProfile(definition: AgentProfileDefinition): AgentProfileDefinition {
+ * model fields stay in the schema only so older stored rows still parse.
+ * Only the Worker service may assign a stage on creation. */
+export function contentOnlyAgentProfile(definition: AgentProfileDefinition, stage: 'spec' | 'execute' = 'execute'): AgentProfileDefinition {
   const { effort: _effort, ...rest } = definition
-  return { ...rest, roles: [], harness: 'auto', model: { mode: 'inherit' } }
+  return { ...rest, roles: stage === 'spec' ? ['planner'] : [], harness: 'auto', model: { mode: 'inherit' } }
 }
 export type AgentProfileErrorDetail = ProfileDecisionFailure
   | 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'model_gone' | 'key_refused' | 'balance' | 'provider_unavailable'

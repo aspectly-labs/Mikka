@@ -1394,7 +1394,6 @@
     "issueRelationInvalid": "The task relation information is invalid.",
     "submissionConflict": "This submission ID was already used for a different message.",
     "scheduleTimeMustBeFuture": "The start time must be in the future.",
-    "scheduleProfileUnavailable": "The selected Agent profile is no longer available.",
     "issueParentCycle": "Parent and subtask relations cannot form a cycle.",
     "scheduleCancelled": "The automation was deleted.",
     "billingPolicyChanged": "Billing limits changed while you were editing. Reload the current limits and try again.",
@@ -4301,11 +4300,12 @@
       "free_allowance_used": "Out of Mikka credits",
       "choosePlan": "Choose a plan",
       "bindSubscription": "Connect a subscription",
-      "verificationRequiredPlain": "Out of Mikka credits",
+      "verificationRequiredPlain": "Verify the billing account to continue.",
       "usage_budget_exhausted": "The spending budget has been reached. Ask an administrator to review the limit.",
-      "billing_scope_missing": "This workspace has no billing account.",
+      "usage_cost_unavailable": "Pricing is unavailable. Try again later.",
+      "billing_scope_missing": "Unable to verify the billing account. Contact an administrator.",
       "topUp": "Top up",
-      "verification_required": "Out of Mikka credits",
+      "verification_required": "Verify the billing account to continue.",
       "askAdmin": "Ask an admin to add credits",
       "useSubscription": "Use my {name} subscription",
       "points_exhausted": "Out of Mikka credits",
@@ -4398,10 +4398,6 @@
     "codeReviewIgnoredPaths": {
       "label": "Code review ignored paths",
       "keywords": "review|ignore|paths"
-    },
-    "modEnterAction": {
-      "keywords": "shortcut|enter|steer|interrupt|queue",
-      "label": "Command/Ctrl + Enter while running"
     },
     "keyboardShortcutTaskCreate": {
       "keywords": "keyboard|shortcut|task|create|issue",
@@ -4519,10 +4515,6 @@
       "keywords": "background|effect|colorful",
       "label": "Background effect"
     },
-    "codeReviewModel": {
-      "keywords": "review|model|agent",
-      "label": "Code review model"
-    },
     "gitAuthorName": {
       "label": "Commit author name",
       "keywords": "git|commit|author|name"
@@ -4535,10 +4527,6 @@
       "label": "Toggle details",
       "keywords": "keyboard|shortcut|details|panel"
     },
-    "altEnterAction": {
-      "keywords": "shortcut|alt|enter|steer|interrupt|queue",
-      "label": "Option/Alt + Enter while running"
-    },
     "codeReviewSeverity": {
       "label": "Code review severity",
       "keywords": "review|severity|threshold"
@@ -4550,10 +4538,6 @@
     "notifyDesktopDecide": {
       "keywords": "desktop|notification|decision",
       "label": "Desktop: Needs your decision"
-    },
-    "enterAction": {
-      "label": "Enter while running",
-      "keywords": "enter|steer|interrupt|queue|input"
     },
     "subagentMaxConcurrent": {
       "keywords": "agent|concurrency|limit",
@@ -5587,7 +5571,8 @@
     "merged": "Task completed: the current code candidate has been merged.",
     "awaitingDispatch": "Awaiting dispatch",
     "runtimeRemedy": "Connect your local Agent and keep it online, or configure an authorized cloud computer in runtime settings.",
-    "agentRemedy": "Name the Agent that should run this task (Claude Code or Codex) in your message, then try again.",
+    "agentRemedy": "Check the assigned Worker’s device, Agent, account and model in the Blueprint.",
+    "alreadyWorking": "The task is running. No new instructions were sent.",
     "chatUnavailable": "This Bot uses its owner’s personal chat model settings, which this request cannot access. Use your own Bot or ask its owner to start this chat. Task delegation checks your own execution resources separately.",
     "chooseBot": "Choose a Bot in this group with Factory task capabilities. This member can only answer questions.",
     "continued": "The new request was sent to the same task. Factory will execute, independently review and verify the latest requirements.",

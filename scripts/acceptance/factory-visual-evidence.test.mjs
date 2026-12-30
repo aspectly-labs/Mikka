@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { buildTimeJobs } from './release-jobs.fixture.mjs'
 import { windowProof, readWindow, productionWindowGuard, selectAcceptance, previousCaseProof, CASE_STEPS, executionProof, submitProof, linuxProof,
   negativeProof, positiveProof, repositoryPositiveProof, publicationProof, activityProof, mediaPath, readActivityEvidence, retainedEvidenceProof,
   fixture, initialRequest, ownCreditShare, repositorySnapshot, HANDOFF_REPOSITORY, visualCommand, nativeVisualProof, safeFailure } from './factory-visual-evidence.mjs'
@@ -20,18 +21,23 @@ function marker(state = 'active', expiresAt = '2026-11-09T17:30:00Z') {
   return `Window for #1783.\n<!-- mikka-factory-1783 ${JSON.stringify({ state, issue: 1783, pr: 1789, headSha: head, expiresAt })} -->`
 }
 const comment = () => ({ id: 1783001, user: { login: 'alexj11324' }, body: marker() })
+const dispatch = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'aspectly-labs/Mikka', GITHUB_REF: 'refs/heads/main',
+  GITHUB_REPOSITORY_ID: '1427517699', GITHUB_REPOSITORY_OWNER_ID: '359279274',
+  GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: source, GITHUB_RUN_ID: '420', GITHUB_RUN_ATTEMPT: '1',
+  GITHUB_TOKEN: 'fixture-token', APPLICATION_SHA: source, WINDOW_COMMENT_ID: String(comment().id),
+  RUNNER_TEMP: '/tmp', FACTORY_VISUAL_MODEL_CASE: 'all' }
 
 test('release window binds the exact final PR head, author, two-hour expiry and unchanged marker', () => {
-  const value = comment(), proof = windowProof(value, { headSha: head, now })
+  const value = comment(), expected = { headSha: head, now, expectedId: value.id }, proof = windowProof(value, expected)
   assert.equal(proof.commentId, value.id)
   assert.equal(proof.markerSha256.length, 64)
   for (const changed of [
-    { ...value, user: { login: 'another-owner' } }, { ...value, body: marker('released') },
+    { ...value, id: value.id + 1 }, { ...value, user: { login: 'another-owner' } }, { ...value, body: marker('released') },
     { ...value, body: marker('active', '2026-11-09T15:59:00Z') },
     { ...value, body: marker('active', '2026-11-09T18:01:00Z') },
-  ]) rejects(() => windowProof(changed, { headSha: head, now }), 'window')
-  rejects(() => windowProof(value, { headSha: source, now }), 'window')
-  rejects(() => windowProof(value, { headSha: head, now, expectedDigest: digest }), 'window')
+  ]) rejects(() => windowProof(changed, expected), 'window')
+  rejects(() => windowProof(value, { ...expected, headSha: source }), 'window')
+  rejects(() => windowProof(value, { ...expected, expectedDigest: digest }), 'window')
 })
 
 test('ordinary later discussion does not revoke a window; its exact comment edit or a newer own marker does', async () => {
@@ -39,7 +45,9 @@ test('ordinary later discussion does not revoke a window; its exact comment edit
   const calls = []
   const read = async path => { calls.push(path); if (path === '/issues/1752') return { comments: comments.length }
     if (path.startsWith('/issues/1752/comments')) return comments; if (path === `/issues/comments/${value.id}`) return value; throw Error('unexpected route') }
-  const selected = await readWindow(read, { headSha: head, now })
+  await assert.rejects(readWindow(read, { headSha: head, now }), /:window/)
+  assert.deepEqual(calls, [])
+  const selected = await readWindow(read, { headSha: head, now, expectedId: value.id })
   assert.equal(selected.commentId, value.id)
   await readWindow(read, { headSha: head, now, expectedId: value.id, expectedDigest: selected.markerSha256 })
   assert.ok(calls.includes(`/issues/comments/${value.id}`))
@@ -51,7 +59,7 @@ test('ordinary later discussion does not revoke a window; its exact comment edit
 
 test('an expired or released in-flight window refuses the next real mutation while cleanup remains possible', async () => {
   for (const release of ['expiry', 'edited', 'new-marker', 'slow-read']) {
-    const value = comment(), proof = windowProof(value, { headSha: head, now }), comments = [value], calls = []
+    const value = comment(), proof = windowProof(value, { headSha: head, now, expectedId: value.id }), comments = [value], calls = []
     let clock = now, writes = 0, cleanups = 0, slow = false
     const read = async path => {
       calls.push(path)
@@ -76,10 +84,35 @@ test('an expired or released in-flight window refuses the next real mutation whi
   }
 })
 
-test('Web finishing before its exact E2B release defers without signing in or requesting workload credentials', async () => {
-  const paths = [], env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'aspectly-labs/Mikka', GITHUB_REF: 'refs/heads/main',
-    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: source, GITHUB_RUN_ID: '420', GITHUB_RUN_ATTEMPT: '1',
-    GITHUB_TOKEN: 'fixture-token', APPLICATION_SHA: source, RUNNER_TEMP: '/tmp', FACTORY_VISUAL_MODEL_CASE: 'all' }
+test('only manual dispatch with an explicit source can reach the first GitHub read', async () => {
+  const paths = [], fetchImpl = async url => { paths.push(url); throw Error('unexpected network request') }
+  for (const change of [{ GITHUB_EVENT_NAME: 'workflow_run' }, { GITHUB_EVENT_NAME: 'push' }, { APPLICATION_SHA: '' }]) {
+    await assert.rejects(selectAcceptance({ ...dispatch, ...change }, { fetchImpl }), /:context/)
+  }
+  assert.deepEqual(paths, [])
+})
+
+function caseJobs(jobId, runId, attempt, codex) {
+  return { total_count: 1, jobs: [{ id: jobId, name: 'acceptance', run_id: runId, run_attempt: attempt, head_sha: source,
+    steps: [{ name: CASE_STEPS.claude, status: 'completed', conclusion: 'failure' },
+      { name: CASE_STEPS.codex, status: 'completed', conclusion: codex }] }] }
+}
+
+function selectionFixture() {
+  const paths = []
+  const repository = { id: 1427517699, full_name: 'aspectly-labs/Mikka', owner: { id: 359279274 } }
+  const workflow = { id: 456, name: 'E2B additive runtime release', path: '.github/workflows/e2b-official-runtime.yml', state: 'active' }
+  const release = { id: 99, run_attempt: 1, workflow_id: workflow.id, name: workflow.name, path: workflow.path, head_sha: source,
+    head_branch: 'main', event: 'workflow_run', status: 'completed', conclusion: 'success', run_started_at: '2026-11-09T15:00:00Z',
+    repository, head_repository: repository }
+  const artifact = { id: 321, name: 'e2b-release-evidence-99-1', expired: false, size_in_bytes: 1000, digest: 'sha256:' + digest,
+    created_at: '2026-11-09T15:30:00Z', expires_at: '2026-11-10T15:30:00Z',
+    url: 'https://api.github.com/repos/aspectly-labs/Mikka/actions/artifacts/321',
+    archive_download_url: 'https://api.github.com/repos/aspectly-labs/Mikka/actions/artifacts/321/zip',
+    workflow_run: { id: 99, repository_id: repository.id, head_repository_id: repository.id, head_branch: 'main', head_sha: source } }
+  const automatic = { id: 10, run_attempt: 1, event: 'workflow_run', head_sha: source, head_branch: 'main', repository, head_repository: repository,
+    path: '.github/workflows/factory-visual-evidence-acceptance.yml', name: 'Factory visual evidence production acceptance' }
+  const retry = { ...automatic, id: 11, event: 'workflow_dispatch' }
   const fetchImpl = async url => {
     const parsed = new URL(url)
     const path = parsed.pathname === '/repositories/1427517699/git/ref/heads/main'
@@ -92,22 +125,55 @@ test('Web finishing before its exact E2B release defers without signing in or re
     else if (path === '/git/ref/heads/main') value = { object: { type: 'commit', sha: source } }
     else if (path === '/issues/1752') value = { comments: 1 }
     else if (path.startsWith('/issues/1752/comments')) value = [comment()]
-    else if (path.includes('/e2b-official-runtime.yml/runs?branch=main&status=')) value = path.includes('status=in_progress&')
-      ? { total_count: 1, workflow_runs: [{ id: 99, head_branch: 'main', status: 'in_progress' }] } : { total_count: 0, workflow_runs: [] }
+    else if (path === '/issues/comments/1783001') value = comment()
+    else if (path.includes('/e2b-official-runtime.yml/runs?branch=main&status=')) value = path.includes('status=' + release.status + '&')
+      ? { total_count: 1, workflow_runs: [release] } : { total_count: 0, workflow_runs: [] }
+    else if (path === `/actions/workflows/e2b-official-runtime.yml/runs?head_sha=${source}&branch=main&per_page=100`) value = { total_count: 1, workflow_runs: [release] }
+    else if (path === '/actions/workflows/e2b-official-runtime.yml') value = workflow
+    else if (path === '/actions/runs/99/attempts/1/jobs?per_page=100') value = buildTimeJobs(release)
+    else if (path === '/actions/runs/99/artifacts?per_page=100') value = { total_count: 1, artifacts: [artifact] }
+    else if (path === `/actions/workflows/factory-visual-evidence-acceptance.yml/runs?head_sha=${source}&branch=main&per_page=100`)
+      value = { total_count: 2, workflow_runs: [automatic, retry] }
+    else if (path === '/actions/runs/10/attempts/1/jobs?per_page=100') value = caseJobs(20, 10, 1, 'success')
+    else if (path === '/actions/runs/11/attempts/1/jobs?per_page=100') value = caseJobs(21, 11, 1, 'skipped')
+    else if (path === '/actions/runs/11/attempts/2/jobs?per_page=100') value = caseJobs(22, 11, 2, 'skipped')
+    else if (url === origin + '/mikka/api/version') return Response.json({ build: source }, { headers: { 'cf-ray': 'fixture' } })
     else throw Error('unexpected network request')
     return Response.json(value)
   }
-  const selected = await selectAcceptance(env, {}, { fetchImpl, now: () => now, checkout: false,
-    webProof: async () => { throw Error('Web verification must not wait while runtime owns its release') } })
+  return { paths, release, retry, artifact, options: { fetchImpl, now: () => now, checkout: false } }
+}
+
+test('manual dispatch defers during E2B publication before Web verification or workload credentials', async () => {
+  const { paths, release, options } = selectionFixture()
+  release.status = 'in_progress'
+  const selected = await selectAcceptance(dispatch, options)
   assert.equal(selected.selected, false); assert.equal(selected.reason, 'runtime_in_progress')
-  assert.ok(paths.every(path => !path.includes('auth') && !path.includes('artifacts')))
+  assert.ok(paths.every(path => !path.includes('auth') && !path.includes('artifacts') && !path.includes('/api/version')))
+})
+
+test('a manual third attempt counts earlier automatic cases and reuses only exact successful evidence', async () => {
+  const { options, retry, artifact } = selectionFixture()
+  const selected = await selectAcceptance(dispatch, options)
+  assert.equal(selected.selected, true)
+  assert.equal(selected.artifact.sha256, digest)
+  assert.deepEqual(selected.cases.claude, { attempts: 2, reused: null, execute: true })
+  assert.equal(selected.cases.codex.execute, false)
+  assert.equal(selected.cases.codex.reused.runId, 10)
+  await assert.rejects(selectAcceptance({ ...dispatch, WINDOW_COMMENT_ID: '1783002' }, options), /:window/)
+  retry.run_attempt = 2
+  await assert.rejects(selectAcceptance(dispatch, options), /:attempt_budget/)
+  retry.run_attempt = 1
+  retry.event = 'push'
+  await assert.rejects(selectAcceptance(dispatch, options), /:prior_receipt/)
+  retry.event = 'workflow_dispatch'
+  artifact.digest = ''
+  await assert.rejects(selectAcceptance(dispatch, options), /:artifact_digest/)
 })
 
 test('only the successful native execution step of the exact job attempt can be reused', () => {
   const expected = { runId: 10, runAttempt: 2, sourceCommit: source }
-  const jobs = { total_count: 1, jobs: [{ id: 20, name: 'acceptance', run_id: 10, run_attempt: 2, head_sha: source,
-    steps: [{ name: CASE_STEPS.claude, status: 'completed', conclusion: 'failure' },
-      { name: CASE_STEPS.codex, status: 'completed', conclusion: 'success' }] }] }
+  const jobs = caseJobs(20, 10, 2, 'success')
   const result = previousCaseProof(jobs, expected)
   assert.equal(result.claude.attempted, true); assert.equal(result.claude.passed, false)
   assert.equal(result.codex.passed, true); assert.equal(result.codex.runAttempt, 2)
@@ -436,7 +502,9 @@ test('actual GET bytes through activity and immutable report links must match; e
 test('workflow keeps failed native steps red, continues the other path, and gates all credentials behind exact release checks', async () => {
   const text = await readFile(new URL('../../.github/workflows/factory-visual-evidence-acceptance.yml', import.meta.url), 'utf8')
   assert.doesNotMatch(text, /continue-on-error|secrets:\s*inherit|pull_request_target/)
-  assert.match(text, /workflows: \[E2B additive runtime release\]/)
+  const events = text.slice(text.indexOf('\non:\n'), text.indexOf('\npermissions:'))
+  assert.deepEqual(events.match(/^  \S+:/gm), ['  workflow_dispatch:'])
+  assert.doesNotMatch(text, /workflow_run/)
   assert.match(text, /group: production-smoke-owner-acceptance/)
   assert.match(text, /ref: \$\{\{ needs\.authorize\.outputs\.source-sha \}\}/)
   const codex = text.slice(text.indexOf('- name: ' + CASE_STEPS.codex), text.indexOf('- name: Require both official'))

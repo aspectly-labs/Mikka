@@ -105,7 +105,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
           task.stage === "spec"
             ? "Spec run complete; execution pending"
             : stage === "approval"
-              ? "Implementation and its validation are ready for the person; this task was already reviewed"
+              ? "The repair and its validation are ready for the person. The prior review covered the earlier candidate."
               : "Exact candidate awaits independent review",
       },
       tx,

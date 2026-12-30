@@ -24,7 +24,7 @@ import type { DiffDependencies } from './service'
 import { diffDigest } from './patch'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
   maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, requireNativeReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
-import { reviewFeedbackText } from './feedback'
+import { reviewDisplayText } from './feedback'
 import { assertFeedbackFactory, freezeReviewFactory, lockReviewFeedbackTarget } from './feedback-factory'
 import { nativeReviewSourceWitness, reviewSourceWitness } from './feedback-source'
 import { associatedGitHubPull } from './github'
@@ -73,11 +73,10 @@ export async function prepareAgentReviewInTransaction(tx: PoolClient, actor: Rev
     const factory = await freezeReviewFactory(tx, scope, snapshot, input.factory)
     const note = maskedReviewText(input.note ?? '', masks, 4000)
     const failedCheckRefs = [...new Set(input.failedCheckRefs.map(value => maskedReviewText(value, masks, 2000)))].sort()
-    const text = reviewFeedbackText(snapshot, comments, note, failedCheckRefs, failedChecks)
     const row = await insertReviewBatch(tx, actor, scope, snapshot, { id: input.batchId, requestId: input.requestId,
       requestDigest, expectedRevision: input.expectedRevision, destination: 'agent', frozen: {
         version: 1, runId, repoId, sourceVersion: snapshot.revision.version, commentIds: comments.map(comment => comment.id),
-        agent: { text, comments, note, failedCheckRefs, ...(failedChecks.length ? { failedChecks } : {}), ...(factory ? { factory } : {}) },
+        agent: { comments, note, failedCheckRefs, ...(failedChecks.length ? { failedChecks } : {}), ...(factory ? { factory } : {}) },
       } }, board.revision)
     await assertBatchMaskPolicy(actor, scope, masks)
     return row
@@ -195,11 +194,12 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
       }
       let delivery: NonNullable<ReviewBatchReceipt['delivery']>
       const messageId = factoryEventId('workspace-review-message', current.id)
+      const text = reviewDisplayText(agent)
       if (live(fresh.status)) {
         if (fresh.stopped || (await readRunChain(tx, actor.userId, runId))?.latestRunId !== runId) throw outdated()
         const grant = await authorizeBlueprintWorker(tx, { userId: actor.userId, workspaceId: actor.workspaceId, runId })
         if (grant?.stage !== 'execute' || grant.taskId !== task.id || grant.attemptId !== task.attemptId) throw outdated()
-        const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text: agent.text, messageId })
+        const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text, messageId })
         wake = async () => { notifyDeviceWork(deviceId) }
         delivery = { kind: 'run_message', id: messageId, runId, ...(headSha ? { headSha } : {}) }
       } else {
@@ -223,11 +223,11 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
           ...(headSha ? { headSha } : {}) }
       }
       if (delivery.kind !== 'run_message') {
-        // The complete request is already in the child's frozen prompt. This
+        // The complete request is already in the child's frozen input. This
         // existing thread row displays the owner's turn and is never sent to
         // the worker a second time. It commits with queue and batch receipt.
         await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-          VALUES ($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, delivery.runId, actor.userId, agent.text])
+          VALUES ($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, delivery.runId, actor.userId, text])
         await runChanged(tx, delivery.runId!)
       }
       delivery.messageId = messageId

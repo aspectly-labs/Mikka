@@ -4,6 +4,7 @@ import { emptyRunReport, runStateForStop, type HandoffReport, type RunCompletion
 import { providerFailureSchema, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import type { RunSkillPrompt } from "@mikka/protocol/run"
 import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
+import { sensitiveRunInput } from '../agents/run-input'
 import { profileSkillLoadReceiptSchema, PROFILE_SKILLS_DIR, PROFILE_SKILL_LOADS_DIR, skillPromptPlan, type ProfileSkillLoadReceipt, type ProfileSkillRef, type ProfileSkillRunReport } from "@mikka/protocol/skill"
 import type { AgentReport, AgentSession, ExitEvent } from "../adapters/types"
 import { decodeAgentReport } from "../agents/handoff"
@@ -249,7 +250,7 @@ export function finishRun(
   })
   const terminalFailure = state === "failed" && !stopped
     ? captureRunFailure(failureDetails ?? new Error(error ?? report.summary), {
-      runId, appVersion: DAEMON_VERSION, sensitiveText: [entry?.assignment.prompt ?? ""],
+      runId, appVersion: DAEMON_VERSION, sensitiveText: sensitiveRunInput(entry?.assignment),
     }) : undefined
   context.complete({ stopReason, report, ...(terminalFailure ? { failureDetails: terminalFailure } : {}) })
   return stopReason

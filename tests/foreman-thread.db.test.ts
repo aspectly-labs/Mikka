@@ -81,7 +81,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   })
   const submission={...identity,requestId:randomUUID(),botId,message:'What is in this project?',foremanModel:{id}}
   await assert.rejects(startFactoryThread(owner,{...submission,expectedOwnerId:other.id}),{code:'authRequired'})
-  await assert.rejects(startFactoryThread(owner,{...submission,machine:{kind:'cloud'}}),{code:'executionPlaceInvalid'})
+  await assert.rejects(startFactoryThread(owner,{...submission,machine:{kind:'cloud'}}),{code:'validationGeneric'})
   await assert.rejects(startFactoryThread(owner,{...submission,foremanModel:{id:'cloud'}}),{code:'threadModelUnavailable'})
   await assert.rejects(startFactoryThread(owner,{...submission,foremanModel:{id,effort:'high'}}),{code:'threadModelUnavailable'})
   const [receipt,again]=await Promise.all([startFactoryThread(owner,submission),startFactoryThread(owner,submission)])
@@ -143,7 +143,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
       (await inbox.list(p.id,workspaceId,tab,10,undefined,botId)).items.filter(row=>row.threadId===threadId)
     const count=async()=> (await inbox.pendingCounts(p.id,workspaceId,botId)).count
     const needs=async()=> (await listNeedsYou({id:p.id})).filter(row=>row.threadId===threadId)
-    const reply=(expectedTurnId:string)=>replyFactoryThread(owner,{...identity,threadId,expectedTurnId,requestId:randomUUID(),text:'Preview'})
+    const reply=(expectedTurnId:string,text:string)=>replyFactoryThread(owner,{...identity,threadId,expectedTurnId,requestId:randomUUID(),text})
     const ask=async(text:string)=>{
       const job=(await next())!
       assert.equal(job.threadId,threadId)
@@ -160,6 +160,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual([question.id,question.type,question.source,question.canReply,question.runId,question.attentionKind,question.needsYouKind],
       [first,'conversation','foreman',true,null,'question','question'])
     assert.ok(question.actions.includes('reply'))
+    assert.equal(question.question,'Preview or stable?')
+    assert.ok(question.title && question.title!==question.question)
     assert.deepEqual((await needs()).map(row=>row.kind),['question'])
     assert.equal((await conversationDirectory(pool,p.id,workspaceId,{botId})).items.find(row=>row.threadId===threadId)?.state,'waiting')
     const command={workspaceId,type:'conversation' as const,id:first}
@@ -169,30 +171,42 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual((await item('snoozed')).map(row=>row.id),[first])
     await inbox.command(p.id,{...command,action:'dismiss'})
     assert.deepEqual((await item('done')).map(row=>row.id),[first])
-    await reply(first)
-    const activity=async()=> (await item('done')).map(row=>[row.id,row.completion?.action,row.actions,row.canReply])
-    assert.deepEqual(await activity(),[[first,'answered',[],false],[first,'dismissed',[],false]])
+    await reply(first,'Preview')
+    const activity=async()=> (await item('done')).map(row=>[row.id,row.completion?.action,row.completion?.answer,row.actions,row.canReply])
+    const firstHistory=[[first,'answered','Preview',['open'],false],[first,'dismissed',undefined,[],false]]
+    assert.deepEqual(await activity(),firstHistory)
+    await assert.rejects(inbox.list(other.id,workspaceId,'done',10),{code:'workspaceAccessDenied'})
     assert.deepEqual(await needs(),[])
     const second=await ask('Which platform?')
     assert.notEqual(first,second)
-    await assert.rejects(reply(first),{code:'threadReplaced'})
+    await assert.rejects(reply(first,'Stable'),{code:'threadReplaced'})
     await assert.rejects(inbox.command(p.id,{...command,action:'dismiss'}),{code:'inboxNotFound'})
+    await assert.rejects(inbox.command(p.id,{...command,action:'reopen'}),{code:'inboxNotFound'})
     assert.deepEqual((await item()).map(row=>row.id),[second])
     assert.equal(await count(),1)
-    await reply(second)
+    await reply(second,'Linux\nARM64')
     const done=(await next())!
     assert.equal(done.threadId,threadId)
     assert.deepEqual(await complete(done,'answer','Preview ready.'),{accepted:true})
     assert.deepEqual(await currentWork(),[])
-    assert.deepEqual(await activity(),[[second,'answered',[],false],[first,'answered',[],false],[first,'dismissed',[],false]])
-    assert.deepEqual((await item('done')).map(row=>row.title),['Which platform?','Preview or stable?','Preview or stable?'])
+    assert.deepEqual(await activity(),[[second,'answered','Linux\nARM64',['open'],false],...firstHistory])
+    assert.deepEqual((await item('done')).map(row=>row.title),Array(3).fill(question.title))
+    assert.deepEqual((await item('done')).map(row=>row.question),['Which platform?','Preview or stable?','Preview or stable?'])
     assert.deepEqual((await item('done')).map(row=>row.attentionKind),['answered_question','answered_question',null])
+    const history=async()=> (await inbox.list(p.id,workspaceId,'done',10)).items.filter(row=>row.id===first||row.id===second)
     await pool.query('UPDATE threads SET hidden_at=now() WHERE id=$1',[threadId])
-    assert.deepEqual(await item('done'),[])
+    assert.deepEqual(await history(),[])
     await pool.query('UPDATE threads SET hidden_at=NULL WHERE id=$1',[threadId])
+    assert.equal((await history()).length,3)
     assert.equal(await count(),0)
     assert.deepEqual(await needs(),[])
     assert.deepEqual(await item(),[])
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
+    assert.deepEqual(await history(),[])
+    await pool.query('UPDATE threads SET archived_at=NULL WHERE id=$1',[threadId])
+    assert.equal((await history()).length,3)
+    await pool.query(`UPDATE factory_tasks SET status='revoked' WHERE "threadId"=$1`,[threadId])
+    assert.deepEqual(await history(),[])
   })
 
   const bot=async(message:string)=>startFactoryThread(owner,{...submission,surface:'bot',requestId:randomUUID(),message})
@@ -250,9 +264,9 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   // would silently bill the first account, which has priority in the order.
   const chosen=await addKey(p.id,'openai',['gpt-5'])
   await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1 AND "ownerId"=$2',[chosen.id,p.id])
-  const one={harness:'codex',model:'gpt-5',source:{kind:'api_key',keyId:chosen.id}} as const
+  const one={place:'device',deviceId,agentId:p.agents.codex,harness:'codex',model:'gpt-5',source:{kind:'api_key',keyId:chosen.id}} as const
   const claude=await addKey(p.id,'anthropic',[{id:'key-model-b',capabilities:{effort:{supported:true,high:{supported:true}}}}])
-  const two={harness:'claude_code',model:'key-model-b',effort:'high',source:{kind:'api_key',keyId:claude.id}} as const
+  const two={place:'device',deviceId,agentId:p.agents.claude_code,harness:'claude_code',model:'key-model-b',effort:'high',source:{kind:'api_key',keyId:claude.id}} as const
   await changeOrder(pool,owner,{kind:'add',at:1,entries:[{harness:'claude_code',model:two.model,source:{kind:'api_key',keyId:claude.id}}]})
   const analyst=await updateWorkspaceWorker(profiles,owner,'planner',{version:1,routing:two})
   assert.equal(analyst.routing.effort,'high')
@@ -290,6 +304,55 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.notEqual(firstWorker.apiKey.keyId,key.id)
   assert.equal(firstWorker.agentProfile.profileId,author.id)
   assert.equal((await grant(result.worker_run_id))?.workerId,author.id)
+  assert.notEqual(firstWorker.readOnly,true)
+  await bot('Where are the sign-in options defined? Please inspect without editing.')
+  await complete((await next())!,'research','Inspect the sign-in options and cite their definitions.')
+  const lookup=(await outcomes()).at(-1)
+  assert.equal(lookup.outcome,'execution',JSON.stringify(lookup))
+  assert.ok(lookup.worker_run_id)
+  assert.deepEqual((await chat()).items.at(-1)?.threads,[lookup.worker_run_id])
+  const reader=await definition(lookup.worker_run_id)
+  assert.equal(reader.readOnly,true)
+  assert.equal(reader.factoryExecution.outcome,'answer')
+  assert.equal(reader.factoryExecution.githubWriteAllowed,false)
+  assert.equal(reader.factoryExecution.readOnly,true)
+  assert.equal((await grant(lookup.worker_run_id))?.workerId,author.id)
+  const {rows:[investigation]}=await pool.query(`SELECT a.output->'blueprint' AS path, t.route FROM factory_attempts a
+    JOIN factory_tasks t ON a."taskId"=t.id WHERE a."runId"=$1`,[lookup.worker_run_id])
+  assert.equal(investigation.path.transitionIds.at(-1),'triage:1')
+  assert.equal(investigation.route.outcome,'answer')
+  const {claimLocalRun}=await import('../lib/computer/claim')
+  const claim=(id:string)=>claimLocalRun(pool,id,deviceId,new Date(Date.now()+60_000))
+  const {syncDirectTurn}=await import('../lib/factory/direct-turn-store')
+  const {writeTransaction}=await import('../lib/operations/write-transaction')
+  // One read-only follow-up, then a new edit. Verify the actual queue links
+  // as well as the grant. No rewrite of a device or worker registration.
+  async function afterLookup(runId:string,kind:'research'|'execution',text:string) {
+    assert.equal(await claim(runId),'claimed')
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,
+      [runId,{factoryOutcome:'answer',summary:'Options live in settings.'}])
+    await writeTransaction(pool,tx=>syncDirectTurn(tx,runId,p.id))
+    const {rows:[source]}=await pool.query(`SELECT f.thread_id, f.attempt_id FROM factory_thread_turns f
+      JOIN agent_runs r ON r.thread_id=f.thread_id WHERE r.id=$1 AND f.worker_run_id=r.id`,[runId])
+    await replyFactoryThread(owner,{...identity,threadId:source.thread_id,expectedLatestRunId:runId,
+      expectedTurnId:source.attempt_id,requestId:randomUUID(),text})
+    const turn=(await next())!
+    await complete(turn,kind,text)
+    const {rows:[work]}=await pool.query(`SELECT r.id,r.thread_id,r."continuesRunId",r."agentDefinition" AS worker,
+      f.outcome,f.failure_code FROM factory_thread_turns f LEFT JOIN agent_runs r ON r.id=f.worker_run_id
+      WHERE f.attempt_id=$1`,[turn.attemptId])
+    assert.equal(work.outcome,'execution',work.failure_code)
+    assert.equal(work.thread_id===source.thread_id,kind==='research')
+    return work
+  }
+  const more=await afterLookup(lookup.worker_run_id,'research','Check the environment options too.')
+  assert.equal(more.continuesRunId,lookup.worker_run_id)
+  assert.equal(more.worker.readOnly,true)
+  const edit=await afterLookup(more.id,'execution','Add a new sign-in option.')
+  assert.equal(edit.continuesRunId,null)
+  assert.notEqual(edit.worker.readOnly,true)
+  assert.equal(edit.worker.factoryExecution.outcome,'deliverable')
+  assert.equal((await definition(more.id)).readOnly,true)
   await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1',[botId,editor.id])
   await bot('Edit the release notes')
   await complete((await next())!,'execution','Edit the notes')
@@ -318,8 +381,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(withdrawn.worker_run_id,null)
   assert.equal(withdrawn.failure_code,'executionAccountUnavailable')
   await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1',[botId,editor.id])
-  // An inherited Worker can use the only installed harness. Explicit choices
-  // must never be changed to that harness just to make a dispatch succeed.
+  // The saved Claude Worker cannot fall back to the installed Codex Agent.
   await pool.query(`UPDATE devices SET harnesses=(SELECT jsonb_agg(x) FROM jsonb_array_elements(harnesses) x
     WHERE x->>'harness'='codex') WHERE id=$1`,[deviceId])
   await bot('Use the unavailable editor')
@@ -327,13 +389,32 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal((await outcomes()).at(-1).failure_code,'agentHarnessMissing')
   await pool.query('UPDATE bots SET "defaultProfileId"=NULL,"defaultAgent"=NULL WHERE id=$1',[botId])
   await changeOrder(pool,owner,{kind:'preferred',harness:'claude_code'})
+  const missing = await startFactoryThread(owner,{...submission,requestId:randomUUID(),message:'Write a draft'})
+  await complete((await next())!, 'execution', 'Write it')
+  const {rows:[failedSetup]}=await pool.query('SELECT worker_run_id,failure_code FROM factory_thread_turns WHERE thread_id=$1',[missing.threadId])
+  assert.equal(failedSetup?.worker_run_id,null)
+  assert.equal(failedSetup?.failure_code,'workerSetupRequired')
+  await updateWorkspaceWorker(profiles,owner,'implementer',{version:1,routing:{...one,source:{kind:'api_key',keyId:key.id}}})
   const replied = await startFactoryThread(owner,{...submission,requestId:randomUUID(),message:'Write a document'})
   await complete((await next())!, 'execution', 'Write it')
   const {rows:[active]}=await pool.query('SELECT worker_run_id AS id FROM factory_thread_turns WHERE thread_id=$1',[replied.threadId])
   assert.ok(active.id)
   assert.equal((await definition(active.id)).harness,'codex')
-  const {claimLocalRun}=await import('../lib/computer/claim')
-  const claim=(id:string)=>claimLocalRun(pool,id,deviceId,new Date(Date.now()+60_000))
+  const { threadActionSession, inRequest } = await import('./support/thread-action-request')
+  const { getIssueThread } = await import('../app/actions/agents')
+  const { renameConversation } = await import('../app/actions/task-runs')
+  const { nameThread } = await import('../lib/thread-title-server')
+  const session = await threadActionSession(p.id,workspaceId)
+  async function checkTitle(id:string, expected:string) {
+    const detail = await session.run(() => getIssueThread(null,id,{kind:'history'}))
+    assert.equal(detail.thread.detail?.name,expected)
+    const directory = await conversationDirectory(pool,p.id,workspaceId,{botId})
+    assert.equal(directory.items.find(row=>row.threadId===id)?.title,expected)
+  }
+  await checkTitle(threadId,'What is in this project')
+  await checkTitle(replied.threadId,'Write a document')
+  assert.equal(await nameThread(pool,active.id,p.id,'created',async () => 'Draft the guide'),'Draft the guide')
+  await checkTitle(replied.threadId,'Draft the guide')
   assert.equal(await claim(second.worker_run_id),'unavailable')
   assert.equal(await claim(result.worker_run_id),'unavailable')
   assert.equal(await claim(active.id),'claimed')
@@ -349,14 +430,10 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   await sendThreadMessage(p.id,active.id,'Never mind','user',discard,'queue')
   const pending = await queueView()
   assert.deepEqual(pending.queued.map(q=>q.text),['Explain the document.','Which section?','Never mind'])
-  assert.equal(pending.modes.includes('interrupt'),false)
   assert.equal(await cancelQueuedThreadReply(pool,p.id,active.id,pending.queued[2]!.id),'cancelled')
-  await assert.rejects(sendThreadMessage(p.id,active.id,'replace it','user',randomUUID(),'interrupt'),{code:'threadDeliveryUnavailable'})
   assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',[active.id,'Explain the document.'])).rowCount,0)
   await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,
     [active.id,{factoryOutcome:'deliverable',summary:'Wrote the document.'}])
-  const {syncDirectTurn}=await import('../lib/factory/direct-turn-store')
-  const {writeTransaction}=await import('../lib/operations/write-transaction')
   await writeTransaction(pool, tx=>syncDirectTurn(tx,active.id,p.id))
   await assert.rejects(sendThreadMessage(p.id,active.id,'late steer','user',randomUUID()),{code:'threadReplaced'})
   const {readThreadHistory}=await import('../lib/thread-history-read')
@@ -382,6 +459,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(await next(),null)
   await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
   assert.equal(await next(),null)
+  assert.deepEqual(await session.run(() => renameConversation({kind:'run',id:active.id},'Release guide')),{title:'Release guide'})
+  await checkTitle(replied.threadId,'Release guide')
   const {rows:answerPath}=await pool.query(`SELECT stage,output#>'{blueprint,transitionIds}' AS edges FROM factory_attempts
     WHERE output->>'foremanEventId'=$1 ORDER BY position`, [explanation.attemptId])
   assert.deepEqual(answerPath,[{stage:'clarify',edges:['start','start:work','triage:0','work:2']},
@@ -390,9 +469,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const {rows:[sent]}=await pool.query('SELECT status,"sentRunId" FROM thread_queued_messages WHERE "userId"=$1 AND "requestId"=$2',[p.id,queuedId])
   assert.deepEqual(sent,{status:'sent',sentRunId:null})
 
-  const { threadActionSession, inRequest } = await import('./support/thread-action-request')
   const { getBotModelMenu, chooseBotModel } = await import('../app/actions/execution-settings')
-  const session = await threadActionSession(p.id,workspaceId)
   const secondBot = await seedBoundBot(pool,workspaceId,p.id)
   const privateThread = await startFactoryThread(owner,{...submission,requestId:randomUUID(),botId:secondBot,foremanModel:{id:otherModel}})
   const privateTurn = (await next())!
@@ -418,7 +495,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   // This Bot has no saved default. Its thread must still stay on the device.
   assert.deepEqual((await session.run(menuForThread)).groups,[])
   await assert.rejects(replyFactoryThread(owner,{...identity,threadId:privateThread.threadId,expectedTurnId:privateTurn.attemptId,
-    requestId:randomUUID(),text:'Stay local',foremanModel:hosted,machine:{kind:'cloud'}}),{code:'threadModelUnavailable'})
+    requestId:randomUUID(),text:'Stay local',foremanModel:hosted}),{code:'threadModelUnavailable'})
   await assert.rejects(startFactoryThread(owner,{...submission,foremanModel:hosted}),{code:'submissionConflict'})
   await t.test('an identical device cannot replace the private Foreman or its chosen model', async t => {
     const twin = randomUUID()
@@ -435,7 +512,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual([unavailable.current.kind,unavailable.current.chosen,unavailable.groups],['none',true,[]])
     const followUp = {...identity,threadId:privateThread.threadId,expectedTurnId:privateTurn.attemptId,
       requestId:randomUUID(),text:'Stay on the same device'}
-    const move = {...followUp,foremanModel:{id:replacement.id},machine:{kind:'device',deviceId:twin}}
+    const move = {...followUp,foremanModel:{id:replacement.id}}
+    await assert.rejects(replyFactoryThread(owner,{...move,machine:{kind:'device',deviceId:twin}}),{code:'validationGeneric'})
     await assert.rejects(replyFactoryThread(owner,move),{code:'threadModelUnavailable'})
     await post(setup)
     const restored = await session.run(menuForThread)
@@ -465,7 +543,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     [['Which user?','qwen'],['Preview or stable?','qwen'],['Start with sign-in.','qwen'],['Done','llama']])
 
   await t.test('page earlier answers by their real Factory turns, including the opening exchange', async () => {
-    const { getIssueThread, getOlderIssueThread } = await import('../app/actions/agents')
+    const { getOlderIssueThread } = await import('../app/actions/agents')
     const opened = await startFactoryThread(owner,{...submission,requestId:randomUUID(),foremanModel:{id:otherModel},message:'Q0'})
     const answer = async (n: number) => {
       const turn = await next()

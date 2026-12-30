@@ -87,6 +87,7 @@ async function questionAssignment(tx: PoolClient, task: FactoryTask, run: Run, d
     continuesRunId: historyRunId,
     resumeSessionId: q.originSessionId,
     followUp: link.followUp,
+    followUpContext: link.followUpContext,
     requireSessionResume: true,
     questionId: q.id,
   }

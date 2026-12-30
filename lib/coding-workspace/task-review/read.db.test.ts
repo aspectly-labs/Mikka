@@ -329,7 +329,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       const destination = options.destination ?? 'agent', state = options.state ?? 'accepted'
       const frozen = frozenReviewBatch.parse({ version: 1, sourceVersion: snapshot.revision.version, runId: f.runId, repoId: f.repoId,
         commentIds: comments.map(comment => comment.id), ...(destination === 'agent'
-          ? { agent: { text: 'Frozen task review', comments, note: '', failedCheckRefs: [] } }
+          ? { agent: { comments, note: '', failedCheckRefs: [] } }
           : { native: { githubAccountId: '12345', write: { kind: 'github_review', event: 'COMMENT', note: '', comments } } }) })
       await pool.query('INSERT INTO coding_workspace_review_batches(id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"updatedAt") ' +
         'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
@@ -401,7 +401,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         const source = { kind: 'github_pull_request' as const, reference: nativeRef, diffBaseSha: f.baseSha, manifestComplete: true as const }
         const frozen = (destination: 'agent' | 'github', selected = comments, note = ''): NativeReviewBatch => ({
           version: 2, sourceVersion: revision.version, runId: f.runId, repoId: f.repoId, source, commentIds: selected.map(comment => comment.id),
-          ...(destination === 'agent' ? { agent: { text: 'Complete native feedback ' + note, comments: selected, note, failedCheckRefs: [] } }
+          ...(destination === 'agent' ? { agent: { comments: selected, note, failedCheckRefs: [] } }
             : { native: { githubAccountId: '12345', write: { kind: 'github_review' as const, event: 'COMMENT' as const, note, comments: selected } } }),
         })
         return { f, scope, nativeRef, sourceVersion: revision.version, comments, frozen,

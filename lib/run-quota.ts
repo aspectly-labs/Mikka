@@ -27,7 +27,8 @@ import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources } from './project-resources/run-lease'
 import { quotaOffers, continuationDefinition, quotaContinuationMatches, quotaTarget, type QuotaChoice } from './run-quota-continuation'
-import { quotaContinuationNote, quotaContinuationPrompt, retryFields } from '@/lib/run-retry'
+import { retryFields } from '@/lib/run-retry'
+import { copyRunPrompt } from './run-prompt-copy'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { creditsModel } from './credits-models'
 import { runListChanged } from '@/lib/live/lists'
@@ -80,7 +81,7 @@ interface QuotaScope {
 async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
   // A run already on an API key is never switched; its rate limit is an error.
   // Unattributed historical rows cannot gain execution through a quota retry.
-  if (!run.agentDefinition || run.agentDefinition.apiKey || run.agentDefinition.credits || hasNativeThreadGoal(run.agentDefinition) || !run.workspaceId) return null
+  if (!run.agentDefinition || run.agentDefinition.modelSource === 'local_cli' || run.agentDefinition.apiKey || run.agentDefinition.credits || hasNativeThreadGoal(run.agentDefinition) || !run.workspaceId) return null
   const harness = run.agentDefinition.harness
   if (harness !== 'claude_code' && harness !== 'codex') return null
   const frozen = run.agentDefinition.executionIdentity
@@ -120,7 +121,7 @@ export async function planQuotaExhausted(query: Query, run: Run): Promise<QuotaS
 async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run: Run, target: QuotaTarget): Promise<string> {
   await assertRunProjectResources(query, run)
   const id = crypto.randomUUID()
-  const copied = quotaContinuationPrompt(run)
+  const copied = copyRunPrompt(run)
   const { prompt } = copied
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, id, run.userId, 'created')
@@ -159,21 +160,21 @@ async function queueCloudContinuation(client: PoolClient, run: Run, cloud: Cloud
   const { rows: [target] } = await client.query(`SELECT runtime."agentId",runtime."repoId",a."deviceId",repo."remoteUrl"
     FROM bot_cloud_runtimes runtime JOIN agents a ON a.id=runtime."agentId" JOIN device_repos repo ON repo.id=$4 AND repo."userId"=$2
     WHERE runtime."botId"=$1 AND runtime."ownerId"=$2 AND runtime.harness=$3`, [cloud.botId, run.userId, run.agentDefinition!.harness, run.deviceRepoId])
-  if (!target) throw new ActionFailureError('runInvalid')
+  if (!target || target.agentId !== run.agentId) throw new ActionFailureError('runInvalid')
   const repoId = target.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(run.userId, target.deviceId, target.remoteUrl, client)).id : target.repoId
   const model = threadRunModel(selected)
   if (!model) throw new ActionFailureError('runModelMissing')
   const { runId } = await queueCloudRun(pool, actor, { botId: cloud.botId, issueId: run.issueId, agentId: target.agentId, deviceRepoId: repoId, readOnly: run.agentDefinition?.readOnly, title: issue.title, body: tiptapToText(issue.content),
     ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
-    allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? sourceEventId : undefined,
-    executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${switched ? selected.modelSource : 'original'}`,
+    sourceEventId,
+    withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${switched ? selected.modelSource : 'original'}`,
     ...(switched ? { frozenSourceRunId: run.id } : { threadRunId: run.id }), retry: { attempt: run.attempt },
     // Preserve the selected model and credential; tenant admission grants neither.
     ...model }, client)
   const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
   if (!queued) throw new ActionFailureError('runNotFound')
-  await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch,
-    agentDefinition: await continuationDefinition(run, queued.prompt, selected, queued), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
+  await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch, ...copyRunPrompt(run),
+    agentDefinition: await continuationDefinition(run, run.prompt, selected, queued), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
   return runId
 }
 

@@ -160,6 +160,11 @@ export class DesktopTelemetry {
     if (!active) return
     void this.load(active.file).then(preferences => {
       if (!preferences.enabled || active.signal.aborted || !sameAccount(active.scope, this.identity())) return
+      const now = this.now()
+      if (budget) {
+        while (budget.length && now - budget[0]! >= REPORT_LIMIT_WINDOW_MS) budget.shift()
+        if (budget.length >= limit) return
+      }
       const distinctId = active.scope.ownerId
       // Main's tags win over anything the renderer put under the same names.
       const sanitized = sanitizeAnalyticsEvent({ event, properties: {
@@ -172,14 +177,9 @@ export class DesktopTelemetry {
         ...(this.config.overlaySha ? { overlay_sha: this.config.overlaySha } : {}),
       } })
       if (!sanitized) return
-      if (budget) {
-        const now = this.now()
-        while (budget.length && now - budget[0]! >= REPORT_LIMIT_WINDOW_MS) budget.shift()
-        if (budget.length >= limit) return
-        budget.push(now)
-      }
+      budget?.push(now)
       if (this.queue.length >= QUEUE_LIMIT) this.queue.shift()
-      this.queue.push({ ...withoutErrorMessages(sanitized), timestamp: new Date(this.now()).toISOString() })
+      this.queue.push({ ...withoutErrorMessages(sanitized), timestamp: new Date(now).toISOString() })
       if (this.queue.length >= FLUSH_AT) void this.flush()
       else this.timer ??= setTimeout(() => { void this.flush() }, FLUSH_AFTER_MS)
     }).catch(() => {})

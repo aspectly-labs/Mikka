@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { Pool } from 'pg'
 import { before, after as afterTests, mock, test } from 'node:test'
-import { eq, sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { suggestions, coordinatorEvents } from '../lib/db/schema'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
@@ -55,7 +55,9 @@ before(async () => {
   // The artifact list credits a run's versions to its Agent (R-78), so it reads the run tables too.
   await scope.run(() => pool.query(`CREATE TABLE agents (id uuid primary key, "userId" text not null, harness text not null, name text not null); CREATE TABLE agent_runs (LIKE public.agent_runs INCLUDING ALL); CREATE TABLE bots (id uuid primary key, "ownerId" text not null, name text not null, "workspaceId" uuid, "environmentId" uuid, "archivedAt" timestamptz); CREATE TABLE computer_run_bindings ("runId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE bot_cloud_runtimes ("agentId" uuid, "botId" uuid, "ownerId" text); CREATE TABLE coordinator_bots ("ownerId" text, "workspaceId" uuid, "botId" uuid)`))
   await scope.run(async () => {
-    await pool.query(`CREATE TABLE device_foremen (LIKE public.device_foremen INCLUDING ALL);
+    await pool.query(`CREATE TABLE devices (LIKE public.devices INCLUDING ALL);
+      CREATE TABLE bot_device_models (LIKE public.bot_device_models INCLUDING ALL);
+      CREATE TABLE device_foremen (LIKE public.device_foremen INCLUDING ALL);
       CREATE TABLE threads (LIKE public.threads INCLUDING ALL);
       CREATE TABLE factory_tasks (LIKE public.factory_tasks INCLUDING ALL);
       CREATE TABLE factory_attempts (LIKE public.factory_attempts INCLUDING ALL)`)
@@ -103,15 +105,16 @@ check('failed insert rolls claim back; a successful send has an idempotent recei
   owner = 'foreign'; assert.deepEqual(await action(retry), { error: 'suggestionNotFound', params: undefined }); owner = 'owner'
   assert.deepEqual(await action(retry), { queued: true })
   assert.deepEqual(await action(retry), { queued: true })
-  await db.execute(sql`update coordinator_events set payload=payload-'submissionId' where payload ? 'submissionId'`)
-  assert.deepEqual(await action(retry), { queued: true }, 'an existing pre-echo receipt still recovers the same send')
+  const [accepted] = await db.select().from(coordinatorEvents)
+  assert.equal(accepted.payload.text, 'Handle the selected suggestion.')
+  assert.partialDeepStrictEqual(accepted.payload.suggestion, { source:'gmail', action:'reply', title:'synthetic' })
   await db.update(suggestions).set({ actionTitle: 'Changed after claim' }).where(eq(suggestions.id, retry))
   assert.deepEqual(await action(retry), { error: 'submissionConflict', params: undefined })
   assert.equal((await db.select().from(coordinatorEvents)).length, 1)
   const admitted = await pool.query(`SELECT t.stage,t.status FROM factory_tasks t JOIN coordinator_events e
     ON e.id=t."attemptId" AND e."botId"=t."botId" AND e."userId"=t."userId" WHERE t."botId"=$1`, [botId])
   assert.deepEqual(admitted.rows, [{ stage: 'clarify', status: 'running' }])
-  assert.equal(wakes(), 3)
+  assert.equal(wakes(), 2)
 })
 
 check('two concurrent sends commit one event and both receive a receipt', async () => {

@@ -33,7 +33,7 @@ import {
   wakeThreadDelivery,
 } from './run-completion-effects'
 import { completionFailureDetails } from './run-failure-details'
-import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
+import { providerFailureSchema } from '@mikka/protocol/provider-failure'
 import { turnFiles } from './thread-turn-patch'
 import { readStandaloneCompletion, standaloneRunBound } from './tenant-data/thread-bindings'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
@@ -43,6 +43,16 @@ type Run = typeof agentRuns.$inferSelect
 type Publication = typeof runPublications.$inferSelect
 
 const TERMINAL_PUBLICATIONS = ['published', 'blocked', 'skipped']
+
+// A provider refusal ends this attempt. Only a valid, matching failure belongs to its report.
+function providerCompletion(run: Run, completion: RunCompleteRequest): RunCompleteRequest {
+  const parsed = providerFailureSchema.safeParse(completion.report?.providerFailure)
+  if (!run.stopRequestedAt && parsed.success && completion.stopReason === 'provider_failure') return completion
+  const report = completion.report ? { ...completion.report } : undefined
+  if (report) { delete report.providerFailure; delete report.providerCheckpoint }
+  return { ...completion, ...(report ? { report } : {}),
+    stopReason: completion.stopReason === 'provider_failure' ? run.stopRequestedAt ? 'cancelled' : 'error' : completion.stopReason }
+}
 
 export function reportOf(run: Run): RunReport | null {
   const parsed = runReport.safeParse(run.report)
@@ -86,8 +96,8 @@ export async function finishResult(
       if (saved.status === 'review') review = { id: saved.id, scopeVersion: saved.scopeVersion }
     }
   }
-  // A used-up quota has its own event (lib/run-quota.ts): switched to a key, or paused.
-  if (run.stopReason !== 'quota_exhausted' && run.stopReason !== 'provider_failure') {
+  // Quota pauses have their own event. A provider refusal is a terminal result.
+  if (run.stopReason !== 'quota_exhausted') {
     await recordCoordinatorEvent(tx, runFinishedEvent({
       ...run,
       stopReason: run.stopReason ?? 'error',
@@ -96,28 +106,6 @@ export async function finishResult(
     }))
   }
   return review
-}
-
-async function normalizeSupersededStopReason(
-  client: PoolClient,
-  run: Run,
-  completion: RunCompleteRequest,
-  factoryBound: boolean,
-): Promise<RunCompleteRequest> {
-  // A replacement fences the old lease and sends Stop in the same epoch.
-  // The daemon can receive the heartbeat revocation first. Only an actual
-  // owner-epoch receipt for this cancelled attempt explains that loss.
-  if (!factoryBound || !run.stopRequestedAt || completion.stopReason !== 'device_lost') return completion
-  const superseded = await client.query(`SELECT 1 FROM factory_attempts a
-    JOIN factory_tasks t ON t.id=a."taskId"
-    JOIN factory_events e ON e."taskId"=t.id AND e.request->>'kind'='request_epoch'
-      AND e.request->>'sourceEventId'=a.output->>'supersededBy'
-    WHERE a."runId"=$1 AND a.status='cancelled' AND t."userId"=$2 AND t."workspaceId"=$3 AND t."issueId"=$4
-      AND e.request->'supersededRunIds' ? $1::text
-      AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.id=$5 AND d."userId"=$2 AND d."revokedAt" IS NULL))
-      AND NOT EXISTS (SELECT 1 FROM device_credential_revocations v WHERE v."tokenId"=$5 AND v."ownerId"=$2)
-    LIMIT 1`, [run.id, run.userId, run.workspaceId, run.issueId, run.deviceTokenId])
-  return superseded.rowCount ? { ...completion, stopReason: 'cancelled' } : completion
 }
 
 async function resolveCompletedStatus(
@@ -165,8 +153,7 @@ async function applyFirstRunCompletion(
   },
 ): Promise<{ run: Run; wakeDevice?: string | null } | null> {
   const { userId, runId, deviceKind, publication, factoryBound } = args
-  let completion = await normalizeSupersededStopReason(client, args.run, args.completion, factoryBound)
-  completion = providerCompletion(args.run, completion)
+  let completion = providerCompletion(args.run, args.completion)
   if (!await hasGoalCompletionReceipt(tx, args.run, completion.stopReason)) return null
   // A quota report can pause a subscription. It never authorizes the next charge.
   const quota = completion.stopReason === 'quota_exhausted' ? await (await import('./run-quota')).planQuotaExhausted(client, args.run) : undefined
@@ -195,10 +182,6 @@ async function applyFirstRunCompletion(
   const persistedReport = report && {
     ...report,
     turnSummary: files?.turnSummary,
-    // Only issue-backed dispatch can choose the next provider. A direct Thread
-    // pins its model and machine and can continue on the user's next message.
-    modelFallback: args.run.issueId && report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
-      ? pendingProviderFallback(args.run, report.providerFailure) : undefined,
     factoryOutcome: args.standalone && status === 'succeeded'
       ? settleThreadTurn(args.run, report, args.standalone.hasArtifact) : undefined,
   }
@@ -206,8 +189,8 @@ async function applyFirstRunCompletion(
   // A tombstone stays restorable as the original attempt: never write a
   // terminal result after deleteThread (prepareRunPublication already refuses).
   const [run] = await tx.update(agentRuns).set({
-    status, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
-    failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(args.run.stopRequestedAt), sensitiveText: [args.run.prompt, args.run.agentDefinition?.instructions ?? ''] }),
+    status, inputRequests: null, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
+    failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(args.run.stopRequestedAt), sensitiveText: [args.run.prompt, args.run.agentDefinition?.instructions ?? '', args.run.agentDefinition?.agentProfile?.instructions ?? ''] }),
     ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
     ...(paused || completion.report?.safePoint?.session === 'not_started' ||
       (!args.run.issueId && args.run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
@@ -315,20 +298,19 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     // A replay can only finish the already committed cloud child's startup.
     quotaCloud = run
   }
-  const providerRunId = run.issueId && run.stopReason === 'provider_failure' ? run.id : undefined
   // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
   if (!publication) {
     const review = firstCompletion ? await finishResult(tx, run, issue) : null
-    return { userId, issueId: run.issueId, publicationPending: false, review, quotaCloud, providerRunId }
+    return { userId, issueId: run.issueId, publicationPending: false, review, quotaCloud }
   }
   if (publication.status === 'assigned') {
     const autoOpen = eveEventSubscriptionsEnabled() || !run.workspaceId || (await readRuntimeSettings(tx, ['prAutoOpen'], { userId, workspaceId: run.workspaceId })).prAutoOpen.value
     const gate = publicationGate({ autoOpen, stopReason: run.stopReason, kind: run.kind, report: reportOf(run), assignment: publication })
     await tx.update(runPublications).set({ status: gate.state, errorCode: gate.state === 'blocked' ? gate.error : null, updatedAt: new Date() }).where(eq(runPublications.runId, runId))
     const review = gate.state !== 'pending' ? await finishResult(tx, run, issue, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
-    return { userId, issueId: run.issueId, publicationPending: gate.state === 'pending', review, quotaCloud, providerRunId }
+    return { userId, issueId: run.issueId, publicationPending: gate.state === 'pending', review, quotaCloud }
   }
-  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, quotaCloud, providerRunId }
+  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, quotaCloud }
 }
 
 async function completionTransaction(input: Completion) {
@@ -380,16 +362,11 @@ export async function persistRunCompletion(
       const result = await completionTransaction({ userId, runId, completion, owner, deviceGoalClaim, rejectedClaim })
       // After commit: a paused cloud run goes on with its key through the cloud queue.
       if (result?.quotaCloud) await (await import('./run-quota')).replayCloudQuotaRun(result.quotaCloud)
-      // A committed provider failure changes models before Factory evaluates
-      // the result, so it never spends the task's code repair budget. Replays
-      // resume this idempotent step after a process interruption.
-      const continuation = result?.providerRunId ? await recoverProviderFailure(pool, userId, result.providerRunId) : null
       // After commit: hand the completed run to Factory review (BE-9).
       if (result) {
         await reconcileFactoryAfterCompletion(pool, userId, runId)
         await wakeThreadDelivery(userId, runId)
       }
-      await launchProviderContinuation(userId, continuation)
       return result
     } catch (error) {
       const cause = error instanceof Error && error.cause ? error.cause : error

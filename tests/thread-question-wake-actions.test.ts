@@ -10,7 +10,6 @@ import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
 import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas'
 import { withDesktopReadSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
-import { FactoryError } from '../lib/factory/contract'
 
 // Exercise the normal server action, including its cookie/session/owner fence.
 // Only persistence and provider boundaries are replaced; no database or VM runs.
@@ -23,11 +22,11 @@ const REPOSITORY = '41500000-0000-4000-8000-000000000006'
 const dialect = new PgDialect()
 const failure = { generation: GENERATION, error: 'Original task machine unavailable' }
 let viewer = OWNER, requestHeaders = new Headers({ cookie: 'fixture-session' })
-let currentStatus = 'queued', selectedRun = CHILD, hostError: Error | null = null
+let currentStatus = 'queued', selectedRun = CHILD
 let memberIds: string[] = [], factoryEnabled = true
 let questionState: 'resuming' | 'waiting' | null = 'resuming', wakeFailure: typeof failure | null = failure
 let selectedWorkspace: string | null = null
-const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = []
+const reads: unknown[][] = [], ordinary: unknown[][] = []
 const revisionFailures: unknown[] = []
 afterEach(() => assert.deepEqual(revisionFailures.splice(0), [], 'Live revision SQL cannot fail silently in the wake fixture'))
 const pool = { query: async () => ({ rows: [], rowCount: 0 }) }
@@ -58,6 +57,7 @@ before(async () => {
         repositoryAvailable: false, harness: 'codex', issueId: ISSUE, stopRequestedAt: null, status: currentStatus }] }
     },
     select: (fields: Record<string, unknown>) => {
+      if ('issueId' in fields && 'id' in fields && Object.keys(fields).length === 2) return selection([fixtureRun()])
       if ('prompt' in fields) return selection([fixtureRun()])
       if ('summary' in fields) {
         const { prompt, report: _report, error: _error, ...row } = fixtureRun()
@@ -114,6 +114,9 @@ before(async () => {
   stub('../lib/coordinator/store.ts', { citationSources: () => ({}) })
   stub('../lib/agent-runs.ts', { requestRunStop: () => assert.fail('no run stop') })
   stub('../lib/thread-continue.ts', { sendThreadMessage: async (...args: unknown[]) => { ordinary.push(args); return { runId: CHILD, continued: false } } })
+  stub('../lib/thread-lifecycle-owner.ts', { readOwnedThread: async (_db: unknown, owner: { ownerId: string; threadId: string; workspaceId: string }) =>
+    owner.ownerId === OWNER && owner.threadId === THREAD && owner.workspaceId === WORKSPACE ? fixtureChain() : null })
+  stub('../lib/thread-submission.ts', { threadReplyTarget: async () => CHILD })
   stub('../lib/thread-chunks.ts', { readThreadChunks: async () => ({ chunks: [], cursor: null, append: false }), threadChunkCursor: z.unknown() })
   const questionStates = () => questionState ? new Map([[ORIGIN, questionState]]) : new Map()
   stub('../lib/issue-thread-questions.ts', {
@@ -134,18 +137,15 @@ before(async () => {
   stub('../lib/run-quota-view.ts', { threadQuotaView: async () => null, threadModelFallbackState: async () => null })
   stub('../lib/factory/questions/wake.ts', {
     questionWakeFailure: async (...args: unknown[]) => { reads.push(args); return wakeFailure },
-    retryQueuedQuestionWake: async (...args: unknown[]) => { wakes.push(args); if (hostError) throw hostError; return { runId: CHILD, continued: false } },
   })
   actions = await import('../app/actions/agents')
 })
 beforeEach(() => {
-  viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD; hostError = null
+  viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD
   memberIds = []; factoryEnabled = true; questionState = 'resuming'; wakeFailure = failure
   selectedWorkspace = null
-  wakes.length = reads.length = ordinary.length = 0
+  reads.length = ordinary.length = 0
 })
-const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadReply({ issueId: ISSUE, runId: CHILD,
-  text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadReply>[0])
 const refused = (code: string) => (error: unknown) => error instanceof ActionFailureError && error.code === code
 
 test('Git status resolves the repository together with the authorized run', async () => {
@@ -156,18 +156,12 @@ test('Git status resolves the repository together with the authorized run', asyn
   await assert.rejects(actions.getThreadGitStatus(ISSUE, CHILD), refused('runNotFound'))
 })
 
-test('Owner Retry sends the observed generation to the same-child wake service without replaying a message', async () => {
-  assert.deepEqual(await retry(), { sent: true, runId: CHILD, continued: false })
-  assert.deepEqual(wakes, [[pool, { userId: OWNER, sessionId: 'fixture-human-session' }, CHILD, GENERATION]])
-  assert.deepEqual(ordinary, [])
-})
-
 test('the shared RPC admits an explicit Goal only for the authenticated thread owner', async () => {
-  const action = 'agents.sendIssueThreadReply'
+  const action = 'agents.replyToThread'
   const registry = { [action]: {
     args: desktopActionSchemas[action],
     result: desktopActionOutputSchemas[action],
-    invoke: ([input]: never[]) => actions.sendIssueThreadReply(input),
+    invoke: ([input]: never[]) => actions.replyToThread(input),
   } }
   const origin = 'https://app.example'
   const bearer = 'A'.repeat(32)
@@ -181,7 +175,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
   const request = (path: string, headers: Record<string, string>, input: Record<string, unknown> = {}) => new Request(`${origin}/mikka/api/${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ version: 1, action, args: [{
-      issueId: ISSUE, runId: CHILD, expectedOwnerId: OWNER, expectedWorkspaceId: WORKSPACE,
+      threadId: THREAD, expectedOwnerId: OWNER, expectedWorkspaceId: WORKSPACE,
       text: objective, requestId: GENERATION, goal, ...input,
     }] }),
   })
@@ -190,6 +184,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
   const denied = await browser(request('rpc', browserHeaders, { expectedOwnerId: 'another-owner' }))
   assert.equal((await denied.json()).result.error, 'authRequired')
   assert.equal((await browser(request('rpc', browserHeaders, { goal: { tokenBudget: 0 } }))).status, 400)
+  assert.equal((await browser(request('rpc', browserHeaders, { delivery: 'interrupt', goal: undefined }))).status, 400)
   assert.deepEqual(ordinary, [])
   const first = await browser(request('rpc', browserHeaders))
   requestHeaders = new Headers(desktopHeaders)
@@ -202,28 +197,12 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
     GENERATION, undefined, undefined, undefined, undefined, undefined, { id: GENERATION, objective, ...goal }]))
 })
 
-test('a wake generation cannot grant an ordinary Send or carry an unvalidated identifier', async () => {
-  for (const extra of [{ retryOriginalSession: undefined }, { questionWakeGeneration: 'invalid' },
-    { questionWakeGeneration: null }, { requestId: GENERATION }]) {
-    assert.equal((await retry(extra)).error, 'validationGeneric')
-  }
-  assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
-})
-
-test('foreign readers and bearer-only callers cannot request the original-machine wake', async () => {
-  viewer = 'someone-else'
-  assert.equal((await retry()).error, 'runNotFound')
-  viewer = OWNER; requestHeaders = new Headers({ authorization: 'Bearer fixture', cookie: 'fixture-session' })
-  assert.equal((await retry()).error, 'authRequired')
-  requestHeaders = new Headers()
-  assert.equal((await retry()).error, 'authRequired')
-  assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
-})
-
-test('a stale generation refused by the host never falls through to ordinary dispatch or answer recovery', async () => {
-  hostError = new FactoryError('factoryQuestionStale')
-  assert.equal((await retry()).error, 'threadRecoveryUnavailable')
-  assert.equal(wakes.length, 1); assert.deepEqual(ordinary, [])
+test('retired reply endpoints and manual wake controls are unavailable on the shared RPC', () => {
+  for (const action of ['agents.sendIssueThreadReply', 'agents.createThreadReplyVersion', 'agents.getThreadReplyVersions', 'agents.getReferencePreview'])
+    assert.equal(Object.hasOwn(desktopActionSchemas, action), false)
+  const reply = desktopActionSchemas['agents.replyToThread']
+  for (const old of [{ questionWakeGeneration: GENERATION }, { retryOriginalSession: true }, { references: [] }, { mentions: [] }])
+    assert.equal(reply.safeParse([{ threadId: THREAD, text: 'Continue', ...old }]).success, false)
 })
 
 test('the owner detail reads only the current queued question child failure, preserving its queued state', async () => {
@@ -232,14 +211,13 @@ test('the owner detail reads only the current queued question child failure, pre
   assert.deepEqual(detail.live?.revisions, { [`run:${ORIGIN}`]: 7, [`thread:${ORIGIN}`]: 7 })
   assert.deepEqual(reads, [[pool, OWNER, CHILD]])
   assert.deepEqual(detail.thread.questionWake, failure)
-  assert.equal(detail.thread.retryAvailable, true, 'the host-confirmed queued wake keeps its explicit Retry')
+  assert.equal(detail.thread.retryAvailable, false, 'the workflow owns delivery of the accepted answer')
   assert.equal(detail.thread.replyAvailable, true, 'the existing resuming state, not ordinary continuation, controls Send')
   assert.equal(detail.thread.error, failure.error)
   assert.equal(detail.thread.continuation?.status, 'queued')
   assert.equal(detail.thread.status, 'queued')
   assert.equal(detail.thread.stopping, false)
   assert.equal(detail.thread.question, 'resuming')
-  assert.deepEqual(wakes, [])
 })
 
 test('claimed children and a foreign thread do not read or expose wake recovery receipts', async () => {
@@ -264,7 +242,7 @@ test('the task list and open detail show the same failed wake for the same queue
   assert.equal(listed.continuation?.status, 'queued')
   assert.equal(listed.attempts.at(-1)?.status, 'queued', 'the view does not rewrite the run')
   assert.deepEqual(reads, [[pool, OWNER, CHILD], [pool, OWNER, CHILD]])
-  assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
+  assert.deepEqual(ordinary, [])
 })
 
 test('an owner list keeps a queued question running when the host has no failed wake', async () => {
@@ -299,5 +277,5 @@ test('a collaborator may see the list row without receiving the owner wake recei
   assert.equal(listed.detail, null)
   assert.equal(listed.question, null)
   assert.equal(listed.questionWake ?? null, null)
-  assert.deepEqual(reads, []); assert.deepEqual(wakes, [])
+  assert.deepEqual(reads, [])
 })

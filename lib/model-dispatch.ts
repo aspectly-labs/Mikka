@@ -94,10 +94,28 @@ function dispatchFilter({ excludeEntryKeys, frozenSource }: DispatchOptions) {
     (!frozenSource || sameModelSource(frozenSource, entry.source)) && !excluded.has(entryKey(entry))
 }
 
+async function localCliTarget(pool: Pool, scope: OrderScope, exact: OrderEntry, dependencies: DispatchOptions,
+  asked?: ModelRequest | null, location?: RunLocation, deviceId?: string): Promise<ModelDispatch> {
+  const { agentId, frozenEffort, requestedModel } = dependencies
+  const unavailable = { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered',
+    { agent: HARNESS_NAMES[exact.harness], model: exact.model }) } as const
+  if (location !== 'local' || !deviceId || !agentId || !dispatchFilter(dependencies)(exact) ||
+      exact.harness !== dependencies.harness || asked?.harness !== exact.harness || asked.model !== exact.model ||
+      (requestedModel && requestedModel.id !== exact.model)) return unavailable
+  const { readLocalCliModels } = await import('./local-cli-models')
+  const offers = await readLocalCliModels(pool, scope.ownerId, exact.harness, agentId, deviceId)
+  const selected = offers.find(option => option.model === exact.model)
+  const effort = frozenEffort ?? requestedModel?.effort ?? selected?.defaultEffort
+  if (!selected || (effort && !selected.efforts.includes(effort))) return unavailable
+  return { kind: 'device', deviceId, agentId, entry: { ...exact, id: agentId }, model: exact.model,
+    ...(effort ? { effort } : {}) }
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
+  const exact = dependencies.exactEntry
+  if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
-  const exact = dependencies.exactEntry
   // A host-frozen source cannot fall through to another account. A harness-only
   // request still needs the full preference list to resolve its unspecified model.
   const candidates = exact && (!asked || asked.model)
@@ -162,12 +180,13 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     }
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
-  if (plan.kind === 'none' && deviceId && devices[0] && plan.reason === 'noDevice') {
+  if (plan.kind === 'none' && deviceId && plan.reason === 'noDevice') {
     // What the named computer lacks for the model that would otherwise run (the thread's own model when it named one).
     const wanted = chosen ?? plan.skipped.find(item => item.block.reason === 'noDevice')?.entry ?? ordered[0]
-    const installed = devices[0].harnesses.some(item => item.harness === wanted.harness && item.installed)
-    const detail = wanted.source.kind === 'subscription' ? devices[0].harnesses.find(info => info.harness === wanted.harness)?.subscriptionPreflight : undefined
-    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, installed, detail }) }
+    const device = whyNoDevice(devices, wanted)
+    if (device.why !== 'notInstalled')
+      return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, device }) }
+    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, installed: false }) }
   }
   if (plan.kind === 'none' && plan.reason === 'noDevice' && !named) {
     // 云端 with a key that should run: the cloud being off is the news, not the computers.

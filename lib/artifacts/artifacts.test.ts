@@ -2,22 +2,27 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { chatItems, eventPrompt } from '@/lib/coordinator/context'
-import { ruleTier } from '@/lib/coordinator/triage'
 import { FRAME_SCRIPT, frameDocument, frameHeaders } from '@mikka/protocol/artifact-frame'
 import { artifactFileName, cleanTitle, stripDiffMarkers, utf8Bytes } from './limits'
-import { splitQuote, withQuote } from './quote'
+import { artifactQuoteSchema } from './quote'
+import { sourcedEventMessage } from '../coordinator/message-safety'
 import { artifactSaveVersionInput, artifactSaveVersionPayload } from './share-input'
 
 const ARTIFACT = '0b6f7c1e-3a54-4a4e-9d55-2f1f0d4f7a10'
 const at = new Date('2026-10-25T00:00:00Z')
 
-test('a quote rides at the head of the message and comes back out whole', () => {
+test('the selected artifact version and element stay separate from the request', () => {
   const quote = { artifactId: ARTIFACT, version: 2, kind: 'element' as const, text: 'a < b & "c"', label: '卡片 · 首页截图', selector: 'body > main > section:nth-of-type(2)' }
-  const text = withQuote('截图放大到整宽。', quote)
-  assert.match(text, /^<quote artifact="/)
-  assert.deepEqual(splitQuote(text), { quote, text: '截图放大到整宽。' })
-  assert.deepEqual(splitQuote('no quote here'), { quote: null, text: 'no quote here' })
-  assert.deepEqual(splitQuote('<quote artifact="x" version="0" kind="text">t</quote>\nrest').quote, null)
+  const text = '截图放大到整宽。'
+  const message = sourcedEventMessage({kind:'user_message', issueId:null, runId:null, payload:{text,quote}}, text)
+  assert.equal(message.content,text)
+  const [item] = chatItems([{position:1, createdAt:at, message}])
+  assert.deepEqual(item.quote, quote)
+  assert.equal(item.text, text)
+  assert.equal(artifactQuoteSchema.safeParse({...quote, version:0}).success,false)
+  const pasted = '<quote artifact="test" version="1" kind="text">inline</quote>\n原文'
+  const [plain] = chatItems([{position:1, createdAt:at, message:{role:'user',content:pasted}}])
+  assert.deepEqual([plain.text, plain.quote], [pasted, undefined])
 })
 
 test('an artifact event becomes a card under the next reply, not an event line', () => {
@@ -36,15 +41,11 @@ test('an artifact with no reply yet shows on its own, and quotes show on the per
   const event = eventPrompt({ kind: 'artifact_submitted', issueId: null, runId: null, payload: { artifactId: ARTIFACT, version: 1, title: 'x', artifactKind: 'html', authorName: 'A' } })
   const items = chatItems([
     { position: 1, createdAt: at, message: { role: 'user', content: event } },
-    { position: 2, createdAt: at, message: { role: 'user', content: withQuote('改一下', { artifactId: ARTIFACT, version: 1, kind: 'text', text: '核对首页' }) } },
+    { position: 2, createdAt: at, message: sourcedEventMessage({kind:'user_message',issueId:null,runId:null,payload:{text:'改一下', quote:{ artifactId: ARTIFACT, version: 1, kind: 'text', text: '核对首页' }}}, '改一下') },
   ])
   assert.deepEqual(items.map(item => [item.from, item.artifacts]), [['coordinator', [ARTIFACT]], ['person', []]])
   assert.equal(items[1].text, '改一下')
   assert.equal(items[1].quote?.text, '核对首页')
-})
-
-test('artifact events stay untriaged until a model chooses their handling', () => {
-  assert.equal(ruleTier({ kind: 'artifact_submitted', payload: {} }), null)
 })
 
 test('agent text cannot forge diff marks', () => {

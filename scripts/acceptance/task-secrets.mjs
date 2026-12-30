@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { ownSubscription } from './model-order-cases.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
 /** #1712: normal smoke-owner native Git/gh and both official subscriptions.
@@ -370,20 +371,18 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         const command = nativeCommand(config, bundles.client.sha256)
         record.commandSha256 = hash(command)
         record.profileName = `测试1712 ${caseId} ${item.harness}`
-        const created = await secretMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
-          name: record.profileName, description: 'Disposable Secret/Git acceptance', enabled: true,
-          harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: candidate.model, source: candidate.source }, effort: 'low', roles: [], skills: [],
+        const routing = subscriptionRouting(candidate)
+        const created = await secretMutation(record, 'profile_create', () => client.json(workerPath(scope.workspaceId), post({
+          name: record.profileName, description: 'Disposable Secret/Git acceptance', enabled: true, requestId: randomUUID(), routing,
           instructions: revocation
             ? 'Run only the exact #1712 revocation verification command, once. Make no Git or PR write. Wait for the owner to rotate its synthetic Secret and stop the task; do not retry or replace the stopped command. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.'
             : 'Run only the exact #1712 verification command from this task, once. It owns one disposable branch and draft PR, closes/deletes those in finally, and never merges or pushes a default branch. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.',
-        } })), value => {
-          check(UUID.test(value?.profile?.id ?? '') && Number.isSafeInteger(value.profile.version) && value.profile.version > 0, 'profile')
-          record.profileId = value.profile.id; record.profileVersion = value.profile.version
+        })), value => {
+          check(UUID.test(value?.worker?.id ?? '') && value.worker.version === 1, 'profile')
+          record.profileId = value.worker.id; record.profileVersion = value.worker.version
         }, checkpoint, now)
-        const profile = created.profile
-        check(UUID.test(profile?.id ?? '') && DIGEST.test(profile.digest ?? '') && profile.harness === item.harness
-          && profile.model?.mode === 'fixed' && profile.model.model === candidate.model && profile.model.source?.kind === 'subscription'
-          && profile.model.source.connectionId === candidate.source.connectionId, 'profile')
+        const profile = created.worker
+        check(DIGEST.test(profile.digest ?? '') && profile.name === record.profileName && matchesWorker(profile, routing), 'profile')
         profiles.push(profile); record.profileId = profile.id
         await chooseOwnChatModel(client, botId, item.harness, candidate)
         const taskScope = canary ? revocation
@@ -542,7 +541,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     if (fixture) try { report.fixture.cleanup = await fixture.close() } catch { report.cleanup.errors.push({ step: 'fixture_vm', code: 'task_secrets_cleanup' }) }
     if (loggedIn) {
       for (const profile of profiles) try {
-        await client.json(`/api/factory/agent-profiles/${profile.id}`, { ...post({ workspaceId: scope.workspaceId, version: profile.version }), method: 'DELETE' })
+        await client.json(workerPath(scope.workspaceId, profile.id), { ...post({ version: profile.version }), method: 'DELETE' })
         const record = report.cases.find(item => item.profileId === profile.id)
         if (record) record.profileArchived = true
         await cleanupCheckpoint()

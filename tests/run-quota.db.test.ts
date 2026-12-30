@@ -1,14 +1,12 @@
-// A subscription's quota runs out mid-run (stop reason `quota_exhausted`):
-// with 「订阅额度用完后，自动改用 API Key」 on and a key for the run's Agent the
-// run goes on at once on that key; otherwise it pauses for the person, who can
-// resume it on a key or retry it with its original credential. Real
-// PostgreSQL, the real dispatch, completion and claim. Provider, machine and
+// A subscription's quota pauses the run. Only the owner may resume it
+// on another credential or retry it with its original credential. Real
+// PostgreSQL, dispatch, completion and claim. Provider, machine and
 // background workflow transports use isolated fixtures.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
-import { MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, STANDALONE_THREAD_HEADER } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, RUN_INPUT_CONTEXT_HEADER, REPO_ORIGIN_HEADER, STANDALONE_THREAD_HEADER } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { dbUrl, seedBoundBot, seedWorkspace } from './support/workspace-admin-db'
@@ -104,14 +102,19 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
         modelSlots: [{ slot: entry.model, model: entry.model, name: entry.model }],
       }])])
       await changeOrder(pool, owner, { kind: 'add', entries: [{ harness: entry.harness, model: entry.model, source: entry.source }] })
+      const { seedWorkerAssignments } = await import('./support/worker-routing')
+      await seedWorkerAssignments(pool, owner, {
+        place: 'device', deviceId: p.deviceId, agentId: p.agents.claude_code,
+        harness: entry.harness, model: entry.model, source: entry.source,
+      })
       await pairForeman(p.id, p.deviceId)
       const message = 'Prepare an offline draft.'
       const receipt = await startFactoryThread(owner, {
         expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(), botId: p.botId,
-        message, machine: { kind: 'device', deviceId: p.deviceId },
+        message,
         foremanModel: { id: 'device:' + p.deviceId + ':test-foreman' },
       })
-      return start(await finishNativeDelegation(p.id, receipt.threadId, p.deviceId, message))
+      return start(await finishNativeDelegation(p.id, receipt.threadId, p.deviceId, message, 'Create a local draft without sending it.'))
     }
     return start(await queueTaskRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId: p.agents.claude_code, repo: p.remote,
       model: entry.model, subscriptionBindingId: binding, agentProfile }, p.botId))
@@ -147,7 +150,7 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
   const events = async (runId: string) => (await pool.query('SELECT kind,"dedupeKey","issueId","botId",payload FROM coordinator_events WHERE "runId"=$1 ORDER BY "createdAt"', [runId])).rows
   const continuations = async (runId: string) => (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [runId])).rows
   const claim = (p: Person, runId: string) => claimRoute.POST(new Request(`https://mikka.test/v1/devices/${p.deviceId}/runs/${runId}/claim`, {
-    method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${p.token}`, [REPO_ORIGIN_HEADER]: '1', [MODEL_CREDENTIAL_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1', [STANDALONE_THREAD_HEADER]: '1' },
+    method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${p.token}`, [REPO_ORIGIN_HEADER]: '1', [RUN_INPUT_CONTEXT_HEADER]: '1', [MODEL_CREDENTIAL_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1', [STANDALONE_THREAD_HEADER]: '1' },
   }), { params: Promise.resolve({ deviceId: p.deviceId, runId }) })
   const failsWith = async (work: Promise<unknown>, code: string) => assert.rejects(work, (error: { code?: string }) => error.code === code)
   const resetsAt = new Date(Date.now() + 3 * 3_600_000).toISOString()
@@ -179,6 +182,12 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
     assert.equal(response.status, 200, await response.clone().text())
     const assignment = await response.json()
     assert.equal(assignment.blueprint.stage, 'execute')
+    assert.ok(original.agentDefinition.inputDigest)
+    assert.equal(run.agentDefinition.inputDigest, original.agentDefinition.inputDigest)
+    assert.equal(assignment.prompt, 'Prepare an offline draft.')
+    assert.deepEqual(assignment.inputContext[0], { kind: 'brief', text: 'Create a local draft without sending it.' })
+    assert.deepEqual(assignment.inputContext.at(-1), { kind: 'recovery', text: assignment.followUp })
+    assert.match(assignment.followUp, /usage limit/)
     assert.equal(assignment.resumeSessionId, undefined)
     assert.equal(assignment.modelCredential.protocol, 'anthropic')
   })
@@ -305,6 +314,10 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
     assert.equal(assignment.resumeSessionId, undefined)
     assert.equal(assignment.requireWorktreeContinuation, true)
     assert.match(assignment.followUp, /usage limit/)
+    assert.equal(continuation.prompt, original.prompt)
+    assert.equal(continuation.agentDefinition.inputDigest, original.agentDefinition.inputDigest)
+    assert.deepEqual(assignment.inputContext.filter((block: { kind: string }) => block.kind === 'recovery'),
+      [{ kind: 'recovery', text: assignment.followUp }])
     assert.equal(assignment.modelCredential.protocol, 'anthropic')
     assert.equal(assignment.subscriptionBinding, undefined)
   })
@@ -446,26 +459,6 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
     await failsWith(quota.retryQuotaPausedRun(p.id, runId), 'runNotActive')
     assert.deepEqual(await row(runId), paused)
     assert.deepEqual(await continuations(runId), [])
-  })
-
-  await t.test('a local quota retry stays on the fork without displacing the primary task run', async () => {
-    const { latestTaskRun } = await import('../lib/thread-dispatch')
-    const p = await person('quota-fork')
-    await subscribe(p)
-    const issueId = await task(p.id, p.workspaceId)
-    const primary = await running(p, 'claude_code', undefined, issueId)
-    const { runId } = await queueRun(p.id, {
-      issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'subscription-model', fork: { parentRunId: primary },
-      requestKey: `fork:${primary}:${randomUUID()}`,
-    }, p.botId)
-    await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [runId, `session-${runId}`])
-    await quotaEnd(p, runId, null)
-    assert.equal((await latestTaskRun(pool, p.id, issueId))?.id, primary)
-    const retry = await quota.retryQuotaPausedRun(p.id, runId)
-    assert.equal((await latestTaskRun(pool, p.id, issueId))?.id, primary)
-    const child = await row(retry.runId)
-    assert.equal(child.thread_id, (await row(runId)).thread_id)
-    assert.equal(child.threadRelation, 'fork')
   })
 
   await t.test('retry keeps the original credential even with an available key', async () => {
@@ -843,7 +836,7 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
     return { agentId: runtime.agentId, deviceRepoId: repository.id, subscriptionBindingId }
   }
 
-  const pausedCloud = async (p: Person, fork = false) => {
+  const pausedCloud = async (p: Person) => {
     const { connection } = await subscribe(p)
     const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
     const actor = { userId: p.id, workspaceId: p.workspaceId }
@@ -851,8 +844,7 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
       botId: p.botId, issueId: await task(p.id, p.workspaceId), ...await cloudPlacement(p, connection),
       title: 'Quota tenant continuation', body: 'Synthetic metadata-only continuation.', model: 'subscription-model', readOnly: true, withoutBot: true,
     }
-    const forkParentRunId = fork ? (await queueFactoryCloudRun(pool, actor, input)).runId : undefined
-    const { runId } = await queueFactoryCloudRun(pool, actor, { ...input, forkParentRunId })
+    const { runId } = await queueFactoryCloudRun(pool, actor, input)
     await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"stopReason"='quota_exhausted',
       "sessionId"=$2,"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`,[runId,`quota-cloud-${runId}`])
     const paused = await row(runId)
@@ -900,7 +892,7 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
 
   await t.test('cloud quota retry waits for WS without retaining APP, freezes its persisted tenant and keeps one child', {timeout:20000}, async () => {
     const p = await person('quota-cloud-one-pool')
-    const original = await pausedCloud(p, true)
+    const original = await pausedCloud(p)
     const reader = await readerFor(p)
     let networkCalls = 0
     const network = t.mock.method(globalThis,'fetch',async()=>{networkCalls++;throw new Error('No provider call belongs in quota queue admission')})
@@ -913,14 +905,16 @@ test('quota exhaustion pauses until an explicit owner decision', { skip: !dbUrl 
       assert.deepEqual(starts, [childId])
       assert.equal((await row(original.id)).status, 'failed')
       const { latestTaskRun } = await import('../lib/thread-dispatch')
-      assert.equal((await latestTaskRun(pool, p.id, original.issueId))?.id, original.parentRunId)
+      assert.equal((await latestTaskRun(pool, p.id, original.issueId))?.id, childId)
       assert.equal(child.thread_id, original.thread_id)
-      assert.equal(child.threadRelation, 'fork')
+      assert.equal(child.threadRelation, original.threadRelation)
       assert.equal(child.workspaceId,p.workspaceId)
       assert.equal(child.agentDefinition.executionIdentity.workspaceId,p.workspaceId)
       assert.equal(child.retryOf,original.id); assert.equal(child.issueId,original.issueId); assert.equal(child.botId,null)
-      assert.ok(child.prompt.includes('## This run continues after a usage limit'))
-      assert.equal(threadPromptView(child.prompt,child.promptTaskStart,child.promptTaskLength).task.includes('## This run continues after a usage limit'),false)
+      assert.equal(child.prompt, original.prompt)
+      assert.equal(child.promptTaskStart, original.promptTaskStart)
+      assert.equal(child.promptTaskLength, original.promptTaskLength)
+      assert.equal(child.agentDefinition.inputDigest, original.agentDefinition.inputDigest)
       assert.equal(child.agentDefinition.subscription.bindingId,original.agentDefinition.subscription.bindingId)
       assert.deepEqual(await bounded(actAs(reader,()=>withTaskWorkspace(reader,p.workspaceId,()=>quota.retryQuotaPausedRun(p.id,original.id))),
         'cloud retry failed to borrow the active WS lease'), { runId: childId })

@@ -89,7 +89,12 @@ it('parks the actual SDK transport before checkout, then withholds all user fram
   expect(await f.wait(event => event.event === 'user')).toMatchObject({ uuid, sessionId: f.binding.sessionId })
   expect(f.start).toHaveBeenCalledTimes(1)
   expect(f.claimFrames()).toHaveLength(1)
-  await session.close()
+  const closeQuery = vi.spyOn(session.query, 'close')
+  const closeSpare = vi.spyOn(await f.start.mock.results[0]!.value, 'close')
+  await Promise.all([session.close(), f.handle.cancel()])
+  expect(closeQuery).toHaveBeenCalledTimes(1)
+  expect(closeSpare).not.toHaveBeenCalled()
+  expect(f.stop).toHaveBeenCalledTimes(1)
   expect(() => session.send('late task')).toThrow()
 })
 

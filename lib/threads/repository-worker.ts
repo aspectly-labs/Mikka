@@ -5,7 +5,7 @@ import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { agentRuns } from '../db/schema'
 import { rethrowIdentityFailure, revalidateExecutionIdentity } from '../execution-identity'
-import { AgentProfileError, assertFrozenModelTarget, assertProfileSelection, type AgentProfileDispatchResult } from '../factory/agent-profile'
+import { AgentProfileError, assertProfileSelection, type AgentProfileDispatchResult } from '../factory/agent-profile'
 import type { Delegation } from '../factory/foreman-decision'
 import { registerFactoryProfile } from '../factory/transaction'
 import { candidateProducer } from '../tenant-data/foreman-work'
@@ -78,13 +78,12 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
     throw new ActionFailureError('executionPlaceInvalid')
   const { model, modelDispatch, agentProfile, subscriptionBindingId } = selection
   const entry = modelDispatch?.entry
-  if (!entry || entry.model !== model || entry.harness !== previous.harness ||
+  if (!agentProfile || !entry || entry.model !== model || entry.harness !== previous.harness ||
       (workerModel && (entry.source.kind === 'credits' || threadModelKey(workerModel) !== threadModelKey({ model, source: entry.source }) || modelDispatch.mode !== 'picked')))
     throw new ActionFailureError('threadModelUnavailable')
   const scope = { ownerId: userId, workspaceId }
   try {
-    if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
-    else await assertFrozenModelTarget(client, scope, entry)
+    await assertProfileSelection(client, scope, agentProfile)
   } catch (error) {
     if (!(error instanceof AgentProfileError)) throw error
     const unavailable = !workerModel && error.code === 'agentProfileModelUnavailable'

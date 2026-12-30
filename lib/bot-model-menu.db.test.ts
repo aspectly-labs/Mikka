@@ -68,10 +68,11 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     gatewayCatalog(t, () => readCatalogue());
     // Controls the balance and the default for a Bot without a saved choice.
     let hostedPoints = 98;
+    let hostedRefusal: import("./billing/hosted-usage").HostedRefusal | undefined;
     let initialKey: { keyId: string; model: string } | null = null;
     const initialBotKey = (await import("./points-fallback")).initialBotKey;
     let readInitialKey: typeof initialBotKey = async () => initialKey;
-    mock.module(new URL("./points-fallback.ts", import.meta.url).href, { namedExports: { hostedPointsRefusal: async () => hostedPoints > 0 ? null : "points_exhausted", initialBotKey: (...args: Parameters<typeof initialBotKey>) => readInitialKey(...args), hostedPointsHere: async () => ({ points: hostedPoints }) } });
+    mock.module(new URL("./points-fallback.ts", import.meta.url).href, { namedExports: { hostedPointsRefusal: async () => hostedRefusal ?? (hostedPoints > 0 ? null : "points_exhausted"), initialBotKey: (...args: Parameters<typeof initialBotKey>) => readInitialKey(...args), hostedPointsHere: async () => ({ points: hostedPoints, refusal: hostedRefusal }) } });
     const { ExecutionSettings } = await import("./execution-settings");
     const { botModelMenu } = await import("./bot-model-menu");
     const { botModelPreference, confirmBotModel } = await import("./bot-model-choice");
@@ -605,6 +606,17 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await assert.rejects(freezeBotModel({ ...alice, botId: null }, dependencies), { code: "threadModelUnavailable" });
     initialKey = null;
     hostedPoints = 98;
+    for (const reason of ["usage_budget_exhausted", "platform_paused", "billing_authorization_revoked", "usage_cost_unavailable"] as const) {
+      hostedRefusal = reason;
+      const { current } = await botModelMenu(pool, settings, alice, defaultBot);
+      assert.deepEqual(current.unavailable, { reason });
+      assert.equal(current.available, false);
+      assert.equal(current.health, undefined);
+      const rejection = { code: "threadModelUnavailable", params: { reason } };
+      await assert.rejects(freezeBotModel({ ...alice, botId: null }, dependencies), rejection);
+      await assert.rejects(confirmBotModel(settings, { ...alice, botId: defaultBot }, hostedChoice), rejection);
+    }
+    hostedRefusal = undefined;
     // Picking the key again moves back to it.
     keyMenu = await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
     assert.equal(keyMenu.current.id, keyOption);

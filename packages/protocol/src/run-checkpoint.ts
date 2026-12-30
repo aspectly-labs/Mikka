@@ -13,8 +13,8 @@ export const RUN_CHECKPOINT_RECOVERY_MAX_AGE_MS = 30 * 60_000
 
 /**
  * A run's work in progress, saved by the daemon (never the agent) after
- * tool calls and on a timer, so another machine can take the run over when
- * this one goes offline. The server keeps the latest one per run.
+ * tool calls and on a timer. The server keeps the latest one per run.
+ * Only a permitted replacement cloud sandbox may restore it on a new machine.
  */
 export const runRecoveryCheckpointSchema = z.object({
   /** The commit the run's worktree started from. */

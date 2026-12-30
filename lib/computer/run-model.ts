@@ -47,8 +47,7 @@ export function threadRunModel(definition: Pick<WorkerDefinitionSnapshot, 'model
   return { model, ...provenance }
 }
 
-/** An Agent can propose a different model, but never another account. Only
- * the owner's explicit, scoped selection can replace an existing source. */
+/** An owner can select another model on the same authorized account. */
 export function sameAccountEntry(previous: RunModel | null, model?: string): OrderEntry | undefined {
   const entry = previous?.modelDispatch?.entry ?? previous?.agentProfile?.targetEntry
   if (!previous || !entry || previous.model !== entry.model) return
@@ -71,7 +70,7 @@ async function selectedRunModel(pool: Pool, scope: RunModelScope, agentId: strin
   const { model, entry: { harness, source } } = target
   const modelDispatch = workerModelDispatchFromTarget(target, { mode: picked ? 'picked' : 'preference', location: target.kind === 'cloud' ? 'cloud' : 'local' })
   if (source.kind === 'api_key') return { model, apiKeyId: source.keyId, modelDispatch }
-  if (source.kind === 'credits') return { model, modelDispatch }
+  if (source.kind === 'credits' || source.kind === 'local_cli') return { model, modelDispatch }
   const { bindAgentToConnection } = await import('@/lib/model-dispatch')
   const subscriptionBindingId = await bindAgentToConnection(pool, scope, agentId, harness, source.connectionId, model)
   return { model, subscriptionBindingId, modelDispatch }

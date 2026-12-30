@@ -6,7 +6,14 @@ import { factoryWriteOriginAllowed } from './http';
 import { AgentProfileError } from './agent-profile-definition';
 import type { createFactoryStore } from './store';
 import { readFactoryFlow } from './public-flow';
+import { publicFactorySpecification } from './spec-evidence';
 import { factorySpecApprovalRequest, type createFactorySpecApproval } from './spec-approval';
+import { factorySpecRevisionRequest } from './spec-revision';
+
+const planDecision = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('approve_spec'), input: factorySpecApprovalRequest }),
+  z.strictObject({ operation: z.literal('revise_spec'), input: factorySpecRevisionRequest }),
+]);
 
 export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof createFactoryStore>, approveSpec: ReturnType<typeof createFactorySpecApproval>, req: {
   actor: FactoryHuman | null; authorization: string | null; method: string; taskId: string; origin: string | null; url: string; body?: unknown;
@@ -17,7 +24,7 @@ export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof cre
   if (req.method === 'POST' && !factoryWriteOriginAllowed(req)) return { status: 403, body: { error: 'originRejected' } };
   try {
     if (req.method === 'POST') {
-      const parsed = z.object({ operation: z.literal('approve_spec'), input: factorySpecApprovalRequest }).strict().safeParse(req.body);
+      const parsed = planDecision.safeParse(req.body);
       if (!parsed.success || parsed.data.input.binding.taskId !== req.taskId) return { status: 422, body: { error: 'factoryInvalid' } };
       return { status: 200, body: await approveSpec(req.actor,parsed.data.input) };
     }
@@ -26,8 +33,10 @@ export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof cre
       await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       const task = await store.readFlowTask(tx,req.actor.userId,req.taskId);
       const flow = await readFactoryFlow(tx,task);
+      const specification = task.issueId && flow.needsYou?.kind === 'spec_review'
+        ? await publicFactorySpecification(tx, task) : null;
       await tx.query('COMMIT');
-      return { status: 200, body: flow };
+      return { status: 200, body: specification ? { ...flow, specification } : flow };
     } catch (error) { await tx.query('ROLLBACK'); throw error; }
     finally { tx.release(); }
   } catch (error) {

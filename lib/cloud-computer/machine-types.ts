@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { AuthenticationError, NotFoundError, Sandbox, SandboxNotFoundError, type SandboxApiOpts, type SandboxInfo } from 'e2b'
+import { AuthenticationError, GuestUnresponsiveError, NotFoundError, Sandbox, SandboxNotFoundError, type SandboxApiOpts, type SandboxInfo } from 'e2b'
 import { readEnv } from '@/lib/env/server'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { isMachineSize, type MachineSize } from './machine-pricing'
@@ -127,7 +127,7 @@ export const isE2bSnapshotUnusable = (error: unknown): boolean =>
 
 export function isE2bDefinitiveRefusal(error: unknown): boolean {
   const cause = error instanceof E2BKeyError && error.cause ? error.cause : error
-  if (cause instanceof AuthenticationError || isE2bSandboxGone(cause)) return true
+  if (cause instanceof AuthenticationError || cause instanceof GuestUnresponsiveError || isE2bSandboxGone(cause)) return true
   const status = e2bErrorStatus(cause)
   return status === 400 || status === 401 || status === 403
 }

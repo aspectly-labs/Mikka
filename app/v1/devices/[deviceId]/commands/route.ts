@@ -38,6 +38,7 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     ...(request.headers.get(RUN_CONTROL_COMMANDS_HEADER) === '1' ? { runControlCommands: true } : {}),
     ...(request.headers.get(CODEX_GOAL_HEADER) === '1' ? { goalTokenId: caller.tokenId } : {}),
     mailboxNotices: request.headers.get(MAILBOX_NOTICE_HEADER) === '1',
+    inputTokenId: caller.tokenId,
     queued: device.enabled,
   }
   // The cheap check also refuses a revoked credential; the full read hands over work.

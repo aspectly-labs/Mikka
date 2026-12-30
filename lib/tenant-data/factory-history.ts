@@ -4,7 +4,7 @@ import { FACTORY_STAGES } from '../factory/contract'
 import { pgStatement } from './pg-statement'
 
 export function attemptHistory(task: { id: string; userId: string; issueId: string }) {
-  return pgStatement(sql`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
+  return pgStatement(sql`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",
       a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",
       a.output->>'requestEpoch' AS "requestEpoch",a.output->>'reasonCode' AS "reasonCode",
       r.status AS "runStatus",r."createdAt" AS "runCreatedAt",r."startedAt",r."finishedAt" AS "runFinishedAt",r."agentId",

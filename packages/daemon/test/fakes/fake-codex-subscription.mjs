@@ -85,7 +85,7 @@ lines.on("line", async (line) => {
     }
     if (prompt === 'ORIGINAL_QUESTION') {
       const args = JSON.parse(process.argv.find(value => value.startsWith('mcp_servers.mikka.args=')).slice('mcp_servers.mikka.args='.length))
-      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer', kind: 'external' } } }) + '\n', stdio: ['pipe', 'pipe', 'pipe'] })
+      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer' } } }) + '\n', stdio: ['pipe', 'pipe', 'pipe'] })
     }
     const fullComputer = prompt === 'FULL_COMPUTER' || prompt.startsWith('# FULL_COMPUTER\n')
     if (prompt === 'COMPUTER' || fullComputer) {

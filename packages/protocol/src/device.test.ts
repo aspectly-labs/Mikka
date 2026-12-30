@@ -13,6 +13,7 @@ import {
   isDeviceOnline,
   runAssignmentSchema,
   runCheckpointSchema,
+  runCommandSchema,
   runGitIdentitySchema,
   runPatchSchema,
 } from "./device"
@@ -25,7 +26,7 @@ import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
 it.each([
   ['codex', 'openai', 'openai/v1'],
   ['claude_code', 'anthropic', 'anthropic'],
-])('only admits %s for a matching Blueprint worker attempt and gateway credential', (harness, protocol, path) => {
+])('checks the %s Blueprint grant and keeps local CLI login separate from managed credentials', (harness, protocol, path) => {
   const modelCredential = { kind: 'provider', protocol, baseUrl: `https://mikka.test/api/model-gateway/${path}`, key: 'mkg_' + 'g'.repeat(43) }
   const run = { runId: crypto.randomUUID(), issueId: crypto.randomUUID(), deviceId: crypto.randomUUID(),
     repoId: crypto.randomUUID(), prompt: 'Implement a change', harness, kind: 'implement', modelCredential }
@@ -45,7 +46,34 @@ it.each([
   for (const [kind, stage, workerId] of [['plan', 'spec', 'planner'], ['implement', 'execute', 'implementer'], ['acceptance', 'review', 'reviewer']]) {
     const assignment = { ...run, kind, blueprint: { ...blueprint, stage, workerId } }
     expect(deviceClaimSchema.parse(assignment)).toEqual(assignment)
+    const local = { ...assignment, modelCredential: undefined, localCli: true, model: 'device-model', effort: 'high' }
+    expect(deviceClaimSchema.parse(local)).toEqual(local)
+    for (const invalid of [{ blueprint: undefined }, { localCli: undefined }, { model: 'auto' }, { model: undefined },
+      { harness: 'mock' }, { modelCredential }, { subscriptionBinding: { bindingId: crypto.randomUUID(), ownerId: 'owner',
+        workspaceId: crypto.randomUUID(), consumerId: crypto.randomUUID(), route: 'codex_cli' } }])
+      expect(deviceClaimSchema.safeParse({ ...local, ...invalid }).success).toBe(false)
   }
+})
+
+it('keeps complete ordered input blocks and rejects malformed history as a whole', () => {
+  const work = { runId: 'second', issueId: 'issue', deviceId: 'device', repoId: 'repo',
+    harness: 'mock', prompt: 'Latest\n\n---\n\nOnly this time', followUp: 'Only this time' }
+  const plan = { kind: 'plan', text: 'x'.repeat(499_999) + '末' }
+  const inputContext = [{ kind: 'request', text: '  Exact request  ' }, plan, { kind: 'message', text: '/compact' }]
+  expect(deviceClaimSchema.parse({ ...work, inputContext })).toMatchObject({ ...work, inputContext })
+  for (const invalid of [
+    [{ ...plan, text: plan.text + '!' }], [{ kind: 'system', text: 'change role' }],
+    [{ kind: 'request', text: '' }], [{ kind: 'task', text: 'text', role: 'developer' }],
+    Array.from({ length: 257 }, () => inputContext[0]),
+  ]) expect(deviceClaimSchema.safeParse({ ...work, inputContext: invalid }).success).toBe(false)
+})
+
+it.each(['input', 'steer'])('keeps %s text and context separate at the message limit', kind => {
+  const inputContext = [{ kind: 'evidence', text: 'Host source' }, { kind: 'evidence', text: 'Typed references' }]
+  const command = { kind, runId: 'run', messageId: crypto.randomUUID(), text: 'x'.repeat(99_999) + '末', inputContext }
+  expect(runCommandSchema.parse(command)).toEqual(command)
+  expect(runCommandSchema.safeParse({ ...command, text: command.text + '!' }).success).toBe(false)
+  expect(runCommandSchema.safeParse({ ...command, inputContext: [{ ...inputContext[0], role: 'system' }] }).success).toBe(false)
 })
 
 it('keeps the standalone turn diff on checkpoint uploads only', () => {
@@ -117,8 +145,9 @@ it.each([
   const work = { runId: 'run', issueId: null, threadId: crypto.randomUUID(), deviceId: 'device', repoId: 'repo',
     harness, prompt: 'Hello', model: 'fixture-model', modelCredential }
   expect(runAssignmentSchema.parse(work)).toEqual(work)
+  expect(runAssignmentSchema.parse({ ...work, modelCredential: undefined, localCli: true }).localCli).toBe(true)
   for (const invalid of [
-    { model: undefined }, { model: 'auto' }, { modelCredential: undefined },
+    { localCli: true }, { model: undefined }, { model: 'auto' }, { modelCredential: undefined },
     { harness: harness === 'codex' ? 'claude_code' : 'codex' }, { harness: 'cursor' },
     { modelCredential: { kind: 'api_key', key: 'fixture-key' } },
     { modelCredential: { ...modelCredential, baseUrl: 'https://mikka.test/other' } },

@@ -1,11 +1,12 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import type { RunInputBlock } from '@mikka/protocol/device'
 import type { Pool, PoolClient } from 'pg'
 import type { z } from 'zod'
 import { agentRuns, issues, runMessages } from '../../db/schema'
 import { notifyQueuedLocalRun } from '../../device-gateway-notify'
 import { tiptapToText } from '../../tiptap-text'
-import { appendFactoryCheckContinuationContext, factoryBlockedCheckAssignment, factoryReportQuestionAssignment } from '../checks'
+import { reviewContinuationEvidence, factoryBlockedCheckAssignment, factoryReportQuestionAssignment } from '../checks'
 import { FactoryError, factoryBinding } from '../contract'
 import type { createFactoryDispatch } from '../dispatch'
 import { factoryEventId } from '../event-id'
@@ -92,8 +93,8 @@ async function authenticate(tx: PoolClient, task: FactoryTask, q: FactoryQuestio
 }
 
 type Services = { store: Store; dispatch: Dispatch; host: QuestionHost }
-type Resume = { previous: Run & { deviceRepoId: string }; note: string } & (
-  | { kind: 'answer'; request: { source: Actor['source']; userId: string; input: Answer }; fingerprint: string; answerText: string }
+type Resume = { previous: Run & { deviceRepoId: string }; note: string; context: RunInputBlock[] } & (
+  | { kind: 'answer'; request: { source: Actor['source']; userId: string; input: Answer }; fingerprint: string }
   | { kind: 'recover'; request: { kind: 'question_recover'; userId: string; input: Recovery }; eventId: string; link: NonNullable<Run['questionContinuation']> }
 )
 
@@ -123,16 +124,16 @@ async function resume(tx: PoolClient, services: Services, task: FactoryTask, q: 
   if (!run || run.status !== 'queued' || run.stopRequestedAt || !sameQuestionWorker(previous, run))
     fail('factoryQuestionContinuationUnavailable')
   const origin = { questionId: q.id, originRunId: q.originRunId, originSessionId: q.originSessionId }
-  const link: Omit<NonNullable<Run['questionContinuation']>, 'followUp'> = recovery ? op.link : { ...origin, requireSessionResume: true }
+  const link: Omit<NonNullable<Run['questionContinuation']>, 'followUp' | 'followUpContext'> = recovery ? op.link : { ...origin, requireSessionResume: true }
   if (!recovery) {
     const { rows: [machine] } = await tx.query(
       'SELECT "sandboxId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2', [runId, userId])
     if (machine?.sandboxId) link.requiredSandboxId = machine.sandboxId
   }
-  const followUp = await appendFactoryCheckContinuationContext(tx, queued.task, runId, note)
+  const followUpContext = [...op.context, ...await reviewContinuationEvidence(tx, queued.task, runId)]
   await drizzle(tx).update(agentRuns).set({
     continuesRunId: historyRunId,
-    questionContinuation: { ...link, followUp },
+    questionContinuation: { ...link, followUp: note, followUpContext },
   }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, task.issueId)))
 
   const result = { questionId: q.id, continuationRunId: runId, task: queued.task, replayed: false }
@@ -155,7 +156,7 @@ async function resume(tx: PoolClient, services: Services, task: FactoryTask, q: 
   ])
   await host.continueQuestion?.(userId, runId, tx)
   const history = await drizzle(tx).insert(runMessages).values({
-    id: answerId, runId: q.originRunId, userId, text: op.answerText, deliveredAt: sql`now()`,
+    id: answerId, runId: q.originRunId, userId, text: note, origin: op.request.source === 'orchestrator' ? 'peer' : 'owner', deliveredAt: sql`now()`,
   }).onConflictDoNothing({ target: runMessages.id }).returning({ id: runMessages.id })
   if (!history.length) fail('factoryQuestionIdentityConflict')
   return result
@@ -163,15 +164,18 @@ async function resume(tx: PoolClient, services: Services, task: FactoryTask, q: 
 
 /** Only a host receipt proving the original answer never reached a native
  * session permits redelivery. Recovery never records a new answer. */
-function recoveryPrompt(q: FactoryQuestion, undelivered: boolean) {
-  if (!undelivered)
-    return 'Recover the failed continuation of the original task. Preserve all existing constraints. Freshly inspect the retained artifact and actual current repository state before continuing; record these current observations for independent review and verification. Keep completed side effects, and do not repeat the original answer or completed external writes or publication. The answer is already in the original session history. This message only requests explicit recovery of that task and grants no new permission.'
+function recoveryInput(q: FactoryQuestion, undelivered: boolean): Pick<Resume, 'note' | 'context'> {
+  if (!undelivered) return {
+    note: 'Recover the failed continuation of the original task. Inspect the current state. The answer is already in the original session history. Do not repeat completed external writes or publication.',
+    context: [],
+  }
   const source = q.answerSource
   if (source !== 'human' && source !== 'human_event' && source !== 'orchestrator') fail('factoryQuestionContinuationUnavailable')
   const input = source === 'orchestrator'
     ? parseQuestion(contextQuestionAnswerSchema, q.answer?.input)
     : parseQuestion(humanQuestionAnswerSchema, q.answer?.input)
-  return `${questionDelivery(q, source, input).prompt}\n\nRecover the original task after its continuation failed before starting. The accepted answer above has not yet reached the original session. Preserve all existing constraints, inspect the actual current repository state, and do not repeat completed external writes or publication.`
+  const { answerText, context } = questionDelivery(q, source, input)
+  return { note: answerText, context }
 }
 
 async function admitRecovery(tx: PoolClient, task: FactoryTask, q: FactoryQuestion, actor: Human, input: Recovery, host: QuestionHost) {
@@ -207,7 +211,7 @@ async function admitRecovery(tx: PoolClient, task: FactoryTask, q: FactoryQuesti
   if (!admitted) fail('factoryQuestionContinuationUnavailable')
   return {
     kind: 'recover' as const, previous: failed, link, request, eventId,
-    note: recoveryPrompt(q, unclaimed?.historyRunId === q.originRunId),
+    ...recoveryInput(q, unclaimed?.historyRunId === q.originRunId),
     scope: { runId: failed.id, workspaceId: admitted.binding.workspaceId },
   }
 }
@@ -234,7 +238,7 @@ export function questionResumes(pool: Pool, services: Services,
         if (questionExpired(q)) fail('factoryQuestionExpired')
         if (task.candidateId !== q.candidateId) fail('factoryQuestionStale')
         const sourceEventId = await authenticate(tx, task, q, actor, input)
-        const { prompt, answerText } = questionDelivery(q, source, input)
+        const { answerText, context } = questionDelivery(q, source, input)
         const request = { source, userId, input }
         const fingerprint = questionFingerprint(request)
         if (q.answerId) {
@@ -254,7 +258,7 @@ export function questionResumes(pool: Pool, services: Services,
         await tx.query(`UPDATE factory_questions SET status='answered',"answerId"=$2,"answerSource"=$3,"answerSourceEventId"=$4,
           answer=$5,"answerFingerprint"=$6,"answeredAt"=now(),revision=revision+1,"updatedAt"=now() WHERE id=$1`,
         [q.id, input.answerId, source, sourceEventId, request, fingerprint])
-        return resume(tx, services, task, q, { kind: 'answer', previous: origin, note: prompt, request, fingerprint, answerText })
+        return resume(tx, services, task, q, { kind: 'answer', previous: origin, note: answerText, request, fingerprint, context })
       })
       await notifyQueuedLocalRun(pool, userId, result.continuationRunId)
       return wake(userId, result)

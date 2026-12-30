@@ -75,3 +75,59 @@ test('E2B tiers price at-cost per awake second with zero cost when paused', () =
   assert.equal(e2bAwakeSecondsMicroUsd(smallPrice.hourlyMicroUsd, 60), 1_920)
   assert.equal(e2bAwakeSecondsMicroUsd(mediumPrice.hourlyMicroUsd, 300), 19_200)
 })
+
+test('machine admission preserves billing refusals and requires a matching receipt before starting', async t => {
+  const chunk = { ownerId: 'owner', workspaceId: 'workspace', runId: 'run', operationId: 'op', index: 0 }
+  const cf = { ...chunk, provider: 'cloudflare', size: 'standard-3' } as const
+  const { PaidResourceError } = await import('../abuse/policy')
+  let refusal: Error | undefined
+  let scoped = true, commit = false
+  let receipt: { model: string; outcome: null; state: string } | undefined
+  const reserve = t.mock.fn(async (_payer: string, model: string) => {
+    if (commit) receipt = { model, outcome: null, state: 'settled' }
+    if (refusal) throw refusal
+  })
+  const pool = { query: async (sql: string) => ({
+    rows: scoped && sql.includes('SELECT thread_id') ? [{ thread_id: 'thread' }] : receipt ? [receipt] : [],
+  }) } as unknown as import('pg').Pool
+  const hostedUsage = { metered: true, reserve }
+  t.mock.module('../db/index.ts', { namedExports: { pool } })
+  t.mock.module('../abuse/runtime.ts', { namedExports: { hostedUsage } })
+  t.mock.module('../credit-shares.ts', { namedExports: {
+    withSharedCredits: (payer: string, attempt: (id: string) => Promise<unknown>) => attempt(payer),
+  } })
+  t.mock.module('./sponsored-task.ts', { namedExports: { releaseGrant: async () => ({}) } })
+  t.mock.module('../eve/cloudflare-task-bridge.ts', { namedExports: { readCloudflareComputeMeter: async () => assert.fail('no provider I/O') } })
+  const { holdCloudflareCompute } = await import('./cloudflare-compute-billing')
+  const { fundE2BChunk } = await import('./machine-billing')
+  await assert.rejects(holdCloudflareCompute(pool, { ...cf, size: 'standard-4-16' }), { code: 'usage_cost_unavailable' })
+  for (const fund of [
+    () => fundE2BChunk({ ...chunk, provider: 'e2b', size: 'medium', hourlyMicroUsd: 230_400 }),
+    () => holdCloudflareCompute(pool, cf),
+  ]) {
+    for (const code of ['platform_paused', 'billing_authorization_revoked', 'usage_budget_exhausted',
+      'usage_cost_unavailable', 'points_exhausted', 'usage_concurrency_limit', 'usage_in_progress'] as const) {
+      refusal = new PaidResourceError(code)
+      await assert.rejects(fund(), { code })
+    }
+    refusal = new Error('storage offline')
+    await assert.rejects(fund(), error => error === refusal)
+    const attempts = reserve.mock.callCount()
+    scoped = false
+    await assert.rejects(fund(), { code: 'billing_scope_missing' })
+    scoped = true
+    hostedUsage.metered = false
+    await assert.rejects(fund(), { code: 'platform_paused' })
+    hostedUsage.metered = true
+    assert.equal(reserve.mock.callCount(), attempts)
+    refusal = undefined
+    await assert.rejects(fund(), { code: 'usage_cost_unavailable' })
+    commit = true
+    refusal = new PaidResourceError('usage_in_progress')
+    await fund() // Concurrent commit confirmed by a matching receipt.
+    await fund() // A retry must reuse it without reserving again.
+    assert.equal(reserve.mock.callCount(), attempts + 2)
+    receipt = undefined
+    commit = false
+  }
+})

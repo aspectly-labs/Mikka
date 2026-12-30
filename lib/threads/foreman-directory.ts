@@ -56,7 +56,7 @@ export const [currentWorkForeman] = pgStatement(sql`SELECT t.id,t.title,t.bot_id
 // under the same thread access rules, independent of today's active attempt.
 export const [answeredWorkForeman] = pgStatement(sql`SELECT
      t.id,t.title,t.owner_id,t.workspace_id,t.bot_id,q.attempt_id,q.response,
-     a.attempt_id AS reply_id,a.created_at
+     a.attempt_id AS reply_id,a.created_at,a.message AS answer
    ${threadSource} AND fm_t.status<>'revoked'
    JOIN factory_thread_turns q ON q.thread_id=t.id AND q.bot_id=t.bot_id AND q.owner_id=t.owner_id
      AND q.workspace_id=t.workspace_id AND q.environment_id=t.environment_id AND q.outcome='question'
@@ -88,16 +88,3 @@ export const unassignedForemanRoots = `SELECT 'run'::text, '[]'::jsonb, fm.id,fa
     settings.days,settings."keepPins",fm.meta,fm.state
   FROM foreman fm CROSS JOIN thread_settings settings
   WHERE fm.unassigned`
-
-export async function readForemanTitles(database: import('./read').ThreadQueryable,
-  reader: import('../conversation-workspace').ConversationReader, workspaceId: string, ids: string[]) {
-  const { taskReaderScope } = await import('../task-workspace')
-  const { withConversationWorkspace } = await import('../conversation-workspace')
-  const { userId } = taskReaderScope(reader)
-  return await withConversationWorkspace(reader, workspaceId, async () => {
-    const rows = await database.query(`SELECT fm.id AS "threadId",fm.title FROM (${foremanDirectorySql('$1','$2')}) fm
-      WHERE fm.id=ANY($3::uuid[]) AND fm.title IS NOT NULL AND fm.unassigned`,
-    [userId,workspaceId,ids])
-    return rows.rows as {threadId: string; title: string}[]
-  }) ?? []
-}

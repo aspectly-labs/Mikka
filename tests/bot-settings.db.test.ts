@@ -12,6 +12,9 @@ test('bot settings', { skip: !dbUrl }, async t => {
   const { createOwnedBot } = await import('../lib/bot-create')
   const { updateOwnedBot } = await import('../lib/bot-update')
   const store = await import('../lib/bot-settings-store')
+  const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
+  const { createWorkspaceWorker, getWorkspaceWorker, listWorkspaceWorkers, updateWorkspaceWorker } = await import('../lib/factory/worker-service')
+  const profiles = new AgentProfileStore(pool)
   const access = await import('../lib/bot-access')
   const { botRepository } = await import('../lib/bot-environment')
   const { backfillBotEnvironments, MIGRATION_ACTOR } = await import('../scripts/bot-environment-backfill.mjs')
@@ -138,7 +141,12 @@ test('bot settings', { skip: !dbUrl }, async t => {
     const device = randomUUID(), theirs = randomUUID()
     await pool.query(`insert into devices (id,"ownerId",name,kind,enabled) values ($1,$2,'mine','local',true),($3,$4,'theirs','local',true)`, [device, owner, theirs, member])
     await updateOwnedBot(me, { botId: bot, crewTarget: { kind: 'device', deviceId: device }, defaultAgent: 'codex', runsOn: { kind: 'device', deviceId: device, checkout: 'worktree' } })
-    assert.deepEqual(await store.botDispatchDefaults(pool, bot), { crewTarget: { kind: 'device', deviceId: device }, defaultAgent: 'codex', defaultProfileId: null, repository: 'v2/github.com/acme/web' })
+    const { ownedBotRepository } = await import('../lib/bot-environment')
+    assert.equal(await ownedBotRepository(me.ownerId, me.workspaceId, bot), 'v2/github.com/acme/web')
+    assert.equal(await ownedBotRepository(member, me.workspaceId, bot), null)
+    assert.partialDeepStrictEqual(await store.readOwnedBotSettings(pool, me, bot), {
+      crewTarget: { kind: 'device', deviceId: device }, defaultAgent: 'codex', defaultProfileId: null, defaultPlannerId: null,
+    })
     await rejects(updateOwnedBot(me, { botId: bot, crewTarget: { kind: 'device', deviceId: theirs } }), 'botTargetUnavailable')
     await rejects(updateOwnedBot(me, { botId: bot, runsOn: { kind: 'device', deviceId: theirs, checkout: 'linked' } }), 'botTargetUnavailable')
     // A disabled or removed computer is not one a Bot can name, nor is one whose owner is no longer a member here.
@@ -156,39 +164,86 @@ test('bot settings', { skip: !dbUrl }, async t => {
     await updateOwnedBot(me, { botId: bot, crewTarget: { kind: 'cloud', provider: 'cloudflare' } })
     assert.deepEqual((await row(bot)).crewTarget, { kind: 'cloud', provider: 'cloudflare' })
     await updateOwnedBot(me, { botId: bot, crewTarget: null, defaultAgent: null, runsOn: null })
-    assert.deepEqual(await store.botDispatchDefaults(pool, bot), { crewTarget: null, defaultAgent: null, defaultProfileId: null, repository: 'v2/github.com/acme/web' })
+    assert.equal(await ownedBotRepository(me.ownerId, me.workspaceId, bot), 'v2/github.com/acme/web')
+    assert.partialDeepStrictEqual(await store.readOwnedBotSettings(pool, me, bot), {
+      crewTarget: null, defaultAgent: null, defaultProfileId: null, defaultPlannerId: null,
+    })
   })
 
-  await t.test('each Bot dispatches with its saved profile unless the task chooses one', async () => {
-    const { PATCH } = await import('../app/api/bots/[botId]/route')
+  await t.test('Worker roles survive partial edits and legacy profile writes, with independent versions and idempotency', async () => {
+    const input = { name: 'Design', capabilityRole: 'analyst', instructions: 'Write acceptance criteria', skills: ['systematic-debugging'], requestId: randomUUID() }
+    const planner = await createWorkspaceWorker(profiles, me, input)
+    assert.equal((await createWorkspaceWorker(profiles, me, input)).id, planner.id)
+    await assert.rejects(createWorkspaceWorker(profiles, me, { ...input, capabilityRole: 'implementer' }), { code: 'agentProfileRequestConflict' })
+    const edit = (patch: object) => updateWorkspaceWorker(profiles, me, planner.id, { name: 'Plan', version: 1, ...patch })
+    await assert.rejects(edit({ capabilityRole: 'implementer' }), { code: 'agentProfilePinConflict' })
+    await assert.rejects(edit({ stageIds: ['implement'] }), { code: 'agentProfilePinConflict' })
+    const saved = await edit({})
+    assert.equal(saved.version, 2)
+    assert.equal(saved.capabilityRole, 'analyst')
+    assert.deepEqual(saved.stageIds, ['spec'])
+    assert.deepEqual(saved.skills, input.skills)
+    assert.equal(saved.instructions, input.instructions)
+    await assert.rejects(edit({ enabled: false }), { code: 'agentProfileVersionConflict' })
+    const legacy = { name: 'Legacy', roles: ['implementer'], harness: 'codex', effort: 'high', skills: input.skills }
+    const changed = await profiles.update(me, planner.id, 2, legacy)
+    assert.deepEqual(changed.roles, ['planner'])
+    assert.equal(changed.harness, 'auto')
+    assert.deepEqual(changed.model, { mode: 'inherit' })
+    assert.equal(changed.effort, undefined)
+    assert.deepEqual((await profiles.history(me, planner.id)).map(record => record.definition.roles), [['planner'], ['planner'], ['planner']])
+    const other = await profiles.create(me, { name: 'Legacy creator', roles: ['planner'] })
+    await profiles.update(me, other.id, 1, { name: 'Legacy editor', roles: ['planner'] })
+    assert.equal((await getWorkspaceWorker(profiles, me, other.id)).capabilityRole, 'implementer')
+    await assert.rejects(edit({ version: 3, skills: ['unknown-skill'] }), { code: 'agentProfileSkillUnavailable' })
+    await profiles.archive(me, planner.id, 3)
+    await assert.rejects(edit({ version: 4 }), { code: 'agentProfileArchived' })
+  })
+
+  await t.test('each Bot stores independent Planner and Implementer defaults by Worker ID', async () => {
+    const { GET, PATCH } = await import('../app/api/bots/[botId]/route')
     const { inRequest, threadActionSession } = await import('./support/thread-action-request')
-    const { withBotDispatchDefaults } = await import('../lib/bot-settings')
+    const { assignedTaskWorker } = await import('../lib/coordinator/task-worker')
     const { setOwnedBotArchived } = await import('../lib/bot-lifecycle')
-    const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
-    const profiles = new AgentProfileStore(pool)
-    const writer = await profiles.create(me, { name: 'Writer' })
-    const reviewer = await profiles.create(me, { name: 'Reviewer' })
+    const create = (capabilityRole: 'analyst' | 'implementer', scope = me) =>
+      createWorkspaceWorker(profiles, scope, { name: 'Same name', capabilityRole })
+    const [planner, analyst, writer, editor] = await Promise.all([create('analyst'), create('analyst'), create('implementer'), create('implementer')])
+    const workers = [planner, analyst, writer, editor]
+    const { seedWorkerAssignments } = await import('./support/worker-routing')
+    await seedWorkerAssignments(pool, me, {
+      place: 'cloud', harness: 'codex', model: 'gpt-5', source: { kind: 'subscription', connectionId: randomUUID() },
+    }, ['implementer', ...workers.map(worker => worker.id)])
+    assert.equal(new Set(workers.map(worker => worker.id)).size, 4)
+    const listed = new Map((await listWorkspaceWorkers(profiles, me)).map(worker => [worker.id, worker]))
+    for (const [i, worker] of workers.entries()) {
+      assert.equal(listed.get(worker.id)?.capabilityRole, i < 2 ? 'analyst' : 'implementer')
+      assert.deepEqual(listed.get(worker.id)?.stageIds, i < 2 ? ['spec'] : ['implement'])
+    }
     const first = await createOwnedBot(me, { name: 'Drafts', shape: 'cercle', environmentId: defaultEnv })
-    const second = await createOwnedBot(me, { name: 'Reviews', shape: 'cercle', environmentId: apiEnv })
+    const second = await createOwnedBot(me, { name: 'Reviews', shape: 'cercle', environmentId: apiEnv, defaultPlannerId: analyst.id, defaultProfileId: editor.id })
     const session = await threadActionSession(owner, ws.id)
-    const assign = async (botId: string, defaultProfileId: string | null, status = 200) => {
+    const detail = async (botId: string, patch?: { defaultProfileId?: string | null; defaultPlannerId?: string | null }, status = 200) => {
       const request = new Request(`${session.headers.origin}/api/bots/${botId}?workspaceId=${ws.id}`, {
-        method: 'PATCH', headers: { ...session.headers, 'content-type': 'application/json' },
-        body: JSON.stringify({ defaultProfileId }),
+        method: patch ? 'PATCH' : 'GET', headers: { ...session.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
       })
-      const response = await inRequest(request, () => PATCH(request, { params: Promise.resolve({ botId }) }))
+      const response = await inRequest(request, () => (patch ? PATCH : GET)(request, { params: Promise.resolve({ botId }) }))
       const body = await response.json()
       assert.equal(response.status, status, JSON.stringify(body))
-      if (status === 200) assert.deepEqual([body.id, body.defaultProfileId], [botId, defaultProfileId])
+      if (status === 200) assert.equal(body.id, botId)
       else assert.deepEqual(body, { error: status === 404 ? 'botNotFound' : 'botTargetUnavailable' })
+      return [body.defaultPlannerId, body.defaultProfileId]
     }
     const dispatched = async (botId: string, profileId?: string) =>
-      withBotDispatchDefaults({ profileId }, await store.botDispatchDefaults(pool, botId)).profileId
-    await assign(first.id, writer.id)
-    await assign(second.id, reviewer.id)
+      (await assignedTaskWorker(pool, { ...me, botId }, 'execute', profileId)).profileId
+    assert.deepEqual(await detail(first.id), [null, null])
+    assert.deepEqual(await detail(first.id, { defaultPlannerId: planner.id, defaultProfileId: writer.id }), [planner.id, writer.id])
+    assert.deepEqual(await detail(second.id), [analyst.id, editor.id])
+    assert.equal((await assignedTaskWorker(pool, { ...me, botId: first.id }, 'spec')).profileId, planner.id)
+    assert.equal((await assignedTaskWorker(pool, { ...me, botId: second.id }, 'spec')).profileId, analyst.id)
     assert.equal(await dispatched(first.id), writer.id)
-    assert.equal(await dispatched(second.id), reviewer.id)
-    assert.equal(await dispatched(first.id, reviewer.id), reviewer.id)
+    assert.equal(await dispatched(second.id), editor.id)
+    assert.equal(await dispatched(first.id, editor.id), editor.id)
     assert.equal(await dispatched(second.id, 'default'), 'default')
 
     const disabled = await profiles.create(me, { name: 'Disabled', enabled: false })
@@ -197,40 +252,50 @@ test('bot settings', { skip: !dbUrl }, async t => {
     const teammate = await profiles.create({ ...me, ownerId: member }, { name: 'Teammate' })
     const elsewhere = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
     const external = await profiles.create({ ...me, workspaceId: elsewhere.id }, { name: 'Elsewhere' })
-    for (const profile of [disabled, retired, teammate, external]) await assign(first.id, profile.id, 400)
+    for (const profile of [planner, disabled, retired, teammate, external]) await detail(first.id, { defaultProfileId: profile.id }, 400)
+    for (const profile of [writer, await create('analyst', { ...me, ownerId: member }), await create('analyst', { ...me, workspaceId: elsewhere.id })])
+      await detail(first.id, { defaultPlannerId: profile.id, defaultProfileId: editor.id }, 400)
     await rejects(updateOwnedBot({ ...me, ownerId: member }, { botId: first.id, defaultProfileId: teammate.id }), 'botNotFound')
     await rejects(updateOwnedBot({ ...me, workspaceId: elsewhere.id }, { botId: first.id, defaultProfileId: external.id }), 'botNotFound')
-    assert.equal((await store.readOwnedBotSettings(pool, me, first.id))?.defaultProfileId, writer.id)
+    assert.deepEqual(await detail(first.id), [planner.id, writer.id])
 
     await setOwnedBotArchived(me, first.id, true)
-    await assign(first.id, reviewer.id, 404)
-    await assign(first.id, null, 404)
-    await assign(first.id, disabled.id, 404)
+    for (const patch of [{ defaultProfileId: editor.id }, { defaultProfileId: null }, { defaultProfileId: disabled.id },
+      { defaultPlannerId: analyst.id }, { defaultPlannerId: null }]) await detail(first.id, patch, 404)
     await setOwnedBotArchived(me, first.id, false)
-    assert.equal(await dispatched(first.id), writer.id)
-    await assign(first.id, null)
+    assert.deepEqual(await detail(first.id, { defaultProfileId: null }), [planner.id, null])
     assert.equal(await dispatched(first.id), undefined)
     assert.equal(await dispatched(first.id, writer.id), writer.id)
-    assert.equal(await dispatched(second.id), reviewer.id)
+    await profiles.update(me, planner.id, 1, { name: 'Inactive', enabled: false })
+    await detail(second.id, { defaultPlannerId: planner.id }, 400)
+    await profiles.archive(me, planner.id, 2)
+    await detail(second.id, { defaultPlannerId: planner.id }, 400)
+    assert.deepEqual(await detail(first.id), [planner.id, null])
+    assert.deepEqual(await detail(first.id, { defaultPlannerId: null }), [null, null])
+    assert.deepEqual(await detail(second.id), [analyst.id, editor.id])
   })
 
   await t.test('a profile assignment waiting on a concurrent Bot archive cannot change the restored Bot', async () => {
-    const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
     const { archiveBotInScope } = await import('../lib/tenant-data/bot-ownership')
-    const profile = await new AgentProfileStore(pool).create(me, { name: 'Pending assignment' })
+    const profile = await profiles.create(me, { name: 'Pending assignment' })
+    const planner = await createWorkspaceWorker(profiles, me, { name: 'Plan', capabilityRole: 'analyst' })
     const bot = await createOwnedBot(me, { name: 'Concurrent archive', shape: 'cercle', environmentId: defaultEnv })
     const writer = await pool.connect()
     try {
       await writer.query('BEGIN')
       const { rows: [{ pid }] } = await writer.query('SELECT pg_backend_pid() AS pid')
       await archiveBotInScope(writer, me, bot.id, true)
-      const change = rejects(updateOwnedBot(me, { botId: bot.id, defaultProfileId: profile.id }), 'botNotFound')
+      const change = rejects(updateOwnedBot(me, { botId: bot.id, defaultProfileId: profile.id, defaultPlannerId: planner.id }), 'botNotFound')
       await waitForBotWrite(pid)
+      // Disabling or archiving either Worker must wait for the assignment to finish.
+      for (const id of [profile.id, planner.id]) await assert.rejects(
+        pool.query('SELECT id FROM factory_agent_profiles WHERE id=$1 FOR UPDATE NOWAIT', [id]), { code: '55P03' })
       await writer.query('COMMIT')
       await change
     } finally { await writer.query('ROLLBACK'); writer.release() }
     await archiveBotInScope(pool, me, bot.id, false)
-    assert.equal((await row(bot.id)).defaultProfileId, null)
+    const restored = await row(bot.id)
+    assert.deepEqual([restored.defaultPlannerId, restored.defaultProfileId], [null, null])
   })
 
   await t.test('effort sits beside the model choice and keeps it', async () => {
@@ -296,10 +361,14 @@ test('bot settings', { skip: !dbUrl }, async t => {
   })
 
   await t.test('transfer hands the Bot and its access policy to another member', async () => {
-    const bot = (await createOwnedBot(me, { name: 'Handed', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member] })).id
+    const planner = await createWorkspaceWorker(profiles, me, { name: 'Scoped plan', capabilityRole: 'analyst' })
+    const worker = await createWorkspaceWorker(profiles, me, { name: 'Scoped implementation' })
+    const bot = (await createOwnedBot(me, { name: 'Handed', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member],
+      defaultPlannerId: planner.id, defaultProfileId: worker.id })).id
     await rejects(access.transferBotOwnership(actor, bot, outsider), 'workspaceAccessDenied')
     assert.deepEqual(await access.transferBotOwnership(actor, bot, member), { id: bot, ownerId: member })
-    assert.equal((await row(bot)).ownerId, member)
+    const transferred = await row(bot)
+    assert.deepEqual([transferred.ownerId, transferred.defaultPlannerId, transferred.defaultProfileId], [member, null, null])
     const policy = (await pool.query(`select "ownerId",visibility from resource_access_policies where kind='bot' and id=$1`, [bot])).rows[0]
     assert.deepEqual(policy, { ownerId: member, visibility: 'shared' })
     assert.deepEqual((await access.botAccess(actor, bot)).subscribers, [], 'the new owner no longer follows their own Bot')

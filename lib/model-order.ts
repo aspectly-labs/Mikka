@@ -83,7 +83,7 @@ export interface OrderView {
   /** Connected subscriptions and usable API keys here: none means 优先使用的模型 says to connect one (C8). */
   credentials: number
   entries: OrderRow[]
-  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; accountLabel?: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
+  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; workerCloudAvailable: boolean; accountLabel?: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
   /** Devices that take part (参与调度 on). */
   devices: number
   /** 云端: the person's own E2B cloud would take a run now. */
@@ -97,12 +97,11 @@ export interface OrderView {
   /** 会先用: where a new run would go now, by the same plan as dispatch; null when nowhere. */
   first: { kind: 'cloud' } | { kind: 'device'; id: string; name: string; server: boolean } | null
   /** Explicit thread choices, independent of the account's automatic dispatch preference. */
-  threadDevices: { id: string; name: string; harnesses: OrderHarness[] }[]
 }
 
 /** The prompt's display facts; never a model admission or dispatch authority. */
 export type OrderContextView = Pick<OrderView, 'location' | 'preferredHarness' | 'entries' | 'cloudReady' | 'cloudModels'> & {
-  candidates: Omit<OrderView['candidates'][number], 'capabilities' | 'speedModes'>[]
+  candidates: Omit<OrderView['candidates'][number], 'capabilities' | 'speedModes' | 'workerCloudAvailable'>[]
 }
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal) => Promise<void>
@@ -167,6 +166,7 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
   for (const entry of entries) {
     // A Mikka 额度 model runs through the model gateway, which charges or refuses
     // each request itself (decision 2026-11-15-2000).
+    if (entry.source.kind === 'local_cli') { states.set(entry.id, { credential: { usable: false, reason: 'missing' }, provider: 'local_cli' }); continue }
     if (entry.source.kind === 'credits') { states.set(entry.id, { credential: gateway, provider: 'mikka' }); continue }
     if (entry.source.kind === 'subscription') {
       const row = connections.get(entry.source.connectionId)
@@ -243,6 +243,17 @@ export async function modelAccountLabels(query: Query, scope: OrderScope) {
   ])
 }
 
+/** A Worker's explicit location is independent of the account's preferred
+ * location. Only a configured provider and supported image may be offered. */
+export async function workerCloudAvailable(query: Query, scope: OrderScope, entry: Pick<OrderEntry,'harness'|'model'|'source'>) {
+  const { cloudReady } = await import('./rule-dispatch')
+  const target = {...scope,botId:null,harness:entry.harness}
+  if (await cloudReady(query,target,'task') && cloudModelSupport(entry,'task')==='ready') return true
+  const { taskProviderSelectionConfigured } = await import('./cloud-computer/task-provider-admission')
+  return taskProviderSelectionConfigured(scope.workspaceId) && cloudModelSupport(entry,'cloudflare_task')==='ready' &&
+    await cloudReady(query,target,'cloudflare_task')
+}
+
 /** The page: credentials' candidates, the list with each entry's status, and 运行位置.
  * A display caller may share its own device read; execution/dispatch never consumes this projection. */
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
@@ -293,6 +304,15 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     candidates: menuCandidates,
   }
   if (projection === 'context') return context
+  // Template support is shared by a harness and credential kind. A BYOK
+  // entry cannot inherit eligibility from an available subscription.
+  const availability = new Map<string, Promise<boolean>>()
+  const workerCandidates = await Promise.all(menuCandidates.map(async candidate => {
+    const key = candidate.harness + ':' + candidate.source.kind
+    const ready = availability.get(key) ?? workerCloudAvailable(query, scope, candidate)
+    availability.set(key, ready)
+    return { ...candidate, workerCloudAvailable: await ready }
+  }))
   const usable = runnable.filter(entry => credential(entry).usable)
   const names = accountDisplayLabels(devices.map(device => [device.id, device.name] as const))
   const visibleDevices = devices.map(device => ({ ...device, name: names.get(device.id)! }))
@@ -317,12 +337,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
       }),
     },
     first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: names.get(firstDevice.id)!, server: firstDevice.server } : null,
-    threadDevices: visibleDevices.flatMap(device => {
-      const harnesses = [...new Set(order.entries.map(entry => entry.harness))].filter(harness =>
-        planDispatch({ entries: order.entries, harness, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device')
-      return harnesses.length ? [{ id: device.id, name: device.name, harnesses }] : []
-    }),
     entries: context.entries,
-    candidates: menuCandidates,
+    candidates: workerCandidates,
   }
 }

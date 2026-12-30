@@ -8,6 +8,7 @@ import {
   handleFactoryWorkerUpdate,
   handleFactoryWorkersCreate,
   handleFactoryWorkersList,
+  workerWorkspaceId,
 } from './worker-http'
 import type { WorkerProfileStore } from './worker-service'
 
@@ -32,6 +33,43 @@ function makeStoredProfile(overrides: Partial<AgentProfile> = {}): AgentProfile 
     ...overrides,
   }
 }
+
+test('worker workspace selectors agree before the server checks membership', () => {
+  const id = randomUUID()
+  const select = (query: string, active?: string) => workerWorkspaceId({
+    request: new Request('https://mikka.example/api/factory/workers?' + query, {
+      headers: active ? { 'x-mikka-workspace-id': active } : {},
+    }),
+  })
+  assert.equal(select('workspaceId=' + id, id.toUpperCase()), id)
+  assert.equal(select('workspaceId=' + id), id)
+  assert.equal(select('', id), undefined, 'the common guard reads the active header')
+  for (const query of ['workspaceId=' + randomUUID(), 'workspaceId=', 'workspaceId=' + id + '&workspaceId=' + id]) {
+    assert.throws(() => select(query, id), { code: 'workspaceAccessDenied' })
+  }
+})
+
+test('worker mutations pass presentation marks separately from content and routing', async () => {
+  const scope = { ownerId: 'owner', workspaceId: randomUUID() }
+  const stored = makeStoredProfile()
+  const seen: unknown[] = []
+  const store: WorkerProfileStore = {
+    list: async () => [stored],
+    get: async () => stored,
+    create: async (_scope, _input, _id, mark) => { seen.push(['create', mark]); return stored },
+    update: async (_scope, _id, _version, _input, mark) => { seen.push(['update', mark]); return stored },
+    archive: async () => { throw new Error('unused') },
+  }
+  const mark = { icon: 'lens', color: 'teal' }
+  const name = stored.name
+  assert.equal((await handleFactoryWorkersCreate(store, scope, { name, mark }, 'create')).status, 201)
+  for (const invalid of [{ icon: 'skull' }, { color: 'red' }]) {
+    assert.equal((await handleFactoryWorkersCreate(store, scope, { name, mark: invalid }, 'invalid')).status, 400)
+  }
+  assert.equal((await handleFactoryWorkerUpdate(store, scope, stored.id, { name, version: 1 }, 'keep')).status, 200)
+  assert.equal((await handleFactoryWorkerUpdate(store, scope, stored.id, { name, version: 1, mark: { icon: null } }, 'clear')).status, 200)
+  assert.deepEqual(seen, [['create', mark], ['update', undefined], ['update', { icon: null }]])
+})
 
 test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Idempotency-Key across tenants, and support bodyless DELETE', async () => {
   const scopeA = { ownerId: 'owner-a', workspaceId: randomUUID() }
@@ -222,10 +260,13 @@ test('workers HTTP handlers fail closed with canonical Stripe errors on unsuppor
   const badCases: Array<[Record<string, unknown>, string]> = [
     [{ name: 'Broken Reviewer', capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'conversationMode'],
     [{ name: 'Custom Routing', routing: { harness: 'codex', place: 'cloud' } }, 'routing'],
-    [{ name: 'Custom Role', capabilityRole: 'analyst' }, 'capabilityRole'],
+    [{ name: 'Custom Role', capabilityRole: 'classifier' }, 'capabilityRole'],
+    [{ name: 'Wrong Stage', capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds'],
     [{ name: 'Custom Stage', stageIds: ['review'] }, 'stageIds'],
     [{ name: 'Persistent Custom', conversationMode: 'persistent' }, 'conversationMode'],
-    [{ name: 'Local Eve', routing: { harness: 'eve_factory', place: 'device', provider: 'openrouter' } }, 'routing.place'],
+    [{ name: 'Local Eve', routing: { harness: 'eve_factory', place: 'device' } }, 'routing.harness'],
+    [{ name: 'Hosted Eve', routing: { harness: 'eve_factory', place: 'cloud' } }, 'routing.harness'],
+    [{ name: 'Provider', routing: { harness: 'codex', place: 'cloud', provider: 'openrouter' } }, 'routing.provider'],
   ]
   for (const [payload, expectedParam] of badCases) {
     const res = await handleFactoryWorkersCreate(store, scope, payload, 'req_bad_custom')

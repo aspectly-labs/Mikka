@@ -1,5 +1,5 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
-import { claudePlanQuestion, planQuestionExit } from './plan-question'
+import { claudeCanUseTool } from './native-callbacks'
 import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
@@ -27,6 +27,8 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { daemonTracer, runIdHash } from "../tracing"
+import { userTexts } from '../agents/run-input'
+import { claudeInput } from './native-input'
 import { ClaudeGenerationMetrics } from './generation-metrics'
 import { ClaudePrompts, prepareClaudeSession, ClaudeProjectSettingsNotClaimable, type ClaudePrewarmBinding, type ClaudePreparation } from './claude-prewarm'
 import { hasActiveClaudeGoal } from './claude-native-goal'
@@ -54,6 +56,7 @@ import {
   MCP_SERVER_NAME,
   COMPUTER_MCP_SERVER_NAME,
   RESUME_MESSAGE,
+  RESUME_PLAN_MESSAGE,
   RunContext,
   prepareRunContextFiles,
   runMcpBackendContext,
@@ -67,6 +70,7 @@ import { requireRunToolApproval } from "../agents/tool-approval"
 import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
 import { carryHistory, ownDir, wipeRunCredentials } from "../agents/harness-home"
+import { installedBinary, localCliEnvironment } from '../model-probe'
 import { claudeCredentialEnv, credentialSource } from "../agents/run-credential"
 import { mailboxInputs } from '@mikka/protocol/mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
@@ -78,20 +82,17 @@ import {
   runPolicy,
 } from "../permissions"
 import {
-  isBlockedClaudeCommand,
   mergeAvailableCommands,
   normalizeClaudeCommands,
   normalizeCommandName,
-  parseLeadingSlashCommand,
-  resolveSkillMentionsForHarness,
   type AvailableCommand,
 } from "@mikka/protocol/slash-commands"
 import {
-  normalizeSendOptions,
   sessionRunContext,
   type AgentAdapter,
   type AgentSession,
   type ExitEvent,
+  type SendOptions,
   type SessionOptions,
   type StartOptions,
 } from "./types"
@@ -433,7 +434,7 @@ function claudePrewarmOptionsKey(options: SessionOptions) {
   const { cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     kind, factoryCheck, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
   return JSON.stringify({ cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
-    standaloneThread: options.standaloneThread,
+    standaloneThread: options.standaloneThread, nativeInput: options.nativeInput,
     kind, factoryCheck, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
 }
@@ -474,37 +475,34 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   resume(sessionId: string, options: SessionOptions): Promise<AgentSession> {
-    return this.open(sessionId, "restart", RESUME_MESSAGE, options)
+    return this.open(sessionId, "restart", options.planTask ? RESUME_PLAN_MESSAGE : RESUME_MESSAGE, options)
   }
 
   /**
    * `restart`: this run's own session after a daemon restart. `continue`:
-   * an earlier run's session, for a follow-up run; when the session cannot
-   * be reopened (the CLI has no such session), a new session gets the full
-   * brief instead.
+   * an earlier run's session, for a follow-up run. Both require the original session.
    */
   private async open(
     sessionId: string,
     mode: "new" | "restart" | "continue",
     firstMessage: string,
-    options: SessionOptions & Partial<Pick<StartOptions, "prompt" | "continueSession">>,
+    options: SessionOptions & Partial<Pick<StartOptions, "prompt" | "inputContext" | "continueSession">>,
     preparation?: { binding: ClaudePrewarmBinding; control: ClaudePreparation; stop(): Promise<void> },
   ): Promise<AgentSession> {
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
-    const plan = Boolean(options.planTask)
+    const plan = Boolean(options.planTask || options.continueSession?.followUpControl?.kind === 'plan')
     const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
     const nativeGoalControl = followUpControl?.kind === "slash" && normalizeCommandName(followUpControl.name).toLowerCase() === "goal"
-    const requiresOriginalSession = options.requireSessionResume || nativeGoalControl
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    // Never the host's login or config. This is config isolation only; a
-    // hosted runner still requires an owner security boundary.
-    const nativeHome = options.machineEnvironment ? options.env.HOME : join(runDir, "native-home")
-    if (!nativeHome) throw new Error('Cloud machine HOME unavailable')
-    const configDir = options.machineEnvironment ? options.env.CLAUDE_CONFIG_DIR ?? join(nativeHome, '.claude') : join(nativeHome, ".claude")
-    if (!options.machineEnvironment) { ownDir(nativeHome); ownDir(configDir) }
-    if (!options.machineEnvironment && mode === "continue" && options.continueSession) {
+    if (options.localCli) options = { ...options, env: localCliEnvironment("claude_code", options.env) }
+    const systemLogin = options.machineEnvironment || options.localCli
+    const nativeHome = systemLogin ? options.env.HOME : join(runDir, "native-home")
+    if (!nativeHome) throw new Error('Machine HOME unavailable')
+    const configDir = systemLogin ? options.env.CLAUDE_CONFIG_DIR ?? join(nativeHome, '.claude') : join(nativeHome, ".claude")
+    if (!systemLogin) { ownDir(nativeHome); ownDir(configDir) }
+    if (!systemLogin && mode === "continue" && options.continueSession) {
       carryHistory(join(runPaths(this.options.stateDir, options.continueSession.runId).runDir, "native-home", ".claude"), configDir, ["projects"])
     }
     if (plan && mode === 'continue' && await hasActiveClaudeGoal(configDir, sessionId)) {
@@ -513,7 +511,9 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     const credentialEnv = claudeCredentialEnv(options.modelCredential)
     const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
-    const binary = this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
+    const binary = options.localCli ? installedBinary("claude_code", this.options.binary)
+      : this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
+    if (options.localCli && !binary) throw new Error("The selected local Claude Code CLI is no longer installed")
     const contextOptions = (): RunContextOptions => ({
       ...sessionRunContext(options, this.harness),
       runDir,
@@ -523,6 +523,7 @@ export class ClaudeAdapter implements AgentAdapter {
     let ctx!: RunContext
     if (!preparation) ctx = new RunContext(contextOptions())
 
+    const localMcp = options.localTurns?.bind(ctx)
     const log = options.log.child({
       harness: "claude_code",
       session_id: sessionId,
@@ -576,7 +577,6 @@ export class ClaudeAdapter implements AgentAdapter {
     /** True once the session proved open, false if the CLI failed first. */
     let spoke: (value: boolean) => void = () => undefined
     const spoken = new Promise<boolean>((resolve) => (spoke = resolve))
-    let checkingContinuation = mode === "continue"
     /** The SDK stream has settled; native process exit is confirmed separately. */
     let finished: () => void = () => undefined
     const gone = new Promise<void>((resolve) => (finished = resolve))
@@ -587,14 +587,18 @@ export class ClaudeAdapter implements AgentAdapter {
       const child = spawn(binary ?? config.command, config.args, {
         cwd: config.cwd, env: config.env, stdio: ["pipe", "pipe", "pipe"], signal: config.signal,
       })
-      const off = options.toolApproval!.onRevoke(() => { child.kill("SIGTERM") })
+      const off = options.toolApproval!.onRevoke(() => {
+        queue.cancelInputs()
+        child.kill("SIGTERM")
+      })
       child.once("exit", off)
       return child
     }
-    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "",
-      options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
+    const sensitiveText = [...userTexts(options.prompt ?? firstMessage, options.inputContext),
+      ...userTexts(options.continueSession?.message ?? "", options.continueSession?.inputContext),
+      options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
     const capture = (error: unknown) => {
-      const failure = captureClaudeRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: credentialSource(options), sensitiveText })
+      const failure = captureClaudeRunFailure(error, { runId: options.localTurns?.runId ?? options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: credentialSource(options), sensitiveText })
       // Classify from the actual provider evidence, but never forward subscription prose.
       if (options.subscriptionBinding) delete failure.providerMessage
       return failure
@@ -626,7 +630,7 @@ export class ClaudeAdapter implements AgentAdapter {
           ...CLAUDE_RUN_ENV,
           CLAUDE_CODE_TMPDIR: context.tmpDir,
           ...credentialEnv,
-          ...(!options.machineEnvironment ? { HOME: nativeHome, CLAUDE_CONFIG_DIR: configDir } : {}),
+          ...(!systemLogin ? { HOME: nativeHome, CLAUDE_CONFIG_DIR: configDir } : {}),
         },
         settingSources: !plan && options.machineEnvironment ? ["user", "project", "local"] : [],
         settings: {
@@ -639,7 +643,7 @@ export class ClaudeAdapter implements AgentAdapter {
         },
         mcpServers: plan ? {} : {
           ...(options.mailbox ? { mikka_mailbox: claudeMailboxServer(options.mailbox) } : {}),
-          [MCP_SERVER_NAME]: preparedMikka?.server ?? { type: "stdio", ...context.mcpServer() },
+          [MCP_SERVER_NAME]: preparedMikka?.server ?? { type: "stdio", ...(localMcp ?? context.mcpServer()) },
           ...(computerMcp ? { [COMPUTER_MCP_SERVER_NAME]: { type: "stdio" as const, ...computerMcp } } : {}),
           ...claudeAppServers(options.apps),
         },
@@ -654,19 +658,16 @@ export class ClaudeAdapter implements AgentAdapter {
           permissionMode: "plan" as const,
           planModeInstructions: "Use the read-only tools to inspect the work and return your plan in the reply. Ask about a missing product decision using AskUserQuestion.",
           tools: ["Read", "Glob", "Grep", "AskUserQuestion"],
-          canUseTool: async (name: string, input: Record<string, unknown>) => {
-            const question = name === "AskUserQuestion" && !ending ? claudePlanQuestion(input) : undefined
-            if (!question || !await approval.checkLive() || approval.revoked || ending) {
-              return { behavior: "deny" as const, message: "This tool is unavailable in Plan mode." }
-            }
-            void end(planQuestionExit(question, options.canAskPlanQuestion, queue))
-            return { behavior: "deny" as const, message: "The planning turn is waiting for an answer.", interrupt: true }
-          },
         } : {
           // Nothing is asked per tool (decision 2026-11-01-2335).
           permissionMode: "bypassPermissions" as const,
           allowDangerouslySkipPermissions: true,
         }),
+        ...(options.nativeInput ? {
+          canUseTool: claudeCanUseTool({
+            queue, approval, sensitiveText, current: () => ({ firstPromptId, ending }),
+          }),
+        } : {}),
         ...(mode === "new" ? { sessionId } : { resume: sessionId }),
         ...(options.model ? { model: options.model } : {}),
         ...(options.effort ? { effort: options.effort } : {}),
@@ -681,10 +682,11 @@ export class ClaudeAdapter implements AgentAdapter {
     })
     const openQuery = () => {
       const prompt = new ClaudePrompts(sessionId)
+      const session = query({ prompt, options: sdkOptions(ctx, ctx.instructions(plan ? 'plan' : undefined)) })
       return {
-        query: query({ prompt, options: sdkOptions(ctx, ctx.instructions()) }),
+        query: session,
         send: prompt.push.bind(prompt),
-        close: () => prompt.close(),
+        close() { prompt.close(); session.close() },
       }
     }
     let transport
@@ -712,7 +714,7 @@ export class ClaudeAdapter implements AgentAdapter {
         if (fixed !== claudePrewarmOptionsKey(finalOptions) || !await approval.checkLive()) throw Error('Claude prepared options changed')
         options = finalOptions
         firstMessage = finalOptions.prompt
-        sensitiveText.push(firstMessage)
+        sensitiveText.push(...userTexts(firstMessage, options.inputContext))
         ctx = new RunContext(contextOptions())
         ctx.clearHandoff()
         try {
@@ -741,23 +743,30 @@ export class ClaudeAdapter implements AgentAdapter {
         }
       } catch (error) { await Promise.all([prepared.cancel(), preparedMikka?.close()]); throw error }
     } else transport = openQuery()
-    const { query: session, send, close: closeInput } = transport
+    const { query: session, send, close: closeTransport } = transport
 
-    /** The CLI and everything it started are gone before the exit is told. */
+    /** Keep the SDK input stream open while the local session is idle. */
     let ended: Promise<void> | undefined
-    const end = (event: Omit<ExitEvent, "type"> | null, revokeRunGate = true) =>
-      (ended ??= close(event, revokeRunGate))
-    const close = async (event: Omit<ExitEvent, "type"> | null, revokeRunGate: boolean) => {
+    const end = (event: Omit<ExitEvent, "type"> | null) => {
+      if (event && !ending && options.localTurns?.idle(queue, event)) {
+        clearTimeout(graceTimer)
+        firstPromptId = undefined
+        results = written = 0
+        return Promise.resolve()
+      }
+      return ended ??= close(event)
+    }
+    const close = async (event: Omit<ExitEvent, "type"> | null) => {
       ending = true
-      if (revokeRunGate) options.toolApproval?.revoke()
+      queue.cancelInputs()
+      options.toolApproval?.revoke()
       clearTimeout(graceTimer)
-      const inputClosed = Promise.resolve(closeInput())
+      const transportClosed = Promise.resolve(closeTransport())
       // Keep cancellation observed until the SDK stream and native process settle.
-      void inputClosed.catch(() => undefined)
-      session.close()
+      void transportClosed.catch(() => undefined)
       await gone
       const processExited = await nativeExit
-      await Promise.all([inputClosed, preparedMikka?.close()])
+      await Promise.all([transportClosed, preparedMikka?.close()])
       wipeRunCredentials(runDir)
       if (event) {
         const { failureDetails: supplied, ...terminal } = event
@@ -765,7 +774,7 @@ export class ClaudeAdapter implements AgentAdapter {
       }
     }
     const turnEnded = () => {
-      const handoff = ctx.readHandoff(log)
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
       if (handoff) return void end(handoff)
       void end(
         lastError
@@ -785,10 +794,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const diedEarly = (error = "no output", failure?: ProviderFailure) => {
       ending = true
       providerFailure = failure ?? providerFailure ?? classifyProviderFailure({ code: assistantError })
-      const handoff = ctx.readHandoff(log)
-      // A missing continuation may be replaced by the caller below. Close
-      // this transport without revoking the gate that the fresh open rechecks.
-      const retryingContinuation = checkingContinuation && !requiresOriginalSession && !providerFailure
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
       void end(
         handoff ?? {
           outcome: "failed",
@@ -798,7 +804,6 @@ export class ClaudeAdapter implements AgentAdapter {
           ...(quota ? { quota } : {}),
           ...(providerFailure ? { providerFailure } : {}),
         },
-        !retryingContinuation,
       )
     }
 
@@ -807,15 +812,15 @@ export class ClaudeAdapter implements AgentAdapter {
         for await (const message of session) {
           generations.observe(message)
           if (
-            requiresOriginalSession &&
+            mode !== "new" &&
             "session_id" in message &&
             typeof message.session_id === "string" &&
             message.session_id !== sessionId
           )
-            throw new Error(nativeGoalControl ? "Claude resumed a different Goal session" : "Claude resumed a different question session")
+            throw new Error(nativeGoalControl ? "Claude resumed a different Goal session" : "Claude resumed a different session")
           if (!ending && firstPromptId && message.type === 'user' && message.session_id === sessionId &&
             message.uuid === firstPromptId && message.parent_tool_use_id == null)
-            runRuntimeTimings.agentAccepted(options.runId, 'claude_user_ack')
+            runRuntimeTimings.agentAccepted(options.localTurns?.runId ?? options.runId, 'claude_user_ack')
           if (message.type === "system" && message.subtype === "init" && typeof message.model === "string")
             runtimeModel = message.model || null
           if (message.type === "system" && message.subtype === "init" && !ending) {
@@ -878,10 +883,7 @@ export class ClaudeAdapter implements AgentAdapter {
           if (runtimeModel && ((message.type === "system" && message.subtype === "init") ||
             (message.type === "assistant" && message.parent_tool_use_id == null)))
             options.onRuntimeModel?.(sessionId, runtimeModel)
-          if (provesSession(message)) {
-            checkingContinuation = false
-            spoke(true)
-          }
+          if (provesSession(message)) spoke(true)
           // A new turn (the queued message) produces its own result.
           if (message.type === "assistant" || message.type === "user")
             clearTimeout(graceTimer)
@@ -953,70 +955,50 @@ export class ClaudeAdapter implements AgentAdapter {
         offRevoke?.()
       }
     }
-    const write = (text: string, control?: typeof followUpControl, first = false) => {
+    const write = (text: string, control?: typeof followUpControl, inputContext?: StartOptions['inputContext'], first = false) => {
       if (!first && (ending || approval.revoked)) throw new Error("The Claude session already ended")
-      let literal = control?.kind === "client_composed"
-      if (control?.kind === "compact") {
-        const instructions = control.instructions?.trim()
-        text = instructions ? `/compact ${instructions}` : "/compact"
-      } else if (!literal) {
-        const command = control?.kind === "slash" ? control : !first && parseLeadingSlashCommand(text)
-        if (command) {
-          const blocked = isBlockedClaudeCommand(command.name, terminalSlashCommands)
-          if (blocked.blocked) {
-            queue.chunk({
-              type: "data-system-event",
-              data: { kind: "command_blocked", command: blocked.canonical, originalText: text,
-                validCommands: availableCommands.map(c => c.name), reason: blocked.reason },
-            })
-            return
-          }
-          // Only a host-selected command may reach the CLI as a raw slash command.
-          if (control?.kind === "slash") {
-            const args = control.args?.trim()
-            text = `/${normalizeCommandName(control.name)}${args ? ` ${args}` : ""}`
-          } else literal = true
-        } else {
-          text = resolveSkillMentionsForHarness("claude_code", text, knownSkillNames()).text
-          literal = first && parseLeadingSlashCommand(text) !== null
-        }
+      // Explicit controls are native commands. Ordinary contextual text stays literal.
+      if (control?.kind === "slash" || control?.kind === "compact") inputContext = undefined
+      const input = inputContext?.length ? { text, literal: true }
+        : claudeInput(text, control, { first, terminalSlashCommands, skills: knownSkillNames() })
+      if ('blocked' in input) {
+        queue.chunk({
+          type: "data-system-event",
+          data: { kind: "command_blocked", command: input.canonical, originalText: text,
+            validCommands: availableCommands.map(c => c.name), reason: input.reason },
+        })
+        return
       }
-      sensitiveText.push(text)
+      if (!first) sensitiveText.push(...userTexts(text, inputContext))
+      if (input.text !== text) sensitiveText.push(input.text)
       written++
-      return send(text, literal ? { clientComposed: true } : undefined)
+      return send(input.text, { inputContext, clientComposed: input.literal ? true : undefined })
     }
 
-    firstPromptId = write(firstMessage, followUpControl, true)
+    const inputContext = mode === "new" ? options.inputContext : mode === "continue" ? options.continueSession?.inputContext : undefined
+    firstPromptId = write(firstMessage, followUpControl, inputContext, true)
     if (!firstPromptId) {
-      checkingContinuation = false
       await end({ outcome: "succeeded" })
     } else if (mode === "continue" && !(await untilSpoken(spoken))) {
       if (providerFailure) {
         await end(null)
         throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails })
       }
-      if (requiresOriginalSession || followUpControl?.kind === "compact") {
-        await end(null)
-        if (nativeGoalControl) throw new Error("Original Claude session is unavailable for Goal")
-        if (followUpControl?.kind === "compact") throw new Error("Original Claude session is unavailable for compaction")
-        throw new Error("Original Claude question session is unavailable; refusing a fresh session")
-      }
-      log.info("could not continue the earlier claude session; starting a new one")
-      // Close the failed transport and its pending callbacks. The same live
-      // run retries once with a fresh transport, retaining its trusted gate.
-      await end(null, false)
-      return this.open(randomUUID(), "new", options.prompt ?? "", options)
+      await end(null)
+      if (nativeGoalControl) throw new Error("Original Claude session is unavailable for Goal")
+      if (followUpControl?.kind === "compact") throw new Error("Original Claude session is unavailable for compaction")
+      throw new Error("Original Claude session is unavailable")
     }
-    checkingContinuation = false
     if (firstPromptId) log.info({ mode, sandbox: "claude-code" }, "claude session started")
 
     return {
       sessionId,
       get runtimeModel() { return runtimeModel },
       events: () => queue.drain(),
-      async send(text, modeOrOptions) {
-        const { clientComposed, slashCommand } = normalizeSendOptions(modeOrOptions)
-        write(text, clientComposed ? { kind: "client_composed" } : slashCommand && { ...slashCommand, kind: "slash" })
+      async send(text, { clientComposed, slashCommand, inputContext }: SendOptions = {}) {
+        const sent = write(text, clientComposed ? { kind: "client_composed" } : slashCommand && { ...slashCommand, kind: "slash" }, inputContext)
+        firstPromptId ??= sent
+        if (!sent && !written) await end({ outcome: 'succeeded' })
       },
       async compact(instructions) {
         write("", { kind: "compact", instructions })

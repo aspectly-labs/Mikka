@@ -280,6 +280,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
+    'agents.moveThreadToTarget', 'task-runs.forkThreadFrom',
     'collaboration.exchangeDocument', 'task-comments.getTaskCommentState',
     'task-comments.editTaskComment', 'task-comments.deleteTaskComment', 'task-comments.setTaskCommentReaction',
     'issues.createTaskOnly', 'issues.getDispatchedTaskReceipt', 'issue-metadata.getNewTaskOptions', 'issues.createIssueForTeam',
@@ -289,14 +290,6 @@ test('the server rejects retired methods, other module exports and inherited pro
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)
   }
-})
-
-test('machine moves accept the issued task and run tuple with a single device or cloud target', () => {
-  const move = desktopActionSchemas['agents.moveThreadToTarget']
-  assert.ok(move.safeParse([null, owner, { deviceId: 'cloud' }]).success)
-  assert.ok(move.safeParse([owner, peer, { deviceId: owner }]).success)
-  for (const args of [[owner, peer, { deviceId: 'local' }], [null, peer, { deviceId: owner, issueId: owner }], [peer, { deviceId: owner }]])
-    assert.equal(move.safeParse(args).success, false)
 })
 
 const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))

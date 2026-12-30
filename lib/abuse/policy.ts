@@ -1,4 +1,5 @@
 import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
+import type { HostedRefusal } from '../billing/hosted-usage'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 /** USD accounting uses integer microdollars. The one-off card allowance is no longer
  * granted (decision 2026-11-15-1900); its size stays for reading old grants and history. */
@@ -14,16 +15,7 @@ export const HOSTED_CALL_TIMEOUT_MS = 120_000
 export const HOSTED_CALL_HOLD_MICRO_USD = 100_000
 /** Anti-abuse cap on concurrent hosted calls per workspace. */
 export const HOSTED_MAX_IN_FLIGHT_PER_WORKSPACE = 8
-export type PaidResourceCode =
-  | 'verification_required'
-  | 'free_allowance_used'
-  | 'points_exhausted'
-  | 'platform_paused'
-  | 'usage_in_progress'
-  | 'usage_concurrency_limit'
-  | 'usage_cost_unavailable'
-  | 'usage_budget_exhausted'
-  | 'billing_authorization_revoked'
+export type PaidResourceCode = HostedRefusal
 export class PaidResourceError extends CodedError<PaidResourceCode> {
   constructor(code: PaidResourceCode, options?: CodedErrorOptions) {
     super(code, options)

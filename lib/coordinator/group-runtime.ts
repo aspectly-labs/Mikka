@@ -14,7 +14,7 @@ import { invokeDecision } from './decide'
 import { freezeGroupBotModel, resolveGroupBotModel } from './group-bot-model'
 import { groupReplySystemPrompt } from './group-reply-prompt'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
-import type { UserModelMessage } from 'ai'
+import type { ModelMessage, UserModelMessage } from 'ai'
 import { groupBotCatalog } from './group-member-catalog'
 import { withAiMetadata } from '@/lib/tracing/ai'
 
@@ -68,20 +68,28 @@ export const groupRuntime: GroupRuntime = {
     // 停止 in the group aborts it too (lib/coordinator/group-turns.ts).
     const signal = input.signal ? AbortSignal.any([AbortSignal.timeout(20000), input.signal]) : AbortSignal.timeout(20000)
     let streamFailure: unknown
-    const prompt = JSON.stringify({ message: input.message, currentMembers: input.members, earlierReplies: input.earlier, responseGuidance: input.followUp, clarificationAgentId: input.ask, privatePeer: input.privatePeer })
-    let content: UserModelMessage['content'] = prompt
+    const { text, mentions, tasks, recent } = input.message
+    const messages: ModelMessage[] = [{ role: 'user', content: JSON.stringify({
+      currentMembers: input.members, mentions, tasks, clarificationAgentId: input.ask, privatePeer: input.privatePeer,
+    }) }]
+    for (const { author, text, role } of recent ?? []) {
+      const content = JSON.stringify({ author, text })
+      messages.push(role === 'assistant' ? { role, content } : { role: 'user', content })
+    }
+    for (const reply of input.earlier) messages.push({ role: 'assistant', content: JSON.stringify(reply) })
+    let content: UserModelMessage['content'] = text
     if (splitChatFiles(input.message.text).files.length) {
       if (!input.attachmentContext) throw Error('attachmentContextRequired')
       const { chatFileContent } = await import('@/lib/chat-attachments/store')
-      const parts = await chatFileContent(input.attachmentContext.userId, { kind: 'group', id: input.attachmentContext.conversationId }, input.message.text)
-      content = [{ type: 'text', text: prompt }, ...parts.slice(1)]
+      content = await chatFileContent(input.attachmentContext.userId, { kind: 'group', id: input.attachmentContext.conversationId }, text)
     }
+    messages.push({ role: 'user', content })
     const options = {
       model: agent.memberType === 'bot'
         ? await resolveGroupBotModel({ ownerId: scope.ownerId!, workspaceId: scope.workspaceId, botId: agent.id }, input.modelRuntime ?? (() => { throw Error('group_bot_model_unavailable') })(), signal)
         : await hostedModel(scope.workspaceId,COORDINATOR_MODEL,undefined,scope.ownerId),
-      system: groupReplySystemPrompt(agent),
-      messages: [{ role: 'user' as const, content }],
+      system: groupReplySystemPrompt(agent, input.clarify),
+      messages,
       output: Output.object({ schema: z.object({ text: z.string().max(32000), mentions: z.array(z.string().uuid()).max(100), privateTo: z.uuid().nullable() }) }),
       maxOutputTokens: 4000, maxRetries: 0, abortSignal: signal,
       onError: ({ error }: { error: unknown }) => { streamFailure = error },

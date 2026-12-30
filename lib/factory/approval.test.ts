@@ -23,7 +23,7 @@ import { handleFactoryApproval } from "./approval-http";
 import { approvalRequest } from "./approval-contract";
 import { createFactoryStore, type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
-import { factoryBrowserHuman } from "./browser-human";
+import { factoryBrowserSession } from "./browser-human";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const binding = (task: FactoryTask): FactoryBinding => ({
@@ -338,7 +338,7 @@ test(
                 res.end(await response.text());
                 return;
               }
-              const authenticated = await factoryBrowserHuman(
+              const session = await factoryBrowserSession(
                 request,
                 (headers) =>
                   sessionAuth.api.getSession({
@@ -347,8 +347,8 @@ test(
                   }),
               );
               const result = await handleFactoryApproval(skills.service, {
-                actor: authenticated,
-                authorization: authenticated ? null : request.headers.get("authorization"),
+                actor: session ? { userId: session.user.id, sessionId: session.session.id } : null,
+                authorization: session ? null : request.headers.get("authorization"),
                 method: request.method,
                 taskId: new URL(request.url).pathname.split("/")[4],
                 origin: request.headers.get("origin"),

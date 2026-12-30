@@ -55,6 +55,9 @@ async function sessionConnected(deviceId: string, report: DeviceSessionReport): 
   await ownerListChanged(db, device.ownerId, PRESENCE_LISTS)
   const { factoryLifecycleEnabled } = await import('./factory/runtime')
   if (factoryLifecycleEnabled()) {
+    // A reconnect can make a queued attempt eligible for the watchdog.
+    // Its redispatch event may already exist from a previous session.
+    if (device.enabled && !device.wasOnline && !extended.rowCount) armDueTimerSoon('run-recovery')
     afterJob('after:factory-dispatch-recovery', async () => {
       const { redispatchQueuedFactoryRuns } = await import('./factory/dispatch-recovery')
       await redispatchQueuedFactoryRuns(pool, device.ownerId, deviceId, !device.wasOnline)
@@ -76,7 +79,7 @@ async function sessionDisconnected(deviceId: string, report: DeviceSessionReport
       RETURNING "ownerId"`, [deviceId, report.at, report.socketId])
     if (!device) { await client.query('COMMIT'); return { applied: false } }
     ownerId = device.ownerId
-    // The run-recovery sweep (lib/run-leases.ts) retries these elsewhere or fails them.
+    // Expire only claimed work. Queued work keeps its original device and Agent.
     const runs = await client.query<{ id: string }>(`UPDATE agent_runs SET "leaseExpiresAt"=LEAST("leaseExpiresAt",clock_timestamp()), "updatedAt"=clock_timestamp()
       WHERE "deviceId"=$1 AND status=ANY($2::text[]) AND "leaseExpiresAt">clock_timestamp() RETURNING id`, [deviceId, [...LEASED_RUN_STATUSES]])
     ended = runs.rows.map(row => row.id)

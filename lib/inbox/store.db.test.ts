@@ -527,6 +527,9 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id,"createdAt")
       VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '1 second')`, [runB, owner, issueA, botB, randomUUID(), workspace, otherThread])
 
+    await pool.query("UPDATE threads SET title='Private first request' WHERE id=$1",[threadA])
+    await pool.query("UPDATE agent_runs SET \"titleSource\"='generated', title='Plan for Bot A' WHERE id=$1",[runA])
+    await pool.query("UPDATE agent_runs SET \"titleSource\"='generated', title='Review for Bot B' WHERE id=$1",[runB])
     // Filter by botA: returns only issueA with spec_review metadata
     const listA = await store.list(owner, workspace, 'pending', 50, undefined, botA)
     assert.deepEqual(listA.items.map(i => i.id), [issueA])
@@ -534,6 +537,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal(listA.items[0].attentionKind, 'spec_review')
     assert.equal(listA.items[0].needsYouKind, 'spec_review')
     assert.equal(listA.items[0].threadId, threadA)
+    assert.equal(listA.items[0].title, 'Plan for Bot A')
     assert.equal(listA.items[0].runId, runA)
     assert.equal(listA.items[0].botId, botA)
     assert.equal(listA.items[0].factoryTaskId, taskA)
@@ -592,6 +596,8 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
       VALUES($1,$2,'approval',1,1,'pending',$3,'Report ready')`, [attemptB, taskB, runB])
     const pendingB = (await store.list(owner, workspace, 'pending', 50, undefined, botB)).items.find(row => row.id === issueA)
+    assert.equal(pendingB?.title, 'Review for Bot B')
+    assert.equal((await dismissed(botA))?.title, 'Plan for Bot A')
     assert.partialDeepStrictEqual(pendingB, { botId: botB, threadId: otherThread, runId: runB, factoryTaskId: taskB })
     assert.partialDeepStrictEqual(await dismissed(botA), {
       runId: runA, threadId: threadA, botId: botA, factoryTaskId: taskA, factoryRevision: null, factoryStage: null,
@@ -606,6 +612,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal(receipts.nextCursor, null, 'the Bot filter is applied before the keyset limit')
     await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadA])
     assert.equal((await dismissed(botA))?.threadId, null)
+    assert.doesNotMatch((await dismissed(botA))!.title,/Plan for Bot A|Private first request|Review for Bot B/)
     await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [runA])
     assert.equal(await dismissed(botA), undefined)
     const noLongerAvailable = (await store.list(owner, workspace, 'done', 50)).items

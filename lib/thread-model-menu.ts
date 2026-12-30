@@ -42,7 +42,7 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string | 
       AND (r.id IN (SELECT "runId" FROM repair) OR NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks t ON t.id=f."taskId"
         WHERE f."runId"=r.id AND (t."attemptId" IS DISTINCT FROM f.id OR f.stage<>'execute' OR t.stage<>'execute'
           OR t.status IN ('cancelled','revoked'))))`
-  const { rows: [run] } = await pool.query(...pgStatement(sql`WITH repair AS (${repair}) SELECT r.id, r.status, coalesce(r."agentDefinition"->>'harness', a.harness) AS harness,
+  const { rows: [run] } = await pool.query(...pgStatement(sql`WITH repair AS (${repair}) SELECT r.id, r.status, r."deviceId", r."agentId", r."agentDefinition"->>'harness' AS harness,
     r."agentDefinition"->>'model' AS model, r."agentDefinition"#>'{modelDispatch,entry,source}' AS source,
     r."agentDefinition"#>>'{agentProfile,effort}' AS "fixedEffort",
     r."agentDefinition"#>>'{modelDispatch,pro}'='true' AS pro,
@@ -51,6 +51,7 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string | 
     FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
     WHERE r.id=coalesce((SELECT "runId" FROM repair),${runId}::uuid) AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId} AND ${eligible}
       AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND r."agentDefinition"#>>'{agentProfile,targetEntry,harness}'=r."agentDefinition"->>'harness'
       AND r."deviceRepoId" IS NOT NULL AND (r."deviceId" IS NOT NULL OR EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"))
       AND (r."agentDefinition"#>>'{agentProfile,definition,model,mode}' IS DISTINCT FROM 'fixed'
         OR r."agentDefinition"#>>'{agentProfile,contentOnly}'='true')
@@ -71,6 +72,14 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string | 
   ])
   const source = threadModelChoice.shape.source.safeParse(run.source).data ?? null
   const options: ThreadModelMenu['options'] = []
+  if (run.deviceId) {
+    const { readLocalCliModels } = await import('./local-cli-models')
+    for (const offer of await readLocalCliModels(pool, ownerId, run.harness, run.agentId, run.deviceId)) {
+      if (run.fixedEffort && !offer.efforts.includes(run.fixedEffort)) continue
+      options.push({ ...offer, source: { kind: 'local_cli' }, provider: 'local_cli', label: 'Local CLI',
+        efforts: run.fixedEffort ? [run.fixedEffort] : offer.efforts, defaultEffort: run.fixedEffort ?? offer.defaultEffort })
+    }
+  }
   for (const candidate of entries) {
     const credential = states.get(candidate.id)!.credential
     if (!credential.usable && credential.reason !== 'checking') continue

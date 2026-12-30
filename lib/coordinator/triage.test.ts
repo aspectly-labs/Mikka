@@ -1,18 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chatItems, eventPrompt, promptMessages, type StoredMessage } from './context'
-import { ruleTier, tierFromDecision, triageQuestions, triageState } from './triage'
+import { tierFromDecision, triageQuestions, triageState } from './triage'
 import { briefingEvent } from '@/lib/coordinator-events'
 
 const run = (payload: Record<string, unknown>) => ({ kind: 'run_finished' as const, payload: { stopReason: 'submitted', ...payload } })
 
-test('only direct user delivery has a transport tier; every runtime event needs model judgment', () => {
-  assert.equal(ruleTier({ kind:'user_message',payload:{text:'hi'} }), 'attention')
-  for (const kind of ['issue_done','run_retried','run_finished','run_question','run_blocked','run_report','daily_briefing','matter_handoff','artifact_submitted','action_decided'] as const) {
-    for (const status of ['failed','cancelled','stopped','succeeded']) assert.equal(ruleTier({kind,payload:{status}}), null)
-  }
-
-})
 test('triage projects observed state separately from untrusted claims and asks for a direct choice', () => {
   const state=triageState(run({status:'succeeded',summary:'Done'}))
   assert.equal(JSON.parse(state.untrustedEventPayload).summary,'Done')
@@ -34,7 +27,6 @@ test('the tier reaches the Coordinator but not the chat', () => {
 })
 
 test('worker questions and blockers are not automatically escalated to a person', () => {
-  for(const kind of ['run_question','run_blocked','run_report'] as const) assert.equal(ruleTier({kind,payload:{text:'',reason:'blocked'}}),null)
   assert.match(triageQuestions(run({}))[0].instructions,/does not automatically need a person/)
 })
 

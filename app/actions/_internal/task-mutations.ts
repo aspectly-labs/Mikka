@@ -26,6 +26,7 @@ import { taskActivityVersions } from '@/lib/task-activity-versions'
 import type { BlockFlag } from '@/lib/task-blocked'
 import { referencedTaskFileIds } from '@/lib/task-comments/document'
 import { syncTaskInlineFileReferences } from '@/lib/task-comments/save-effects'
+import { taskFactories } from '@/lib/task-dispatches'
 import { issueView, taskIdentifiers } from '@/lib/task-identifier-server'
 import { requireTaskWorkspace, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -61,7 +62,7 @@ const { content: _issueBody, ...issueSummaryColumns } = getTableColumns(issues)
 
 export type IssuePoll = { viewerId: string; version: string; issue: IssueView; unchanged?: never } | { viewerId: string; version: string; unchanged: true; issue?: never }
 
-export function readIssue(id: string): Promise<IssueView>
+export function readIssue(id: string): Promise<IssueView & { botIds: string[] }>
 export function readIssue(id: string, poll: { known?: string }): Promise<IssuePoll>
 export async function readIssue(id: string, poll?: { known?: string }): Promise<IssueView | IssuePoll> {
   const { issue, user } = await requireIssueAccessWithoutBody(id)
@@ -72,6 +73,7 @@ export async function readIssue(id: string, poll?: { known?: string }): Promise<
     const [locked] = await tx.select({
       ...issueSummaryColumns,
       content: poll ? issueAttrsContent : issues.content,
+      ...(!poll && { botIds: sql<string[]>`array(${taskFactories(user.id)})` }),
       ...(poll && { bodyVersion: sql<string>`md5(${issues.content}::text)` }),
       ...(poll?.known && { documentVersion: sql<string | null>`(select ${stateDigest} from ${issueDocuments} where ${documentScope})` }),
     }).from(issues).where(eq(issues.id, id)).for('share')
@@ -128,7 +130,7 @@ export async function persistIssue(input: SaveIssueInput, block?: BlockFlag, sta
       const save = () => db.transaction(async tx => {
         if (!id) {
           const issue = await createIssueForUserInTransaction(tx, userId, parsed.data, activityActor(userId), { workspaceId: context.workspace.id })
-          return issue ? { issue } : { error: 'issueCreateFailed' }
+          return issue ? { issue: await issueView(issue, tx) } : { error: 'issueCreateFailed' }
         }
         const [latest] = await tx.select().from(issues).where(and(eq(issues.id, id), eq(issues.userId, ownerId))).for('update')
         if (!latest) return { error: 'issueNotFound' }

@@ -56,6 +56,7 @@ const botSettingFields = {
   crewTarget: taskDestinationSchema.nullable().optional(),
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: uuid.nullable().optional(),
+  defaultPlannerId: uuid.nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   instructions: text(8000).transform(value => value.trim()).refine(value => [...value].length <= 2000).optional(),
 }
@@ -117,14 +118,6 @@ const avatar = z.instanceof(FormData).superRefine((form, context) => {
     || file.size > AVATAR_MAX_BYTES || !isAvatarContentType(file.type)) context.addIssue({ code: 'custom' })
 })
 
-const createThreadReplyVersionInput = tuple(object({
-  issueId: uuid.nullable(),
-  runId: uuid,
-  change: z.discriminatedUnion('operation', [
-    object({ operation: z.literal('edit'), anchorRunId: uuid, anchorKey: uuid, requestId: uuid, text: text(10_000).min(1), expectedCodexPlan: z.boolean().optional() }),
-    object({ operation: z.literal('rerun'), anchorRunId: uuid, anchorKey: text(320).min(1), requestId: uuid, expectedCodexPlan: z.boolean().optional() }),
-  ]),
-}))
 const createBotInput = tuple(object({
   name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
@@ -150,10 +143,9 @@ export type ParsedReadBatch = z.output<ReturnType<typeof createReadBatchSchema>>
 
 const threadReplyFields = {
   expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(),
-  text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(),
-  questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(),
-  references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(),
-  mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional(),
+  text: text(10_000).min(1), requestId: uuid.optional(),
+  modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer']).optional(),
+  sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional(),
 }
 
 export const rpcSchemaHelpers = {
@@ -163,7 +155,7 @@ export const rpcSchemaHelpers = {
   threadGoalActionTarget, oneId, none, inWorkspace, botSettingFields, memoryScope,
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
-  coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
+  coordinatorRead, slug, avatar, createBotInput,
   snapshotInput, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,

@@ -117,3 +117,26 @@ export function isRunChunk(value: unknown): value is RunChunk {
     typeof (value as { type?: unknown }).type === "string"
   )
 }
+
+/** Keeps `open` to the text, reasoning and tool-call ids not yet closed. */
+export function trackParts(open: Set<string>, chunk: RunChunk) {
+  switch (chunk.type) {
+    case "text-start":
+    case "reasoning-start":
+      open.add(`${chunk.type.split("-")[0]}:${chunk.id}`)
+      break
+    case "text-end":
+    case "reasoning-end":
+      open.delete(`${chunk.type.split("-")[0]}:${chunk.id}`)
+      break
+    case "tool-input-start":
+    case "tool-input-available":
+      open.add(`tool:${chunk.toolCallId}`)
+      break
+    case "tool-output-available":
+    case "tool-output-error":
+    case "tool-output-denied":
+      open.delete(`tool:${chunk.toolCallId}`)
+      break
+  }
+}

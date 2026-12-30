@@ -41,6 +41,7 @@ const blueprintStageSchema = z.strictObject({
     onMissingInput: z.literal('wait'),
     answer: z.string().trim().min(1).max(600),
     question: z.string().trim().min(1).max(600),
+    research: z.string().trim().min(1).max(600),
     execution: z.string().trim().min(1).max(600),
   }).optional(),
   gate: blueprintIdentifierSchema.optional(),

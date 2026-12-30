@@ -190,21 +190,23 @@ async function resolveThreadFailureAndControls(args: {
   const questionWake = thread.questionWake ?? null
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
+  let inputRequests: import('@mikka/protocol/device').NativeQuestion[] = []
   const planWorking = Boolean(row.userId === user.id && chain.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
   let planAvailable = false
   let planSelectable = false
-  let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
+  let retryAvailable = row.userId === user.id && liveStatus === 'failed'
   let threadRelation = thread.threadRelation ?? null
   if (row.userId === user.id) {
     const target = await readHumanControlTarget(db, user.id, thread.latestRunId, chain.rootRunId, row.issueId)
+    inputRequests = target?.inputRequests ?? []
     if (!threadRelation && target?.subagent) threadRelation = 'subagent'
     replyAvailable = Boolean(target && !isReadOnlyForHuman(row) && !isReadOnlyForHuman(target))
     planSelectable = Boolean(replyAvailable && row.issueId && target?.planRepository)
     planAvailable = planSelectable && !stopRequestedAt && !runIsActive(liveStatus)
-    retryAvailable &&= replyAvailable && (!!questionWake || !live?.nativeGoal)
+    retryAvailable &&= replyAvailable && (!live?.nativeGoal)
   }
-  return { stopRequestedAt, error, failureDetails, questionWake, liveStatus, planWorking, replyAvailable, planAvailable, planSelectable, retryAvailable, threadRelation }
+  return { inputRequests, stopRequestedAt, error, failureDetails, questionWake, liveStatus, planWorking, replyAvailable, planAvailable, planSelectable, retryAvailable, threadRelation }
 }
 
 async function loadThreadAuxiliaries(args: {
@@ -224,7 +226,7 @@ async function loadThreadAuxiliaries(args: {
   const chainRunIds = chain.attempts.map(attempt => attempt.runId)
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
   const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId] = await Promise.all([
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, plan, goalDetails, runtimeCommands, factoryTaskId] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     history ? undefined : readContextUsage(chainRunIds, row.id, chain.latestRunId),
@@ -232,7 +234,6 @@ async function loadThreadAuxiliaries(args: {
     row.userId === user.id ? import('@/lib/thread-delivery-queue').then(({ threadDeliveryView }) =>
       threadDeliveryView(pool, user.id, chain.rootRunId, thread.latestRunId)) : undefined,
     quotaView?.then(({ threadQuotaView }) => threadQuotaView(user.id, chainRunIds, thread.latestRunId)),
-    quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
       ? import('@/lib/thread-plan-read').then(({ readRunPlan }) => readRunPlan(pool, { runId: thread.latestRunId, ownerId: user.id })) : undefined,
     goalWorkspaceId ? import('@/lib/thread-goal-view').then(async ({ readThreadGoal, readThreadGoalActions }) => {
@@ -249,7 +250,7 @@ async function loadThreadAuxiliaries(args: {
         readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, threadId: chain.threadId, workspaceId: row.workspaceId, issue, threadRelation, chainRunIds }))
       : null,
   ])
-  return { runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId }
+  return { runs, issueWorkspaceId, context, composerModel, delivery, quota, plan, goalDetails, runtimeCommands, factoryTaskId }
 }
 
 export async function readIssueThreadImpl(
@@ -299,9 +300,9 @@ export async function readIssueThreadImpl(
     delivery: controls.planWorking && aux.delivery ? { ...aux.delivery, modes: [] } : aux.delivery,
     live: { viewerId: user.id, runs: aux.runs, issueWorkspaceId: aux.issueWorkspaceId, questionDeadline, ...(Object.keys(revisions).length ? { revisions } : {}) },
     // The thread keeps the original identity and prompt. Status and controls all describe latestRunId.
-    thread: { ...thread, status: controls.liveStatus, stopping: runIsActive(controls.liveStatus) && !!controls.stopRequestedAt,
+    thread: { ...thread, ...(controls.inputRequests.length ? { inputRequests: controls.inputRequests } : {}), status: controls.liveStatus, stopping: runIsActive(controls.liveStatus) && !!controls.stopRequestedAt,
       issueId: row.issueId ?? null, factoryTaskId: aux.factoryTaskId ?? null,
-      ...(chain.factoryFlow ? { factoryFlow: chain.factoryFlow } : {}), threadRelation: controls.threadRelation, failureDetails: controls.failureDetails, questionWake: controls.questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt: controls.stopRequestedAt, replyAvailable: controls.replyAvailable && !controls.planWorking, retryAvailable: controls.retryAvailable, quota: aux.quota ?? null, modelFallback: aux.modelFallback?.notices ?? null, modelFallbackPending: aux.modelFallback?.pending ?? false, error: controls.error, feedbackEligible: row.userId === user.id && ['succeeded', 'failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
+      ...(chain.factoryFlow ? { factoryFlow: chain.factoryFlow } : {}), threadRelation: controls.threadRelation, failureDetails: controls.failureDetails, questionWake: controls.questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt: controls.stopRequestedAt, replyAvailable: controls.replyAvailable && !controls.planWorking, retryAvailable: controls.retryAvailable, quota: aux.quota ?? null, error: controls.error, feedbackEligible: row.userId === user.id && ['succeeded', 'failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
     chunks,
     messages,
     chunkCursor: transcript.cursor,

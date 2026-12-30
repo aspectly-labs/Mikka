@@ -7,7 +7,8 @@ import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { remoteKey } from '@mikka/protocol/repository'
-import { runPromptParts } from '../lib/run-prompt'
+import { emptyRunReport } from '@mikka/protocol/run'
+import { runTaskText } from '../lib/run-prompt'
 import { threadPromptView } from '../lib/thread-prompt'
 
 const connection = process.env.E2E_DATABASE_URL
@@ -30,9 +31,9 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     await (await import('../lib/db')).pool.end()
   })
   const now = new Date()
-  // The other device takes part in dispatch (参与调度) unless a test says otherwise (decision 2026-11-02-1400).
+  const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
   const fixtureOriginRef = { kind: 'telegram', chatId: '42', messageId: 7 } as const
-  async function fixture(attempt = 1, definition: unknown = null, otherTakesPart = true, admission?: 'worker' | 'pinned') {
+  async function fixture(attempt = 1, definition: unknown = null, otherTakesPart = true, admission?: 'worker' | 'pinned' | 'live') {
     const userId = `recovery-${randomUUID()}`, issueId = randomUUID(), agentId = randomUUID()
     const deviceId = randomUUID(), otherDeviceId = randomUUID(), repoId = randomUUID(), id = randomUUID()
     const remote = admission ? `https://github.com/isolated/recovery-${issueId}.git` : 'https://github.com/isolated/recovery-fixture.git'
@@ -49,7 +50,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
         [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 1 } }, content: [] })])
       await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex','Recovery destination')`,
         [randomUUID(), userId, otherDeviceId])
-      await seedAllowedModel(pool, userId, { workspaceId, deviceIds: [deviceId, otherDeviceId] })
+      await seedAllowedModel(pool, userId, { workspaceId, deviceIds: otherTakesPart ? [deviceId, otherDeviceId] : [deviceId] })
       const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
       const { queueRun } = await import('../lib/agent-runs')
       const { botId } = await coordinatorBot(userId, workspaceId)
@@ -60,9 +61,11 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
       const { runId } = await queueRun(userId, { issueId, agentId, repo: remote, ...selected,
         ...(admission === 'pinned' ? { pinnedDeviceId: deviceId } : {}) }, botId, undefined, undefined,
       { origin: 'telegram', originRef: fixtureOriginRef })
-      await pool.query(`UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1`, [deviceId])
-      await pool.query(`UPDATE agent_runs SET status='running', "startedAt"=now(), "leaseExpiresAt"=$2 WHERE id=$1`,
-        [runId, new Date(now.getTime() - 1000)])
+      const grant = await authorizeBlueprintWorker(pool, { userId, workspaceId, runId, deviceId })
+      assert.equal(grant?.stage, 'execute')
+      if (admission !== 'live') await pool.query(`UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1`, [deviceId])
+      await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3,"worktreePath"='/tmp/recovery' WHERE id=$1`,
+        [runId, new Date(admission === 'live' ? Date.now() + 90_000 : now.getTime() - 1000), `session-${runId}`])
       return { id: runId, userId, workspaceId, deviceId, otherDeviceId, issueId, agentId, repoId, botId }
     }
     await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,attempt,"leaseExpiresAt","agentDefinition",origin,"originRef") VALUES ($1,$2,$3,$4,$5,$6,\'running\',\'Controlled recovery fixture\',$7,$8,$9,\'telegram\',$10)',
@@ -159,17 +162,14 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     }
   })
 
-  await t.test('subscription takeover ignores a failed target harness without excluding a different healthy provider', async () => {
-    for (const failedHarness of ['codex', 'claude_code']) {
-      const run = await fixture(1, null, true, 'worker')
-      await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [run.otherDeviceId, JSON.stringify([
-        { harness: 'codex', installed: true, subscriptionBroker: true, ...(failedHarness === 'codex' ? { subscriptionPreflight: 'env_not_clean' } : {}) },
-        { harness: 'claude_code', installed: true, subscriptionBroker: true, ...(failedHarness === 'claude_code' ? { subscriptionPreflight: 'env_not_clean' } : {}) },
-      ])])
-      await reclaimLostRuns(run.userId, now)
-      const { rows } = await pool.query('SELECT "deviceId" FROM agent_runs WHERE "retryOf"=$1', [run.id])
-      assert.deepEqual(rows, failedHarness === 'codex' ? [] : [{ deviceId: run.otherDeviceId }], failedHarness)
-    }
+  await t.test('a human-control pause never authorizes a replacement when its lease expires', async () => {
+    const run = await fixture(1, null, true, 'worker')
+    await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='human_control',"resumeStatus"='running' WHERE id=$1`, [run.id])
+    await reclaimLostRuns(run.userId, now)
+    const { rows } = await pool.query(`SELECT id,status,"stopReason","deviceId","agentId","pauseReason","resumeStatus"
+      FROM agent_runs WHERE "issueId"=$1`, [run.issueId])
+    assert.deepEqual(rows, [{ id: run.id, status: 'failed', stopReason: 'device_lost', deviceId: run.deviceId,
+      agentId: run.agentId, pauseReason: null, resumeStatus: null }])
   })
 
   await t.test('an expired Goal lease preserves its last usage and never queues another device', async () => {
@@ -188,27 +188,47 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "retryOf"=$1', [run.id])).rowCount, 0)
   })
 
-  await t.test('ten independent cron scans create one retry and fence the old attempt', async () => {
-    const run = await fixture(1, null, true, 'worker')
-    const { prompt, taskLength } = runPromptParts('Recovery 🧪', 'Keep the task body.', 'SYNTHETIC_INTERNAL_STANDING_INSTRUCTION')
-    const prefix = 'Factory host guidance 🔍\n\n'
+  await t.test('ten cron scans fence one lost local attempt and notify its private Bot once', async () => {
+    const run = await fixture(1, null, true, 'live')
+    const { prompt, promptTaskLength } = runTaskText('Recovery', 'Keep the task body. 🧪')
     await pool.query('UPDATE agent_runs SET prompt=$2,"promptTaskStart"=$3,"promptTaskLength"=$4 WHERE id=$1',
-      [run.id, prefix + prompt, Array.from(prefix).length, taskLength])
+      [run.id, prompt, 0, promptTaskLength])
+    await saveCheckpoint(run.id, 'private worktree')
     const old = await issueRunToken({ id: run.id, userId: run.userId })
+    const request = new Request('http://localhost/mikka/api/mcp')
+    assert.ok(await verifyRunToken(request, old.token), 'the original lease could use its token')
+    await pool.query('UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1', [run.deviceId])
+    await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=$2 WHERE id=$1', [run.id, new Date(now.getTime() - 1000)])
     await Promise.all(Array.from({ length: 10 }, () => sweepExpiredRunLeases(now)))
-    const { rows } = await pool.query('SELECT id,status,attempt,"deviceId",prompt,"promptTaskStart","promptTaskLength",origin,"originRef" FROM agent_runs WHERE "retryOf"=$1', [run.id])
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].attempt, 2)
-    assert.equal(rows[0].deviceId, run.otherDeviceId)
-    assert.equal(rows[0].origin, 'telegram', 'the device retry copies the lost run’s entry')
-    assert.deepEqual(rows[0].originRef, fixtureOriginRef)
-    assert.equal(threadPromptView(rows[0].prompt, rows[0].promptTaskStart, rows[0].promptTaskLength).task, '# Recovery 🧪\n\nKeep the task body.')
-    assert.ok(rows[0].prompt.includes('SYNTHETIC_INTERNAL_STANDING_INSTRUCTION'))
-    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'failed')
-    assert.equal(Boolean(await verifyRunToken(new Request('http://localhost/mikka/api/mcp'), old.token)), false)
-    await pool.query('UPDATE agent_runs SET status=\'preparing\',"leaseExpiresAt"=$2 WHERE id=$1', [rows[0].id, new Date(Date.now() + 90_000)])
-    const fresh = await issueRunToken({ id: rows[0].id, userId: run.userId })
-    assert.equal(Boolean(await verifyRunToken(new Request('http://localhost/mikka/api/mcp'), fresh.token)), true)
+    const { rows } = await pool.query(`SELECT id,status,attempt,"deviceId","agentId",prompt,"promptTaskStart","promptTaskLength",origin,"originRef"
+      FROM agent_runs WHERE "issueId"=$1`, [run.issueId])
+    assert.equal(rows.length, 1, 'no retry or independent repair')
+    const [ended] = rows
+    assert.equal(ended.id, run.id)
+    assert.equal(ended.status, 'failed')
+    assert.equal(ended.attempt, 1)
+    assert.equal(ended.deviceId, run.deviceId)
+    assert.equal(ended.agentId, run.agentId)
+    assert.equal(ended.origin, 'telegram')
+    assert.deepEqual(ended.originRef, fixtureOriginRef)
+    assert.deepEqual(threadPromptView(ended.prompt, ended.promptTaskStart, ended.promptTaskLength), { task: prompt, hasInstructions: false })
+    assert.equal(await verifyRunToken(request, old.token), undefined)
+    assert.ok((await pool.query('SELECT "revokedAt" FROM run_tokens WHERE "runId"=$1', [run.id])).rows[0].revokedAt)
+    const events = await pool.query(`SELECT r."botId",t."botId" AS "taskBot",e."botId" AS "eventBot",e.kind,e.payload
+      FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t."attemptId"=a.id AND a."taskId"=t.id
+      JOIN coordinator_events e ON e."runId"=r.id WHERE r.id=$1 AND e.kind IN ('run_retried','run_finished')`, [run.id])
+    assert.equal(events.rowCount, 1)
+    const [{ payload, ...event }] = events.rows
+    assert.ok(run.botId)
+    assert.deepEqual(event, { botId: run.botId, taskBot: run.botId, eventBot: run.botId, kind: 'run_finished' })
+    assert.equal(payload.stopReason, 'device_lost')
+    assert.equal(payload.noMachine, undefined)
+    assert.match(payload.summary, /reconnect/i)
+    const checkpoint = await latestCheckpoint(run.id)
+    assert.ok(checkpoint)
+    assert.equal(gunzipSync(Buffer.from(checkpoint.patch, 'base64')).toString(), 'private worktree')
+    assert.ok(!JSON.stringify(payload).includes(checkpoint.patch))
+    assert.doesNotMatch(JSON.stringify(payload), /private worktree|SYNTHETIC_INTERNAL_STANDING_INSTRUCTION/)
   })
 
   await t.test('ending runs inside transactions that hold every app connection needs no second connection', async () => {
@@ -238,20 +258,20 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     assert.equal(rows[0].n, size)
   })
 
-  await t.test('STOP arriving during target lookup cannot create a new retry', async () => {
+  await t.test('STOP arriving after a live Factory assignment was scanned wins over lease failure', async () => {
     const run = await fixture(1, null, true, 'worker')
     await locked(async blocker => {
-      await blocker.query('LOCK TABLE device_repos IN ACCESS EXCLUSIVE MODE')
+      await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [run.id])
       const scan = reclaimLostRuns(run.userId, now)
       try {
-        await waitForLock('device_repos')
-        await pool.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [run.id])
+        await waitForLock('agent_runs')
+        await blocker.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [run.id])
       } finally { await blocker.query('COMMIT') }
       await scan
     })
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "retryOf"=$1', [run.id])).rows[0].n, 0)
     await reclaimLostRuns(run.userId, now)
-    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'stopped')
+    const { rows } = await pool.query('SELECT id,status,"deviceId" FROM agent_runs WHERE "issueId"=$1', [run.issueId])
+    assert.deepEqual(rows, [{ id: run.id, status: 'stopped', deviceId: run.deviceId }])
   })
 
   await t.test('a lease renewed after the scanner snapshot is not ended at the retry cap', async () => {
@@ -268,17 +288,35 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'running')
   })
 
-  await t.test('a retry queued on an offline device ends at once with the card when no other machine may take it', async () => {
-    const run = await fixture(1, null, false)
-    await pool.query('UPDATE agent_runs SET status=\'failed\' WHERE id=$1', [run.id])
-    const retryId = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,attempt,"retryOf","createdAt","agentDefinition") SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId",\'queued\',prompt,2,id,$3,$4 FROM agent_runs WHERE id=$1',
-      [run.id, retryId, now, JSON.stringify({ pinnedDeviceId: run.deviceId })])
+  await t.test('an owner-requested quota retry waits for the original device even with another worker online', async () => {
+    const run = await fixture(1, null, true, 'live')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { retryQuotaPausedRun } = await import('../lib/run-quota')
+    const { rows: [source] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [run.id])
+    await persistRunCompletion(run.userId, run.id, { stopReason: 'quota_exhausted', report: emptyRunReport('Usage limit reached') })
     await reclaimLostRuns(run.userId, now)
-    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [retryId])).rows[0].status, 'failed', 'nothing waits on an offline device')
-    const event = (await pool.query('SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind=\'run_finished\'', [retryId])).rows[0]
-    // 没有可用的电脑 is the same two rows whatever devices there are (Alex): 连接电脑 and 填入 E2B Key.
-    assert.deepEqual(event.payload.noMachine.options.map((option: { action: string }) => option.action), ['connectServer', 'e2bKey'])
+    assert.deepEqual((await pool.query('SELECT id,status,"pauseReason" FROM agent_runs WHERE "issueId"=$1', [run.issueId])).rows,
+      [{ id: run.id, status: 'paused', pauseReason: 'quota_exhausted' }])
+    await assert.rejects(retryQuotaPausedRun('another-owner', run.id), { code: 'runNotFound' })
+    const { runId } = await retryQuotaPausedRun(run.userId, run.id)
+    assert.ok(await authorizeBlueprintWorker(pool, { userId: run.userId, workspaceId: run.workspaceId, runId, deviceId: run.deviceId }))
+    await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [run.deviceId])
+    await Promise.all([reclaimLostRuns(run.userId, now), sweepExpiredRunLeases(now)])
+    const { rows } = await pool.query(`SELECT id,status,"agentId","deviceId","agentDefinition","retryOf","startedAt"
+      FROM agent_runs WHERE "issueId"=$1 AND id<>$2`, [run.issueId, run.id])
+    assert.equal(rows.length, 1)
+    const [{ agentDefinition, ...queued }] = rows
+    assert.deepEqual(queued, { id: runId, status: 'queued', agentId: run.agentId, deviceId: run.deviceId, retryOf: run.id, startedAt: null })
+    assert.deepEqual(agentDefinition.subscription, source.agentDefinition.subscription)
+    assert.deepEqual(agentDefinition.executionIdentity.billingAccount, source.agentDefinition.executionIdentity.billingAccount)
+    assert.equal((await pool.query(`SELECT 1 FROM coordinator_events WHERE "runId"=$1 AND kind IN ('run_finished','run_retried')`, [runId])).rowCount, 0)
+    const { claimLocalRun } = await import('../lib/computer/claim')
+    const lease = new Date(Date.now() + 90_000)
+    assert.equal(await claimLocalRun(pool, runId, run.otherDeviceId, lease), 'unavailable')
+    await pool.query('UPDATE devices SET "sessionOpenedAt"=clock_timestamp(),"sessionClosedAt"=NULL WHERE id=$1', [run.deviceId])
+    assert.equal(await claimLocalRun(pool, runId, run.deviceId, lease, agentDefinition.subscription.bindingId), 'claimed')
+    const fresh = await issueRunToken({ id: runId, userId: run.userId })
+    assert.ok(await verifyRunToken(new Request('http://localhost/mikka/api/mcp'), fresh.token))
   })
 
   await t.test('a soft-deleted expired lease is not retried, moved or terminalized', async () => {
@@ -319,35 +357,19 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     assert.equal(row.stopReason, null)
   })
 
-  await t.test('a lost run with no cloud and no other computer that takes part ends with the card instead of a retry', async () => {
-    const run = await fixture(1, null, false)
-    await reclaimLostRuns(run.userId, now)
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "retryOf"=$1', [run.id])).rows[0].n, 0)
-    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'failed')
-    const event = (await pool.query('SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind=\'run_finished\'', [run.id])).rows[0]
-    assert.ok(event.payload.noMachine, 'the bot gets the card of what the person can do')
+  for (const admission of [undefined, 'pinned'] as const) await t.test(`a ${admission ?? 'legacy'} lease waits for owner intervention with or without a second computer`, async () => {
+    for (const available of [false, true]) {
+      const run = await fixture(1, null, available, admission)
+      await reclaimLostRuns(run.userId, now)
+      const { rows } = await pool.query('SELECT id,status,"stopReason","deviceId" FROM agent_runs WHERE "issueId"=$1', [run.issueId])
+      assert.deepEqual(rows, [{ id: run.id, status: 'failed', stopReason: 'device_lost', deviceId: run.deviceId }])
+      const event = (await pool.query(`SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind='run_finished'`, [run.id])).rows[0]
+      assert.equal(event.payload.noMachine, undefined)
+      assert.match(event.payload.summary, /reconnect/i)
+    }
   })
 
-  for (const admission of [undefined, 'pinned'] as const) await t.test(`a ${admission ?? 'legacy'} lease cannot acquire another device`, async () => {
-    const run = await fixture(1, null, true, admission)
-    await reclaimLostRuns(run.userId, now)
-    assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "retryOf"=$1', [run.id])).rowCount, 0)
-    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'failed')
-  })
-
-  await t.test('a device takeover preserves the private Bot on the retry, active task and coordinator event', async () => {
-    const run = await fixture(1, null, true, 'worker')
-    await reclaimLostRuns(run.userId, now)
-    const event = (await pool.query('SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind=\'run_retried\'', [run.id])).rows[0]
-    assert.deepEqual(event.payload.movedTo, { kind: 'device', deviceId: run.otherDeviceId })
-    const { rows: [bound] } = await pool.query(`SELECT r."botId",t."botId" AS "taskBot",e."botId" AS "eventBot"
-      FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t."attemptId"=a.id AND a."taskId"=t.id
-      JOIN coordinator_events e ON e."runId"=r."retryOf" AND e.kind='run_retried' WHERE r."retryOf"=$1`, [run.id])
-    assert.ok(run.botId)
-    assert.deepEqual(bound, { botId: run.botId, taskBot: run.botId, eventBot: run.botId })
-  })
-
-  await t.test('STOP wins over a retry-cap ending and over an offline queued takeover', async () => {
+  await t.test('STOP wins at the retry cap and settles an offline queued retry', async () => {
     const run = await fixture(3)
     await locked(async blocker => {
       await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [run.id])

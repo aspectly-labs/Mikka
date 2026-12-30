@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { agentRuns, bots, coordinatorMessages, threads } from '../db/schema'
+import { correlatedColumn } from '../db/correlated-column'
 import type { ConversationOrganizationChange } from '../conversation-organization'
 import { pgStatement } from './pg-statement'
 
@@ -9,6 +10,24 @@ type Home = Owner & { botId: string }
 // Both the directory and an organization change must see the same first worker.
 // Alias t is the authenticated work thread in each query.
 export const threadExecutionScope = sql`r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id`
+
+// Mirror READ_CHAIN_TITLE while a continuation is still copying its title.
+// The initial Foreman title belongs to the thread, never to its shared task.
+export const workThreadTitle = sql<string | null>`coalesce((
+    SELECT r.title FROM ${agentRuns} r WHERE ${threadExecutionScope}
+      AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND r.title IS NOT NULL
+      AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r.kind<>'group_chat'
+      AND r."threadRelation" IS NULL
+    ORDER BY (r."titleSource"='manual') DESC,r."createdAt" DESC,r.id DESC LIMIT 1
+  ),nullif(t.title,''))`
+
+// A side thread opened directly still owns its own name.
+export const ownerThreadTitle = sql<string | null>`(SELECT CASE
+    WHEN ${correlatedColumn(agentRuns.threadRelation)} IS NOT NULL THEN ${correlatedColumn(agentRuns.title)}
+    ELSE ${workThreadTitle} END FROM ${threads} t
+  WHERE t.id=${correlatedColumn(agentRuns.threadId)} AND t.owner_id=${correlatedColumn(agentRuns.userId)}
+    AND t.workspace_id=${correlatedColumn(agentRuns.workspaceId)}
+    AND t.issue_id IS NOT DISTINCT FROM ${correlatedColumn(agentRuns.issueId)} AND t.kind='work' AND t.archived_at IS NULL)`
 
 export function organizeWorkThread(scope: Owner, threadId: string, change: ConversationOrganizationChange) {
   const assignment = change.field === 'pinned'
@@ -30,16 +49,6 @@ export function copyThreadOrganization(scope: Home & { threadId: string }, runId
       AND t.workspace_id=${scope.workspaceId} AND t.bot_id=${scope.botId}
       AND r.thread_id=t.id AND r.id=${runId} AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id
       AND r."continuesRunId" IS NULL AND r."retryOf" IS NULL`)
-}
-
-export function linkQueuedSibling(scope: Owner & { issueId: string }, runId: string, input: {
-  root: string; relation: 'fork' | 'side'; fromMessageId?: string | null
-  dispatchKey: string | null; dispatchFingerprint: string | null
-}) {
-  return pgStatement(sql`UPDATE ${agentRuns} SET "parentRunId"=${input.root},"threadRelation"=${input.relation},
-    "sourceMessageId"=${input.fromMessageId ?? null},"dispatchKey"=${input.dispatchKey},"dispatchFingerprint"=${input.dispatchFingerprint}
-    WHERE id=${runId} AND "userId"=${scope.ownerId} AND "workspaceId"=${scope.workspaceId}
-      AND "issueId"=${scope.issueId} AND status='queued' AND kind='implement' RETURNING *`)
 }
 
 export function markHomeFailure(scope: Home & { attemptId: string }, failure: string) {

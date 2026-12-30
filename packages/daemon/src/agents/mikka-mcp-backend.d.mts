@@ -18,6 +18,7 @@ export interface MikkaMcpResponse {
 }
 export interface MikkaMcpContext {
   handoffFile: string
+  nativeInput?: boolean
   capturesDir?: string | null
   captureRoots?: string[]
   /** The run's pinned Profile Skills manifest, written by the daemon. */
@@ -33,6 +34,7 @@ export interface MikkaMcpContext {
   env?: Record<string, string | undefined>
 }
 export interface MikkaMcpProfile {
+  nativeInput?: boolean
   decisionCatalogue?: string
   repositorySelection?: boolean
   captures?: boolean

@@ -55,10 +55,7 @@ interface Parsed {
   items: OutboxItem[]
   /** Bytes of the file covered by `items` (complete, parsed lines). */
   validBytes: number
-  /** Some bytes after `validBytes` did not parse. */
-  torn: boolean
-  /** The unparsable bytes are the file's last line (a torn append). */
-  tornTail: boolean
+  status: "clean" | "torn-tail" | "corrupt" | "unreadable"
 }
 
 export class Outbox {
@@ -100,7 +97,7 @@ export class Outbox {
     try {
       data = readFileSync(this.file(runId))
     } catch {
-      return { items: [], validBytes: 0, torn: false, tornTail: false }
+      return { items: [], validBytes: 0, status: "unreadable" }
     }
     const items: OutboxItem[] = []
     let start = 0
@@ -108,7 +105,7 @@ export class Outbox {
       const end = data.indexOf(0x0a, start)
       // No newline: the last append was cut short.
       if (end === -1) {
-        return { items, validBytes: start, torn: true, tornTail: true }
+        return { items, validBytes: start, status: "torn-tail" }
       }
       const line = data.subarray(start, end).toString("utf8")
       if (line.trim()) {
@@ -119,14 +116,13 @@ export class Outbox {
           return {
             items,
             validBytes: start,
-            torn: true,
-            tornTail: rest.trim() === "",
+            status: rest.trim() === "" ? "torn-tail" : "corrupt",
           }
         }
       }
       start = end + 1
     }
-    return { items, validBytes: start, torn: false, tornTail: false }
+    return { items, validBytes: start, status: "clean" }
   }
 
   private items(runId: string): OutboxItem[] {
@@ -136,24 +132,27 @@ export class Outbox {
   /**
    * Cuts a torn last line (crash mid-append) so the next append starts on a
    * line of its own. Corruption before the tail is left for a human: it is
-   * logged and the outbox is never compacted.
+   * logged and the outbox is never compacted. A delivery can reuse this
+   * snapshot only until the next append.
    */
   private repair(runId: string) {
     if (this.repaired.has(runId)) return
     const parsed = this.parse(runId)
-    if (parsed.torn && parsed.tornTail) {
+    if (parsed.status === "torn-tail") {
       this.log.warn(
         { run_id: runId, valid_bytes: parsed.validBytes },
         "outbox had a torn last line; truncating it"
       )
       truncateSync(this.file(runId), parsed.validBytes)
-    } else if (parsed.torn) {
+      parsed.status = "clean"
+    } else if (parsed.status === "corrupt") {
       this.log.error(
         { run_id: runId, valid_bytes: parsed.validBytes },
         "outbox has an unreadable line; delivery stops before it"
       )
     }
     this.repaired.add(runId)
+    if (parsed.status !== "unreadable") return parsed
   }
 
   /** Highest chunk seq in the run's outbox (0 when none). */
@@ -233,9 +232,7 @@ export class Outbox {
 
   private async deliver(runId: string) {
     if (this.closed) return
-    this.repair(runId)
-    const parsed = this.parse(runId)
-    const { items } = parsed
+    const { items, status } = this.repair(runId) ?? this.parse(runId)
     const ack = this.ack(runId)
     try {
       while (ack.lines < items.length) {
@@ -282,7 +279,7 @@ export class Outbox {
     this.failures = 0
     // The completion is the run's last item: once it is through, the run's
     // outbox is done, even if it was delivered after a network cut.
-    if (!this.retainResources && !parsed.torn && items.at(-1)?.kind === "complete") {
+    if (!this.retainResources && status === "clean" && items.at(-1)?.kind === "complete") {
       rmSync(this.file(runId), { force: true })
       rmSync(this.ackFile(runId), { force: true })
       this.repaired.delete(runId)

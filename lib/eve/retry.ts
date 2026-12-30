@@ -4,11 +4,10 @@ import {bots} from '../db/schema'
 import {createHash} from 'node:crypto'
 import {Client,ClientError,type ClientSession} from 'eve/client'
 import {emptySessionView,foldEvents,idle,session as eveSession,turns} from 'eve/events'
-import type {MessageContent} from 'eve/channels'
 import {assertEveScope,type EveScope} from './scope'
 import {eveInternalOrigin} from './server-client'
 import {latestEveRetryPosition,loadEveRetrySource,type EveRetrySource} from './retry-source'
-import {eveProductContext} from './submission'
+import {eveProductContext,eveUserMessage} from './submission'
 import { DEFAULT_LOCAL_APP_ORIGIN } from '../env/hosts'
 import { readEnv } from '../env/server'
 
@@ -32,14 +31,12 @@ function eveRetryHeaders(requestHeaders: Headers) {
   return headers
 }
 
-export function eveRetrySubmission(sessionId:string,turnId:string,source:EveRetrySource) {
+export function eveRetrySubmission(sessionId:string,turnId:string,source:Pick<EveRetrySource,'id'|'payload'|'position'>) {
   const bytes=createHash('sha256').update(JSON.stringify(['mikka-eve-retry',sessionId,turnId,source.id])).digest().subarray(0,16)
   bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128
   const hex=bytes.toString('hex'),submissionId=`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
-  const text=typeof source.payload.text==='string'?source.payload.text:''
-  const files=Array.isArray(source.payload.images)?source.payload.images.flatMap(value=>value&&typeof value==='object'&&'dataUrl' in value&&typeof value.dataUrl==='string'&&'mediaType' in value&&typeof value.mediaType==='string'?[{type:'file' as const,data:value.dataUrl,mediaType:value.mediaType}]:[]):[]
-  const message:MessageContent=files.length?[...(text?[{type:'text' as const,text}]:[]),...files]:text
-  const clientContext=eveProductContext.parse({retryOf:source.position,retryLatest:true,taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle,...(Array.isArray(source.payload.mentions) && source.payload.mentions.length ? {mentions:source.payload.mentions} : {})})
+  const message=eveUserMessage(source.payload)
+  const clientContext=eveProductContext.parse({retryOf:source.position,retryLatest:true,taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle})
   return {message,options:{clientContext,headers:{'x-mikka-submission-id':submissionId}}}
 }
 

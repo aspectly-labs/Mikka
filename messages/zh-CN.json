@@ -1394,7 +1394,6 @@
     "issueRelationInvalid": "任务关系格式不正确。",
     "submissionConflict": "此提交标识已用于另一条消息。",
     "scheduleTimeMustBeFuture": "开始时间必须晚于现在。",
-    "scheduleProfileUnavailable": "选择的 Agent 配置已不可用。",
     "issueParentCycle": "父子任务不能形成循环。",
     "scheduleCancelled": "自动化已删除。",
     "billingPolicyChanged": "计费限制在编辑期间已变更，请重新读取当前设置后再试。",
@@ -4301,11 +4300,12 @@
       "free_allowance_used": "Mikka 额度已用完",
       "choosePlan": "选择套餐",
       "bindSubscription": "绑定订阅",
-      "verificationRequiredPlain": "Mikka 额度已用完",
+      "verificationRequiredPlain": "请先验证计费账户。",
       "usage_budget_exhausted": "用量预算已达到上限，请联系管理员查看预算。",
-      "billing_scope_missing": "这个工作区还没有计费账户。",
+      "usage_cost_unavailable": "暂时无法确认价格，请稍后重试。",
+      "billing_scope_missing": "无法确认计费账户，请联系管理员。",
       "topUp": "充值",
-      "verification_required": "Mikka 额度已用完",
+      "verification_required": "请先验证计费账户。",
       "askAdmin": "请管理员充值",
       "useSubscription": "改用我的 {name} 订阅",
       "points_exhausted": "Mikka 额度已用完",
@@ -4398,10 +4398,6 @@
     "codeReviewIgnoredPaths": {
       "label": "代码审阅忽略路径",
       "keywords": "审阅|忽略|路径"
-    },
-    "modEnterAction": {
-      "keywords": "快捷键|Enter|引导|中断|队列",
-      "label": "运行中按 ⌘ / Ctrl + Enter"
     },
     "keyboardShortcutTaskCreate": {
       "keywords": "快捷键|新建|任务|问题",
@@ -4519,10 +4515,6 @@
       "keywords": "背景|效果|彩色",
       "label": "背景效果"
     },
-    "codeReviewModel": {
-      "keywords": "审阅|模型",
-      "label": "代码审阅模型"
-    },
     "gitAuthorName": {
       "label": "提交作者",
       "keywords": "提交|作者|姓名|git"
@@ -4535,10 +4527,6 @@
       "label": "切换详情",
       "keywords": "快捷键|详情|面板"
     },
-    "altEnterAction": {
-      "keywords": "快捷键|Alt|Enter|引导|中断|队列",
-      "label": "运行中按 ⌥ / Alt + Enter"
-    },
     "codeReviewSeverity": {
       "label": "代码审阅严重度",
       "keywords": "审阅|严重度|阈值"
@@ -4550,10 +4538,6 @@
     "notifyDesktopDecide": {
       "keywords": "桌面|通知|决策",
       "label": "桌面通知：需要你决策"
-    },
-    "enterAction": {
-      "label": "运行中按 Enter",
-      "keywords": "Enter|引导|中断|队列|输入"
     },
     "subagentMaxConcurrent": {
       "keywords": "子 Agent|并发|限制",
@@ -5587,7 +5571,8 @@
     "merged": "任务已完成：当前候选代码已合并。",
     "awaitingDispatch": "等待调度",
     "runtimeRemedy": "请连接你的本地 Agent 并保持在线，或在运行设置中配置你有权使用的云端电脑。",
-    "agentRemedy": "请在消息里写明由哪个 Agent 运行这个任务（Claude Code 或 Codex）后重试。",
+    "agentRemedy": "请在蓝图中检查对应 Worker 的设备、Agent、账号和模型。",
+    "alreadyWorking": "任务仍在执行，本条消息未追加到任务。",
     "chatUnavailable": "这个 Bot 的聊天模型使用其所有者的个人配置，当前消息无法代用该授权。请使用你自己的 Bot，或请其所有者发起这次聊天；任务委派会另行检查你自己的执行资源。",
     "chooseBot": "请指定本群中具备 Factory 任务能力的 Bot 来执行；此成员只提供回答。",
     "continued": "新的要求已交给同一任务；Factory 将按最新要求执行、独立审查并验证。",

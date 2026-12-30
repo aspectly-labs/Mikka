@@ -1,5 +1,6 @@
 import type { McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
 import { captureRunFailure } from "@mikka/protocol/run-failure"
+import { sensitiveRunInput } from './agents/run-input'
 // Daemon boot, shared by every mode (ADR 0004): started by the desktop app,
 // headless `mikka daemon`, and `tsx watch` in dev.
 //
@@ -963,7 +964,6 @@ export class Daemon {
     return started
   }
 
-  /** Hands commands to the runs' sessions; true when any took effect. */
   private answerWorkspaceRequests(deviceId: string, requests: WorkspaceReadCommand[]) {
     const answer = this.options.link.answerWorkspaceRead
     if (!answer || this.stopped) return
@@ -992,8 +992,7 @@ export class Daemon {
     }
   }
 
-  private async applyCommands(commands: RunCommand[]): Promise<boolean> {
-    let acted = false
+  private async applyCommands(commands: RunCommand[]): Promise<void> {
     for (const command of commands) {
       const entry = this.journal.get(command.runId)
       // Not a run of this daemon (yet), or one that already ended.
@@ -1009,14 +1008,13 @@ export class Daemon {
           { steerReceipts: { ...this.journal.get(command.runId)?.steerReceipts, [id]: outcome } })
         record("starting")
         try {
-          await this.supervisor.send(command.runId, command.text, "steer")
+          await this.supervisor.send(command.runId, command.text, { mode: "steer", inputContext: command.inputContext })
           record("accepted")
           this.unacked.add(id)
         } catch {
           record("refused")
           this.refusedSteers.add(id)
         }
-        acted = true
         continue
       }
       if (isTerminalRunState(entry.state)) {
@@ -1035,7 +1033,6 @@ export class Daemon {
       if (command.kind === "stop") {
         if (this.stopping.has(command.runId)) continue
         this.stopping.add(command.runId)
-        acted = true
         this.log.info({ run_id: command.runId }, "stop requested; cancelling")
         void this.supervisor
           .cancel(command.runId)
@@ -1045,10 +1042,13 @@ export class Daemon {
           .finally(() => this.stopping.delete(command.runId))
         continue
       }
+      if (command.kind === "answer") {
+        if (!this.stopping.has(command.runId)) this.supervisor.answer(command.runId, command.answer)
+        continue
+      }
       if (command.kind === 'pause_goal') {
         if (this.stopping.has(command.runId) || this.pausingGoals.has(command.runId)) continue
         this.pausingGoals.add(command.runId)
-        acted = true
         void this.supervisor.pauseGoal(command.runId, command.goalId)
           .catch((error: unknown) => this.log.warn({ run_id: command.runId, error: error instanceof Error ? error.name : 'unknown' }, 'Could not pause the Goal'))
           .finally(() => this.pausingGoals.delete(command.runId))
@@ -1061,7 +1061,6 @@ export class Daemon {
         try {
           await this.supervisor.notifyMailbox(command.runId, ids)
           for (const id of ids) this.unacked.add(id)
-          acted = true
           this.log.info({ run_id: command.runId, count: ids.length }, 'mailbox notice handed to the agent')
         } catch (error) {
           if (!(error instanceof RunNotFoundError)) this.log.warn({ run_id: command.runId, err: error }, 'could not notify the agent mailbox')
@@ -1073,7 +1072,6 @@ export class Daemon {
         try {
           await this.supervisor.compact(command.runId, command.instructions)
           this.unacked.add(command.messageId)
-          acted = true
           this.log.info(
             { run_id: command.runId, message_id: command.messageId },
             "compact handed to the agent"
@@ -1089,15 +1087,9 @@ export class Daemon {
       }
       if (this.unacked.has(command.messageId)) continue
       try {
-        const sendOptions = command.clientComposed || command.slashCommand
-          ? {
-              ...(command.clientComposed ? { clientComposed: true as const } : {}),
-              ...(command.slashCommand ? { slashCommand: command.slashCommand } : {}),
-            }
-          : undefined
-        await this.supervisor.send(command.runId, command.text, sendOptions)
+        const { inputContext, clientComposed, slashCommand } = command
+        await this.supervisor.send(command.runId, command.text, { inputContext, clientComposed, slashCommand })
         this.unacked.add(command.messageId)
-        acted = true
         this.log.info(
           { run_id: command.runId, message_id: command.messageId },
           "message handed to the agent"
@@ -1111,7 +1103,6 @@ export class Daemon {
           )
       }
     }
-    return acted
   }
 
   private refreshHarnesses() {
@@ -1428,7 +1419,7 @@ export class Daemon {
       if (!matches) {
         const message = "Repository origin does not match the approved repository"
         const error = new DaemonError(DAEMON_RPC_ERRORS.unauthorized, message)
-        await this.options.link.completeRun(runId, { stopReason: "error", report: baseReport(message), failureDetails: captureRunFailure(error, { runId, appVersion: DAEMON_VERSION, sensitiveText: [assignment.prompt] }) })
+        await this.options.link.completeRun(runId, { stopReason: "error", report: baseReport(message), failureDetails: captureRunFailure(error, { runId, appVersion: DAEMON_VERSION, sensitiveText: sensitiveRunInput(assignment) }) })
         throw error
       }
     }

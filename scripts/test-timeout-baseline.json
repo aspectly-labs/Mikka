@@ -154,7 +154,6 @@
     "tests/resource-access.db.test.ts": 1,
     "tests/retire-write-approvals-migration.db.test.ts": 1,
     "tests/run-chain.db.test.ts": 1,
-    "tests/run-delegation.db.test.ts": 1,
     "tests/run-publications.db.test.ts": 1,
     "tests/run-recovery.db.test.ts": 1,
     "tests/settings-ws-g.db.test.ts": 1,

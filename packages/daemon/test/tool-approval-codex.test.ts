@@ -67,14 +67,17 @@ it.each(['allow', 'deny', 'readOnly'] as const)('scopes native computer elicitat
   for (const name of ['foreignThread', 'foreignTurn', 'unknownServer', 'replay', 'afterCompletion']) expect(result[name]).toEqual({ action: 'decline' })
 })
 
-it.each(['MIKKA_ELICITATION_TEST', 'MIKKA_CONTEXT_ELICITATION_TEST'] as const)('permits the fixed Mikka hand-in without a computer spec: %s', async prompt => {
+it.each([
+  ['MIKKA_ELICITATION_TEST', false, true], ['MIKKA_ELICITATION_TEST', true, true],
+  ['MIKKA_CONTEXT_ELICITATION_TEST', false, true], ['MIKKA_CONTEXT_ELICITATION_TEST', true, false],
+] as const)('permits only listed Mikka hand-ins for %s with native input %s', async (prompt, nativeInput, permitted) => {
   const cwd = await makeRepo(), stateDir = tempDir()
   const policy = defaultRunPolicy()
   policy.permissions.computer_use = 'deny'
   const gate = new ToolApprovalGate('run-1', { isLive: () => true })
-  const session = await adapter({ stateDir }).start({ runId: 'run-1', cwd, prompt, policy, env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
+  const session = await adapter({ stateDir }).start({ runId: 'run-1', cwd, prompt, nativeInput, policy, env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
   const result = await output(session)
-  expect(result.first).toEqual({ action: 'accept', content: {} })
+  expect(result.first).toEqual(permitted ? { action: 'accept', content: {} } : { action: 'decline' })
   for (const name of ['foreignThread', 'foreignTurn', 'unknownServer', 'replay', 'afterCompletion']) expect(result[name]).toEqual({ action: 'decline' })
   expect(existsSync(join(stateDir, 'runs', 'run-1', 'handoff.json'))).toBe(false)
 })

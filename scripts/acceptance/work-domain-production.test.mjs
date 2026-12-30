@@ -20,8 +20,9 @@ const env = (mode = 'preflight', selected = null) => ({ GITHUB_ACTIONS: 'true', 
   GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: sha, DOMAIN_MODEL_SHA: sha,
   DOMAIN_MODEL_MODE: mode, DOMAIN_MODEL_SCOPE: selected ? JSON.stringify(selected) : '', DOMAIN_MODEL_TIMEOUT_MS: '1000',
   SMOKE_OWNER_EMAIL: 'acceptance+mikka-smoke@example.invalid', SMOKE_OWNER_PASSWORD: 'PRIVATE_PASSWORD' })
-const fixed = item => ({ mode: 'fixed', harness: item.harness, model: item.model,
+const fixed = item => ({ place: 'cloud', provider: null, effort: null, harness: item.harness, model: item.model,
   source: { kind: 'subscription', connectionId: source(item) } })
+const reviewer = routing => ({ id: 'reviewer', kind: 'builtin', capabilityRole: 'reviewer', enabled: true, routing })
 const apiKey = (models = ['deepseek-chat'], provider = 'deepseek', protocol = 'openai') => ({
   id: id(44), provider, protocol, baseUrl: provider === 'custom' ? 'https://provider.invalid/v1' : null, models, shared: false,
 })
@@ -54,12 +55,12 @@ test('domain acceptance rejects every non-default lease recovery request before 
 })
 
 test('automatic review permits only fixed selected subscription sources before payment', () => {
-  const state = { keys: { quotaRecovery: 'owner_choice', keys: [] }, management: { profiles: CASES.map(item => ({ enabled: true, harness: item.harness, model: fixed(item) })) } }
+  const state = { keys: { quotaRecovery: 'owner_choice', keys: [] }, workers: [reviewer(fixed(CASES[0])), { id: id(20), kind: 'custom', enabled: true }] }
   assert.doesNotThrow(() => reviewGuard(state, { ...scope(), cases: CASES }))
   for (const model of [{ mode: 'inherit' }, { ...fixed(CASES[0]), model: 'claude-opus-4-8' },
     { ...fixed(CASES[0]), source: { kind: 'api_key', keyId: id(45) } },
     { ...fixed(CASES[0]), source: { kind: 'subscription', connectionId: id(99) } }])
-    assert.throws(() => reviewGuard({ ...state, management: { profiles: [{ enabled: true, model }] } }, { ...scope(), cases: CASES }), { code: 'review_model_unbounded' })
+    assert.throws(() => reviewGuard({ ...state, workers: [reviewer(model)] }, { ...scope(), cases: CASES }), { code: 'review_model_unbounded' })
   for (const keys of [undefined, {}, { keys: [] }, { quotaRecovery: false, keys: [] }, { quotaRecovery: 'unknown', keys: [apiKey()] }])
     assert.throws(() => reviewGuard({ ...state, keys }, { ...scope(), cases: CASES }), { code: 'quota_recovery_unverified' })
 })
@@ -78,14 +79,13 @@ test('useful titles remain clean while deterministic internal metadata binds SHA
 function fixture({ badEnvironment = false, unsafeProfile = false, quotaRecovery = 'owner_choice',
   quotaCase, refuseCase, wrongRunModel = false, failMachine = false, changedBuild = false,
   uncertainDispatch, keyCatalog, catalog = CASES, entries = [], settledBusinessStatus = 'todo',
-  missingSource, chatModel = 'claude', foreignRun = false, foreignEpoch = false, changedEpoch = false,
+  missingSource, chatModel = 'claude', reviewModel = CASES[0], foreignRun = false, foreignEpoch = false, changedEpoch = false,
   loseProfileResponse = false, failProfileRecovery = false, dispatchAdvanceMs = 0, foreignProducerProfile = false,
   missingDispatchReference = false, foreignDispatchEvent = false, requestKeyPreview = false, presentationOverride = {} } = {}) {
   const calls = [], issues = [], profiles = [], runs = [], factories = [], machineEnds = []
   let workspace = personalId, selectedRun, versions = 0, elapsed = 0
   const factoryReads = new Map()
-  if (unsafeProfile) profiles.push({ id: id(80), version: 1, digest: 'c'.repeat(64), enabled: true, harness: 'auto',
-    model: { mode: 'inherit' }, instructions: 'PRIVATE_PROFILE_INSTRUCTIONS', archivedAt: null })
+  const reviewWorker = reviewer(unsafeProfile ? { place: 'inherit' } : fixed(reviewModel))
   const environments = [{ id: environmentId, workspaceId, scope: 'workspace', repositories: [{ key: scope().repositoryKey, clone: 'start', baseBranch: 'main', primary: true }], revision: 2, archivedAt: null, name: 'PRIVATE_ENVIRONMENT_NAME',
       configuration: { runtime: 'cloud', harness: badEnvironment ? 'cursor' : 'any', setup: { approved: true, commands: ['PRIVATE_SETUP'] },
         variables: { PRIVATE_ENV: 'PRIVATE_ENV_VALUE' }, secretIds: ['PRIVATE_SECRET_REFERENCE'], repositoryKeys: [] } }]
@@ -130,28 +130,31 @@ function fixture({ badEnvironment = false, unsafeProfile = false, quotaRecovery 
     if (path === '/api/integrations/github') return Response.json({ viewerId: ownerId, connected: true,
       repositories: [{ fullName: 'alexj11324/Mikka', private: 'PRIVATE_REPOSITORY_EXTRA' }] })
     if (path === '/api/factory/agent-profiles') {
-      if (!body) return Response.json(management())
-      assert.equal(body.workspaceId, workspaceId)
-      assert.match(body.requestId, /^[0-9a-f-]{36}$/)
-      assert.equal(body.profile.model.mode, 'fixed')
-      assert.equal(body.profile.model.source.kind, 'subscription')
-      let profile = profiles.find(row => row.id === body.requestId)
-      if (!profile) {
-        profile = { ...body.profile, id: body.requestId, version: 1, digest: 'c'.repeat(64), archivedAt: null }
-        profiles.push(profile)
-      }
-      if (loseProfileResponse) throw new Error('PRIVATE profile response lost after commit')
-      return Response.json({ profile })
+      assert.equal(body, undefined)
+      return Response.json(management())
     }
-    if (path.startsWith('/api/factory/agent-profiles/')) {
-      const profile = profiles.find(row => path.endsWith('/' + row.id)); assert.ok(profile)
-      if (!init.method || init.method === 'GET') {
-        assert.equal(url.searchParams.get('workspaceId'), workspaceId)
-        return failProfileRecovery ? Response.json({ error: 'agentProfileUnavailable' }, { status: 503 }) : Response.json({ profile })
-      }
-      assert.equal(init.method, 'DELETE', 'existing profiles are never patched')
-      assert.equal(body.version, profile.version); profile.archivedAt = new Date(now()).toISOString()
-      return Response.json({ profile })
+    if (path === '/api/factory/workers') {
+      assert.equal(url.searchParams.get('workspaceId'), workspaceId)
+      if (!body) return Response.json({ workers: [reviewWorker, ...profiles.filter(row => !row.archivedAt)] })
+      assert.equal(body.workspaceId, undefined)
+      assert.match(body.requestId, /^[0-9a-f-]{36}$/)
+      assert.equal(body.routing.place, 'cloud')
+      assert.equal(body.routing.source.kind, 'subscription')
+      let worker = profiles.find(row => row.requestId === body.requestId)
+      if (!worker) {
+        worker = { ...body, kind: 'custom', capabilityRole: 'implementer', id: id(900 + profiles.length), version: 1, digest: 'c'.repeat(64), archivedAt: null }
+        profiles.push(worker)
+        if (loseProfileResponse) throw new Error('PRIVATE profile response lost after commit')
+      } else if (failProfileRecovery) return Response.json({ error: 'agentProfileUnavailable' }, { status: 503 })
+      return Response.json({ worker })
+    }
+    if (path.startsWith('/api/factory/workers/')) {
+      const worker = profiles.find(row => path.endsWith('/' + row.id)); assert.ok(worker)
+      assert.equal(url.searchParams.get('workspaceId'), workspaceId)
+      assert.equal(init.method, 'DELETE', 'existing workers are never patched')
+      assert.deepEqual(body, { version: worker.version })
+      worker.archivedAt = new Date(now()).toISOString()
+      return Response.json({ worker })
     }
     if (path === '/api/issues/search') return Response.json({ items: issues.filter(issue => issue.title.includes(url.searchParams.get('q')))
       .map(issue => ({ id: issue.id, ownerId: issue.userId, title: issue.title })), nextCursor: null, truncated: false })
@@ -163,7 +166,7 @@ function fixture({ badEnvironment = false, unsafeProfile = false, quotaRecovery 
         assert.ok(environments.some(row => row.id === issue.environmentId))
         assert.deepEqual(args[4], { kind: 'cloud' }); assert.match(args[0], /"readOnly":true/)
         const profile = profiles.find(row => row.id === args[8]); assert.ok(profile)
-        const item = CASES.find(row => row.harness === profile.harness); assert.ok(item)
+        const item = CASES.find(row => row.harness === profile.routing.harness); assert.ok(item)
         const start = args[0].indexOf('{"issueId"'), end = args[0].indexOf('}。', start) + 1
         const dispatchInput = JSON.parse(args[0].slice(start, end))
         assert.equal(dispatchInput.requestKey, args[3]); assert.ok(dispatchInput.note.startsWith('[1687:' + args[3] + '] '))
@@ -342,14 +345,14 @@ test('fixed profiles use the saved model for each connection and skip ambiguous 
   const catalog = CASES.flatMap(item => [{ ...item, model: 'other-' + item.id }, item])
   const f = fixture({ catalog, entries: catalog.toReversed().map(fixed) }), report = await f.run()
   assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
-  assert.deepEqual(f.profiles.map(profile => profile.model), CASES.map(fixed))
+  assert.deepEqual(f.profiles.map(profile => profile.routing), CASES.map(fixed))
   const partial = fixture({ catalog, entries: [fixed(CASES[0])] })
   assert.equal((await partial.run()).cases[1].failure?.code, 'source_missing')
-  assert.deepEqual(partial.profiles.map(profile => profile.model), [fixed(CASES[0])])
+  assert.deepEqual(partial.profiles.map(profile => profile.routing), [fixed(CASES[0])])
 })
 
 test('an unavailable subscription source does not stop the other approved case', async () => {
-  const f = fixture({ missingSource: 'claude', chatModel: 'codex' }), report = await f.run()
+  const f = fixture({ missingSource: 'claude', chatModel: 'codex', reviewModel: CASES[1] }), report = await f.run()
   assert.equal(report.cases[0].failure?.code, 'source_missing')
   assert.equal(report.cases[1].status, 'execution_observed')
   assert.equal(f.issues.length, 1); assert.equal(f.runs.length, 1)
@@ -576,12 +579,12 @@ test('a changed Factory request epoch is incomplete cleanup and leaves all later
   assert.deepEqual(new Set(f.machineEnds), new Set(f.runs.filter(run => !run.foreign).map(run => run.id)))
 })
 
-test('lost Profile create responses recover by exact request ID and verified definition without a second create', async () => {
+test('lost Worker receipts replay the same request and archive only the server-issued IDs', async () => {
   const f = fixture({ loseProfileResponse: true }), report = await f.run()
   assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
   assert.equal(f.profiles.length, 2); assert.ok(f.profiles.every(profile => profile.archivedAt))
   assert.ok(report.cases.every(row => row.profileCreateRecovered === true && row.createdProfile.confirmed === true))
-  assert.equal(f.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.method === 'POST').length, 2)
+  assert.equal(f.calls.filter(call => call.path === '/api/factory/workers' && call.method === 'POST').length, 4)
 })
 
 test('an unknown Profile create receipt is retained as incomplete and sends no task or paid submission', async () => {

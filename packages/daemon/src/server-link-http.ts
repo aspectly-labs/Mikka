@@ -357,7 +357,7 @@ export class HttpServerLink implements ServerLink {
   ): Promise<T> {
     const response = await this.send(method, path, options.body, this.credential, options)
     if (response.status === 503 && options.gatewayRequired) {
-      const body: unknown = await response.clone().json().catch(() => null)
+      const body: unknown = await response.json().catch(() => null)
       if (refusalCode(body) === 'deviceGatewayRequired') throw new DeviceGatewayRequiredError()
     }
     if (response.status >= 500 || response.status === 429)

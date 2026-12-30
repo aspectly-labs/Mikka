@@ -21,12 +21,12 @@ import { cloudRunCredentials } from '@/lib/computer/dispatch-runtime'
 import { threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudReady } from '@/lib/rule-dispatch'
-import { bindAgentToConnection, resolveModelDispatch } from '@/lib/model-dispatch'
+import { bindAgentToConnection } from '@/lib/model-dispatch'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit } from '@/lib/cloud-computer/task-provider-admission'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { repositorySeed } from '@/lib/project-resources/environment-snapshot-contract'
 import { environmentRepositoryRows, withProjectResourceLease } from '@/lib/project-resources/store'
-import { admitStandaloneExecution, preferredThreadHarness, sealStandaloneRun, withStandaloneAdmission } from './queue-admission'
+import { admitStandaloneExecution, sealStandaloneRun, withStandaloneAdmission } from './queue-admission'
 import type { StandaloneAdmission } from './standalone-input'
 
 const unavailable = () => new ActionFailureError('executionPlaceInvalid')
@@ -59,20 +59,17 @@ async function initialRepository(input: StandaloneAdmission) {
   }, true)
 }
 
-async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
+function selectedModel(client: PoolClient, input: StandaloneAdmission) {
   const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId }
-  const model = input.model?.id
-  const asked = model ? { harness: await preferredThreadHarness(client, scope, model), model } : null
-  const target = input.selection?.target ?? await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
-    cloudPurpose: repositoryKey ? 'task' : 'desktop', requestedModel: input.model, skipCatalogueRefresh: true, probeQuota: false,
-  })
-  if (target.kind !== 'cloud' || (model && (target.matchedCatalogId ?? target.model) !== model)) throw new ActionFailureError('threadModelUnavailable')
-  const dispatch = workerModelDispatchFromTarget(target, { mode: input.selection?.selectionMode ?? (asked ? 'picked' : 'preference'), location: 'cloud' })
+  const target = input.selection?.target
+  if (target?.kind !== 'cloud' || target.entry.source.kind === 'local_cli' || target.entry.harness !== target.harness)
+    throw new ActionFailureError('threadModelUnavailable')
+  const dispatch = workerModelDispatchFromTarget(target, { mode: 'picked', location: 'cloud' })
   return {
     harness: target.harness,
     async select(agentId: string): Promise<RunModel> {
       const source = target.entry.source
-      const selection: RunModel = { model: target.model, modelDispatch: dispatch, agentProfile:input.selection?.agentProfile }
+      const selection: RunModel = { model: target.model, modelDispatch: dispatch, agentProfile: input.selection?.agentProfile }
       if (source.kind === 'api_key') selection.apiKeyId = source.keyId
       if (source.kind === 'subscription') selection.subscriptionBindingId = await bindAgentToConnection(
         client, scope, agentId, target.harness, source.connectionId, target.model)
@@ -102,8 +99,7 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
   if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup', input.foremanAttemptId))
     throw new ActionFailureError('threadCannotContinue')
   if (input.selection) {
-    if (!input.foremanAttemptId || input.selection.selectionMode !== 'picked' || input.selection.target.kind !== 'cloud' ||
-        input.selection.target.harness !== definition.harness) throw new ActionFailureError('threadCannotContinue')
+    if (input.selection.target.kind !== 'cloud' || input.selection.target.harness !== definition.harness) throw new ActionFailureError('threadCannotContinue')
   } else if ((await revalidateExecutionIdentity(client, run))?.workspaceId !== input.workspaceId)
     throw new ActionFailureError('executionAccountUnavailable')
   return { run, repo, definition, snapshot }
@@ -138,7 +134,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       previous ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined)).limit(1)
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
     const repositoryKey = previous ? previous.snapshot.repositoryKey : await initialRepository(input)
-    const initial = previous && !input.selection ? null : await initialModel(client, input, repositoryKey)
+    const initial = previous && !input.selection ? null : selectedModel(client, input)
     const harness = initial?.harness ?? previous?.definition.harness
     if ((harness !== 'codex' && harness !== 'claude_code') || !await cloudReady(client, { ownerId: userId, workspaceId, botId, harness })) throw unavailable()
 
@@ -169,7 +165,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     const frozen = previous && !initial ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
       harness, instructions: previous?.definition.instructions ?? target.instructions, prompt: message, parent: null, executionId: null, ...credentials,
       model: selection.model, modelDispatch: selection.modelDispatch, agentProfile:selection.agentProfile,
-      policyCeiling:previous?.definition.policyCeiling,readOnly:previous?.definition.readOnly,
+      policyCeiling:previous?.definition.policyCeiling,readOnly:input.readOnly || previous?.definition.readOnly,
       mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId, workspaceId },
     })
     if (frozen.model !== selection.model) throw new ActionFailureError('threadModelUnavailable')
@@ -177,9 +173,9 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     const planLimit = await taskMachinePlanLimit(workspaceId)
     if (planLimit === null) throw unavailable()
     if (repositoryKey) {
-      const { provider } = await selectTaskProvider(input, false, previous ? 'e2b' : undefined)
-      if (provider !== 'e2b') throw unavailable()
       const prior = previous?.definition.taskCompute
+      const { provider } = await selectTaskProvider(input, false, prior?.provider ?? (previous ? 'e2b' : undefined))
+      if (provider !== 'e2b') throw unavailable()
       const compute = taskComputeSku(provider, { cloudflare: execution.environment?.defaultMachineSize,
         e2b: prior?.provider === 'e2b' ? prior.size : execution.environment?.e2bMachineSize ?? undefined }, false, planLimit)
       if (!compute || (prior && (prior.size !== compute.size || prior.provider !== compute.provider))) throw unavailable()

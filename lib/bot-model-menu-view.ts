@@ -4,6 +4,7 @@
  * and tests can read it.
  */
 
+import type { HostedRefusal } from './billing/hosted-usage'
 import type { ModelModes } from './model-capabilities'
 import type { ModelRouteHealth } from './model-route-rejection'
 
@@ -63,8 +64,8 @@ interface BotModelRoute {
   service?: string
 }
 
-/** Why an option cannot run now: its subscription's usage limit (until `resetsAt`, when known) or no Mikka 额度 left. */
-type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
+/** Keep a spending restriction distinct from an empty balance or subscription quota. */
+type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' | HostedRefusal }
 
 export interface BotModelMenuGroup {
   kind: BotModelGroupKind

@@ -13,7 +13,6 @@ import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, 
 import { buildFactoryExecutionEnvelope } from './execution-envelope'
 import { factoryCheckIndependent } from './check-independence'
 import { FactoryError } from './contract'
-import { EXECUTION_ROUTE_VERSION } from './execution-route'
 import { readFactoryExecutionView } from './execution-view'
 import { handleFactoryTaskView } from './http'
 import { measured } from '../../tests/helpers/read-metrics'
@@ -68,6 +67,20 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     }
     const routeIssue = async () => (await store.route('owner', await routeInput())).task
 
+    await t.test('a large handoff never displaces the end of the admitted request', async () => {
+      async function invoke(text: string) {
+        const { task } = await store.route('owner', await routeInput({ text }))
+        const dispatch = createFactoryDispatch(pool, store, queueOn(localDevice), adapters('codex'))
+        const { runId } = await dispatch('owner', { binding: factoryBinding(task), agentId, deviceRepoId: localRepo })
+        const { rows: [row] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])
+        const { readFactoryInput } = await import('./worker-input')
+        return readFactoryInput(pool, task.id, row.agentDefinition.inputDigest)
+      }
+      await assert.rejects(invoke('a'.repeat(100_000) + '末尾🧪'), { code: 'factoryCheckBindingMismatch' })
+      const prompt = 'b'.repeat(99_996) + '末尾🧪'
+      assert.equal((await invoke(prompt))?.prompt, prompt)
+    })
+
     await t.test('a read-only review stays sealed through routing, queue admission and dispatch', async () => {
       const factoryExecution = buildFactoryExecutionEnvelope({
         entrypoint: 'automation', taskKind: 'dispatch_task', codeReview: true, readOnly: true, hasRepository: true,
@@ -89,7 +102,7 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
           harness: 'codex', instructions: '', repositoryAdmission: { branch: 'mikka/forged-1' },
         }])
         return queued
-      }, { ...defaultFactoryDispatchAdapters, configure: { execute: async () => ({ preservePrompt: true }) } })
+      }, { ...defaultFactoryDispatchAdapters, configure: { execute: async () => {} } })
       const { runId } = await dispatch('owner', { binding: factoryBinding(task), agentId, deviceRepoId: cloudRepo })
       const { rows: [{ agentDefinition }] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])
       assert.equal(agentDefinition.readOnly, true)
@@ -103,7 +116,7 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     const result = await dispatch('owner', { binding: factoryBinding(task), agentId, deviceRepoId: localRepo })
     const { rows: [attempt] } = await pool.query(`SELECT output->'executionRoute' AS route FROM factory_attempts WHERE id=$1`, [task.attemptId])
     assert.deepEqual(attempt.route, {
-      version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon',
+      version: 1, routeId: 'device.codex', place: 'device', executor: 'local_daemon',
       harness: 'codex', provider: null,
     }, 'resolved route is frozen on the attempt record')
 

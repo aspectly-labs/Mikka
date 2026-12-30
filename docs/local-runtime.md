@@ -290,73 +290,46 @@ operator's non-secret `LOCAL_LOOP_CLOUD_TEMPLATE_FILE` metadata. Its independent
 normal account lease, test-service connectivity, owned-VM cleanup and timing
 evidence are owned by `scripts/e2b/cloud-local-acceptance.mjs`.
 
-Item 9 is an opt-in offline Factory handoff between two real local daemons.
-Run `LOCAL_LOOP_ITEMS=9 LOCAL_LOOP_EXPECTED_SOURCE_SHA=<reviewed-40-character-commit>
-pnpm test:local-loop` on the fixed Linux checkout, with the same normal local
-local account pool, database and scripted-model environment described above. The source pin must
-match HEAD. This item cannot attach with `--existing`: it must own both daemon
-processes and its fresh disposable database. It adds a 15-minute item budget;
-allow that time in addition to any other selected items and initial setup.
+### Local device faults
 
-The runner approves two distinct device IDs through the normal owner APIs.
-The dedicated ordinary owner must have no E2B key, so existing cloud-first
-recovery cannot legitimately replace the intended B target. Once A has run
-the scripted workload and saved a repository checkpoint, the runner checks
-Linux process ancestry and suspends A's isolated process groups, including
-detached native children. The application and existing local minute cron continue.
-The normal 90-second lease expires without edits to server state or thresholds;
-B must really claim the server-created retry of the same Task and request epoch.
-The test reads the structured Handoff and frozen payer/owner identity, resumes
-A to exercise lease fencing, checks exact artifact bytes/hash and one PR, and
-accepts the independently reviewed/verified candidate through the human API.
-It observes one further minute schedule for duplicate retries or publications.
+Items 9 and 10 require a fresh Linux stack owned by the runner, the normal
+test account pool, a disposable database and the scripted local model.
+Set `LOCAL_LOOP_EXPECTED_SOURCE_SHA` to the reviewed 40-character commit
+and check out that revision. The runner rejects a different HEAD and
+`--existing` because it must own every process it suspends.
 
-`item9-handoff.json` retains phase, Task/run/epoch/device identifiers, checkpoint,
-Handoff digest, artifact hash, publication count and failure status. SQL reads
-only evidence in that disposable database; dispatch and acceptance remain
-authenticated API operations. Timeout/interruption restores paused processes
-before ordinary cleanup. This case proves offline local-device handoff only:
-it does not establish the separate 45-minute online-stall watchdog, official
-subscription behavior, or production-provider acceptance. The process and
-receipt guard tests are included in `pnpm test:dev-local` and make no model calls.
+```sh
+LOCAL_LOOP_ITEMS=9 LOCAL_LOOP_EXPECTED_SOURCE_SHA="$SOURCE_SHA" pnpm test:local-loop
+```
 
-Item 10 isolates the server's real online-stall watchdog. Select
-`LOCAL_LOOP_ITEMS=10` or `LOCAL_LOOP_ITEMS=9,10` with the same immutable
-`LOCAL_LOOP_EXPECTED_SOURCE_SHA`; it also requires the owned fresh Linux stack.
-The selected item configures these dedicated local daemons using the existing
-formal CLI option `--stall-minutes 60`. The normal daemon default is 10 minutes,
-which would stop a silent executor before the server's unchanged 45-minute
-execute window. Evidence states this isolation explicitly. When 9 and 10 run
-together, they share the already approved second daemon; item 10 starts only
-after item 9 passes. The 60-minute daemon setting is recorded for both cases.
+The runner configures a fresh Implementer through the Worker API. The test
+binds the selected device A, its Claude Code Agent, model and test account
+before dispatch. Both exercises check the real native session and exact
+contents of a marker file on A. The runner leaves server clocks and lease
+thresholds unchanged. Neither exercise should push a ref or publish a PR.
 
-After the scripted run creates a file and uploads a checkpoint, item 10 binds
-its observed native session to the unique direct child of the real daemon RPC
-PID whose cwd matches that worktree's inode. It verifies ancestry and PID start
-time, then pauses that native tree by individual PID. Claude's SDK transport
-shares its parent's process group, so the fault injector never signals that
-group or relies on the different legacy `spawnCli` PID-file path. A's daemon, real heartbeat/lease and
-the independent minute cron keep running. Once per minute, evidence records
-that no tool result or new checkpoint has reset persisted progress. It does not
-alter database times, production defaults or the server sweep schedule. At the
-real watchdog stop request, it waits for pending TERM/INT on the original PID
-(local cancellation has reached the CLI), or actual native exit plus host
-acknowledgement, before resuming any native processes. The normal revoked-lease
-stop/ack must report failure with `device_lost`, never a resumed success. It
-then observes one automatic admission on authorized B.
+**Item 9 — local lease expiry** takes up to 15 minutes plus setup. A second
+approved daemon B must be online before A starts work. The runner suspends
+A's process tree and waits for the real lease to expire. The original run
+must fail with `device_lost`. B must remain online without claiming the
+work. The runner resumes A for cleanup and repeats the checks after the
+next minute sweep. The run history must contain only the original run.
+`item9-offline.json` records the task, run, device IDs, lease, stop reason
+and outcome. The engineering sandbox's `factory-handoff` workload runs
+the unit tests for these assertions. It does not launch the daemons.
 
-This case deliberately preserves the original checkpoint. After 45 minutes it
-is outside the existing 30-minute recovery window, so the expected result is
-`bounded_checkpoint_block`: B refuses it before native/model execution. The
-test requires the same Task/epoch, the current Handoff, the stale-checkpoint
-summary through the ordinary owner Thread API, one blocked-run notification
-event/inbox delivery, and no publication or repeated admission across two
-further minute schedules. It does not call that outcome successful recovery.
-`item10-watchdog.json` retains timing, heartbeat/lease samples, Handoff identity,
-retry and notification counts, the public blocker and failure status. Timeout
-or interruption separately requests the owner's normal stop before restoration;
-if cancellation cannot be confirmed, it terminates only the captured native PIDs
-whose start times still match. Cleanup is never counted as watchdog evidence.
-The item budget is 60 minutes; allow setup and selected item 9 in addition.
-This is not a default-daemon latency measurement, a before/after benchmark or
-cloud-device acceptance. Its offline guards make no model calls.
+**Item 10 — online stall** takes up to 60 minutes plus setup. Select
+`LOCAL_LOOP_ITEMS=10` or `LOCAL_LOOP_ITEMS=9,10` with the same source pin.
+Selecting 10 sets the test daemon's `--stall-minutes 60` so the normal
+10-minute local timeout cannot mask the server's 45-minute watchdog.
+In a combined run the runner stops B after item 9.
+
+Once A has produced a checkpoint, the runner verifies the native process
+identity and suspends only that process and its children. A's heartbeat and
+lease stay live. The runner samples persisted progress, waits for the server
+stop request, then verifies local cancellation before releasing the process.
+It checks the acknowledgement and verifies that any subsequent attempt
+uses the original device, Agent, checkout, model and payer.
+`item10-watchdog.json` records the timing, samples and result. On interruption
+the runner requests an owner stop and terminates only the captured native
+processes if cancellation cannot be confirmed.

@@ -63,7 +63,7 @@ export async function botModelMenu(
     const keys = allKeys.filter((key) => apiKeyChatBaseUrl(key) && key.models.length);
     return { allKeys, keys };
   });
-  const pointsRead = local ? Promise.resolve({ points: 0 }) : hostedPointsHere(scope.workspaceId);
+  const pointsRead = local ? Promise.resolve({ points: 0, refusal: undefined }) : hostedPointsHere(scope.workspaceId);
   const preferenceRead = botModelPreference(pool, scope, botId);
   const catalogueRead = hostedModels(pool, scope.ownerId);
   // A workspace key (工作区连接) is labelled with the workspace's name; no member's key is ever listed but one's own.
@@ -78,7 +78,7 @@ export async function botModelMenu(
           return { kind: "none", chosen: true };
         throw error;
       }));
-  const [{ rows }, { keys }, { points }, preference, catalogue, ownerNames, choice] = await Promise.all([
+  const [{ rows }, { keys }, { points, refusal }, preference, catalogue, ownerNames, choice] = await Promise.all([
     subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
   ]);
   // A saved binding can still resolve independently of the listed catalogue.
@@ -130,7 +130,7 @@ export async function botModelMenu(
   };
   const keyOptions = (key: (typeof keys)[number]) => key.models.map(model => keyOption(key, model));
   const ownKeys = keys.filter((key) => key.mine);
-  const usable = local || points > 0;
+  const usable = local || (!refusal && points > 0);
   const hostedSource = local ? "self-hosted" as const : undefined;
   const creditsOption = (model: CatalogModel): BotModelMenuOption => ({
     capabilities: creditsCapabilities(model),
@@ -139,7 +139,8 @@ export async function botModelMenu(
     ...(model.pricing ? { price: { input: model.pricing.input, output: model.pricing.output } } : {}),
     ...(hostedSource ? { hostedSource } : {}),
     route: { source: "credits", connectionId: null, label: "" },
-    ...(usable ? {} : { unavailable: { reason: "points" as const }, health: modelRouteRejection("balance")?.health }),
+    ...(refusal ? { unavailable: { reason: refusal } }
+      : usable ? {} : { unavailable: { reason: "points" as const }, health: modelRouteRejection("balance")?.health }),
   });
   const groups: BotModelMenuGroup[] = [
     ...subscriptions.values(),
@@ -155,7 +156,7 @@ export async function botModelMenu(
   if (choice.kind === "none") {
     current = { ...NO_MODEL, ...state };
   } else if (choice.kind === "hosted") {
-    current = { ...creditsOption(choice.model), kind: "hosted", ...state, available: usable, availability: usable ? "available" : "exhausted" };
+    current = { ...creditsOption(choice.model), kind: "hosted", ...state, available: usable, availability: refusal ? undefined : usable ? "available" : "exhausted" };
   } else if (choice.kind === "apiKey") {
     current = {
       ...keyOption(choice.key, choice.model),

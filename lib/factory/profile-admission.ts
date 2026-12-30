@@ -11,7 +11,7 @@ import { sameModelSource, type OrderEntry } from '@/lib/model-order-plan'
 import { threadModelKey } from '@/lib/thread-model-choice'
 import { executionIdentityForRun, ExecutionIdentityError } from '@/lib/execution-identity'
 import { assertProfileTarget, assertProfileSelection, BUILTIN_AGENT_PROFILE_ID, isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile'
-import { profileFixedModel } from './agent-profile-definition'
+import { profileFixedModel, profileStage } from './agent-profile-definition'
 
 import { watchdogProfileAdmission, watchdogProfileClaimContext, type ProfileFactoryContext } from './profile-watchdog'
 
@@ -90,8 +90,7 @@ async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBindin
     if (entry.harness !== input.harness || entry.model !== input.model) throw new AgentProfileAdmissionError({ detail: 'target_mismatch' })
     if (entry.source.kind === 'api_key') {
       if (input.apiKeyId !== entry.source.keyId || input.subscriptionBindingId) throw new AgentProfileAdmissionError({ detail: 'credential_mismatch' })
-    } else if (entry.source.kind === 'credits') {
-      // Mikka 额度 carries neither a key nor a subscription binding.
+    } else if (entry.source.kind === 'credits' || entry.source.kind === 'local_cli') {
       if (input.apiKeyId || input.subscriptionBindingId) throw new AgentProfileAdmissionError({ detail: 'credential_mismatch' })
     } else {
       if (!input.subscriptionBindingId || input.apiKeyId) throw new AgentProfileAdmissionError({ detail: 'credential_mismatch' })
@@ -106,7 +105,7 @@ async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBindin
  * already-started, owned native session. A JSON flag can never grant it. */
 export async function admitProfileSelection(query: Pool | PoolClient, input: ProfileBinding & {
   issueId: string; sourceRunId?: string
-  factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
+  factoryContext?: ProfileFactoryContext
 }): Promise<string | undefined> {
   await assertProfileBinding(query,input)
   if (input.selection && input.sourceRunId && input.factoryContext) {
@@ -114,8 +113,8 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: Pro
     if (watchdog === 'invalid' || (watchdog === 'none' && input.factoryContext.runId)) throw new AgentProfileAdmissionError({ detail: 'watchdog_receipt' })
     if (watchdog === 'started' || watchdog === 'unstarted') {
       try {
-        // A started task keeps its exact role, while B's live source is checked
-        // again. An unstarted selection must still match the editable head.
+        // A started task keeps its role and must still have a live account.
+        // An unstarted selection must still match the editable head.
         await (watchdog === 'started' ? assertProfileTarget : assertProfileSelection)(query,
           { ownerId: input.ownerId, workspaceId: input.workspaceId }, input.selection!)
       } catch (error) { throw new AgentProfileAdmissionError({ detail: 'watchdog_target', cause: error }) }
@@ -124,7 +123,7 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: Pro
   }
   if (input.sourceRunId) {
     const [source] = await drizzle(query).select({
-      agentDefinition: agentRuns.agentDefinition, threadRelation: agentRuns.threadRelation,
+      agentDefinition: agentRuns.agentDefinition,
       startedAt: agentRuns.startedAt, sessionId: agentRuns.sessionId, status: agentRuns.status,
       stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt,
     }).from(agentRuns).where(and(
@@ -132,7 +131,8 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: Pro
       sql`${agentRuns.agentDefinition}->'executionIdentity'->>'workspaceId'=${input.workspaceId}`,
     )).for('share')
     const previous = source?.agentDefinition
-    if (!previous) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
+    if (!previous || (input.selection && !previous.agentProfile))
+      throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
     const prior = previous.agentProfile
     const entry = input.selection?.targetEntry ?? input.entry
     const original = prior?.targetEntry ?? previous.modelDispatch?.entry
@@ -149,10 +149,8 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: Pro
     if (!sameAccount || (prior && !same && !builtin)) {
       if (!entry || (prior && !isDeepStrictEqual({ ...prior, targetEntry: entry }, input.selection)))
         throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
-      const unclaimedStartup = sameAccount && source.status === 'failed' && source.stopReason === 'device_lost' &&
-        !source.startedAt && !source.sessionId && !source.stopRequestedAt
-      const eventId = input.factoryContext?.sourceEventId ?? (source.threadRelation === 'fork' ? input.threadSubmissionId : undefined)
-      const fresh = unclaimedStartup || (eventId && !profileFixedModel(prior) && entry.source.kind !== 'credits' &&
+      const eventId = input.factoryContext?.sourceEventId
+      const fresh = (eventId && !profileFixedModel(prior) && entry.source.kind !== 'credits' &&
         previous.harness === input.harness && (!original || original.harness === input.harness) &&
         (await query.query(`SELECT 1 FROM coordinator_events
           WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 AND kind='user_message'
@@ -178,13 +176,20 @@ export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof
   if (!definition?.agentProfile) return
   const workspaceId = definition.executionIdentity?.workspaceId
   if (!workspaceId || run.workspaceId !== workspaceId) throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
+  if (grant && definition.agentProfile.profileId !== BUILTIN_AGENT_PROFILE_ID) {
+    const selection = definition.agentProfile
+    let stage
+    try { stage = profileStage(selection.definition) }
+    catch { throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' }) }
+    if (grant.workerId !== selection.profileId || grant.stage !== stage)
+      throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
+  }
   if (!run.issueId) {
     // A thread's admitted execution is independently scoped to its active
     // Factory attempt. It need not own a repository issue.
     const selection = definition.agentProfile
     if (!run.threadId || !run.botId || definition.executionIdentity?.botId !== run.botId ||
-        definition.factoryExecution?.entrypoint !== 'thread' || grant?.stage !== 'execute' ||
-        (selection.profileId !== BUILTIN_AGENT_PROFILE_ID && grant.workerId !== selection.profileId))
+        definition.factoryExecution?.entrypoint !== 'thread' || grant?.stage !== 'execute')
       throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
     const owner = {ownerId:run.userId,workspaceId}
     await assertProfileBinding(query,{...owner,selection,harness:definition.harness,model:definition.model,
@@ -211,23 +216,11 @@ export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof
     if (source !== edge.questionOriginRunId) throw new AgentProfileAdmissionError({ detail: 'question_origin' })
     return
   }
-  // Provider recovery gets a fresh native session, with the old role and a
-  // newly authorized model. Only its committed host receipt grants this path.
-  const { rows: [providerSource] } = run.retryOf
-    ? await query.query<typeof agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE', [run.retryOf, run.userId, run.issueId])
-    : await query.query<typeof agentRuns.$inferSelect>(`SELECT * FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2
-        AND "stopReason"='provider_failure' AND report->'modelFallback'->>'retryRunId'=$3 ORDER BY "createdAt" DESC LIMIT 1 FOR SHARE`, [run.userId, run.issueId, run.id])
   const watchdog = await watchdogProfileClaimContext(query, { id: run.id, userId: run.userId, issueId: run.issueId })
   if (watchdog) {
     if (!run.retryOf) throw new AgentProfileAdmissionError({ detail: 'watchdog_receipt' })
     await admitProfileSelection(query, { ...profile, sourceRunId: run.retryOf, factoryContext: watchdog })
     return
-  }
-  // Independent Factory checks deliberately clear retryOf and native SID.
-  // Their exact current task/candidate/stage event is the recovery authority.
-  if (providerSource?.agentDefinition?.agentProfile) {
-    const { providerContinuationLaunchMatches } = await import('@/lib/run-provider-fallback')
-    if (await providerContinuationLaunchMatches(query, providerSource, run)) return
   }
   await admitProfileSelection(query, { ...profile, sourceRunId: definition.profileOriginRunId })
 }

@@ -356,10 +356,10 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     const eligible = async () => await authorized() ? currentMembers() : []
     if (!await authorized()) throw new Error('group_actor_no_longer_authorized')
     const members = await currentMembers()
-    const recent = await client.query(`SELECT id,"authorId" AS author,body AS text FROM conversation_messages m WHERE "conversationId"=$1 AND
+    const recent = await client.query(`SELECT id,"authorId" AS author,"authorType",body AS text FROM conversation_messages m WHERE "conversationId"=$1 AND
       (position<$2 OR ("authorType" IN ('agent','bot') AND "replyToId" IN (SELECT id FROM conversation_messages WHERE "conversationId"=$1 AND position<$2))) ORDER BY position DESC LIMIT 10`, [conversationId, root.position])
     await initializeGroupDecisionTrace(client, messageId, members, recent.rows.map(row => row.id).reverse())
-    const input: GroupMessage = { text: root.body, mentions: root.mentions.filter(m => m.memberType === 'agent' || m.memberType === 'bot').map(m => m.memberId), recent: recent.rows.reverse().map(({ author, text }) => ({ author, text })), ...(runtime.tasks ? { tasks: await runtime.tasks({ userId: root.userId, workspaceId: root.workspaceId, conversationId }, client) } : {}) }
+    const input: GroupMessage = { text: root.body, mentions: root.mentions.filter(m => m.memberType === 'agent' || m.memberType === 'bot').map(m => m.memberId), recent: recent.rows.reverse().map(({ author, authorType, text }) => ({ author, text, role: authorType === 'user' ? 'user' : 'assistant' })), ...(runtime.tasks ? { tasks: await runtime.tasks({ userId: root.userId, workspaceId: root.workspaceId, conversationId }, client) } : {}) }
     // Validate before recording a correction or invoking any model.
     mentionRoute(input, members)
     await recordRoutingCorrectionIfNeeded(client, conversationId, root, input, members, eligible, modelScope, runtime)

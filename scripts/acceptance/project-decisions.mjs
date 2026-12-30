@@ -576,7 +576,6 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             const detail = await action('getIssueThread', [issue.id, runId])
             const receipt = providerReceipt(detail)
             if (receipt) throw new AcceptanceError('provider_refused', 'blocked', { providerKind: receipt.kind, providerStatus: receipt.status })
-            check(!(detail.thread?.modelFallback ?? []).some(value => value.state === 'switched'), 'model_changed', 'failed')
             const chosen = oneDecision(rows, marker + ' choose')
             const initial = chosen && decisionProof(chosen, { ...scope(), kind: 'choose', selectedOptionId: 'baseline' })
             if (initial && !directionToken) {

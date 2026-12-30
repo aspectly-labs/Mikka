@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
-import { authorizeGroupFactoryActor, delegateGroupTask, groupExecutionRemedy, groupMessageAgent, groupTaskReferences, groupTaskReport, groupsWithPendingTaskReports, reconcileGroupTaskReports, type GroupFactoryAdapters } from './group-factory'
+import { authorizeGroupFactoryActor, delegateGroupTask, groupExecutionRemedy, groupTaskReferences, groupTaskReport, groupsWithPendingTaskReports, reconcileGroupTaskReports, type GroupFactoryAdapters } from './group-factory'
 import { initializeGroupDecisionTrace, recordGroupDecisionRoute, type GroupDecisionTrace } from './group-decision-trace'
 import { groupTraceObservation } from './group-decision-eval'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
@@ -55,14 +55,14 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     let position=0
     const scope=async(operation:'create'|'continue'|'status'|'stop',issueId:string|null=null)=>{
       const messageId=randomUUID();position=Number((await client.query('UPDATE conversations SET "lastPosition"="lastPosition"+1 WHERE id=$1 RETURNING "lastPosition"',[conversationId])).rows[0].lastPosition)
-      await client.query(`INSERT INTO conversation_messages(id,"conversationId",position,"authorType","authorId",body,mentions) VALUES($1,$2,$3,'user','requester','新增文件并完成验证','[]')`,[messageId,conversationId,position])
+      await client.query(`INSERT INTO conversation_messages(id,"conversationId",position,"authorType","authorId",body,mentions) VALUES($1,$2,$3,'user','requester','新增 Codex 文档并完成验证','[]')`,[messageId,conversationId,position])
       await client.query(`INSERT INTO group_turns("messageId","conversationId","userId") VALUES($1,$2,'requester')`,[messageId,conversationId])
       await initializeGroupDecisionTrace(client,messageId,[],[])
       await recordGroupDecisionRoute(client,messageId,{by:'model',action:'delegate',responders:[reporter],delegation:{operation,issueId}})
-      return {userId:'requester',workspaceId,conversationId,messageId,reporter:{id:reporter,name:'Reporter',description:'Public role',memberType:'bot' as const,executionAvailable:true},text:'新增文件并完成验证',delegation:{operation,issueId}}
+      return {userId:'requester',workspaceId,conversationId,messageId,reporter:{id:reporter,name:'Reporter',description:'Public role',memberType:'bot' as const,executionAvailable:true},text:'新增 Codex 文档并完成验证',delegation:{operation,issueId}}
     }
     const trace=async(messageId:string)=>(await client.query<{trace:GroupDecisionTrace}>('SELECT trace FROM group_turns WHERE "messageId"=$1',[messageId])).rows[0].trace
-    let dispatches=0,authorizations=0,epochUpdates=0,stops=0,allowed=true
+    let dispatches=0,authorizations=0,epochUpdates=0,stops=0,allowed=true,working=false
     const adapters:GroupFactoryAdapters={
       async authorize(input){authorizations++;assert.equal(input.userId,'requester');if(!allowed)throw Error('revoked')},
       async executionBot(){return{botId:executionBot,reporterOwnerId:'reporter-owner',repository:null}},
@@ -76,16 +76,26 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
       },
       async dispatch(userId,input,botId){
         dispatches++;assert.equal(userId,'requester');assert.equal(botId,executionBot);assert.equal(input.repo,undefined,'standalone work must not invent a repository')
+        assert.equal(input.note,'新增 Codex 文档并完成验证')
+        for (const field of ['agent','harness','model']) assert.ok(!(field in input))
         const event=(await client.query('SELECT * FROM coordinator_events WHERE id=$1',[input.sourceEventId])).rows[0]
         assert.equal(event.userId,userId);assert.equal(event.botId,executionBot);assert.equal(event.payload.conversationId,conversationId)
         const current=(await client.query('SELECT * FROM factory_tasks WHERE "issueId"=$1',[input.issueId])).rows[0]
-        if(current){const run=(await client.query('SELECT "runId" FROM factory_attempts WHERE id=$1',[current.attemptId])).rows[0];return{runId:run.runId,thread:'message',status:'messageSent'}}
+        if(current){
+          const run=(await client.query('SELECT "runId" FROM factory_attempts WHERE id=$1',[current.attemptId])).rows[0]
+          assert.equal(event.payload.source,'thread_continuation')
+          assert.equal(event.payload.previousRunId,run.runId)
+          if (working) return {runId:run.runId,thread:'working',status:'alreadyWorking'}
+          epochUpdates++
+          await client.query('UPDATE factory_tasks SET "sourceEventId"=$2,revision=revision+1 WHERE id=$1',[current.id,input.sourceEventId])
+          await client.query('UPDATE factory_attempts SET output=$2 WHERE "runId"=$1',[run.runId,JSON.stringify({requestEpoch:input.sourceEventId})])
+          return {runId:run.runId,thread:'continued'}
+        }
         const taskId=randomUUID(),attemptId=randomUUID(),runId=randomUUID()
         await client.query('INSERT INTO factory_tasks(id,"userId","botId","issueId","attemptId",status,stage,revision,"sourceEventId","createdAt","workspaceId") VALUES($1,$2,$3,$4,$5,\'running\',\'execute\',1,$6,now(),$7)',[taskId,userId,botId,input.issueId,attemptId,input.sourceEventId,workspaceId])
         await client.query('INSERT INTO factory_attempts(id,"taskId","runId",output) VALUES($1,$2,$3,$4)',[attemptId,taskId,runId,JSON.stringify({requestEpoch:input.sourceEventId})]);await client.query('INSERT INTO test_runs VALUES($1,$2,$1,$3,$4)',[runId,input.issueId,userId,botId]);return{runId,thread:'new',status:'queued'}
       },
       async latest(userId,issueId){return(await client.query('SELECT id FROM test_runs WHERE "issueId"=$1 AND "userId"=$2',[issueId,userId])).rows[0]??null},
-      async continuation(userId,runId,text,eventId){epochUpdates++;const event=(await client.query('SELECT payload FROM coordinator_events WHERE id=$1',[eventId])).rows[0];assert.equal(event.payload.source,'thread_continuation');assert.equal(event.payload.previousRunId,runId);await client.query('UPDATE factory_tasks SET "sourceEventId"=$2,revision=revision+1 WHERE "userId"=$1',[userId,eventId]);await client.query('UPDATE factory_attempts SET output=$2 WHERE "runId"=$1',[runId,JSON.stringify({requestEpoch:eventId})])},
       async stop(userId,task,botId){assert.ok(!['cancelled','revoked'].includes(task.status),'Factory rejects a second cancel on a terminal task');stops++;assert.equal(botId,executionBot);await client.query('UPDATE factory_tasks SET status=\'cancelled\',revision=revision+1 WHERE id=$1 AND "userId"=$2',[task.taskId,userId])},
     }
     const first=await scope('create')
@@ -98,17 +108,26 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     assert.deepEqual(await groupTaskReferences(client,{userId:'reporter-owner',workspaceId,conversationId}),[])
     const binding=(await client.query('SELECT * FROM group_task_bindings')).rows[0]
     assert.equal(binding.userId,'requester');assert.equal(binding.reporterOwnerId,'reporter-owner');assert.equal(binding.executionBotId,executionBot)
+    working=true
+    const duplicate=await scope('continue',refs[0].issueId)
+    const blocked=await delegateGroupTask(client,duplicate,adapters)
+    assert.equal(blocked.taskReceipt?.outcome,'blocked')
+    assert.match(blocked.text,/未追加/)
+    assert.equal(epochUpdates,0)
+    assert.deepEqual((await client.query('SELECT * FROM group_task_bindings')).rows,[binding])
+    assert.deepEqual(await delegateGroupTask(client,duplicate,adapters),blocked)
+    working=false
     const follow=await scope('continue',refs[0].issueId)
     const silent={...follow,delegation:{...follow.delegation,reportTiming:'on_completion' as const}}
     const silentReceipt=await delegateGroupTask(client,silent,adapters)
     assert.equal(silentReceipt.text,'');assert.equal(silentReceipt.taskReceipt?.outcome,'succeeded')
     await delegateGroupTask(client,silent,adapters)
-    assert.equal(epochUpdates,1);assert.equal(dispatches,2)
+    assert.equal(epochUpdates,1);assert.equal(dispatches,3)
     const intake=groupTraceObservation('silent-delegation',await trace(follow.messageId),null)
     assert.equal(intake.delegated,1);assert.equal(intake.generations,0);assert.equal(intake.published,0);assert.equal(intake.endToEndLatencyMs,null)
     for(const table of ['issues','factory_tasks','test_runs','group_task_bindings']) assert.equal((await client.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n,1)
     const status=await scope('status',refs[0].issueId)
-    await delegateGroupTask(client,status,adapters);assert.equal(dispatches,2)
+    await delegateGroupTask(client,status,adapters);assert.equal(dispatches,3)
     assert.equal((await trace(status.messageId)).events.length,0,'a status read is not a delegation')
     await assert.rejects(delegateGroupTask(client,{...await scope('continue',refs[0].issueId),reporter:{...first.reporter,id:randomUUID()}},adapters),/not_authorized/)
     await client.query(`UPDATE factory_tasks SET stage='review',status='passed',revision=revision+1`)
@@ -117,7 +136,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     await client.query(`UPDATE factory_tasks SET stage='approval',status='pending',revision=revision+1`)
     assert.deepEqual(await groupsWithPendingTaskReports(client),[conversationId])
     const progress=await delegateGroupTask(client,await scope('status',refs[0].issueId),adapters)
-    assert.match(progress.text,/人工验收/);assert.equal(dispatches,2)
+    assert.match(progress.text,/人工验收/);assert.equal(dispatches,3)
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0,'an explicit status reply already reported this revision')
     for (const status of ['passed','blocked']) {
       await client.query(`UPDATE factory_tasks SET stage='monitor',status=$1,revision=revision+1`,[status])
@@ -133,7 +152,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     const replay = async () => {
       await client.query('UPDATE group_task_receipts SET result=NULL WHERE "messageId"=$1',[follow.messageId])
       assert.deepEqual(await delegateGroupTask(client,silent,adapters),silentReceipt)
-      assert.equal(epochUpdates,1);assert.equal(dispatches,2)
+      assert.equal(epochUpdates,1);assert.equal(dispatches,3)
     }
     await replay()
     allowed=false
@@ -153,7 +172,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     assert.equal(terminal.published,1);assert.equal(terminal.delegationCompleted,true);assert.ok(terminal.endToEndLatencyMs!==null)
     assert.equal(terminalTrace.events.filter(event=>event.type==='task_result').length,1,'a reconciler replay must not count another result')
     const stop=await scope('stop',refs[0].issueId)
-    await delegateGroupTask(client,stop,adapters);await delegateGroupTask(client,stop,adapters);assert.equal(stops,1);assert.equal(dispatches,2)
+    await delegateGroupTask(client,stop,adapters);await delegateGroupTask(client,stop,adapters);assert.equal(stops,1);assert.equal(dispatches,3)
     assert.equal((await trace(stop.messageId)).events.length,0,'a stop is not a new delegation')
     const feedback=(await client.query('SELECT * FROM group_decision_feedback')).rows
     assert.equal(feedback.length,1);assert.equal(feedback[0].messageId,follow.messageId);assert.equal(feedback[0].sourceMessageId,stop.messageId)
@@ -180,14 +199,9 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
   } finally {client.release();await pool.end();await outer.end();await authority.end()}
 })
 
-test('a group task names its Agent in the message; none or both names none, and agentRequired says how to fix it',()=>{
-  // Decision 2026-11-17-1800: every dispatch names its Agent; nothing picks a default.
-  assert.equal(groupMessageAgent('@bot 用 Codex 修一下登录'),'codex')
-  assert.equal(groupMessageAgent('@bot let Claude Code fix the login'),'claude_code')
-  assert.equal(groupMessageAgent('@bot fix the login'),undefined)
-  assert.equal(groupMessageAgent('@bot Claude Code or Codex, fix it'),undefined)
-  assert.match(groupExecutionRemedy('agentRequired','zh-CN'),/Claude Code 或 Codex/)
-  assert.match(groupExecutionRemedy('agentRequired','en'),/Claude Code or Codex/)
+test('a missing assignment directs the owner to the Blueprint',()=>{
+  assert.match(groupExecutionRemedy('workerSetupRequired','zh-CN'),/蓝图/)
+  assert.match(groupExecutionRemedy('agentRequired','en'),/Worker.*Blueprint/)
 })
 
 test('server reports do not claim work passed merely because execute passed',()=>{

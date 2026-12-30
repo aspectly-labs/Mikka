@@ -9,6 +9,7 @@ import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { e2bPricingForHardware, e2bTemplatePricing, type E2BComputeSpec } from './e2b-template-pricing'
+import { PaidResourceError } from '../abuse/policy'
 import { fundE2BChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, type E2BMachineSize } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
@@ -99,6 +100,7 @@ type KeepAlivePaymentState = { kind: 'untracked' } | FundedKeepAlivePayment
 
 async function paidTimeout(lease: Lease, target: Target, requestedMs: number, renew = true, creation = false, beforeRenew?: () => Promise<unknown>): Promise<{ timeoutMs: number; payment: FundedKeepAlivePayment }> {
   let activated: number | undefined
+  let refusal: PaidResourceError | undefined
   const claim = renew ? (await pool.query<{ chunkIndex: number; pendingRunId: string | null }>(
     `UPDATE e2b_compute_leases SET "pendingAt"=coalesce("pendingAt",greatest(now(),"paidUntil")),
         "pendingRunId"=CASE WHEN "pendingAt" IS NULL THEN $2 ELSE "pendingRunId" END,
@@ -111,14 +113,19 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
     armDueTimerSoon('run-recovery')
     await beforeRenew?.()
     const index = claim.chunkIndex + 1
-    const funded = await fundE2BChunk({ provider: 'e2b', ownerId: lease.ownerId, workspaceId: target.workspaceId, runId: claim.pendingRunId,
-      operationId: lease.operationId, index, size: lease.size, hourlyMicroUsd: lease.hourlyMicroUsd })
+    try {
+      await fundE2BChunk({ provider: 'e2b', ownerId: lease.ownerId, workspaceId: target.workspaceId, runId: claim.pendingRunId,
+        operationId: lease.operationId, index, size: lease.size, hourlyMicroUsd: lease.hourlyMicroUsd })
+    } catch (error) {
+      if (!(error instanceof PaidResourceError)) throw error
+      refusal = error
+    }
 
     // Settlement precedes activation. A lost response reuses this exact chunk;
     // concurrent confirmations advance the paid deadline only once. The provider's
     // last confirmed timeout stays until the provider confirms the new one
     // (useE2BKeepAlivePayment): until then the sandbox can only run to the old one.
-    if (funded) {
+    if (!refusal) {
       // Only two active windows are retained. Queue the finished one before it rolls off the lease.
       const activation = await pool.query(`WITH lease AS (
         SELECT * FROM e2b_compute_leases WHERE "operationId"=$1 AND "chunkIndex"=$2-1 FOR UPDATE
@@ -155,7 +162,8 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
       FROM e2b_compute_leases WHERE "operationId"=$1`, [lease.operationId])
   // E2B rounds up to seconds. Use whole seconds and allow for provider request latency.
   const seconds = Math.floor((Math.min(requestedMs, row?.remainingMs ?? 0, MACHINE_CHUNK_MS + E2B_RENEW_LEAD_MS) - E2B_TIMEOUT_SAFETY_MS) / 1_000)
-  if (seconds < 1) throw new E2BKeyError('e2b_limit_reached', 'Mikka credits are insufficient for five minutes of compute')
+  // A refused renewal does not invalidate time that was already paid for.
+  if (seconds < 1) throw refusal ?? new E2BKeyError('e2b_limit_reached', 'No active paid compute interval')
   return {
     timeoutMs: seconds * 1_000,
     payment: { kind: 'funded', operationId: lease.operationId, index: row.chunkIndex, ...(activated !== undefined ? { activated } : {}) },

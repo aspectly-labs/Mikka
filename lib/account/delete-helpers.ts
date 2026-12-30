@@ -140,6 +140,10 @@ export async function queryOwnedTablesAndFkChildren(client: Pick<PoolClient, 'qu
   return { owned, references }
 }
 
+// PostgreSQL releases nested savepoints with their parent. Bound the depth
+// while retaining a rollback point for each individual delete.
+const DELETE_BATCH_SIZE = 32
+
 /**
  * Runs the deletes until none is left. A delete that still has rows pointing
  * at it (a foreign key without ON DELETE CASCADE) waits for the next pass,
@@ -150,16 +154,23 @@ export async function runToFixpoint(client: Pick<PoolClient, 'query'>, statement
   let pending = statements
   while (pending.length) {
     const blocked: DeleteStatement[] = []
-    for (const statement of pending) {
-      await client.query('savepoint account_delete_step')
-      try {
-        await client.query(statement.text, statement.values)
-        await client.query('release savepoint account_delete_step')
-      } catch (error) {
-        await client.query('rollback to savepoint account_delete_step')
-        if ((error as { code?: string }).code !== '23503') throw error
-        blocked.push(statement)
+    for (let start = 0; start < pending.length; start += DELETE_BATCH_SIZE) {
+      const batch = pending.slice(start, start + DELETE_BATCH_SIZE)
+      for (const [index, statement] of batch.entries()) {
+        const savepoint = index === 0 ? 'account_delete_batch' : 'account_delete_step'
+        await client.query(`savepoint ${savepoint}`)
+        try {
+          await client.query(statement.text, statement.values)
+        } catch (error) {
+          await client.query(`rollback to savepoint ${savepoint}`)
+          if ((error as { code?: string }).code !== '23503') {
+            await client.query('release savepoint account_delete_batch')
+            throw error
+          }
+          blocked.push(statement)
+        }
       }
+      await client.query('release savepoint account_delete_batch')
     }
     if (blocked.length === pending.length) throw new Error(`account deletion blocked by references into: ${[...new Set(blocked.map(item => item.table))].join(', ')}`)
     pending = blocked

@@ -2,9 +2,9 @@ import { modelMessage, summaryMessage, type SourcedMessage, type SummaryTrust } 
 import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { splitQuote, type ArtifactQuote } from '@/lib/artifacts/quote'
-import { splitBrowserNotes, type BrowserNote } from '@/lib/browser/note'
-import { splitSuggestion, type SuggestionCard } from '@/lib/suggestions/card'
+import type { ArtifactQuote } from '@/lib/artifacts/quote'
+import type { BrowserNote } from '@/lib/browser/note'
+import type { SuggestionCard } from '@/lib/suggestions/card'
 import { chatFailure, type ChatFailure } from '@/lib/chat-failure'
 import { historyModelLabel } from '@/lib/history-model'
 import { eventLine, type EventLine } from './event-line'
@@ -242,9 +242,9 @@ function appendUserMessageItem(
       line: eventLine(source.mikkaEvent?.eventKind, raw, source.mikkaEvent?.observedState ?? null) })
     return
   }
-  const { quote, text: unquoted } = splitQuote(raw)
-  const { notes, text: rest } = splitBrowserNotes(unquoted)
-  const { suggestion, text } = splitSuggestion(rest)
+  const personal = display?.kind === 'person' ? display : null
+  const quote = personal?.quote, notes = personal?.notes ?? [], suggestion = personal?.suggestion
+  const text = suggestion ? '' : raw
   const images = typeof message.content === 'string' ? 0 : message.content.filter(part => part.type === 'file' && part.mediaType.startsWith('image/')).length
   // The turn that answered this message failed (store.failTurn): the reason stays under it.
   const reason = (message as { mikkaFailure?: unknown }).mikkaFailure

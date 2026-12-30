@@ -68,7 +68,7 @@ export function createLocalAdapters(host: LocalDevice) {
       context.route !== selected.route || options.runId !== assignment.runId || (kind !== "codex" && kind !== "claude_code") ||
       selected.route !== (kind === "codex" ? "codex_cli" : "claude_code_cli") ||
       (assignment.requireSessionResume ? !matchesQuestionSession(assignment, options, host.journal)
-        : options.continueSession && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
+        : (assignment.resumeSessionId || options.continueSession) && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
     let closed = false
     const close = () => {
       if (closed) return
@@ -97,7 +97,7 @@ export function createLocalAdapters(host: LocalDevice) {
         async *events() {
           try { yield* session.events() } finally { finish() }
         },
-        send: (text, mode) => session.send(text, mode),
+        send: (text, sendOptions) => session.send(text, sendOptions),
         cancel: async () => { try { await session.cancel() } finally { finish() } },
       }
     } catch (error) {

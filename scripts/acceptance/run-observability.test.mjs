@@ -21,15 +21,17 @@ const original = selected(0)
 const smokeBots = CASES.map((item, index) => ({ id: index ? id(4) : botId, name: 'Mikka observability ' + item.id, ownerId, workspaceId }))
 const metadata = ['bots.listWorkspaceBots', 'model-order.getModelOrder', 'model-api-keys.getApiKeys']
 const mutations = call => call.method !== 'GET' && ![...metadata, 'execution-settings.getBotModelMenu', 'coordinator.syncCoordinatorChat', 'task-runs.pollThreads'].includes(call.body?.action)
+const reviewer = (index = 0) => ({ id: 'reviewer', kind: 'builtin', enabled: true, capabilityRole: 'reviewer',
+  routing: { place: 'cloud', harness: candidates[index].harness, model: candidates[index].model, source: candidates[index].source } })
 function inventory() {
   return { ownerId, menu: { current: original, groups: options.map(option => ({ kind: 'subscription', provider: option.provider, options: [option] })) },
     order: { entries: candidates, candidates, location: 'cloud', cloudReady: true, cloudModels: Object.fromEntries(candidates.map(value => [value.id, 'ready'])) },
     connections: { connections: CASES.map((item, index) => ({ id: id(30 + index), provider: item.provider, state: 'connected', paused: false })) },
     keys: { quotaRecovery: 'owner_choice' },
-    profiles: { profiles: [], catalog: { models: candidates.map(value => ({ ...value, available: true })) } } }
+    workers: [reviewer()], catalog: { models: candidates.map(value => ({ ...value, available: true })) } }
 }
 const existingProfile = { id: id(99), version: 3, digest: '3'.repeat(64), archivedAt: null, name: 'PRIVATE_PROFILE_NAME',
-  description: 'PRIVATE_DESCRIPTION', enabled: true, harness: 'claude_code', model: { mode: 'inherit' }, effort: 'low', roles: [],
+  description: 'PRIVATE_DESCRIPTION', enabled: true, kind: 'custom', routing: { place: 'inherit' },
   skills: ['private-skill'], instructions: 'PRIVATE_INSTRUCTIONS' }
 function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = false, teamDefault = false, workspaceView = value => value,
   historicalTask = null, historicalDetail = value => value, bots = smokeBots, menuView = value => value, pollView = value => value, factoryGate } = {}) {
@@ -38,24 +40,29 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
   const historical = historicalTask && { id: id(901), issueId: id(902), revision: 7, stage: 'execute', status: 'blocked',
     attemptId: id(903), candidateId: null, ...historicalTask }
   if (profileBusy) profiles.set(existingProfile.id, structuredClone(existingProfile))
-  let botId = smokeBots[0].id, current = { ...original }, closed = 0, liveClosed = 0, concurrentEdit = false
+  let botId = smokeBots[0].id, current = { ...original }, closed = 0, liveClosed = 0
   const response = (value, status = 200, headers) => Response.json(value, { status, headers })
+  const reviewWorker = reviewer(failure === 'claude_blocked' ? 1 : 0)
   const runData = runId => {
     const submission = submissions.find(value => value.runs.includes(runId))
     assert.ok(submission)
+    const review = submission.runs[1] === runId
+    const { model, harness } = review ? reviewWorker.routing : profiles.get(submission.profileId).routing
     return { submission, run: { id: runId, botId, issueId: submission.issueId, status: 'succeeded',
-      model: options.find(row => row.provider === submission.item.provider).modelId, harness: submission.item.harness, credentialType: 'subscription',
-      subscriptionRoute: submission.item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli',
-      agentProfile: { profileId: submission.profileId, version: 1 },
+      model, harness, credentialType: 'subscription',
+      subscriptionRoute: harness === 'codex' ? 'codex_cli' : 'claude_code_cli',
+      agentProfile: review
+        ? { profileId: 'default', source: 'default', version: 1, digest: 'd'.repeat(64) }
+        : { profileId: submission.profileId, source: 'explicit', version: 1, digest: profiles.get(submission.profileId).digest },
       executionIdentity: { version: 1, requester: ownerId, executionPrincipal: ownerId, outputOwner: ownerId, botOwner: ownerId, botId, workspaceId,
         personalResourcePolicy: 'requester_only', billingAccount: { model: { kind: 'subscription', ownerId, resourceId: id(70) }, runtime: { kind: 'e2b', ownerId } },
         resourceBindings: [{ kind: 'subscription', id: id(70), ownerId, access: 'owner' }] } } }
   }
   function supplySubmission(profileId, prompt) {
-    const profile = profiles.get(profileId), item = CASES.find(value => value.harness === profile.model.harness), index = submissions.length
+    const profile = profiles.get(profileId), item = CASES.find(value => value.harness === profile.routing.harness), index = submissions.length
     submissions.push({ ...fixtureIdentity(revision, item), item, profileId, prompt, issueId: id(100 + index), taskId: id(200 + index),
       candidateId: id(300 + index), artifactId: id(500 + index), eventId: id(600 + index), attemptId: id(700 + index), acceptanceId: id(800 + index),
-      runs: Array.from({ length: stages.length + (failure === 'budget' ? 1 : 0) }, (_, offset) => id(400 + index * 10 + offset)) })
+      runs: Array.from({ length: failure === 'review_missing' ? 1 : stages.length + (failure === 'budget' ? 1 : 0) }, (_, offset) => id(400 + index * 10 + offset)) })
   }
   const chat = () => ({ botId, enabled: true, working: false, cursor: 10 + submissions.length * 2,
     items: submissions.flatMap((value, index) => [
@@ -94,38 +101,37 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
     if (path === '/api/bots') return response(bots)
     if (path === '/api/issues/search') return response({ items: [...(historical ? [historical] : []), ...submissions].map(value => ({ id: value.issueId, revision: 1, updatedAt: '2026-11-06T00:00:00.000Z' })), nextCursor: null, truncated: false })
     if (path === '/api/subscriptions') return response(inventory().connections)
-    if (path === '/api/factory/agent-profiles' && method === 'GET') {
-      const active = [...profiles.values()].filter(value => !value.archivedAt)
-      return response({ ...inventory().profiles, profiles: active,
-        availability: Object.fromEntries(active.map(value => [value.id, { available: true }])) })
+    if (path === '/api/factory/agent-profiles' && method === 'GET') return response({ catalog: inventory().catalog })
+    if (path === '/api/factory/workers' && method === 'GET') {
+      return response({ workers: [reviewWorker, ...[...profiles.values()].filter(value => !value.archivedAt)] })
     }
-    if (path === '/api/factory/agent-profiles' && method === 'POST') {
-      const value = { ...body.profile, id: body.requestId, version: 1, archivedAt: null }
-      profiles.set(value.id, value)
+    if (path === '/api/factory/workers' && method === 'POST') {
+      assert.equal(url.searchParams.get('workspaceId'), workspaceId)
+      assert.equal(body.workspaceId, undefined)
+      const prior = [...profiles.values()].find(row => row.requestId === body.requestId)
+      if (prior) return response({ worker: prior }, 201)
+      const worker = { ...body, id: id(7000 + profiles.size), kind: 'custom', capabilityRole: 'implementer',
+        version: 1, digest: 'e'.repeat(64), archivedAt: null }
+      profiles.set(worker.id, worker)
       if (failure === 'lost_profile_response') throw new Error('PRIVATE_NETWORK_ERROR')
-      return response({ profile: value }, 201)
+      return response({ worker }, 201)
     }
-    if (path.startsWith('/api/factory/agent-profiles/')) {
-      const value = profiles.get(path.split('/').at(-1))
-      if (!value) return response({ error: 'agentProfileNotFound' }, 404)
-      if (value.id === existingProfile.id && failure === 'concurrent_profile' && submissions.length && !concurrentEdit) {
-        value.instructions = 'PRIVATE_CONCURRENT_EDIT'; value.version++; value.digest = 'f'.repeat(64); concurrentEdit = true
-      }
-      if (method === 'PATCH') {
-        if (body.version !== value.version || failure === 'prepare_profile_refused' && !body.profile.enabled
-          || failure === 'restore_profile_refused' && body.profile.enabled) return response({ error: 'agentProfileVersionConflict' }, 409)
-        Object.assign(value, body.profile, { version: value.version + 1, digest: String(value.version + 1).repeat(64).slice(0, 64) })
-        if (failure === 'prepare_profile_lost' && !body.profile.enabled) throw new Error('PRIVATE_NETWORK_ERROR')
-      }
+    if (path.startsWith('/api/factory/workers/')) {
+      const worker = profiles.get(path.split('/').at(-1))
+      assert.ok(worker)
+      assert.notEqual(worker.id, existingProfile.id)
+      assert.equal(url.searchParams.get('workspaceId'), workspaceId)
       if (method === 'DELETE') {
-        assert.equal(body.version, value.version)
-        value.archivedAt = '2026-11-06T00:00:00.000Z'; value.enabled = false; value.version++
-      }
-      return response({ profile: value })
+        assert.deepEqual(body, { version: worker.version })
+        worker.archivedAt = '2026-11-06T00:00:00.000Z'; worker.enabled = false; worker.version++
+      } else assert.equal(method, 'GET')
+      return response({ worker })
     }
     if (path === '/api/agents/eve/v1/session') {
       assert.equal(method, 'POST'); assert.equal(url.searchParams.get('botId'), botId)
-      const profileId = new Headers(init.headers).get('x-mikka-submission-id')
+      const profileId = body.clientContext.profileId
+      assert.equal(new Headers(init.headers).get('x-mikka-submission-id'), profiles.get(profileId).requestId)
+      assert.notEqual(profileId, profiles.get(profileId).requestId)
       assert.deepEqual(body.clientContext, { botId, profileId, taskDestination: { kind: 'cloud' },
         expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId })
       supplySubmission(profileId, body.message)
@@ -178,7 +184,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
           failure === 'workspace_cookie_missing' ? undefined : { 'set-cookie': 'mikka-workspace=' + workspaceId + '; Path=/; Secure; HttpOnly; SameSite=Lax' })
       }
       if (body.action === 'task-runs.pollThreads' || body.action === 'task-runs.pollTaskRuns') {
-        const busy = failure === 'owner_busy' || failure === 'owner_busy_restore' && submissions.length
+        const busy = failure === 'owner_busy'
         const selectedWorkspace = new Headers(init.headers).get('x-mikka-workspace-id') ?? workspaceId
         const items = busy ? [{ id: id(909), runId: id(909), status: 'running', prompt: 'PRIVATE_OTHER_WORKSPACE' }] : []
         const result = { items, version: 'a'.repeat(32), positions: items.map(value => ({ id: value.id, version: 'b'.repeat(32) })),
@@ -219,7 +225,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
       const found = submissions.find(value => value.taskId === path.split('/')[4]); assert.ok(found)
       assert.equal(method, 'POST')
       const binding = { taskId: found.taskId, issueId: found.issueId, attemptId: found.attemptId, candidateId: found.candidateId, revision: 1 }
-      assert.deepEqual(body, { operation: 'accept', input: { binding, eventId: found.profileId } })
+      assert.deepEqual(body, { operation: 'accept', input: { binding, eventId: found.requestId } })
       assert.equal(accepted.has(found.taskId), false)
       if (failure === 'approval_refused') return response({ error: 'factoryStale' }, 409)
       accepted.add(found.taskId)
@@ -379,7 +385,7 @@ test('an unrelated paused standalone run blocks profile creation even without pr
   const data = fixture({ failure: 'standalone_busy' })
   const report = await run(data, true, {}, { prepare: false })
   assert.equal(report.cases[0].code, 'workspace_busy')
-  assert.equal(data.calls.some(call => call.method === 'POST' && call.path === '/api/factory/agent-profiles'), false)
+  assert.equal(data.calls.some(call => call.method === 'POST' && call.path === '/mikka/api/factory/workers'), false)
   assert.equal(data.profiles.size, 0)
   assert.equal(data.submissions.length, 0)
   safe(report)
@@ -390,8 +396,9 @@ test('unsafe configuration blocks before any model call and reports only closed 
     assert.equal(report.status, 'blocked'); assert.equal(report.code ?? report.cases[0].code, code)
     assert.equal(data.submissions.length, 0); assert.equal(data.profiles.size, 0); safe(report)
   }
-  const data = fixture({ profileBusy: true }), report = await run(data, true)
-  assert.equal(report.cases[0].code, 'profiles_active'); assert.equal(data.submissions.length, 0)
+  const state = inventory()
+  state.workers = [existingProfile]
+  assert.throws(() => preflightCase(CASES[0], state), /reviewer_unavailable/)
   const invalid = fixture()
   await assert.rejects(run(invalid, true, { MIKKA_OBSERVABILITY_MODEL_CASE: 'deepseek' }), /configuration_required/)
   assert.equal(invalid.calls.length, 0)
@@ -418,7 +425,7 @@ test('two executed cases retain exact native receipts, preserve Bot choices and 
   }
   assert.equal(report.browserReplayVerified, false); assert.equal(report.posthogIngestionVerified, false)
   assert.equal(data.state.accepted.size, 2); assert.equal(data.state.cancelled.size, 0)
-  assert.equal(data.calls.filter(value => value.method === 'DELETE' && !value.path.includes('/agent-profiles/')).length, 0)
+  assert.equal(data.calls.filter(value => value.method === 'DELETE' && !value.path.includes('/workers/')).length, 0)
   safe(report)
 })
 test('successful terminal runs close only their own machines and retain task evidence', async () => {
@@ -515,16 +522,16 @@ test('cleanup preserves and reports a concurrent model edit', async () => {
   assert.equal(data.submissions.length, 1)
   safe(report)
 })
-test('prepare is explicit, requires execution and restores only its acknowledged settings', async () => {
+test('prepare checks visible activity and leaves all existing Workers unchanged', async () => {
   const invalid = fixture({ profileBusy: true })
   await assert.rejects(run(invalid, false, {}, { prepare: true }), /configuration_required/)
   assert.equal(invalid.calls.length, 0)
   const data = fixture({ profileBusy: true }), report = await run(data, true, {}, { prepare: true })
   assert.equal(report.status, 'runtime_verified', JSON.stringify(report))
-  assert.deepEqual(report.preparation, { requested: true, profilesDisabled: 1, profilesRestored: 1,
-    restoration: 'complete', visibleRunRowsChecked: 0, visibleRunWorkspacesChecked: 2, visibleRunWindowDays: 30,
-    workspaceScanAtomic: false, restoreFailures: 0 })
-  assert.deepEqual(data.profiles.get(existingProfile.id), { ...existingProfile, version: 5, digest: '5'.repeat(64) })
+  assert.deepEqual(report.preparation, { requested: true, visibleRunRowsChecked: 0, visibleRunWorkspacesChecked: 2,
+    visibleRunWindowDays: 30, workspaceScanAtomic: false })
+  assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
+  assert.ok(!data.calls.some(call => call.method === 'PATCH'))
   assertReadOnlyKeys(data)
   assert.equal(report.cases[0].preflight.quotaRecovery, 'owner_choice')
   assert.equal(data.submissions.length, 1); safe(report)
@@ -532,8 +539,8 @@ test('prepare is explicit, requires execution and restores only its acknowledged
 test('prepare refuses visible activity in authorized workspaces and inherited model choices without changing settings', async () => {
   for (const [failure, code] of [['owner_busy', 'owner_busy'], ['unchosen', 'model_selection']]) {
     const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
-    assert.equal(report.code, code, JSON.stringify(report))
-    assert.equal(report.preparation.restoration, 'not_needed')
+    assert.equal(report.code ?? report.cases[0].code, code, JSON.stringify(report))
+    assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
     assert.equal(data.submissions.length, 0)
     assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
     assert.equal(data.calls.filter(value => value.method === 'PATCH').length, 0)
@@ -548,39 +555,7 @@ test('a blocked case does not prevent preparation and execution of another avail
   assert.equal(report.cases[0].code, 'source_blocked')
   assert.equal(report.cases[1].status, 'runtime_verified', JSON.stringify(report))
   assert.equal(data.submissions.length, 1); assert.equal(data.submissions[0].item.id, 'codex')
-  assert.equal(report.preparation.restoration, 'complete'); safe(report)
-})
-test('preparation failures restore acknowledged writes but never guess after a lost response', async () => {
-  for (const failure of ['prepare_profile_refused', 'prepare_profile_lost']) {
-    const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
-    assert.equal(report.status, 'blocked'); assert.equal(data.submissions.length, 0)
-    if (failure === 'prepare_profile_refused') {
-      assert.equal(report.code, 'http_refused'); assert.equal(report.preparation.restoration, 'complete')
-      assert.deepEqual(data.profiles.get(existingProfile.id), existingProfile)
-    } else {
-      assert.equal(report.code, 'preparation_restore_failed')
-      assert.equal(report.preparation.restoreError.code, 'preparation_conflict')
-      assert.equal(data.profiles.get(existingProfile.id).enabled, false)
-    }
-    assert.equal(data.state.closed, 1); safe(report)
-  }
-})
-test('restoration failures and concurrent edits remain visible without overwriting them', async () => {
-  for (const failure of ['restore_profile_refused', 'concurrent_profile', 'owner_busy_restore']) {
-    const data = fixture({ failure, profileBusy: true }), report = await run(data, true, {}, { prepare: true })
-    assert.equal(report.code, 'preparation_restore_failed', JSON.stringify(report))
-    assert.equal(report.preparation.restoration, 'incomplete')
-    assert.equal(data.submissions.length, 1); assert.equal(data.state.closed, 1)
-    if (failure === 'concurrent_profile') {
-      assert.equal(report.preparation.restoreError.code, 'preparation_conflict')
-      assert.equal(data.profiles.get(existingProfile.id).instructions, 'PRIVATE_CONCURRENT_EDIT')
-      assert.equal(data.calls.filter(value => value.method === 'PATCH').length, 1)
-    } else if (failure === 'owner_busy_restore') {
-      assert.equal(report.preparation.restoreError.code, 'owner_busy')
-      assert.equal(data.profiles.get(existingProfile.id).enabled, false)
-    }
-    safe(report)
-  }
+  assert.equal(data.calls.some(call => call.method === 'PATCH'), false); safe(report)
 })
 test('preparation never changes account recovery and stops when proof is unavailable or lost', async () => {
   for (const failure of ['unverified_recovery', 'missing_recovery', 'recovery_unreadable', 'lost_recovery']) {
@@ -590,13 +565,13 @@ test('preparation never changes account recovery and stops when proof is unavail
     assert.equal(report.code ?? report.cases[0].code, 'quota_recovery_unverified')
     assertReadOnlyKeys(data)
     if (failure === 'lost_recovery') {
-      assert.equal(report.preparation.restoration, 'complete')
+      assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
       assert.equal(report.cases.length, 1)
       assert.equal(data.submissions.length, 1)
       assert.equal(data.profiles.get(existingProfile.id).enabled, true)
     } else {
       noPreparationWrites(data)
-      assert.equal(report.preparation.restoration, 'not_needed')
+      assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
     }
     safe(report)
   }
@@ -657,7 +632,7 @@ test('browser mode publishes readiness then observes the real-shaped UI click th
     assert.equal(report.browserReplayVerified, false); assert.equal(report.posthogIngestionVerified, false)
     assert.equal(data.calls.filter(value => value.path === '/mikka/api/agents/eve/v1/session').length, 0)
     assert.ok(data.calls.every(value => !value.headers.traceparent && !value.headers['x-posthog-session-id']))
-    assert.equal(report.preparation.restoration, 'complete'); assert.equal(report.cases[0].cleanup.state, 'complete')
+    assert.equal(data.calls.some(call => call.method === 'PATCH'), false); assert.equal(report.cases[0].cleanup.state, 'complete')
     safe(ready); safe(report)
   }
 })
@@ -755,7 +730,7 @@ test('all Factory reads, writes, approval and cleanup pin the authorized persona
     const report = await run(data, true, {}, { prepare: true })
     assert.equal(report.status, failure ? 'blocked' : 'runtime_verified', JSON.stringify(report))
     assert.equal(report.cases[0].cleanup.state, 'complete')
-    assert.equal(report.preparation.restoration, 'complete')
+    assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
     assert.equal(report.workspaceSelection, teamDefault ? 'switched_personal' : 'current_personal')
     const factory = data.calls.filter(call => call.path.startsWith('/mikka/api/factory/'))
     assert.ok(factory.length > 0)
@@ -766,7 +741,7 @@ test('all Factory reads, writes, approval and cleanup pin the authorized persona
       if (new URLSearchParams(call.search).has('workspaceId')) assert.equal(new URLSearchParams(call.search).get('workspaceId'), workspaceId)
       if (call.body?.workspaceId) assert.equal(call.body.workspaceId, workspaceId)
     }
-    assert.deepEqual(new Set(factory.map(call => call.method)), new Set(['GET', 'POST', 'PATCH', 'DELETE']))
+    assert.deepEqual(new Set(factory.map(call => call.method)), new Set(['GET', 'POST', 'DELETE']))
     assert.ok(factory.some(call => failure ? call.body?.action === 'cancel' : call.path.endsWith('/approval')))
     assert.equal(data.calls.filter(call => call.body?.action === 'workspace.switchWorkspace').length, teamDefault ? 1 : 0)
     assert.equal(report.sessionClosed, true); safe(report)
@@ -781,7 +756,8 @@ test('Factory authority refusals remain failures without retrying an implicit wo
     assert.equal(report.cases[0].httpStatus, status)
     assert.equal(data.submissions.length, 0); assert.equal(data.profiles.size, 0)
     const reads = data.calls.filter(call => call.path.startsWith('/mikka/api/factory/'))
-    assert.equal(reads.length, 1); assert.equal(reads[0].headers['x-mikka-workspace-id'], workspaceId)
+    assert.deepEqual(reads.map(call => call.path).sort(), ['/mikka/api/factory/agent-profiles', '/mikka/api/factory/workers'])
+    assert.ok(reads.every(call => call.headers['x-mikka-workspace-id'] === workspaceId))
     assert.equal(report.sessionClosed, true); safe(report)
   }
 })
@@ -834,7 +810,7 @@ test('idle proof covers every authorized workspace but reports only the existing
   assert.equal(report.preparation.visibleRunWorkspacesChecked, 2)
   assert.equal(report.preparation.visibleRunWindowDays, 30)
   assert.equal(report.preparation.workspaceScanAtomic, false)
-  assert.equal(report.preparation.restoration, 'complete')
+  assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
   assert.equal(data.calls.some(call => call.body?.action === 'workspace.switchWorkspace'), false)
   safe(report)
 })
@@ -920,28 +896,18 @@ test('scoped run reads reject saturation, delta or missing rows, malformed data 
   }
 })
 
-test('fresh authorization failures in another workspace and during restoration remain visible', async () => {
-  for (const restoring of [false, true]) {
-    const data = fixture({ profileBusy: true }), originalFetch = data.fetchImpl
-    data.fetchImpl = (url, init) => {
-      const body = init.body && JSON.parse(init.body)
-      if (body?.action === 'task-runs.pollTaskRuns' && new Headers(init.headers).get('x-mikka-workspace-id') === teamId
-        && (!restoring || data.submissions.length)) return Promise.resolve(Response.json({ error: 'workspaceAccessDenied' }, { status: 403 }))
-      return originalFetch(url, init)
-    }
-    const report = await run(data, true, {}, { prepare: true })
-    if (restoring) {
-      assert.equal(report.code, 'preparation_restore_failed', JSON.stringify(report))
-      assert.equal(report.preparation.restoreError.httpStatus, 403)
-      assertReadOnlyKeys(data)
-      assert.equal(data.profiles.get(existingProfile.id).enabled, false)
-      assert.equal(data.calls.filter(call => call.method === 'PATCH').length, 1)
-    } else {
-      assert.equal(report.code, 'http_refused'); assert.equal(report.httpStatus, 403)
-      noPreparationWrites(data)
-    }
-    assert.equal(report.sessionClosed, true); safe(report)
+test('fresh authorization failure in another workspace prevents any Worker change', async () => {
+  const data = fixture({ profileBusy: true }), originalFetch = data.fetchImpl
+  data.fetchImpl = (url, init) => {
+    const body = init.body && JSON.parse(init.body)
+    if (body?.action === 'task-runs.pollTaskRuns' && new Headers(init.headers).get('x-mikka-workspace-id') === teamId)
+      return Promise.resolve(Response.json({ error: 'workspaceAccessDenied' }, { status: 403 }))
+    return originalFetch(url, init)
   }
+  const report = await run(data, true, {}, { prepare: true })
+  assert.equal(report.code, 'http_refused'); assert.equal(report.httpStatus, 403)
+  noPreparationWrites(data)
+  assert.equal(report.sessionClosed, true); safe(report)
 })
 
 test('the scan rejects a 30-day row expiry at or during the scan and never filters it away', async () => {
@@ -1038,10 +1004,10 @@ const profileGet404s = [
 for (const [reason, refused] of profileGet404s) {
   test('profile preflight refuses ' + reason + ' instead of treating any 404 as absence', async () => {
     const data = fixture(), originalFetch = data.fetchImpl
-    const profileId = fixtureIdentity(revision, CASES[0]).profileId, seen = []
+    const seen = []
     data.fetchImpl = (input, init = {}) => {
       const url = new URL(input)
-      if (url.pathname === '/mikka/api/factory/agent-profiles/' + profileId && init.method === 'GET') {
+      if (url.pathname === '/mikka/api/factory/workers' && init.method === 'GET') {
         seen.push({ workspace: new Headers(init.headers).get('x-mikka-workspace-id'), query: url.searchParams.get('workspaceId') })
         return Promise.resolve(refused())
       }
@@ -1053,16 +1019,16 @@ for (const [reason, refused] of profileGet404s) {
     assert.equal(report.cases[0].httpStatus, 404)
     assert.deepEqual(seen, [{ workspace: workspaceId, query: workspaceId }])
     assert.equal(data.profiles.size, 0); assert.equal(data.submissions.length, 0)
-    assert.equal(data.calls.some(call => call.path === '/mikka/api/factory/agent-profiles' && call.method === 'POST'), false)
+    assert.equal(data.calls.some(call => call.path === '/mikka/api/factory/workers' && call.method === 'POST'), false)
     assert.equal(report.sessionClosed, true); safe(report)
   })
 
   test('profile cleanup refuses ' + reason + ' without falsely marking an existing profile archived', async () => {
     const data = fixture(), originalFetch = data.fetchImpl
-    const profileId = fixtureIdentity(revision, CASES[0]).profileId, seen = []
+    const profileId = id(7000), seen = []
     data.fetchImpl = (input, init = {}) => {
       const url = new URL(input)
-      if (url.pathname === '/mikka/api/factory/agent-profiles/' + profileId && init.method === 'GET' && data.profiles.has(profileId)) {
+      if (url.pathname === '/mikka/api/factory/workers/' + profileId && init.method === 'GET' && data.profiles.has(profileId)) {
         assert.equal(data.submissions.length, 1)
         assert.equal(data.state.accepted.has(data.submissions[0].taskId), true)
         assert.deepEqual(data.calls.filter(call => call.path.startsWith('/mikka/api/threads/') && call.body?.action === 'end')
@@ -1086,78 +1052,25 @@ for (const [reason, refused] of profileGet404s) {
   })
 }
 
-test('profile absence preflight accepts only the normal authorized missing-profile response', async () => {
-  const data = fixture(), originalFetch = data.fetchImpl
-  const profileId = fixtureIdentity(revision, CASES[0]).profileId
-  let missing = 0
-  data.fetchImpl = async (input, init = {}) => {
-    const response = await originalFetch(input, init)
-    if (new URL(input).pathname === '/mikka/api/factory/agent-profiles/' + profileId && init.method === 'GET') {
-      assert.equal(response.status, 404)
-      assert.deepEqual(await response.clone().json(), { error: 'agentProfileNotFound' })
-      missing++
-    }
-    return response
-  }
-  const report = await run(data)
-  assert.equal(report.status, 'ready', JSON.stringify(report)); assert.equal(missing, 1)
-  assert.equal(data.profiles.size, 0); assert.equal(data.submissions.length, 0)
-  assert.equal(report.sessionClosed, true); safe(report)
-})
-
-test('profile absence cleanup accepts an authorized exact missing-profile code without a DELETE retry', async () => {
-  const data = fixture(), originalFetch = data.fetchImpl
-  const profileId = fixtureIdentity(revision, CASES[0]).profileId
-  let missing = 0
-  data.fetchImpl = (input, init = {}) => {
-    if (new URL(input).pathname === '/mikka/api/factory/agent-profiles/' + profileId && init.method === 'GET' && data.profiles.has(profileId)) {
-      assert.equal(data.state.accepted.has(data.submissions[0].taskId), true)
-      data.profiles.delete(profileId); missing++
-      return Promise.resolve(Response.json({ error: 'agentProfileNotFound' }, { status: 404 }))
-    }
-    return originalFetch(input, init)
-  }
-  const report = await run(data, true), cleanup = report.cases[0].cleanup
-  assert.equal(report.status, 'runtime_verified', JSON.stringify(report))
-  assert.equal(missing, 1); assert.equal(data.profiles.has(profileId), false)
-  assert.equal(cleanup.state, 'complete'); assert.equal(cleanup.profileArchived, true)
-  assert.equal(cleanup.ownRunsStopped, true); assert.equal(cleanup.ownMachinesEnded, true)
-  assert.equal(data.calls.some(call => call.method === 'DELETE'), false)
-  assert.equal(report.sessionClosed, true); safe(report)
-})
-
-
-test('recovery journal refuses each new setting write when its preceding checkpoint fails', async () => {
-  for (const kind of ['profile', 'fixture']) {
-    const data = fixture({ profileBusy: kind === 'profile' })
-    let refused = false
-    const report = await run(data, true, {}, { prepare: kind !== 'fixture', onRecoveryCheckpoint: async journal => {
-      const target = kind === 'profile' ? journal.preparation.profiles[0] : journal.cases[0]?.profile
-      if (target?.write === 'intent') { refused = true; throw new Error('PRIVATE_CHECKPOINT_FAILURE') }
-    } })
-    assert.equal(refused, true)
-    assert.equal(report.status, 'blocked')
-    assert.equal(data.submissions.length, 0)
-    assert.equal(data.calls.filter(call => kind === 'profile' ? call.method === 'PATCH' : call.path === '/mikka/api/factory/agent-profiles' && call.method === 'POST').length, 0)
-    assert.equal(data.state.closed, 1)
-    assert.equal(report.recovery.checkpointFailures > 0, true)
-    safe(report)
-  }
-})
-
-test('recovery journal failure after the profile acknowledgement still allows restoration', async () => {
-  const data = fixture({ profileBusy: true })
-  let refused = false
-  const report = await run(data, true, {}, { prepare: true, onRecoveryCheckpoint: async journal => {
-    const entry = journal.preparation.profiles[0]
-    if (!refused && entry?.write === 'acknowledged') { refused = true; throw new Error('PRIVATE_CHECKPOINT_FAILURE') }
-  } })
-  assert.equal(refused, true)
-  assert.equal(report.status, 'blocked')
-  assert.equal(report.preparation.restoration, 'complete')
+test('a previous Worker marker prevents creation and never authorizes removal', async () => {
+  const data = fixture()
+  data.profiles.set(existingProfile.id, { ...existingProfile, name: fixtureIdentity(revision, CASES[0]).marker })
+  const report = await run(data, true)
+  assert.equal(report.cases[0].code, 'previous_fixture')
   assert.equal(data.submissions.length, 0)
-  assert.equal(data.profiles.get(existingProfile.id).enabled, true)
+  assert.equal(data.calls.some(call => call.path.includes('/factory/workers') && call.method !== 'GET'), false)
+})
+
+test('a failed checkpoint before Worker creation prevents any mutation', async () => {
+  const data = fixture({ profileBusy: true })
+  const report = await run(data, true, {}, { prepare: true, onRecoveryCheckpoint: async journal => {
+    if (journal.cases[0]?.profile.write === 'intent') throw new Error('PRIVATE_CHECKPOINT_FAILURE')
+  } })
+  assert.equal(report.status, 'blocked')
+  assert.equal(data.submissions.length, 0)
+  assert.equal(data.calls.some(call => call.path.includes('/factory/workers') && call.method !== 'GET'), false)
   assert.equal(data.state.closed, 1)
+  assert.ok(report.recovery.checkpointFailures > 0)
   safe(report)
 })
 
@@ -1172,7 +1085,7 @@ test('persistent checkpoint failures cannot interrupt any already-required clean
   assert.equal(report.status, 'blocked')
   assert.equal(report.cases.length, 1)
   assert.equal(report.cases[0].cleanup.state, 'complete')
-  assert.equal(report.preparation.restoration, 'complete')
+  assert.equal(data.calls.some(call => call.method === 'PATCH'), false)
   assert.equal(data.profiles.get(existingProfile.id).enabled, true)
   assertReadOnlyKeys(data)
   assert.equal(data.state.current.id, original.id)
@@ -1196,28 +1109,14 @@ test('recovery journal retains only validated recovery metadata and isolates cal
   assert.equal(journal.cases[0].botId, botId)
   assert.equal(journal.revision, revision)
   assert.equal('model' in journal.cases[0], false)
-  assert.deepEqual(journal.preparation.profiles[0].before,
-    { version: existingProfile.version, digest: existingProfile.digest, enabled: true })
-  assert.deepEqual(journal.preparation.profiles[0].written, { version: 4, digest: '4'.repeat(64) })
-  assert.equal(journal.preparation.profiles[0].restored, true)
-  assert.deepEqual(Object.keys(journal.preparation), ['profiles'])
+  assert.equal(journal.cases[0].requestId, fixtureIdentity(revision, CASES[0]).requestId)
+  assert.equal(journal.cases[0].profileId, data.submissions[0].profileId)
+  assert.notEqual(journal.cases[0].requestId, journal.cases[0].profileId)
+  assert.equal('preparation' in journal, false)
   assert.equal(journal.cases[0].profile.archived, true)
   assert.equal(journal.privateInjected, undefined)
   safe(journal)
   for (const snapshot of snapshots) safe(snapshot)
-  safe(report)
-})
-
-test('an unresolved profile restore retains only the exact acknowledged version and digest', async () => {
-  const data = fixture({ profileBusy: true, failure: 'concurrent_profile' })
-  const report = await run(data, true, {}, { prepare: true })
-  assert.equal(report.status, 'blocked')
-  const entry = report.recovery.preparation.profiles[0]
-  assert.equal(entry.id, existingProfile.id)
-  assert.deepEqual(entry.before, { version: 3, digest: '3'.repeat(64), enabled: true })
-  assert.deepEqual(entry.written, { version: 4, digest: '4'.repeat(64) })
-  assert.equal(entry.restored, false)
-  assert.equal(data.calls.filter(call => call.method === 'PATCH').length, 1)
   safe(report)
 })
 

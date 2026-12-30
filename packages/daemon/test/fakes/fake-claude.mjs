@@ -89,6 +89,12 @@ lines.on("line", async (line) => {
   const asked = JSON.parse(line)?.message?.content?.[0]?.text
   if (typeof asked !== "string") return
   const message = asked
+  if (message === 'INSPECT_PLAN_INSTRUCTIONS') {
+    text(JSON.stringify({ instructions: sdkInitialization.appendSystemPrompt, plan: sdkInitialization.planModeInstructions,
+      permissionMode: flag('--permission-mode'), mikka: Boolean(mcp) }))
+    result()
+    return
+  }
   if (message.startsWith('FIXTURE_STRUCTURED_FAILURE')) {
     const diagnostic = JSON.stringify({ error: { code: 'insufficient_quota', message: message.includes("ECHO") ? `Your account has no remaining credit. Request: ${message}; credential: fixture-private-model-key` : "Your account has no remaining credit." } })
     writeFileSync(`${process.env.CLAUDE_CONFIG_DIR}/provider-prompts.json`, JSON.stringify({ prompts: ++providerPrompts }))
@@ -115,11 +121,28 @@ lines.on("line", async (line) => {
     result()
     return
   }
-  if (message === 'PLAN_QUESTION_TEST') {
-    out({ type: "control_request", request_id: "plan-question", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion",
-      tool_use_id: "plan-question-tool", input: { questions: [{ question: "Which target should the plan use?", multiSelect: false,
-        options: [{ label: "Existing target", description: "Keep the current target" }, { label: "New target", description: "Use the alternate target" }],
-      }] } } })
+  if (message === 'CANCEL_QUESTION_TEST') {
+    out({ type: 'control_cancel_request', request_id: 'plan-question' })
+    // Hold the turn open so only SDK cancellation can release this request.
+    return
+  }
+  if (message.startsWith('PLAN_QUESTION_TEST')) {
+    const reply = await new Promise(resolve => {
+      sdkReplies.set('plan-question', resolve)
+      out({ type: "control_request", request_id: "plan-question", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion",
+        tool_use_id: "plan-question-tool", input: { questions: [
+          { header: "Target", question: "Which target should the plan use?", multiSelect: false,
+            options: [{ label: "Existing target", description: "Keep the current target", preview: "Preview" }, { label: "New target", description: "Use the alternate target" }] },
+          { header: "Checks", question: "Which checks?", multiSelect: true,
+            options: [{ label: "Unit", description: "Run unit tests" }, { label: "Build", description: "Compile" }] },
+        ] } } })
+    })
+    if (message.endsWith('HOLD')) {
+      text(reply.behavior === 'allow' ? 'Received' : 'Denied')
+      return
+    }
+    text(JSON.stringify({ sessionId, permissionMode: flag('--permission-mode'), reply }))
+    result()
     return
   }
   const captureApprovals = {

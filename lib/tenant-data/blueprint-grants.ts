@@ -19,7 +19,7 @@ export async function lockQueuedWorker(tx: PoolClient, input: Required<WorkerBin
 
 // Bind a launch to the owner, workspace, active request and exact attempt.
 // Recovery checks the original source independently of its replacement.
-export type GrantUse = 'launch' | 'quota' | 'provider'
+export type GrantUse = 'launch' | 'quota'
 export async function lockedWorkerRuns(tx: Pick<PoolClient, 'query'>, input: WorkerBinding, use: GrantUse) {
   const {rows}=await tx.query<{taskId:string;attemptId:string;stage:string;blueprint:unknown;profileId:string|null}>(...pgStatement(sql`
     SELECT t.id AS "taskId",a.id AS "attemptId",t.stage,a.output->'blueprint' AS blueprint,
@@ -39,9 +39,6 @@ export async function lockedWorkerRuns(tx: Pick<PoolClient, 'query'>, input: Wor
       AND r."conversationArchivedAt" IS NULL
       AND (CASE ${use}::text
         WHEN 'quota' THEN r.status='paused' AND r."pauseReason"='quota_exhausted'
-        WHEN 'provider' THEN r.status='failed' AND r."stopReason"='provider_failure'
-          AND r.report#>>'{modelFallback,state}'='pending' AND r."finishedAt" IS NOT NULL
-          AND t.status='running' AND a.status='running'
         ELSE r."finishedAt" IS NULL END)
       AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=t."botId"
         AND b."workspaceId"=t."workspaceId" AND b."ownerId"=t."userId" AND b."archivedAt" IS NULL))

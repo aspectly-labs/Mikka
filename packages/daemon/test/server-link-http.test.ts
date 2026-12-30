@@ -179,7 +179,9 @@ describe("HttpServerLink", () => {
   })
 
   it('advertises strict local-worktree continuation and preserves the required assignment', async () => {
+    const inputContext = [{ kind: 'plan', text: 'Approved work' }]
     const fetcher = (async (_url, init) => {
+      expect(new Headers(init?.headers).get('x-mikka-run-input-context')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-task-mcp')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-task-mcp-tool-filter')).toBe('1')
       expect(new Headers(init?.headers).get(RECOVERY_WORKTREE_HEADER)).toBe('1')
@@ -188,9 +190,10 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get(TEAM_SKILL_HEADER)).toBe('1')
       expect(new Headers(init?.headers).get(MODEL_GATEWAY_LOOPBACK_HEADER)).toBe('1')
       expect(new Headers(init?.headers).get(TASK_SECRETS_HEADER)).toBe(TASK_SECRETS_VERSION)
-      return json({...assignment('run-1'),continuesRunId:'lost-run',requireWorktreeContinuation:true})
+      return json({...assignment('run-1'),inputContext,continuesRunId:'lost-run',requireWorktreeContinuation:true})
     }) as typeof fetch
     const result=await new HttpServerLink('http://server.test',fetcher).claimRun('dev-1','run-1')
+    expect(result.inputContext).toEqual(inputContext)
     expect(result.requireWorktreeContinuation).toBe(true)
   })
   it('accepts a loopback gateway assignment only for the configured server origin', async () => {

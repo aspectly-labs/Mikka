@@ -20,11 +20,29 @@ export function foremanDelegation(input:DelegationFacts,definition:FactoryBluepr
   const parsed = facts.safeParse(input)
   if (!parsed.success) throw new FactoryError('factoryTransition')
   const request = parsed.data
-  // Preserve the issue's authorized result kind, including detect, answer
-  // or a deliverable. A follow-up cannot turn one of those into a PR.
-  if (request.continuation?.issueId) {
+  if (request.continuation?.accepted) {
+    // The original attempt keeps the receipt for attribution only. A new
+    // assignment must start at intake, without a predecessor or its grants.
+    const {issueId,candidateId,stage,path,producerRunId,currentStage,status}=request.continuation
+    const completed = (currentStage === 'publish' && status === 'passed') ||
+      (currentStage === 'approval' && ['passed','pending','waiting'].includes(status))
+    if (!issueId || !candidateId || !completed || stage === 'spec' || (stage === 'review' && !producerRunId))
+      throw new FactoryError('factoryTransition')
+    blueprintWorker(stage,path,definition)
+    delete request.continuation
+  } else if (request.continuation && (request.outcome === 'answer') !== (request.continuation.outcome === 'answer')) {
+    // Changes in either direction cross the read-only boundary. Start a new
+    // assignment without the original session, approvals or write permission.
+    const prior = request.continuation
+    if (prior.status === 'revoked' || prior.status === 'cancelled') throw new FactoryError('factoryTransition')
+    priorWorker(prior, definition)
+    delete request.continuation
+  } else if (request.continuation?.issueId) {
+    // A revision stays on the authorized outcome and cannot approve or
+    // restart a plan. Preserve the intake preference for future assignments.
     if (!request.continuation.outcome) throw new FactoryError('factoryTransition')
     request.outcome = request.continuation.outcome
+    request.needsSpec = false
   }
   const decision = request.continuation
     ? followUpDecision(request.continuation, request.outcome, definition)
@@ -33,6 +51,12 @@ export function foremanDelegation(input:DelegationFacts,definition:FactoryBluepr
     ...('resumedVia' in decision && typeof decision.resumedVia === 'string' ? {resumedVia:decision.resumedVia} : {})}
   const {stage,workerId}=blueprintWorker(decision.stage,path,definition)
   return {...path,stage,workerId,...request}
+}
+
+function priorWorker(prior: z.infer<typeof continuation>, definition: FactoryBlueprint) {
+  const completedAnswer = prior.issueId && prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId &&
+    prior.stage === 'execute' && prior.status === 'passed' && prior.outcome === 'answer'
+  return completedAnswer ? answeredWorker(prior.path, definition) : blueprintWorker(prior.stage, prior.path, definition)
 }
 
 function followUpDecision(prior: z.infer<typeof continuation>, outcome: DelegationFacts['outcome'], definition: FactoryBlueprint) {
@@ -44,17 +68,10 @@ function followUpDecision(prior: z.infer<typeof continuation>, outcome: Delegati
     return resolveBlueprintIntake(definition,{outcome,needsSpec:false})
   }
   const currentExecution = prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId
-  const source = prior.issueId && currentExecution && prior.stage === 'execute' && prior.status === 'passed' && outcome === 'answer'
-    ? answeredWorker(prior.path, definition)
-    : blueprintWorker(prior.stage, prior.path, definition)
+  const source = priorWorker(prior, definition)
   if (!prior.issueId || currentExecution) {
     if (source.stage !== 'execute') throw new FactoryError('factoryTransition')
     return { stage:source.stage, transitionIds:[] as string[], resumedVia:source.via }
-  }
-  if (prior.currentStage === 'approval' && prior.status === 'passed' && prior.accepted && prior.candidateId) {
-    // A new owner instruction after an accepted delivery opens a fresh
-    // request on the same task. The previous candidate remains immutable.
-    return resolveBlueprintIntake(definition,{outcome,needsSpec:false})
   }
   if ((prior.currentStage === 'approval' || prior.currentStage === 'review') &&
       prior.status !== 'passed') {

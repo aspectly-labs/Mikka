@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   quotaWorkerDefinition,
   freezeWorkerDefinition,
-  providerContinuationDefinition,
   retryWorkerDefinition,
 } from "./agent-kit/worker";
 const base = {
@@ -57,19 +56,6 @@ test("explicit model and device stay frozen through retries", () => {
     snapshot.definitionDigest,
     freezeWorkerDefinition(base).definitionDigest,
   );
-});
-
-test("a fallback uses only the newly admitted route’s Pro and Daybreak grants", () => {
-  const apiKey = { keyId: "10000000-0000-4000-8000-000000000002", model: "gpt-6.2-astra" };
-  const entry = { id: "initial", model: apiKey.model, harness: "codex" as const, source: { kind: "api_key" as const, keyId: apiKey.keyId } };
-  const source = freezeWorkerDefinition({ ...base, apiKey, modelDispatch: { mode: "preference", entry, pro: true, cyberAccessProgram: "daybreak_blue" } });
-  const next = quotaWorkerDefinition(source, base.prompt, { ...apiKey, model: "other" });
-  assert.equal(next.modelDispatch?.pro, undefined);
-  assert.equal(next.modelDispatch?.cyberAccessProgram, undefined);
-  const away = providerContinuationDefinition(source, next, base.prompt).modelDispatch;
-  const back = providerContinuationDefinition(next, source, base.prompt).modelDispatch;
-  assert.deepEqual([away?.pro, away?.cyberAccessProgram], [undefined, undefined]);
-  assert.deepEqual([back?.pro, back?.cyberAccessProgram], [true, "daybreak_blue"]);
 });
 
 test("quota retries keep the model and leave old route options on the original run", () => {

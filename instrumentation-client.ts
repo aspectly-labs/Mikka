@@ -1,9 +1,5 @@
-import { watchRemovedActions } from '@/lib/app-build'
 import { posthogConfig } from '@/lib/posthog-config'
 import { cloudAnalyticsSignal } from '@/lib/analytics/browser'
-
-// Obsolete actions stop old traffic and offer a refresh without discarding the page.
-watchRemovedActions(window)
 
 // The web entry loads PostHog only after first paint. Module evaluation starts the SDK once.
 if (posthogConfig.token) {

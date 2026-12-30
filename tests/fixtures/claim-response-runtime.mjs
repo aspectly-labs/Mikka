@@ -244,10 +244,6 @@ export const db={session:{client:committedWriter},select:query,update,transactio
 export const pool={async query(sql,args){
   const p=globalThis.claimResponseProbe
   if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'preflight')
-  if (sql === 'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3') {
-    assert.deepEqual(args,[p.run.id,p.run.userId,p.run.workspaceId])
-    return {rows:p.historicalReplyVersion ? [{}] : [],rowCount:p.historicalReplyVersion ? 1 : 0}
-  }
   assert.equal(p.appActive,1,'execution identity remains inside the checked-out APP transaction')
   assert.equal(sql,'SELECT "ownerId",kind,enabled FROM devices WHERE id=$1')
   assert.deepEqual(args,[p.device.id]);return {rows:[p.device]}
@@ -321,6 +317,11 @@ const sources = new Map([
       const p=globalThis.claimResponseProbe
       return {query(sql,args){
         if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'lease')
+        if(sql.includes('SELECT result FROM factory_events')){
+          assert.match(sql,/worker_input/)
+          assert.deepEqual(args,[p.assignment.taskId,p.inputEvent,p.run.agentDefinition.inputDigest])
+          return {rows:p.input ? [{result:structuredClone(p.input)}] : []}
+        }
         if(sql==='SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE'){
           assert.deepEqual(args,[p.run.id,p.run.userId]);if(p.portableMachine)p.portableOperations.push('lock-run')
           return Promise.resolve({rows:[{id:p.run.id}],rowCount:1})

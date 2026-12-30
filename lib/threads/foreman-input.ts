@@ -9,18 +9,14 @@ export const foremanModel = z.strictObject({
   id: z.string().trim().min(1).max(1000),
   effort: z.enum(MODEL_ROUTING_EFFORTS).optional(),
 })
-const executionPlace = z.discriminatedUnion('kind', [
-  z.strictObject({ kind:z.literal('cloud') }),
-  z.strictObject({ kind:z.literal('device'), deviceId:z.uuid() }),
-])
 export const foremanSettings = z.strictObject({
   // Server-created, after checking the parent thread and selected message.
-  reference: z.strictObject({ threadId: z.uuid(), quote: z.string().max(6_000) }).optional(),
+  reference: z.strictObject({ threadId: z.uuid(), quote: z.string().max(100_000) }).optional(),
   foremanModel: foremanModel.optional(),
   workerModel: threadModelChoice.optional(),
-  machine: executionPlace.optional(),
   repositoryKey: projectRepositoryKey.optional(),
-  delivery: z.enum(['pull_request', 'plan']).optional(),
+  delivery: z.enum(['pull_request', 'report']).optional(),
+  needsSpec: z.boolean().optional(),
 })
 export const factoryThreadStart = z.strictObject({
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
@@ -29,8 +25,9 @@ export const factoryThreadStart = z.strictObject({
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
   ...foremanSettings.omit({workerModel:true,reference:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')) : input.expectedQuestionId === undefined)
-  .refine(input => !input.delivery || Boolean(input.repositoryKey && input.environmentId))
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')) : input.expectedQuestionId === undefined)
+  .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
+  .refine(input => input.delivery !== 'report' || !input.needsSpec)
   .refine(input => !input.expectedUnavailableDeviceId ||
     (!input.surface && !!input.foremanModel && !input.foremanModel.id.startsWith('device:')))
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
@@ -40,8 +37,7 @@ export const foremanReply = z.strictObject({
   requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid().nullable(),
   expectedLatestRunId: z.uuid().optional(), foremanModel: foremanModel.nullish(),
   workerModel: threadModelChoice.optional(),
-  machine: executionPlace.optional(),
   text: z.string().trim().min(1).max(10_000),
-}).refine(input => input.expectedTurnId !== null || Boolean(input.expectedLatestRunId && !input.machine))
+}).refine(input => input.expectedTurnId !== null || Boolean(input.expectedLatestRunId))
   .refine(input => !input.workerModel || Boolean(input.expectedLatestRunId))
 export type ForemanReply = z.infer<typeof foremanReply>

@@ -25,6 +25,7 @@ const patchSchema = z.object({
   crewTarget: taskDestinationSchema.nullable().optional(),
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: z.uuid().nullable().optional(),
+  defaultPlannerId: z.uuid().nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   effort: z.enum(MODEL_ROUTING_EFFORTS).nullable().optional(),
   visibility: z.enum(['shared', 'private']).optional(),

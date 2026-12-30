@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
 import type { RunAssignment } from '@mikka/protocol'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import type { UserErrorDetail } from '@mikka/protocol/user-error-codes'
@@ -166,37 +166,34 @@ export async function createHostedBotRunner(host: {
         (subscription && (!isSubscriptionGatewayCredential(apiKey, protocol) || subscription.route !== selected?.route ||
           subscription.modelId !== assignment.model || subscription.modelId !== options.model)) ||
         (assignment.requireSessionResume && !selected) ||
-        (options.continueSession && !threadResume && (!selected || !assignment.requireSessionResume))) throw unavailable('assignment_invalid')
+        (!assignment.requireSessionResume && (assignment.resumeSessionId || options.continueSession) && !threadResume)) throw unavailable('assignment_invalid')
       const continuation = options.continueSession
       assertSubscriptionResume(assignment, options, host.journal)
       const trace = { 'mikka.harness': kind, 'mikka.run.id_hash': runIdHash(assignment.runId) }
       const lifetime = new AbortController()
-      const children = new Set<ReturnType<typeof spawn>>()
+      const childStops = new Set<() => Promise<void>>()
+      // Draining a refused spare must leave the run open for its replacement.
+      const stopChildren = async () => { await Promise.all(Array.from(childStops, stop => stop())) }
       let cliStarted = 0
       let cliExited = 0
       let cliTiming: Awaited<ReturnType<typeof startCliTimingCollector>> | undefined
       let sessionHome: ReturnType<typeof standaloneSessionHome>
       let github: ReturnType<typeof prepareMachineGitHub> | undefined
       let computerGrant: ReturnType<ComputerBroker['spec']>
-      let closed = false
       let closing: Promise<void> | undefined
       let offRevoke = () => {}
-      const assertOpen = () => { if (closed || lifetime.signal.aborted || gate.revoked) throw unavailable('run_closed') }
+      const assertOpen = () => { if (closing !== undefined || gate.revoked || preparation?.signal.aborted) throw unavailable('run_closed') }
       const close = () => {
-        if (closing) return closing
-        closed = true
-        // Publish first: abort callbacks and child exit can re-enter close.
-        closing = Promise.resolve().then(async () => {
-          try { await Promise.all([...children].map(child => stopGroup(child))) }
-          finally {
-            await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
-            offRevoke()
-            // The VM belongs to this task. Keep its last native login for
-            // final verification/publication; the VM reclaims it afterwards.
-            github?.close({ retainCredential: true })
-            removeRunCredentials(host.stateDir, assignment.runId)
-            if (sessionHome && sessionHome.runId !== assignment.runId) removeRunCredentials(host.stateDir, sessionHome.runId)
-          }
+        if (closing !== undefined) return closing
+        // Publish before revoking grants and aborting in-flight credential work.
+        closing = stopChildren().finally(async () => {
+          await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
+          offRevoke()
+          // The VM belongs to this task. Keep its last native login for
+          // final verification/publication; the VM reclaims it afterwards.
+          github?.close({ retainCredential: true })
+          removeRunCredentials(host.stateDir, assignment.runId)
+          if (sessionHome && sessionHome.runId !== assignment.runId) removeRunCredentials(host.stateDir, sessionHome.runId)
         })
         if (computerGrant) host.computerBroker?.revoke(computerGrant.token)
         lifetime.abort()
@@ -257,8 +254,9 @@ export async function createHostedBotRunner(host: {
           } catch { /* Missing observation is unavailable evidence, not a business or authorization failure. */ }
           assertOpen()
         }
-        const spawnHosted = (config: SpawnOptions): SpawnedProcess => {
+        const spawnHosted = (config: Pick<SpawnOptions, 'args' | 'cwd' | 'env'> & { signal?: AbortSignal }) => {
           assertOpen()
+          config.signal?.throwIfAborted()
           // Codex applies trusted timing config in its adapter.
           const hostedTiming = kind === 'claude_code' ? cliTiming : undefined
           const childEnv = credentialEnvironment(kind, apiKey, env, config.env, hostedTiming?.env)
@@ -268,31 +266,33 @@ export async function createHostedBotRunner(host: {
             cwd: preparation ? config.cwd : cwd, env: childEnv, detached: true,
             stdio: ['pipe', 'pipe', 'pipe'],
           })
-          children.add(child)
+          let stopping: Promise<void> | undefined
+          const stop = () => stopping ??= stopGroup(child).finally(() => {
+            config.signal?.removeEventListener('abort', stop)
+            childStops.delete(stop)
+          })
+          childStops.add(stop)
           cliStarted++
-          child.once('exit', () => { cliExited++; void stopGroup(child, 0).finally(() => children.delete(child)) })
-          const stop = AbortSignal.any([lifetime.signal, ...(config.signal ? [config.signal] : [])])
-          if (stop.aborted) void stopGroup(child)
-          else stop.addEventListener('abort', () => { void stopGroup(child) }, { once: true })
-          return child
+          child.once('exit', () => { cliExited++; void stop() })
+          config.signal?.addEventListener('abort', stop, { once: true })
+          return { child, stop }
         }
         const codexSpawn: typeof spawnCli = async (argv, input) => {
-          const child = spawnHosted({ command: argv[0], args: argv.slice(1), cwd: input.cwd,
-            env: input.env, signal: lifetime.signal }) as ReturnType<typeof spawn>
-          child.stderr?.resume()
+          const { child, stop } = spawnHosted({ args: argv.slice(1), cwd: input.cwd, env: input.env, signal: input.signal })
           const exited = new Promise<{ code: number | null; signal: string | null }>(resolve => {
             child.once('exit', (code, signal) => resolve({ code, signal }))
             child.once('error', () => resolve({ code: null, signal: null }))
-          })
-          return { process: child as Awaited<ReturnType<typeof spawnCli>>['process'], exited,
-            stderrTail: () => '', kill: async () => { await stopGroup(child); await close() } }
+          }).finally(stop)
+          // Node can report a spawn error before creating the stdio pipes.
+          child.stderr?.resume()
+          return { process: child, exited, stderrTail: () => '', kill: close }
         }
         const adapter = kind === 'codex'
           ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex,
             spawnCli: codexSpawn, cliTiming, computerMcp,
           })
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,
-            computerMcp, spawnHosted,
+            computerMcp, spawnHosted: config => spawnHosted(config).child,
           })
         const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
@@ -311,7 +311,7 @@ export async function createHostedBotRunner(host: {
           session = await adapter.startPrepared(runtimeOptions, { ...scope,
             sessionId: randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
             policyHash: options.policyHash ?? null,
-          }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))) })
+          }, { ...preparation, finalOptions }, stopChildren)
         } else session = previous && !continuation
           ? await adapter.resume(previous.sessionId, runtimeOptions) : await adapter.start(runtimeOptions)
         if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
@@ -331,7 +331,7 @@ export async function createHostedBotRunner(host: {
               }
             } finally { await close() }
           },
-          send: async (text, modeOrOptions) => { assertOpen(); await session.send(text, modeOrOptions) },
+          send: async (text, sendOptions) => { assertOpen(); await session.send(text, sendOptions) },
           ...(session.compact ? { compact: async (instructions?: string) => { assertOpen(); await session.compact!(instructions) } } : {}),
           cancel: async () => { try { await session.cancel() } finally { await close() } },
           detach: async () => { try { await session.detach?.() } finally { await close() } },

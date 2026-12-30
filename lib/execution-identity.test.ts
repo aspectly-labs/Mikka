@@ -135,12 +135,25 @@ test('retries retain immutable attribution and refuse an injected payment accoun
   await assert.rejects(() => revalidateExecutionIdentity(f.query, { ...f.run, agentDefinition: retry }, f.query), ExecutionIdentityError)
 })
 
-test('handoff reauthorizes a same-owner destination without refreshing withdrawn shares', async () => {
-  const f = fixture(); await f.freeze()
+test('a local execution stays on its admitted device', async () => {
+  const f = fixture()
+  await f.freeze()
+  await assert.rejects(() => rebindExecutionDevice(f.query, f.run, id(5), f.query), ExecutionIdentityError)
+  f.state.kind = 'cloud'
+  await assert.rejects(() => rebindExecutionDevice(f.query, f.run, id(5), f.query), ExecutionIdentityError)
+})
+
+test('cloud registration can bind a dedicated sandbox only for the same runtime and owner', async () => {
+  const f = fixture()
+  f.state.kind = 'cloud'
+  await f.freeze()
   const handoff = await rebindExecutionDevice(f.query, f.run, id(5), f.query)
   assert.equal(handoff!.executionIdentity!.resourceBindings[0].id, id(5))
   assert.equal(handoff!.executionIdentity!.requester, f.definition.executionIdentity!.requester)
   assert.equal(f.definition.executionIdentity!.resourceBindings[0].id, id(4))
+  f.state.kind = 'local'
+  await assert.rejects(() => rebindExecutionDevice(f.query, f.run, id(5), f.query), ExecutionIdentityError)
+  f.state.kind = 'cloud'
   f.state.deviceOwner = 'bot-owner'
   await assert.rejects(() => rebindExecutionDevice(f.query, f.run, id(5), f.query), ExecutionIdentityError)
 })

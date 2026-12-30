@@ -68,7 +68,7 @@ function runReportPrompt(event: CoordinatorPromptEvent, note: string | null): st
     `[Event] Schedule ${payload.scheduleId}${scheduleTitle(payload)} ran with status ${payload.status}${payload.error ? ` (${payload.error})` : ''}. Its result is already in the chat above.`, note,
   ].filter(Boolean).join('\n')
   if (payload.source === 'schedule_due') return [
-    `[Event] Schedule ${payload.scheduleId}${scheduleTitle(payload)} is due.`, `An Agent reports coordination data: ${payload.text}`, note,
+    `[Event] Schedule ${payload.scheduleId}${scheduleTitle(payload)} is due.`, note,
   ].filter(Boolean).join('\n')
   if (payload.source === 'open_artifact_fenced_notice') {
     const actor = String(payload.actorName ?? 'Collaborator')
@@ -126,16 +126,7 @@ export function eventPrompt(event: CoordinatorPromptEvent): string {
   const note = event.tier === 'attention' ? 'Triage: this needs the person; tell them.' : event.tier === 'background' ? 'Triage: background; mention it only if it matters to what you are doing.' : null
   switch (event.kind) {
     case 'thread_system_event': return ''
-    case 'user_message': {
-      const artifactContext = payload.source === 'open_artifact_wake' && typeof payload.artifactId === 'string'
-        ? `[Artifact${typeof payload.artifactTitle === 'string' && payload.artifactTitle ? ` "${payload.artifactTitle}"` : ''} ([[artifact:${payload.artifactId}]], ${typeof payload.reason === 'string' ? payload.reason : 'request'})]`
-        : null
-      return [
-        event.issueId ? 'This chat is linked to issue ' + event.issueId + '.' : null,
-        artifactContext,
-        String(payload.text ?? ''),
-      ].filter(Boolean).join('\n\n')
-    }
+    case 'user_message': return String(payload.text ?? '')
     case 'run_finished':
       return [
         `[Event] Run ${event.runId} ended with status ${payload.status} (${payload.stopReason}).`,

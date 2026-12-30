@@ -8,13 +8,11 @@ import {
   handleFactoryWorkerArchive,
   handleFactoryWorkerGet,
   handleFactoryWorkerUpdate,
+  workerWorkspaceId,
 } from '@/lib/factory/worker-http'
 import { DEFAULT_MAX_BODY_BYTES, defineRoute } from '@/lib/primitives/define-route'
 
 const workerStore = new AgentProfileStore(pool)
-
-const queryWorkspaceId = ({ request }: { request: Request }) =>
-  new URL(request.url).searchParams.get('workspaceId')
 
 export const GET = defineRoute<'session', 'member', { workerId: string }>(
   {
@@ -23,7 +21,7 @@ export const GET = defineRoute<'session', 'member', { workerId: string }>(
     origin: 'any',
     workspace: 'member',
     freshSession: true,
-    workspaceId: queryWorkspaceId,
+    workspaceId: workerWorkspaceId,
   },
   ({ user, workspace, params, requestId }) =>
     handleFactoryWorkerGet(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, requestId),
@@ -38,7 +36,7 @@ export const PATCH = defineRoute<'session', 'member', { workerId: string }, unkn
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: workerUpdateInputSchema,
-    workspaceId: queryWorkspaceId,
+    workspaceId: workerWorkspaceId,
   },
   ({ user, workspace, params, body, requestId }) =>
     handleFactoryWorkerUpdate(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, body, requestId),
@@ -52,7 +50,7 @@ export const DELETE = defineRoute<'session', 'member', { workerId: string }>(
     workspace: 'member',
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
-    workspaceId: queryWorkspaceId,
+    workspaceId: workerWorkspaceId,
   },
   ({ user, workspace, params, request, requestId }) =>
     handleFactoryWorkerArchive(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, request, requestId),

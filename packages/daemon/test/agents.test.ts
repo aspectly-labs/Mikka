@@ -57,6 +57,30 @@ function mcpClient(handoff: string, extraArgs: string[] = [], env?: NodeJS.Proce
 }
 
 describe("mikka MCP server", () => {
+  it.each([['codex', 'request_user_input'], ['claude_code', 'AskUserQuestion']] as const)(
+    'uses only %s native questions while keeping blocker and delivery tools', async (harness, tool) => {
+      const options = { harness, nativeInput: true, worktree: await makeRepo() }
+      const thread = new RunContext({ ...options, standaloneThread: true, runDir: tempDir(), privateDir: tempDir() })
+      expect(thread.instructions()).toContain(tool)
+      expect(thread.instructions()).not.toMatch(/ask_human|request_help|submit|counts as unfinished work/)
+      const planner = new RunContext({ ...options, kind: 'plan', runDir: tempDir(), privateDir: tempDir() })
+      expect(planner.instructions()).toContain(tool)
+      expect(planner.instructions()).not.toMatch(/ask_human|request_help/)
+      expect(planner.instructions()).toContain('call `submit` with both')
+      const client = mcpClient(planner.handoffFile, planner.mcpServer().args.slice(3))
+      try {
+        const { result } = await client.request('tools/list') as { result: { tools: { name: string }[] } }
+        const names = result.tools.map(t => t.name)
+        expect(names).toEqual(expect.arrayContaining(['report_blocked', 'submit']))
+        for (const name of ['ask_human', 'request_help']) {
+          expect(names).not.toContain(name)
+          expect(await client.request('tools/call', { name, arguments: { question: 'Choose one' } }))
+            .toMatchObject({ error: { code: -32602 } })
+        }
+        expect(planner.readHandoff()).toBeNull()
+      } finally { client.close() }
+    })
+
   it('continues in the already selected repository despite a CLI shadow clone with a local origin', async () => {
     const repo = await makeRepo()
     await execa('git', ['remote', 'add', 'origin', 'https://github.com/example/correct.git'], { cwd: repo })
@@ -237,6 +261,7 @@ describe("mikka MCP server", () => {
         "ask_human",
         "report_blocked",
       ])
+      expect(list.result.tools.find(tool => tool.name === 'ask_human')).not.toHaveProperty('inputSchema.properties.kind')
       const submit = list.result.tools.find((tool) => tool.name === "submit")!
       expect(submit.description).toMatch(/delivery rules supplied for this run/)
       expect(submit.description).not.toMatch(/Do not commit or push yourself|Mikka then.*commits/)

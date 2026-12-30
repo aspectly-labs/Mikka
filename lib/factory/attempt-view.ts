@@ -10,7 +10,6 @@ export interface FactoryAttemptViewSource {
   stage: FactoryStage;
   position: number;
   runId: string | null;
-  reason: string;
   summary?: string | null;
   completionSummary?: string | null;
   requestEpoch?: string | null;
@@ -94,7 +93,8 @@ export function projectFactoryAttempts(
     result.set(attempt.id, {
       // A cancelled attempt still ran its original stage; status is a separate field.
       stage, role,
-      title: factoryAttemptTitle(attempt.summary, attempt.completionSummary, attempt.reason), revisionOf,
+      // A routing reason describes the host decision, not work reported by this worker.
+      title: factoryAttemptTitle(attempt.summary, attempt.completionSummary), revisionOf,
     });
     if (attempt.stage === 'execute' && attempt.runId) executions.set(epoch, attempt.id);
     previous = attempt;

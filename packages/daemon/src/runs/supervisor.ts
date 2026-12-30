@@ -1,5 +1,6 @@
 import { taskMcpSecretValues } from '@mikka/protocol'
-import { checkThreadSource } from './thread-continuation'
+import { LocalSessions } from '../agents/local-sessions'
+import { checkThreadSource, threadContinuation } from './thread-continuation'
 import type { RepositoryGitTiming, RepositoryTimingObserver } from '../repository-git-timing'
 import { toolDuration } from '../tool-duration'
 import { captureRunFailure, failureFrom, type RunFailure } from "@mikka/protocol/run-failure"
@@ -41,6 +42,7 @@ import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bri
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
+import { materializeRunInput, sensitiveRunInput } from '../agents/run-input'
 import { checkExecutionInputs, fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
@@ -54,7 +56,7 @@ import { ProviderFailureError, type ProviderFailure } from "@mikka/protocol/prov
 import { CodedError } from "@mikka/protocol/coded-error"
 import { isClaudeGoalControl } from "@mikka/protocol/slash-commands"
 import { randomUUID } from "node:crypto"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { withRunGitCredentials } from '../agents/github-runtime'
 
 import {
@@ -64,6 +66,8 @@ import {
   runCheckpointReceiptFor,
   type HandoffReport,
   type Harness,
+  type NativeAnswer,
+  type RunPatch,
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type RunState,
@@ -83,10 +87,11 @@ import type {
   AgentAdapter,
   AgentEvent,
   AgentSession,
+  PendingInput,
   StartOptions,
   PreparedAgentStart,
 } from "../adapters/types"
-import { runStageChunk, runStateChunk, type RunChunk, type RunStage } from "../chunks"
+import { runStageChunk, runStateChunk, trackParts, type RunChunk, type RunStage } from "../chunks"
 import { buildChildEnv } from "../env"
 import { assertRunWorktree, snapshotTree } from "../agents/publish"
 import {
@@ -193,6 +198,8 @@ interface ActiveRun {
    * was attempted. A partially initialized checkout cannot be certified. */
   prelaunch?: 'absent' | 'initializing' | 'ready'
   session: AgentSession | null
+  /** SDK callbacks are bound to this process and never journaled. */
+  inputs: Map<string, PendingInput>
   observedModel?: string
   /** Event consumption ended; cancellation grace cannot cover host publication. */
   sessionEnded?: boolean
@@ -220,10 +227,17 @@ interface ActiveRun {
   turnFiles?: string[]
 }
 
+function waitingForInput(run: ActiveRun) {
+  for (const { request } of run.inputs.values())
+    if (request.method === 'AskUserQuestion' || request.params.isBlocking) return true
+  return false
+}
+
 /** A run with no tool call in this long still gets a checkpoint when it changed. */
 export const CHECKPOINT_EVERY_MS = 2 * 60_000
 
 export class RunSupervisor {
+  private readonly localSessions = new LocalSessions()
   private active = new Map<string, ActiveRun>()
   /** Server lease expiry per held run (ms); runs without a server lease are absent. */
   private leases = new Map<string, number>()
@@ -391,7 +405,7 @@ export class RunSupervisor {
       const lease = this.leaseExpiry(runId)
       if (lease !== undefined && now > lease) {
         this.forceStop(runId, run, "device_lost")
-      } else if (now - run.lastProgressAt > stallMs) {
+      } else if (now - run.lastProgressAt > stallMs && !waitingForInput(run)) {
         this.forceStop(runId, run, "timeout")
       }
     }
@@ -610,7 +624,7 @@ export class RunSupervisor {
     })
     this.push(assignment.runId, {
       kind: "complete",
-      completion: { stopReason: "error", report: baseReport(error.message), failureDetails: captureRunFailure(error, { runId: assignment.runId, appVersion: DAEMON_VERSION, sensitiveText: [assignment.prompt] }) },
+      completion: { stopReason: "error", report: baseReport(error.message), failureDetails: captureRunFailure(error, { runId: assignment.runId, appVersion: DAEMON_VERSION, sensitiveText: sensitiveRunInput(assignment) }) },
     })
     this.disposeMasker(assignment.runId)
     throw error
@@ -659,6 +673,10 @@ export class RunSupervisor {
       }
       if (entry.assignment.requireSessionResume && entry.questionResumeState === 'starting') {
         this.finish(entry.assignment.runId, 'error', 'Question continuation delivery is uncertain after interruption. Explicit recovery is required.')
+        continue
+      }
+      if (entry.assignment.localCli) {
+        this.finish(entry.assignment.runId, 'error', 'The device stopped during this turn. Continue in the original thread.')
         continue
       }
       // Revalidating a Skill refreshes its lease, never the model credential.
@@ -720,11 +738,26 @@ export class RunSupervisor {
     await this.send(runId, mailboxNoticeText(runId, messageIds))
   }
 
-  async send(runId: string, text: string, modeOrOptions?: "steer" | import("../adapters/types").SendOptions) {
+  private chatFileSource(run: ActiveRun, assignment?: RunAssignment) {
+    const { adapterStateDir, downloadChatFile } = this.deps
+    if (!assignment || !downloadChatFile) return
+    const download = (id: string) => downloadChatFile(assignment, id, run.abort.signal)
+    return { adapterStateDir, runId: assignment.runId, download }
+  }
+
+  /** Late or repeated answers must never become a new user message. */
+  answer(runId: string, answer: NativeAnswer): boolean {
+    const run = this.active.get(runId)
+    if (!run?.session || this.stopping || run.cancelRequested || run.sessionEnded || run.toolApproval?.revoked ||
+      run.abort.signal.aborted || (this.leaseExpiry(runId) ?? Infinity) <= Date.now()) return false
+    return run.inputs.get(answer.requestId)?.reply(answer) ?? false
+  }
+
+  async send(runId: string, text: string, options?: import("../adapters/types").SendOptions) {
     const run = this.active.get(runId)
     const adapter = this.adapterFor(runId)
     if (!run?.session) throw new RunNotFoundError(runId)
-    const mode = typeof modeOrOptions === "string" ? modeOrOptions : modeOrOptions?.mode
+    const mode = options?.mode
     if (mode === "steer" && adapter.harness !== "codex") throw new Error("Active turn steering unavailable")
     if (!adapter.capabilities.supportsInterject) {
       throw new Error(
@@ -733,12 +766,11 @@ export class RunSupervisor {
     }
     // The agent's answer to this goes in a new message, after the person's.
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
-    const entry = this.deps.journal.get(runId)
-    if (splitChatFiles(text).files.length) {
-      if (!entry || !this.deps.downloadChatFile) throw Error('Run attachments unavailable')
-      text = await materializeChatFiles(text, join(this.deps.adapterStateDir, 'inputs', runId), id => this.deps.downloadChatFile!(entry.assignment, id, run.abort.signal))
-    }
-    await run.session.send(text, modeOrOptions)
+    const prompt = splitChatFiles(text)
+    const message = prompt.files.length
+      ? (await materializeChatFiles([prompt], this.chatFileSource(run, this.deps.journal.get(runId)?.assignment)))[0]!
+      : text
+    await run.session.send(message, options)
   }
 
   async compact(runId: string, instructions?: string) {
@@ -790,7 +822,7 @@ export class RunSupervisor {
         this.deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
       )
     })
-    await Promise.race([Promise.all(runs.map((run) => run.done)), grace])
+    await Promise.race([Promise.all([this.localSessions.stop(), ...runs.map((run) => run.done)]), grace])
     clearTimeout(timer)
   }
 
@@ -1030,7 +1062,15 @@ export class RunSupervisor {
       stopReason?: StopReason
       waitingQuestionId?: string
     } = {},
+    input?: Pick<RunPatch, 'inputRequest' | 'inputResolved'>,
   ) {
+    // Asynchronous requests and concurrent questions need a patch even if
+    // the run did not transition. Avoid duplicate state chunks in that case.
+    const current = input && this.deps.journal.get(runId)
+    if (current?.state === state) {
+      this.push(runId, { kind: 'run', patch: { state, sessionId: current.sessionId, ...input } })
+      return
+    }
     if (extra.error !== undefined) extra = { ...extra, error: this.maskers.get(runId)?.text(extra.error) ?? extra.error }
     const entry = this.deps.journal.update(runId, { state, ...extra })
     this.emit(runId, runStateChunk(state, extra.error, extra.stopReason))
@@ -1041,6 +1081,7 @@ export class RunSupervisor {
         sessionId: entry.sessionId,
         worktree: entry.worktree,
         error: entry.error,
+        ...input,
         ...(extra.stopReason ? { stopReason: extra.stopReason } : {}),
       },
     })
@@ -1161,6 +1202,7 @@ export class RunSupervisor {
       prelaunch: initialClaim && assignment?.issueId === null && assignment.threadId &&
         assignment.acceptsPrelaunchCancellation ? (this.deps.acquireWorkspaceControl ? 'initializing' : 'absent') : undefined,
       session: null,
+      inputs: new Map(),
       cancelRequested: false,
       lastProgressAt: Date.now(),
       done: Promise.resolve(),
@@ -1199,7 +1241,7 @@ export class RunSupervisor {
             run.cancelRequested ? run.forcedStop ?? "cancelled" : providerFailure ? "provider_failure" : error instanceof CheckpointRecoveryError ? 'blocked' : "error",
             run.cancelRequested ? undefined : message,
             { ...baseReport(run.cancelRequested ? undefined : message), ...(providerFailure ? { providerFailure, providerCheckpoint: checkpoint.checkpoint } : {}) },
-            captureRunFailure(error, { runId, appVersion: DAEMON_VERSION, sensitiveText: [assignment?.prompt ?? ""] }),
+            captureRunFailure(error, { runId, appVersion: DAEMON_VERSION, sensitiveText: sensitiveRunInput(assignment) }),
           )
         } catch (finishError) {
           this.deps.log.error(
@@ -1240,19 +1282,10 @@ export class RunSupervisor {
     const { assignment } = entry
     if (!hasBlueprintWorker(assignment)) throw new Error('Native worker requires a matching Blueprint execution grant')
     if (!hasRequiredModelCredential(assignment)) throw new Error('Native worker requires a matching model gateway credential')
-    if (assignment.continuesRunId) {
-      const source = this.deps.journal.get(assignment.continuesRunId)
-      if (source || !assignment.resumeFrom) checkThreadSource(assignment, source)
-    }
     const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
     if (planTask && assignment.harness !== 'codex' && assignment.harness !== 'claude_code') {
       throw new Error('This harness does not support Plan mode')
     }
-    const canAskPlanQuestion = Boolean(planTask && assignment.factoryExecuteKind && (
-      this.deps.startCredential
-        ? assignment.subscriptionBinding && assignment.subscriptionContext
-        : !assignment.subscriptionBinding
-    ))
     if (this.deps.acquireWorkspaceControl) {
       const signal = AbortSignal.any([this.stopController.signal, run.abort.signal])
       try {
@@ -1324,6 +1357,15 @@ export class RunSupervisor {
         "Question continuation requires the original resumable session",
       )
 
+    if (assignment.continuesRunId) {
+      const source = this.deps.journal.get(assignment.continuesRunId)
+      if (assignment.resumeSessionId && !source?.worktree) {
+        if (goal) throw new Error('The original Codex Goal session is unavailable')
+        if (claudeGoal) throw new Error('Original Claude session is unavailable for Goal')
+      }
+      if (source || !assignment.resumeFrom || assignment.resumeSessionId) checkThreadSource(assignment, source)
+    }
+
     if (entry.state === "queued") {
       this.setState(runId, "preparing")
       entry = this.deps.journal.get(runId) as JournalEntry
@@ -1390,6 +1432,7 @@ export class RunSupervisor {
     const taskEnv = startupDirectory ? { ...assignment.taskEnv, ENVIRONMENT_REPOSITORIES: startupDirectory } : assignment.taskEnv
     const baseOptions = {
       traceContext,
+      localCli: assignment.localCli,
       // The owner's own GitHub credential reaches every run that was sent one (decision 2026-11-02-1600).
       github: assignment.github && (assignment.github.token || assignment.mcp || run.github)
         ? { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId } : undefined,
@@ -1402,7 +1445,9 @@ export class RunSupervisor {
       kind: assignment.kind,
       standaloneThread: assignment.issueId === null,
       planTask,
-      canAskPlanQuestion,
+      // A read-only planner or report can still ask the person for context.
+      nativeInput: (adapter.harness === 'codex' || adapter.harness === 'claude_code') &&
+        !assignment.factoryCheck && !assignment.benchmark && assignment.kind !== 'acceptance',
       factoryCheck: assignment.factoryCheck,
       env: taskExecutionEnv(buildChildEnv({
         adapterAllow: adapter.envAllow,
@@ -1457,7 +1502,7 @@ export class RunSupervisor {
         signal.throwIfAborted(); checkMailbox()
         if (!toolApproval) throw Error('Run tool approval unavailable')
         return this.deps.prepareSubscription!(assignment, { ...baseOptions, cwd: this.deps.worktrees.pathFor(runId),
-          mailbox: run.mailbox, toolApproval, prompt: [assignment.prompt, run.secretBridge?.instructions].filter(Boolean).join('\n\n') }, signal)
+          mailbox: run.mailbox, toolApproval, prompt: assignment.prompt }, signal)
       })
       void run.sessionPreparing.catch(() => undefined)
     }
@@ -1500,6 +1545,8 @@ export class RunSupervisor {
       )
     if (claudeGoal && !entry.worktree && !continued)
       throw new Error('Original Claude session is unavailable for Goal')
+    if (assignment.resumeSessionId && !entry.worktree && !continued)
+      throw new Error('The original session worktree is unavailable')
     if (assignment.requireWorktreeContinuation && !entry.worktree && !continued)
       throw new CheckpointRecoveryError('Original worktree is unavailable and there is no usable recovery snapshot.')
     let usedEnvironmentSnapshot = false
@@ -1626,48 +1673,12 @@ export class RunSupervisor {
       if (run.drive && !await run.drive.pull()) this.deps.log.warn({ run_id: runId }, "Drive pull incomplete")
     }
     const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (edits sync at checkpoints and when you finish. Removing a local file does not delete it from Drive; use drive_write explicitly for that. A version conflict keeps your copy beside the newer one when possible):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
-    let prompt = [assignment.prompt, run.secretBridge?.instructions, driveBrief].filter(Boolean).join('\n\n')
-    let followUp = assignment.followUp
-    if (splitChatFiles(prompt).files.length || followUp && splitChatFiles(followUp).files.length) {
-      if (!this.deps.downloadChatFile) throw Error('Run attachments unavailable')
-      const directory = join(this.deps.adapterStateDir, 'inputs', runId)
-      const download = (id: string) => this.deps.downloadChatFile!(assignment, id, run.abort.signal)
-      prompt = await materializeChatFiles(prompt, directory, download)
-      if (followUp) followUp = await materializeChatFiles(followUp, directory, download)
-    }
-    await assertRunWorktree(repo.path, worktree, runId)
     const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox: run.mailbox }
 
-    const resuming = entry.sessionId !== null && adapter.capabilities.supportsResume
-    // A follow-up run goes on with the earlier run's conversation, sending
-    // only what it adds; a run in a fresh worktree starts a new one with
-    // the full brief (the old conversation is about files that are gone).
-    // After a restart the worktree is already set: it was continued when
-    // it is not this run's own.
-    const inEarlierWorktree =
-      continued !== null ||
-      (entry.worktree !== null &&
-        resolve(entry.worktree) !== resolve(this.deps.worktrees.pathFor(runId)))
-    const continueSession =
-      !resuming &&
-      assignment.resumeSessionId &&
-      assignment.continuesRunId &&
-      inEarlierWorktree &&
-      adapter.capabilities.supportsResume
-        ? {
-            sessionId: assignment.resumeSessionId,
-            runId: assignment.continuesRunId,
-            message: followUp ?? prompt,
-            ...(assignment.followUpControl ? { followUpControl: assignment.followUpControl } : {}),
-          }
-        : undefined
-    if (assignment.requireSessionResume && (resuming ? entry.sessionId !== assignment.resumeSessionId : !continueSession))
-      throw new Error("factory_question_session_resume_required")
-    if (goal && assignment.resumeSessionId && !continueSession) {
-      throw new Error('The original Codex Goal session is unavailable')
-    }
-    if (claudeGoal && !continueSession)
-      throw new Error('Original Claude session is unavailable for Goal')
+    const { resuming, continueSession } = threadContinuation(assignment, entry, {
+      supportsResume: adapter.capabilities.supportsResume, continued: continued !== null,
+      ownWorktree: this.deps.worktrees.pathFor(runId), claudeGoal,
+    })
     if (assignment.followUpControl?.kind === "compact" && !resuming &&
         (!continueSession || preparedSession || assignment.subscriptionBinding ||
           (assignment.modelCredential && this.deps.startCredential))) {
@@ -1677,6 +1688,10 @@ export class RunSupervisor {
       })
       throw new Error("compact_session_unavailable")
     }
+    const startBound = assignment.subscriptionBinding ? this.deps.startSubscription
+      : assignment.modelCredential && this.deps.startCredential
+    const input = !startBound && resuming ? undefined : await materializeRunInput(assignment, this.chatFileSource(run, assignment), [run.secretBridge?.instructions, driveBrief], continueSession)
+    await assertRunWorktree(repo.path, worktree, runId)
     const { policyDigest, fixtureDigest } = await checkExecutionInputs(
       assignment, this.deps.journal.get(runId)?.baseCommit, repo.path, worktree,
     )
@@ -1699,22 +1714,17 @@ export class RunSupervisor {
     run.prelaunch = undefined
     try {
       session = await this.stage(runId, "agent_start", async () => {
-        const start = { ...options, prompt }
-        if (preparedSession) return preparedSession.start(start)
-        const startBound = assignment.subscriptionBinding ? this.deps.startSubscription
-          : assignment.modelCredential && this.deps.startCredential
+        if (preparedSession && input) return preparedSession.start({ ...options, ...input })
         if (assignment.subscriptionBinding && !startBound)
           throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })
-        if (!startBound && resuming) return adapter.resume(entry.sessionId!, options)
+        if (!input) return adapter.resume(entry.sessionId!, options)
+        const start = { ...options, ...input }
         // Keep the durable delivery fence before either supported question path.
         if (assignment.requireSessionResume && !resuming && (!startBound || assignment.subscriptionBinding))
           this.deps.journal.update(runId, { questionResumeState: "starting" })
-        if (startBound) {
-          const resume = assignment.issueId === null || (assignment.subscriptionBinding && assignment.requireSessionResume)
-          return startBound(assignment, resume && continueSession ? { ...start, continueSession } : start)
-        }
-        return adapter.start({ ...start, continueSession,
-          requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume })
+        if (startBound) return startBound(assignment, start)
+        return this.localSessions.start(adapter, start, this.deps.adapterStateDir,
+          Boolean(assignment.computer || assignment.localComputer || run.workspaceControl))
       }, undefined, preparedSession)
       const evidence: SessionEvidence = {}
       if (assignment.requireSessionResume) {
@@ -1788,6 +1798,25 @@ export class RunSupervisor {
                 }
               : next.value
         if (event.type === 'progress') { run.lastProgressAt = Date.now(); continue }
+        if (event.type === 'input' || event.type === 'input_resolved') {
+          if (event.type === 'input') {
+            const { request } = event.pending
+            const masker = this.maskers.get(runId)
+            // Never publish a question whose SDK reply keys would be redacted.
+            const keys = request.method === 'AskUserQuestion'
+              ? request.params.questions.map(q => q.question) : request.params.questions.map(q => q.id)
+            if (!session.sessionId || run.cancelRequested || run.toolApproval?.revoked ||
+              (masker && [request.requestId, ...keys].some(key => masker.text(key) !== key))) {
+              event.pending.reply()
+              continue
+            }
+            run.inputs.set(request.requestId, event.pending)
+          } else if (!run.inputs.delete(event.requestId)) continue
+          run.lastProgressAt = Date.now()
+          this.setState(runId, waitingForInput(run) ? 'waiting_input' : 'running', {}, event.type === 'input'
+            ? { inputRequest: event.pending.request } : { inputResolved: event.requestId })
+          continue
+        }
         if (event.type === "chunk") {
           // Streamed text is not progress; tool calls, steps and files are.
           if (!event.chunk.type.endsWith("-delta"))
@@ -1858,29 +1887,6 @@ export class RunSupervisor {
         void Promise.resolve(session.detach?.()).catch(() => undefined)
       }
     }
-  }
-}
-
-/** Keeps `open` to the text, reasoning and tool-call ids not yet closed. */
-function trackParts(open: Set<string>, chunk: RunChunk) {
-  switch (chunk.type) {
-    case "text-start":
-    case "reasoning-start":
-      open.add(`${chunk.type.split("-")[0]}:${chunk.id}`)
-      break
-    case "text-end":
-    case "reasoning-end":
-      open.delete(`${chunk.type.split("-")[0]}:${chunk.id}`)
-      break
-    case "tool-input-start":
-    case "tool-input-available":
-      open.add(`tool:${chunk.toolCallId}`)
-      break
-    case "tool-output-available":
-    case "tool-output-error":
-    case "tool-output-denied":
-      open.delete(`tool:${chunk.toolCallId}`)
-      break
   }
 }
 

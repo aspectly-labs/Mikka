@@ -49,6 +49,7 @@ import { ImprovementError } from '@/lib/self-improvement/contract'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import { blockQuestionRetry } from '@/lib/factory/questions/retry'
 import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
+import { localCliModels } from '@/lib/model-order-plan'
 import { hasClaimExecutionAccount } from '@/lib/factory/profile-native-session'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { PublicationError } from '@/lib/run-publication-result'
@@ -334,8 +335,11 @@ async function admitProjectRun(ctx: QueuedClaim) {
   // secrets. The lease and the response each recheck this exact assignment.
   const blueprint = await authorizeBlueprintWorker(pool, { userId: caller.userId, workspaceId: taskWorkspaceId, runId, deviceId })
   if (!blueprint) return conflict('Run has no current Blueprint assignment.', 'runInvalid')
-  // A saved Blueprint grants work, never the device's ambient CLI login.
-  if (!hasClaimExecutionAccount(definition)) {
+  const localCli = definition?.modelSource === 'local_cli'
+  const localModel = localCli && localCliModels(device.harnesses, harness).find(option => option.model === definition.model)
+  const effort = definition?.modelDispatch?.effort ?? definition?.agentProfile?.effort
+  if (!hasClaimExecutionAccount(definition) || (localCli && (device.kind !== 'local' || definition.pinnedDeviceId !== deviceId ||
+      definition.modelDispatch?.entry?.id !== run.agentId || !localModel || (effort && !localModel.efforts.includes(effort))))) {
     await failClaim(ctx, { stopReason: 'blocked', error: 'executionAccountUnavailable' })
     return conflict('Execution account unavailable.', 'executionAccountUnavailable')
   }

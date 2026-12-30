@@ -3,6 +3,8 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { head, targetHash, nativeReviewSuite, url } from '../../tests/helpers/factory-native-review'
+import type { RunInputBlock } from '@mikka/protocol/device'
+import { readFactoryInput } from './worker-input'
 import { configureFactoryCheck, producerCommandObservations } from './checks'
 
 test('isolated PG: direct question recovery exposes historical native observations without rewriting or passing the producer', { skip: !url, timeout: 180_000 }, async t => {
@@ -25,26 +27,29 @@ test('isolated PG: direct question recovery exposes historical native observatio
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1
       AND stage='execute' AND output->>'requestEpoch'=$2`, [f.task.id, f.sourceEventId])).rows[0].n, 3)
 
+    const { rows: [assignment] } = await pool.query(`SELECT r."agentDefinition"->>'inputDigest' AS hash
+      FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1`, [result.task.attemptId])
+    const input = await readFactoryInput(pool, f.task.id, assignment.hash)
+    assert.ok(input)
+
     await t.test('an independent check may use the receipt-bound predecessor as the same execution, with frozen source provenance', async () => {
       const { rows: [attempt] } = await pool.query('SELECT output,"runId" FROM factory_attempts WHERE id=$1', [result.task.attemptId]);
-      const { rows: [review] } = await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [attempt.runId]);
-      assert.match(review.prompt, /earlier segment of this same execution/);
-      assert.doesNotMatch(review.prompt, /cannot satisfy a requirement for fresh execution/);
+      assert.doesNotMatch(input.prompt, /earlier segment of this same execution/)
+      assert.ok(input.inputContext.some(b => b.kind === 'evidence' && b.text.includes('earlier segment of this same execution')))
+      assert.ok(!input.inputContext.some(b => b.text.includes('cannot satisfy a requirement for fresh execution')))
       assert.deepEqual(attempt.output.check.questionCommandSources.map((source: { runId: string; outputChunkId: string }) =>
         [source.runId, source.outputChunkId]), [[f.historyRunId, f.outputId]]);
     });
 
-    const executionAssignment = (prompt: string) => {
-      const lines = prompt.split('\n')
+    const executionAssignment = (blocks: RunInputBlock[]) => {
+      const lines = blocks.filter(b => b.kind === 'evidence').map(b => b.text)
       const index = lines.findIndex(line => line.startsWith('Host-recorded producer execution assignment ('))
       assert.ok(index >= 0)
       return JSON.parse(lines[index + 1])
     }
 
     await t.test('the check receives the real native claim separately from the frozen selection and unknown provider model', async () => {
-      const { rows: [attempt] } = await pool.query('SELECT "runId" FROM factory_attempts WHERE id=$1', [result.task.attemptId])
-      const { rows: [review] } = await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [attempt.runId])
-      const observed = executionAssignment(review.prompt)
+      const observed = executionAssignment(input.inputContext)
       assert.equal(observed.runId, f.producerRunId)
       assert.equal(observed.sessionId, 'original-native-session')
       assert.equal(observed.observedModel, null, 'requested model must never fill a missing provider observation')
@@ -52,9 +57,9 @@ test('isolated PG: direct question recovery exposes historical native observatio
       assert.deepEqual(observed.nativeClaim, { bindingId: f.bindingId, connectionId: f.connectionId,
         connectionRevision: 2, route: 'codex_cli', modelId: 'gpt-5.6-luna' })
       assert.equal(observed.apiClaim, false)
-      assert.doesNotMatch(review.prompt, /synthetic-credential-name|synthetic-subject|secretDigest|accessSecretName/)
-      assert.match(review.prompt, /A null observedModel remains unknown/)
-      assert.match(review.prompt, /Missing or conflicting required routing evidence remains unverified/)
+      assert.doesNotMatch(JSON.stringify(input), /synthetic-credential-name|synthetic-subject|secretDigest|accessSecretName/)
+      assert.ok(input.inputContext.some(b => b.text.includes('A null observedModel remains unknown')))
+      assert.ok(input.inputContext.some(b => b.text.includes('Missing or conflicting required routing evidence remains unverified')))
     })
 
     await t.test('a frozen subscription cannot invent a native claim and actual API use remains visible', async () => {
@@ -64,9 +69,8 @@ test('isolated PG: direct question recovery exposes historical native observatio
         const { rows: [attempt] } = await tx.query('SELECT "runId" FROM factory_attempts WHERE id=$1', [result.task.attemptId])
         await tx.query('DELETE FROM byos_native_runs WHERE "runId"=$1', [f.producerRunId])
         await tx.query('INSERT INTO model_api_key_runs("runId","keyId") VALUES($1,$2)', [f.producerRunId, randomUUID()])
-        await configureFactoryCheck(tx, { ...result.task, status: 'pending' }, attempt.runId)
-        const { rows: [review] } = await tx.query('SELECT prompt FROM agent_runs WHERE id=$1', [attempt.runId])
-        const observed = executionAssignment(review.prompt)
+        const { inputs } = await configureFactoryCheck(tx, { ...result.task, status: 'pending' }, attempt.runId)
+        const observed = executionAssignment(inputs)
         assert.equal(observed.subscription.bindingId, f.bindingId)
         assert.equal(observed.nativeClaim, null, 'only a persisted receipt may supply native claim evidence')
         assert.equal(observed.apiClaim, true, 'do not infer no API use from the frozen subscription')

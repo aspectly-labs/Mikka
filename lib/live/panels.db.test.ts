@@ -163,6 +163,28 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       await databasePool.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [taskFree, bot])
     })
 
+    await t.test('a saved name refreshes only its owner’s thread and lists, once per change', async () => {
+      const { nameThread, renameThreadTitle } = await import('../thread-title-server')
+      const id = await run(teamIssue), thread = randomUUID()
+      await databasePool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$2,$3,$4)', [thread, a, 'owner', teamIssue])
+      await databasePool.query('UPDATE agent_runs SET thread_id=$1,"promptTaskStart"=0,"promptTaskLength"=7 WHERE id=$2', [thread, id])
+      const expected = [{ scope: { ownerId: 'owner', workspaceId: a }, events: [
+        { kind: 'thread', id }, { kind: 'thread', id: thread }, { kind: 'thread_list', id: a }, { kind: 'task_run_list', id: a },
+      ] }]
+      await scope.run(async () => {
+        assert.equal(await nameThread(pool, id, 'owner', 'created', async () => 'Generated title'), 'Generated title')
+        await drain()
+        assert.deepEqual(sent.splice(0), expected)
+        const rename = () => renameThreadTitle(pool, id, 'owner', 'Private title', a)
+        assert.equal(await rename(), 'Private title')
+        await drain()
+        assert.deepEqual(sent.splice(0), expected)
+        assert.equal(await rename(), 'Private title')
+        await drain()
+        assert.deepEqual(sent, [])
+      })
+    })
+
     await t.test('a request Pool proxy follows its held native client until the real outer COMMIT', async () => {
       await scope.run(async () => {
         const tx = await pool.connect()

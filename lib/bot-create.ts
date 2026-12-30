@@ -7,7 +7,7 @@ import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, assertBotWorkerDefaults, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { repositoryAvailable, workspaceBotDefaults } from '@/lib/workspace-admin/bots'
 import { botListChanged } from './live/lists'
 import { withTaskWorkspace } from './task-workspace'
@@ -68,6 +68,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
         .where(and(eq(coordinatorBots.ownerId, owner.ownerId), eq(coordinatorBots.workspaceId, owner.workspaceId))).limit(1)
       if (onboarded) throw new ActionFailureError('botNotFound')
     }
+    await assertBotWorkerDefaults(tx, owner, settings)
     const policy = await readWorkCreationPolicy(tx, actor)
     // Refuse policy or follower input before the row exists; the WS lease is
     // held until this Bot and its existing ACL trigger commit together.

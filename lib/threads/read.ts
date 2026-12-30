@@ -96,7 +96,7 @@ const selectAttempts = (ownerDetail = false) => dialect.sqlToQuery(sql`
  */
 export async function listIssueRunChains(q: ThreadQueryable, issueId: string, userIds: readonly string[], limit: number): Promise<RunChain[]> {
   const scope = dialect.sqlToQuery(sql`r."issueId" = $1 AND r."userId" = ANY($2::text[])
-      AND r."threadRelation" IS DISTINCT FROM 'side'
+      AND r."threadRelation" IS DISTINCT FROM 'side' AND r."threadRelation" IS DISTINCT FROM 'fork'
       AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=r."issueId" AND i."ownershipState"='bound' AND i."workspaceId"=r."workspaceId")`).sql
   const { rows } = await q.query(`
     WITH RECURSIVE ${runChainSql(scope)},

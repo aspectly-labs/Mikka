@@ -14,17 +14,26 @@ import { saveWorkerRoute, stageWorkerId } from '../../lib/factory/worker-route'
 import { changeOrder } from '../../lib/model-order'
 import { writeTransaction } from '../../lib/operations/write-transaction'
 import { persistRunCompletion } from '../../lib/run-publications'
-import { forkThread, sendThreadMessage } from '../../lib/thread-continue'
 import { threadModelKey, type ThreadModelChoice } from '../../lib/thread-model-choice'
 import { threadModelMenu } from '../../lib/thread-model-menu'
 import { relayForeman } from '../../lib/threads/device-relay'
 import { replyFactoryThread, startFactoryThread } from '../../lib/threads/foreman-intake'
 import { dispatchRun } from '../../workflows/coordinator/steps'
 import { gatewayCatalog } from './gateway-catalog'
+import { seedWorkerAssignments } from './worker-routing'
 import { finishNativeDelegation, pairForeman, resumeNativeWorker } from './native-thread'
 
-type Owner = { id: string; issueId: string; ws: { id: string }; botId: string; deviceId: string; connection: string }
-type Source = ThreadModelChoice['source']
+type Owner = { id: string; issueId: string; ws: { id: string }; botId: string; deviceId: string; agentId: string; connection: string }
+type Source = Exclude<ThreadModelChoice['source'], {kind: 'local_cli'}>
+
+async function configureWorker(pool: Pool, owner: Owner, source: Source) {
+  const worker = {
+    place: 'device' as const, deviceId: owner.deviceId, agentId: owner.agentId,
+    harness: 'codex' as const, model: 'gpt-5', source,
+  }
+  await seedWorkerAssignments(pool, { ownerId: owner.id, workspaceId: owner.ws.id }, worker)
+  return worker
+}
 
 async function prefer(pool: Pool, owner: Owner, source: Source) {
   if (source.kind === 'api_key') {
@@ -74,10 +83,11 @@ async function stoppedThread(pool: Pool, owner: Owner, first: Source, second: So
   const { id: ownerId, ws: { id: workspaceId }, botId, deviceId } = owner
   const scope = { ownerId, workspaceId }
   await pairForeman(ownerId, deviceId)
+  const worker = await configureWorker(pool, owner, first)
   const message = 'Prepare a local draft.'
   const { threadId } = await startFactoryThread(scope, {
     expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId, message,
-    machine: { kind: 'device', deviceId }, foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
+    foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
   })
   const db = drizzle(pool)
   const owned = and(eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.threadId, threadId))
@@ -107,7 +117,7 @@ async function stoppedThread(pool: Pool, owner: Owner, first: Source, second: So
   const sessionId = await stop(runId)
   await prefer(pool, owner, second)
   await writeTransaction(pool, client => saveWorkerRoute(client, scope, stageWorkerId('execute')!,
-    { ...DEFAULT_WORKER_ROUTING, harness: 'codex', model: 'gpt-5', source: second }))
+    { ...DEFAULT_WORKER_ROUTING, ...worker, source: second }))
   const resumed = await read((await resumeNativeWorker(ownerId, runId, 'Continue the stopped draft.')).runId)
   assert.equal(resumed.continuesRunId, runId)
   assert.deepEqual(resumed.agentDefinition?.modelDispatch?.entry?.source, first)
@@ -165,7 +175,8 @@ export async function workerAccountCases(t: TestContext, pool: Pool, person: () 
       const first = source(kind === 'api_key' ? randomUUID() : owner.connection)
       const second = source(randomUUID())
       if (first.kind === 'api_key') await prefer(pool, owner, first)
-      const initial = await dispatchRun(owner.id, { model: { harness: 'codex' }, issueId: owner.issueId,
+      await configureWorker(pool, owner, first)
+      const initial = await dispatchRun(owner.id, { issueId: owner.issueId,
         repo: 'octo/repo', requestKey: 'account:' + randomUUID() }, undefined, owner.botId)
       assert.ok('runId' in initial && initial.runId, JSON.stringify(initial))
       const { runId } = initial
@@ -185,9 +196,6 @@ export async function workerAccountCases(t: TestContext, pool: Pool, person: () 
       await disable(pool, owner, first)
       await answerWithoutWorker(pool, owner, runId, origin.thread!)
       const unavailable = { code: 'executionAccountUnavailable' }
-      await assert.rejects(sendThreadMessage(owner.id, runId, 'Retry on original account.',
-        { source: 'human', sessionId: randomUUID(), retryRunId: runId }, randomUUID(), undefined, undefined, undefined, false), unavailable)
-      await assert.rejects(forkThread(owner.id, owner.ws.id, { mode: 'summary', text: 'Continue a branch.', runId, requestId: randomUUID() }), unavailable)
       await assert.rejects(resumeNativeWorker(owner.id, runId, 'Try again.'), unavailable)
       await assert.rejects(resumeNativeWorker(owner.id, runId, 'Use the first account.', randomUUID(),
         { model: 'gpt-5', source: first }), { code: 'threadModelUnavailable' })

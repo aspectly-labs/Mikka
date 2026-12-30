@@ -4,7 +4,7 @@ import { Sandbox } from 'e2b'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
 import { agentRuns } from '../db/schema'
-import { previousTaskComputeSource, taskWorkspaceArchiveSource } from './task-compute-provider'
+import { previousTaskComputeSource, taskMachineContinuationSource } from './task-compute-provider'
 import { e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { botWorkspacePath, initializeBotWorkspace } from '@/lib/computer/bot-workspace'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
@@ -143,16 +143,16 @@ export async function acquireAndRecordSandbox(
       FROM thread_machines m JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
       WHERE m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."issueId"=${run.issueId} AND repo."repoPath"=${run.repoPath}
-        AND ${taskWorkspaceArchiveSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`, sql`${run.threadRelation === 'fork' ? run.parentRunId : null}`)}
+        AND ${taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)}
         AND m.lifecycle ? 'portableWorkspaceCapture' ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1`)
     if (last?.state === 'pending' || last?.state === 'writing') throw new ComputerError(409, 'Latest task workspace archive is incomplete')
     if (last) st.portableTransfer.archive = await loadTaskWorkspaceArchive(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath }, last.runId, AbortSignal.timeout(120_000))
     const source = st.portableTransfer.archive?.source
-    if (last?.state === 'ready' && (source ? source.epoch !== Number(last.epoch) || source.operationId !== last.operationId : run.threadRelation !== 'fork'))
+    if (last?.state === 'ready' && (!source || source.epoch !== Number(last.epoch) || source.operationId !== last.operationId))
       throw new ComputerError(409, 'Latest task workspace archive is unavailable')
   }
   const portableWorkspace = st.portableTransfer.archive
-  if (requiresPortableSource && !connected && (portableWorkspace ? portableWorkspace.source.runId !== priorSource!.runId : run.threadRelation !== 'fork'))
+  if (requiresPortableSource && !connected && portableWorkspace?.source.runId !== priorSource!.runId)
     throw new TaskWorkspaceArchiveUnavailable()
   if (pendingPortableRestore && !portableWorkspace) throw new ComputerError(409, 'Pending task workspace restore is unavailable')
   const restoreCandidate = !portableWorkspace && machine.snapshotId !== hostedSnapshot && !st.refreshRuntime && !st.exactQuestionMachine && threadSnapshotsEnabled() &&

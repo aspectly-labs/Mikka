@@ -60,7 +60,6 @@ before(async () => {
   // A narrow session action avoids unrelated provider/configuration side effects.
   const transport = createWebTransport({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    scope: (_identity, work) => work(),
   })
   const rpc = createDesktopRpc({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
@@ -76,7 +75,7 @@ before(async () => {
     const prepared = await transport(request, '/api/desktop/rpc')
     if (prepared instanceof Response) return prepared
     assert.ok(prepared, 'official cross-origin caller uses bearer transport')
-    return prepared.response(await prepared.run(() => rpc(prepared.request)))
+    return prepared.response(await rpc(prepared.request))
   }
 })
 after(async () => {

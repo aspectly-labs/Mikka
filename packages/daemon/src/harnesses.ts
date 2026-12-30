@@ -1,7 +1,5 @@
-// The device's capability report: what this machine can run, not which
-// agents the person installed. The daemon runs its own pinned Claude Code
-// and Codex (harness-install.ts), so a device needs neither installed; it
-// reports OS/arch, free disk, Docker and each harness's install state.
+// Managed builds and a CLI already installed by this OS user are distinct
+// choices. Only the latter can use the local CLI's own login.
 import { statSync, statfsSync } from "node:fs"
 import { arch, platform } from "node:os"
 import { isDeepStrictEqual } from "node:util"
@@ -13,7 +11,7 @@ import { execa } from "execa"
 import { reusableHostedModels, type HostedModelProbe } from "./cloud-model-probe"
 import { harnessInstallState, managedHarnessReport, type HarnessStore, type ManagedHarness } from "./harness-install"
 import type { Logger } from "./log"
-import { sweepModelProbeHomes, type ModelReport } from "./model-probe"
+import { installedBinary, probeHarnessModels, sweepModelProbeHomes, type ModelReport } from "./model-probe"
 import { DAEMON_VERSION } from "./paths"
 
 /** Whether a Docker engine answers; the CLI alone is not enough. */
@@ -69,8 +67,6 @@ const HARNESS_RESCAN_MS = 5 * 60_000
 type HarnessFacts = Omit<HarnessInfo, keyof ModelReport>
 type Installs = ReturnType<typeof managedHarnessReport>
 
-/** Inventory reads only local installation metadata. Starting either native
- * CLI, including --version and model discovery, requires a worker claim. */
 export class HarnessInventory {
   private facts: HarnessFacts[] = []
   private reports = new Map<Harness, ModelReport>()
@@ -133,10 +129,21 @@ export class HarnessInventory {
     this.installs = this.options.harnesses ? undefined : installs
     this.nextScan = Date.now() + HARNESS_RESCAN_MS
     const docker = startupDocker ?? await dockerAvailable()
-    // A worker may complete installation while an older scan checks Docker.
+    const detected = this.localOffers(installs, injected)
+    const native = this.host.nativeContext && this.host.toolApproval && !injected && this.options.modelProbe !== false
+    const offers = await Promise.all(detected.map(async info => {
+      const { harness } = info
+      if (!native || (harness !== "codex" && harness !== "claude_code")) return info
+      const binary = installedBinary(harness, this.options.harnessBinaries?.[harness])
+      if (!binary) return info
+      const models = await probeHarnessModels(harness, binary, { scratchDir: this.options.dataDir, localCli: true })
+      return models ? { ...info, installed: true, localCli: true as const, ...models } : info
+    }))
+    // A manual refresh can finish while an older scan waits for a CLI.
     if (this.installs && this.installs !== installs) return false
     this.docker = docker
-    this.facts = this.localOffers(installs, injected).map(info => this.localFacts(info))
+    if (!injected) this.reports.clear()
+    this.facts = offers.map(info => this.localFacts(this.seed(info)))
     return true
   }
 

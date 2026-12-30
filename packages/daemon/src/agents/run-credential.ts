@@ -11,7 +11,7 @@ import { runModelCredentialSchema, type RunModelCredential } from "@mikka/protoc
 
 // Both paid keys and subscriptions can use the same gateway URL. The claim
 // supplies the binding. A CLI with no supplied key retains its own login.
-export type ModelAccess = Pick<RunAssignment, "modelCredential" | "subscriptionBinding">
+export type ModelAccess = Pick<RunAssignment, "modelCredential" | "subscriptionBinding" | "localCli">
 export function credentialSource(access: ModelAccess) {
   return access.subscriptionBinding || !access.modelCredential ? "subscription" : "api_key"
 }

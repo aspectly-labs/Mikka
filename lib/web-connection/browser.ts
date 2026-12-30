@@ -28,6 +28,23 @@ export function installWebServerTransport(target: Window) {
       await clearPersistentReadCaches()
     },
   })
+  // A duplicated tab may have its own copy of the same server login. Sign
+  // out other windows of this account without broadcasting session data.
+  const Channel = (target as Window & typeof globalThis).BroadcastChannel
+  let logout: BroadcastChannel | undefined
+  const listen = () => {
+    logout?.close()
+    logout = undefined
+    const { account } = directory.getSnapshot()
+    if (!account || !Channel) return
+    logout = new Channel('mikka:sign-out:' + JSON.stringify([account.server, account.user.id]))
+    logout.onmessage = () => {
+      if (directory.getSnapshot().account !== account) return
+      void directory.signOut().catch(() => target.reportError(new WebConnectionError('web_connection_revoke_unconfirmed')))
+    }
+  }
+  listen()
+  directory.subscribe(listen)
   const restored = directory.getSnapshot()
   if (restored.account || restored.expiredServer) stopCloudAnalytics(target)
   // Keep the response ownership check callable. Only publish the directory's
@@ -48,7 +65,10 @@ export function installWebServerTransport(target: Window) {
     },
     disconnectServer: directory.disconnectServer.bind(directory),
     signInToServer: signInToServer.bind(null, target, directory),
-    signOut: directory.signOut.bind(directory),
+    signOut() {
+      logout?.postMessage(null)
+      return directory.signOut()
+    },
     liveAllowed(url: string) {
       const { account, expiredServer } = directory.getSnapshot()
       return selectedLiveURLAllowed(url, account?.server ?? expiredServer)

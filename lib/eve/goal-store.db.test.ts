@@ -82,7 +82,11 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     const second =
       await acceptEveMessage(secondScope, '/goal Review the other fixture', {}, submission(randomUUID()),
         undefined, secondSessionId, async () => true)
-    await t.test('a stored Plan operation cannot attach to a replacement native session', async () => {
+    await t.test('native Plan and queued message recovery stay in the original Eve session', async () => {
+      const messageId = randomUUID()
+      const message = (target: string) => acceptEveMessage(scope, 'What is the status?', {}, submission(messageId), undefined, target)
+      const pending = await message(sessionId)
+      assert.ok((await pendingEveDeliveryEvents(scope.ownerId, scope.botId)).some(event => event.id === pending.eventId))
       const replacementSessionId = 'session_' + randomUUID()
       await registerSession(scope, replacementSessionId)
       await assert.rejects(plan(acceptedPlanOperation, scope, replacementSessionId), /submissionConflict/)
@@ -90,6 +94,8 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
         id: replacementSessionId, send() { assert.fail('the operation is bound to its original session') },
       } as unknown as Parameters<typeof deliverEveEvent>[1]
       assert.equal((await deliverEveEvent(scope, replacement, stalePlan.eventId)).deliveryId, '')
+      assert.equal((await deliverEveEvent(scope, replacement, pending.eventId)).deliveryId, '')
+      await assert.rejects(message(replacementSessionId), /submissionConflict/)
       await markEventAccepted(scope, stalePlan.eventId, { sessionId, deliveryId: randomUUID() })
       const failed = (await pool.query(`SELECT message FROM coordinator_messages
         WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`, [scope.ownerId, scope.botId, stalePlan.eventId])).rows

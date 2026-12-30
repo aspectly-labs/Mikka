@@ -149,6 +149,7 @@ export const changeSchema = z.discriminatedUnion("action", [
     })
     .strict(),
   factoryRetrySchema,
+  z.object({ action: z.literal("revise_spec"), runId: canonicalUuid }).strict(),
   z.object({ action: z.literal("repair"), reason }).strict(),
   z.object({ action: z.literal("cancel"), reason, internal: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("revoke"), reason }).strict(),
@@ -175,28 +176,12 @@ export function factoryOutcomeAllowsGitHubWrite(outcome: FactoryOutcome): boolea
 
 export const FACTORY_EXECUTION_ENTRYPOINTS = [
   'thread',
-  'side_thread',
-  'fork',
   'group_chat',
   'automation',
   'web_subagent',
 ] as const;
 
 export type FactoryOutcomeResolutionInput =
-  | {
-      entrypoint: 'side_thread';
-      requestedOutcome?: FactoryOutcome;
-      hasQuestion?: boolean;
-      readOnly?: boolean;
-      hasRepository?: boolean;
-    }
-  | {
-      entrypoint: 'fork';
-      requestedOutcome?: FactoryOutcome;
-      parentOutcome?: FactoryOutcome;
-      readOnly?: boolean;
-      hasRepository?: boolean;
-    }
   | {
       entrypoint: 'group_chat';
       action: 'reply' | 'clarify' | 'observe' | 'ignore' | 'delegate';
@@ -231,10 +216,10 @@ function normalizeOutcome(value: unknown): FactoryOutcome | undefined {
 
 /**
  * Authoritative Warp Factory outcome resolver shared across every execution entrypoint
- * (threads, side threads, forks, group chats, automations, and web subagents).
+ * (threads, group chats, automations, and web subagents).
  *
  * Fail-closed invariants:
- * - Non-delegated group chat turns, side Q&A threads, read-only automations (`reminder`,
+ * - Non-delegated group chat turns, read-only automations (`reminder`,
  *   `issue_snapshot`, `agent_read`), code-review automations, and read-only executions
  *   always resolve to `'answer'` (skipping spec/review/approval and sealing GitHub writes).
  * - Web subagents operate in a browser sandbox and never acquire GitHub write outcomes
@@ -245,22 +230,6 @@ export function resolveFactoryOutcome(input: FactoryOutcomeResolutionInput): Fac
   switch (input.entrypoint) {
     case 'web_subagent':
       return requested === 'deliverable' ? 'deliverable' : 'answer';
-    case 'side_thread':
-      if (input.readOnly || input.hasQuestion) return 'answer';
-      if (requested) {
-        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'answer';
-        return requested;
-      }
-      return 'answer';
-    case 'fork': {
-      if (input.readOnly) return 'answer';
-      const candidate = requested ?? normalizeOutcome(input.parentOutcome);
-      if (candidate) {
-        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(candidate)) return 'deliverable';
-        return candidate;
-      }
-      return input.hasRepository ? 'detect' : 'answer';
-    }
     case 'group_chat':
       if (input.action !== 'delegate') return 'answer';
       if (input.readOnly) return 'answer';

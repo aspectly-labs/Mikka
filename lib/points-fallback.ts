@@ -1,23 +1,21 @@
 import 'server-only'
 import type { Pool } from 'pg'
 import type { ModelCandidateSnapshot } from './model-order'
-import { PaidResourceError } from './abuse/policy'
-
-/** The refusals that mean the workspace has no points to spend, not an outage. */
-const NO_POINTS = new Set(['verification_required', 'free_allowance_used', 'points_exhausted', 'usage_budget_exhausted'])
+import { hostedBillingScope } from './abuse/context'
+import { PaidResourceError, type PaidResourceCode } from './abuse/policy'
 
 /**
  * Whether Mikka 默认 would be refused for points in this workspace right now:
  * its own balance, then each member's shared one (withSharedCredits), read
  * without reserving anything. The refusal code, or null when it would run.
  */
-export async function hostedPointsRefusal(workspaceId: string, check?: (payer: string) => Promise<unknown>): Promise<string | null> {
+export async function hostedPointsRefusal(workspaceId: string, check?: (payer: string) => Promise<unknown>): Promise<PaidResourceCode | null> {
   const [{ withSharedCredits }, admission] = await Promise.all([import('./credit-shares'), check ? null : import('./abuse/runtime')])
   try {
     await withSharedCredits(workspaceId, check ?? admission!.canUseMikkaPaid)
     return null
   } catch (error) {
-    if (error instanceof PaidResourceError && NO_POINTS.has(error.code)) return error.code
+    if (error instanceof PaidResourceError) return error.code
     throw error
   }
 }
@@ -51,8 +49,8 @@ export async function initialBotKey(pool: Pool, scope: { ownerId: string; worksp
  * (sharedCreditWorkspaces), counting only those that would admit a call. Never
  * another workspace's points the person merely has.
  */
-export async function hostedPointsHere(workspaceId: string): Promise<{ points: number }> {
-  const [{ sharedCreditWorkspaces }, { canUseMikkaPaid }, { balancePoints }] = await Promise.all([
+export async function hostedPointsHere(workspaceId: string): Promise<{ points: number; refusal?: PaidResourceCode }> {
+  const [{ sharedCreditWorkspaces, EMPTY_BALANCE }, { canUseMikkaPaid }, { balancePoints }] = await Promise.all([
     import('./credit-shares'), import('./abuse/runtime'), import('./billing/hosted-usage'),
   ])
   let points = 0
@@ -60,10 +58,15 @@ export async function hostedPointsHere(workspaceId: string): Promise<{ points: n
   const payers = [account.accountWorkspaceId, ...account.organizationId ? [] : await sharedCreditWorkspaces(workspaceId)]
   for (const payer of payers) {
     try {
-      const balance = await canUseMikkaPaid(payer)
+      const balance = await hostedBillingScope.run({
+        ...hostedBillingScope.getStore(), workspaceId, billingAccountWorkspaceId: payer, billingOrganizationId: account.organizationId,
+      }, () => canUseMikkaPaid(payer))
       points += balancePoints(balance)
     } catch (error) {
-      if (!(error instanceof PaidResourceError) || !NO_POINTS.has(error.code)) throw error
+      if (!(error instanceof PaidResourceError)) throw error
+      // As in withSharedCredits, a budget or authorization refusal blocks
+      // later payers. A previously usable payer can still fund this model.
+      if (!EMPTY_BALANCE.has(error.code)) return points > 0 ? { points } : { points, refusal: error.code }
     }
   }
   return { points }

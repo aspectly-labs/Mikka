@@ -141,10 +141,12 @@ it('426 from any route raises DaemonUpgradeRequiredError and tells the daemon, w
 
 it('maps 503 deviceGatewayRequired on the ticket and 409 deviceSessionRequired on a claim', async () => {
   vi.useRealTimers()
+  const ticketRefusal = new Response(JSON.stringify({ error: 'deviceGatewayRequired' }), { status: 503 })
   const link = new HttpServerLink('https://mikka.example.test', (async (input: URL | string) => String(input).endsWith('/gateway')
-    ? new Response(JSON.stringify({ error: 'deviceGatewayRequired' }), { status: 503 })
+    ? ticketRefusal
     : new Response(JSON.stringify({ error: 'deviceSessionRequired' }), { status: 409 })) as typeof fetch)
   await expect(link.deviceGateway('device-1')).rejects.toBeInstanceOf(DeviceGatewayRequiredError)
+  expect(ticketRefusal.bodyUsed).toBe(true)
   await expect(link.claimRun('device-1', 'run-1')).rejects.toBeInstanceOf(DeviceSessionRequiredError)
 })
 

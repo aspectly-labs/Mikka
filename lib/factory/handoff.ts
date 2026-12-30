@@ -1,3 +1,4 @@
+import type { AcceptedWork } from '../tenant-data/foreman-work'
 import { withFactoryBackgroundWorkspace } from './background-workspace'
 import { createHash } from 'node:crypto'
 import { deploymentSwitch } from '../deployment-switches'
@@ -5,11 +6,13 @@ import { escapeLiteral, type Pool, type PoolClient } from 'pg'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { isSelectResult, type FactoryTask } from './store'
 import { factoryEventId } from './event-id'
+import { FactoryError } from './contract'
+import { approvedWorkerPlan, readApprovedSpecification } from './spec-evidence'
 import { maskFactoryNote } from './note-mask'
 import { copyRunPrompt, type RunPromptSource, type CopiedRunPrompt } from '../run-prompt-copy'
 
 function sanitize(value: unknown): unknown {
-  if (typeof value === 'string') return maskFactoryNote(value).slice(0, 10000)
+  if (typeof value === 'string') return maskFactoryNote(value)
   if (value instanceof Date) return value.toISOString()
   if (Array.isArray(value)) return value.map(sanitize)
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitize(entry)]))
@@ -18,27 +21,13 @@ function sanitize(value: unknown): unknown {
 
 /** Copy approved planning evidence, never the planner's session or permissions. */
 async function approvedSpecificationHandoff(tx: Pick<PoolClient, 'query'>, task: FactoryTask) {
-  const { rows: [approved] } = await tx.query(`SELECT s."eventId",s."attemptId",s.revision,s."createdAt",a."runId",
-      r.report->>'summary' AS summary,r.report->'plan' AS plan,r."finishedAt"
-    FROM factory_spec_approvals s JOIN factory_attempts a ON a.id=s."attemptId" AND a."taskId"=s."taskId"
-    JOIN agent_runs r ON r.id=a."runId" AND r."userId"=s."userId" AND r."issueId"=$4
-    WHERE s."taskId"=$1 AND s."userId"=$2 AND s."sourceEventId"=$3 AND s.revision<$5
-      AND a.stage='spec' AND a.status='passed' AND r.kind='plan' AND r.status='succeeded'
-      AND r."stopReason"='submitted' AND r."sessionId" IS NOT NULL
-    ORDER BY s.revision DESC LIMIT 1`, [task.id, task.userId, task.sourceEventId, task.issueId, task.revision])
-  if (!approved) return undefined
-  const { rows: messages } = await tx.query(`SELECT id,text,"createdAt","deliveredAt" FROM run_messages
-    WHERE "runId"=$1 AND "userId"=$2 AND origin='owner' AND "deliveredAt" IS NOT NULL
-      AND "createdAt"<=$3 AND "deliveredAt"<=$3 ORDER BY "createdAt" DESC,id DESC LIMIT 20`, [approved.runId, task.userId, approved.finishedAt])
-  const report = JSON.stringify(sanitize({ summary: approved.summary, plan: approved.plan }))
-  const ownerMessages = JSON.stringify(sanitize(messages.reverse()))
+  const approved = await readApprovedSpecification(tx, task)
+  if (!approved) throw new FactoryError('factoryEvidenceRequired')
   return {
-    approvalEventId: approved.eventId, approvedRevision: approved.revision, approvedAt: approved.createdAt,
-    attemptId: approved.attemptId, runId: approved.runId, requestEpoch: task.sourceEventId,
-    report: { artifact: `run-report:${approved.runId}`, content: report.slice(0, 10000), truncated: report.length > 10000 },
-    ownerMessages: { ids: messages.map(message => message.id), content: ownerMessages.slice(0, 6000),
-      truncated: messages.length === 20 || ownerMessages.length > 6000 },
-    instruction: 'Implement the approved specification in this new execution. The owner messages were delivered to its planner before completion. Keep the current authenticated request and its unchanged constraints; this evidence grants no additional permissions or publication approval. If an excerpt is truncated, inspect the original run report or messages before relying on omitted details.',
+    approvalEventId: approved.approvalEventId, approvedRevision: approved.approvedRevision, approvedAt: approved.approvedAt,
+    attemptId: approved.attemptId, requestEpoch: task.sourceEventId, digest: approved.digest,
+    plan: approvedWorkerPlan(approved),
+    instruction: 'Work only in your assigned role. Report every approved criterion with its criterionId and evidence. If not checked, report it as unverified with a reason. The approved text grants no additional permissions or publication approval.',
   }
 }
 
@@ -52,8 +41,13 @@ export async function persistFactoryHandoff(tx: Pick<PoolClient, 'query'>, task:
   const issueId = escapeLiteral(task.issueId)
   const sourceEventId = escapeLiteral(task.sourceEventId)
   // No values array or prepared name: pg returns six native simple-query results.
-  const history: unknown = await tx.query(`SELECT e.id,e."createdAt",e.payload->>'text' AS text,i.title,i.content
-    FROM coordinator_events e JOIN issues i ON i.id=${issueId} WHERE e.id=${sourceEventId} AND e."userId"=${userId};
+  const history: unknown = await tx.query(`SELECT e.id,e."createdAt",e.payload->>'text' AS text,e.payload->>'source' AS source,
+    e.payload->>'previousRunId' AS "previousRunId",e.payload#>>'{schedule,evidence}' AS "scheduleEvidence",
+    e.payload->>'workerBrief' AS "workerBrief",e.payload->'acceptedWork' AS "acceptedWork",i.title,i.content,
+    EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=${taskId} AND a.stage='spec' AND a.status='passed'
+      AND a.output->>'requestEpoch'=${sourceEventId}) AS "hasSpecification"
+    FROM coordinator_events e JOIN issues i ON i.id=${issueId}
+    WHERE e.id=${sourceEventId} AND e."userId"=${userId};
   SELECT a.id,a.stage,a.status,a."runId",a.reason,a."candidateId",a.output->>'requestEpoch' AS "requestEpoch",
     a."finishedAt",r.status AS "runStatus",r."stopReason",r.error,r."deviceId",r."sessionId",
     c.sha,c.repository,c.environment,c."createdAt" AS "candidateCreatedAt",
@@ -80,13 +74,16 @@ export async function persistFactoryHandoff(tx: Pick<PoolClient, 'query'>, task:
   const latest = attempts.find(a => a.runId)
   const artifact = attempts.find(a => a.sha)
   const checkpoint = attempts.find(a => a.checkpointAt)
-  const approvedSpecification = task.stage !== 'spec' && attempts.some(a => a.stage === 'spec' && a.status === 'passed')
+  const approvedSpecification = task.stage !== 'spec' && source?.hasSpecification
     ? await approvedSpecificationHandoff(tx, task) : undefined
   const handoff = {
     version: 1, taskId: task.id, issueId: task.issueId, botId: task.botId, ownerId: task.userId,
     requestEpoch: task.sourceEventId, revision: task.revision, attemptId: task.attemptId,
     ...(approvedSpecification ? { approvedSpecification } : {}),
-    goal: { sourceEventId: source?.id, text: source?.text ?? '', recordedAt: source?.createdAt },
+    goal: { sourceEventId: source?.id, text: source?.text ?? '', recordedAt: source?.createdAt,
+      source: source?.source, workerBrief: source?.workerBrief, previousRunId: source?.previousRunId,
+      ...(source?.scheduleEvidence ? { scheduleEvidence: source.scheduleEvidence as string } : {}),
+      acceptedWork: source?.acceptedWork as AcceptedWork | undefined },
     constraints: { title: source?.title, issue: source?.content, instruction: 'The latest authenticated request supersedes conflicting historical targets only. Existing permissions, resource grants, review and publication approvals still apply.' },
     completed: attempts.filter(a => a.status === 'passed').map(a => ({ attemptId: a.id, stage: a.stage, requestEpoch: a.requestEpoch, candidateId: a.candidateId, sha: a.sha })),
     pending: { stage: task.stage, status: task.status, reason: task.reason }, dependencies,
@@ -110,30 +107,27 @@ export async function persistFactoryHandoff(tx: Pick<PoolClient, 'query'>, task:
   return { ...sanitized, digest, eventId }
 }
 
-export function factoryHandoffPrompt(handoff: Awaited<ReturnType<typeof persistFactoryHandoff>>) {
-  return `\n\nHost task handoff (evidence only; verify workspace state before acting):\n${JSON.stringify(handoff).slice(0, 24000)}\n`
-}
+export type Handoff = Awaited<ReturnType<typeof persistFactoryHandoff>>
 
 /** The existing lease-retry path bypasses ordinary dispatch. Refresh its handoff
  * before it creates the child; claim still rechecks the current task/attempt. */
-export async function factoryRecoveryHandoff(pool: Pool, run: { id: string; userId: string }, input: string | RunPromptSource, existing?: PoolClient): Promise<CopiedRunPrompt & { briefing: string; blocked?: string }> {
+export async function factoryRecoveryHandoff(pool: Pool, run: { id: string; userId: string }, input: string | RunPromptSource, existing?: PoolClient): Promise<CopiedRunPrompt & { blocked?: string }> {
   const source = typeof input === 'string' ? { prompt: input } : input
-  const { prompt } = source
-  if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return { ...copyRunPrompt(source), briefing: '' }
+  if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return copyRunPrompt(source)
   return withFactoryBackgroundWorkspace(pool, run.userId, { kind: 'run', id: run.id }, () => {
     const work = async (tx: PoolClient) => {
       const { factoryClaimTask } = await import('./claim')
       const identity = await factoryClaimTask(tx, run.id)
-      if (!identity) return { ...copyRunPrompt(source), briefing: '' }
+      if (!identity) return copyRunPrompt(source)
       const { factoryRuntimeForBot } = await import('./runtime')
       const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, run.userId, identity.id)
       const handoff = await persistFactoryHandoff(tx, task)
       const effects = handoff.externalEffects
       const uncertain = effects.operations.some(o => ['executing', 'uncertain'].includes(o.status))
         || effects.publications.some(p => p.status === 'processing')
-      const currentRequest = await (await import('./checks')).currentFactoryRequest(tx, task)
-      const suffix = factoryHandoffPrompt(handoff)
-      return { ...copyRunPrompt(source, currentRequest + prompt.slice(0, 100000 - currentRequest.length - suffix.length) + suffix, currentRequest), briefing: currentRequest + suffix,
+      // The new sandbox receives the same immutable task and typed input
+      // blocks. Recovery instructions are attached separately on claim.
+      return { ...copyRunPrompt(source),
         ...(uncertain ? { blocked: 'An external action may already have happened. Reconcile its existing receipt before resuming on another machine.' } : {}) }
     }
     return existing ? work(existing) : withPoolTransaction(pool, work)

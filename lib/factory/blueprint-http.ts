@@ -16,12 +16,14 @@ import {
   type factoryBlueprintSchema,
 } from './blueprint-spec'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
+import { workThreadTitle } from '../tenant-data/work-thread-state'
 import { visibleDirectAttempt } from '../tenant-data/thread-bindings'
 import { workForemanForTask } from '../threads/foreman-directory'
 import { foremanFlowSubquery } from './foreman'
 import { directTurnOffline } from './direct-turn-sql'
 import { ISSUE_TURN_STATES, issueFactoryTurn, issueTurnState } from './issue-subject-sql'
 import { activeFactoryQuestion, FACTORY_MERGE_ISSUES, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed, factoryStagesSql, publicFactoryStage, publicFactoryState, type FactoryPublicStage } from './public-flow'
+import { BUILTIN_AGENT_PROFILE_ID } from './agent-profile-reference'
 import { resolveWorkerForStage } from './worker-contract'
 
 type BlueprintQuery = Pick<Pool, 'query'>
@@ -36,6 +38,7 @@ type BlueprintDocumentView = z.infer<typeof factoryBlueprintSchema> & { digest: 
 interface WorkspaceBlueprintsResponse {
   blueprint: BlueprintDocumentView; stageCounts: Record<CoreBlueprintStageId, StageCountBucket>
   recentRuns: BlueprintStageRun[]; needsYouCount: number
+  workerAssignments?: { spec: string; implement: string }
 }
 
 class BlueprintScopeError extends Error {
@@ -129,7 +132,7 @@ stage_agg AS (
 ),
 recent AS (
   SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
-    left(coalesce(nullif(t."threadTitle",''), work.title, t."issueTitle", ''), 200) AS title,
+    left(coalesce(work.title, nullif(t."threadTitle",''), t."issueTitle", ''), 200) AS title,
     t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.delegated, t.merged, t."mergeIssue", t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
     ARRAY(
       SELECT edge.id FROM ${factoryAttempts} visit
@@ -140,7 +143,9 @@ recent AS (
           ELSE ${jsonbText(sql`visit.output`, 'requestEpoch')}=t."sourceEventId"::text END
       ORDER BY visit.position, edge.position
     ) AS "transitionIds",
-    coalesce(${jsonbText(jsonbPath(sql`a.output`, 'eveFactory'), 'workerId')}, profile.id::text) AS "workerId"
+    coalesce(profile.id::text,
+      CASE WHEN ${jsonbText(jsonbPath(sql`assigned."agentDefinition"`, 'agentProfile'), 'profileId')}=${BUILTIN_AGENT_PROFILE_ID}
+        THEN ${BUILTIN_AGENT_PROFILE_ID}::text END) AS "workerId"
   FROM (SELECT * FROM scoped_tasks ORDER BY "updatedAt" DESC, id DESC LIMIT ${MAX_RECENT_RUNS}) t
   JOIN ${factoryAttempts} a ON a.id=t."attemptId" AND a."taskId"=t.id
   LEFT JOIN ${agentRuns} assigned ON assigned.id=a."runId" AND assigned."deletedAt" IS NULL
@@ -150,13 +155,14 @@ recent AS (
   LEFT JOIN ${factoryAgentProfiles} profile ON profile."ownerId"=t."userId" AND profile."workspaceId"=t."workspaceId"
     AND profile.id=${jsonbSafeUuid(jsonbPath(sql`assigned."agentDefinition"`, 'agentProfile'), 'profileId')}
   LEFT JOIN LATERAL (
-    SELECT r.thread_id, coalesce(nullif(th.title,''), nullif(r.title,'')) AS title
+    SELECT r.thread_id, th.title
     FROM ${factoryAttempts} previous
     JOIN ${agentRuns} r ON r.id=previous."runId" AND r."userId"=t."userId" AND r."workspaceId"=t."workspaceId"
       AND r."issueId" IS NOT DISTINCT FROM t."issueId" AND r."botId" IS NOT DISTINCT FROM t."botId"
-    JOIN ${threads} th ON th.id=r.thread_id AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
+    JOIN (SELECT t.id,t.owner_id,t.workspace_id,t.issue_id,t.bot_id,${workThreadTitle} AS title
+          FROM ${threads} t WHERE t.kind='work' AND t.archived_at IS NULL) th
+      ON th.id=r.thread_id AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
       AND th.issue_id IS NOT DISTINCT FROM t."issueId" AND th.bot_id IS NOT DISTINCT FROM t."botId"
-      AND th.kind='work' AND th.archived_at IS NULL
     WHERE previous."taskId"=t.id AND (t."threadId" IS NULL OR r.thread_id=t."threadId")
       AND ${sql.raw(currentTaskThreadRunSql)} AND r."threadRelation" IS DISTINCT FROM 'subagent'
       AND r."threadReplacedBy" IS NULL
@@ -164,7 +170,11 @@ recent AS (
   ) work ON true
 )
 SELECT (SELECT COALESCE(jsonb_agg(stage_agg), '[]'::jsonb) FROM stage_agg) AS "stageRows",
-  (SELECT COALESCE(jsonb_agg(recent ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM recent) AS "recentRows"`)
+  (SELECT COALESCE(jsonb_agg(recent ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM recent) AS "recentRows",
+  (SELECT jsonb_build_object('spec',coalesce(b."defaultPlannerId"::text,'planner'),
+    'implement',coalesce(b."defaultProfileId"::text,'implementer'))
+    FROM ${bots} b WHERE b.id=${botId ?? null}::uuid AND b."ownerId"=${ownerId}
+    AND b."workspaceId"=${workspaceId} AND b."archivedAt" IS NULL) AS "workerAssignments"`)
 }
 
 const CORE_BLUEPRINT_VIEW: BlueprintDocumentView = {
@@ -198,7 +208,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
   const parsedScope = scopeSchema.safeParse(rawScope)
   if (!parsedScope.success) throw new BlueprintScopeError(parsedScope.error)
   const statement = blueprintQuery(parsedScope.data)
-  const { rows: [result] } = await pool.query<{ stageRows: unknown; recentRows: unknown }>(statement.sql, statement.params)
+  const { rows: [result] } = await pool.query<{ stageRows: unknown; recentRows: unknown; workerAssignments?: WorkspaceBlueprintsResponse['workerAssignments'] | null }>(statement.sql, statement.params)
   const stageRows = z.array(stageAggRowSchema).parse(result.stageRows)
   const recentRows = z.array(recentRunRowSchema).max(MAX_RECENT_RUNS).parse(result.recentRows)
 
@@ -220,13 +230,15 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
       id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
       transitionIds: row.transitionIds,
-      workerId: row.workerId ?? (!row.threadOnly && workStatus === 'working' ? resolveWorkerForStage(stage)?.id ?? null : null),
+      workerId: row.workerId === BUILTIN_AGENT_PROFILE_ID || (!row.workerId && !row.threadOnly && workStatus === 'working')
+        ? resolveWorkerForStage(row.stage)?.id ?? null : row.workerId,
       updatedAt: new Date(row.updatedAt).toISOString(),
     }
   })
 
   return {
     blueprint: CORE_BLUEPRINT_VIEW, stageCounts, recentRuns, needsYouCount,
+    ...(result.workerAssignments && { workerAssignments: result.workerAssignments }),
   }
 }
 

@@ -1,3 +1,4 @@
+import { lockAuthorizedRetry } from '../tenant-data/factory-dispatch'
 import type { FactoryWorkspaceBoundary } from './background-workspace';
 import type { Pool, PoolClient } from "pg";
 import { factoryBinding, FactoryError } from "./contract";
@@ -7,7 +8,7 @@ import type { FactoryCompletionDispatch, FactoryTask, createFactoryStore } from 
 import { MAX_RUN_ATTEMPTS } from "../run-retry";
 import type { createFactoryQuestions } from "./questions/store";
 import { checkFactoryRepairBudget } from "./check-recovery-evidence";
-import { modelFallbackRecordSchema } from "../run-model-fallback-view";
+import { providerFailureSchema } from "@mikka/protocol/provider-failure";
 import { AgentProfileError } from "./agent-profile-definition";
 import { pendingFactoryRun, pendingFactoryReconciliation } from './reconcile-pending';
 import { beginFactoryTransaction, commitFactoryTransaction, factoryAuthorizationCheckpoint, forgetFactoryTransaction, rollbackFactoryTransaction } from './transaction';
@@ -106,57 +107,43 @@ async function settleMissingRun(tx: PoolClient, store: FactoryStore, questions: 
 }
 
 async function adoptRetryChain(tx: PoolClient, store: FactoryStore, userId: string, initialTask: FactoryTask, initialRun: Record<string, any> | undefined) {
-  // The provider's ordered continuation has its own finite model list.
-  // Consuming it must not exhaust the unrelated device retry budget.
   let task = initialTask;
   let run = initialRun;
-  const seen = new Set<string>();
-  let transportRetries = 1;
-  while (["spec", "execute", "review"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
-    const provider = run.stopReason === "provider_failure";
-    const fallback = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
-    if (provider ? !fallback.success || fallback.data.state !== "switched" || !fallback.data.retryRunId
-      : !["device_lost", "quota_exhausted"].includes(run.stopReason) || transportRetries >= MAX_RUN_ATTEMPTS) break;
-    seen.add(run.id);
-    const { rows: [child] } = await tx.query(
-      `SELECT r.*,repo."remoteUrl",repo."repoPath" FROM agent_runs r LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r."retryOf"=$1 AND r."userId"=$2 AND r."issueId"=$3
-        AND ($4::text IS NULL OR r.id::text=$4) ORDER BY r."createdAt" LIMIT 1 FOR UPDATE OF r`,
-      [run.id, userId, task.issueId, provider && fallback.success ? fallback.data.retryRunId : null],
-    );
+  for (let attempt = 1; attempt < MAX_RUN_ATTEMPTS; attempt++) {
+    if (!["spec", "execute", "review"].includes(task.stage) || !run || run.agentDefinition?.codexGoal ||
+      run.stopRequestedAt || !["device_lost", "quota_exhausted"].includes(run.stopReason)) break;
+    const { rows: [child] } = await tx.query(...lockAuthorizedRetry(task, run.id));
     if (!child) break;
     const adopted = await store.apply(userId, factoryBinding(task), factoryEventId("adopt-retry", child.id), {
       action: "adopt_retry",
       runId: child.id,
-      reason: provider ? "Continue with the next preferred model after the provider failed" : "Resumed the existing device-loss or quota continuation; no new dispatch",
+      reason: "Resume the authorized device or quota retry",
     }, tx);
     task = adopted.task;
     run = child;
-    if (!provider) transportRetries++;
   }
   return { task, run };
 }
 
+// A model refusal cannot authorize another run or consume a code repair attempt.
 async function handleProviderFailure(tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask, run: Record<string, any>) {
-  const parsed = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
-  const fallback = parsed.success ? parsed.data : undefined;
-  if (run.stopRequestedAt || fallback?.state === "stopped") {
+  if (run.stopRequestedAt) {
     await store.apply(userId, factoryBinding(task), factoryEventId("provider-stopped", run.id), {
-      action: "cancel", reason: "The original request ended before model recovery could continue.", internal: true,
+      action: "cancel", reason: "The owner stopped this request.", internal: true,
     }, tx);
     return true;
   }
-  if (fallback?.state === "pending") {
-    // Recovery owns this durable intent. A completion replay or the
-    // recovery sweep will settle it before checks or repair can run.
-    return false;
-  }
+  const failure = providerFailureSchema.safeParse(run.report?.providerFailure);
+  const kind = failure.success ? failure.data.kind : "unavailable";
+  const reason = {
+    balance: "The selected account has insufficient balance. Check its billing before continuing.",
+    auth: "The model provider rejected the selected credential. Reconnect this account before continuing.",
+    model: "The selected model is unavailable. Check the model assigned to this Worker.",
+    unavailable: "The model provider is temporarily unavailable. Try again later.",
+  }[kind];
   await store.apply(userId, factoryBinding(task), factoryEventId("provider-blocked", run.id), {
-    action: "finish", status: "blocked",
-    reason: (fallback?.card?.description ?? (fallback?.state === "picked"
-      ? "The selected model is unavailable. Choose another model or restore its credential."
-      : "No authorized preferred model can continue this task. Restore a model or update the preferred order.")).slice(0, 4000),
-    evidence: [],
-    output: { runId: run.id, recovery: "provider_failure", reasonCode: fallback?.state === "picked" ? "model_picked_unavailable" : "model_unavailable", ...(fallback ? { modelFallback: fallback } : {}) },
+    action: "finish", status: "blocked", reason, evidence: [],
+    output: { runId: run.id, reasonCode: "model_unavailable", providerFailure: kind },
   }, tx);
   return true;
 }

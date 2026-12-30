@@ -219,7 +219,7 @@ const handler = createMcpHandler(instance => {
 
   server.registerTool('dispatch_run', {
     title: 'Dispatch a run',
-    description: 'Queue issue work through Factory. For a new thread, agentId identifies the computer. The stage Worker uses its configured harness on that computer, or the named Agent when it inherits settings. Follow the returned run id with get_run or list_runs.',
+    description: 'Queue issue work through Factory. For a new thread, agentId identifies the computer already assigned to the stage Worker. The Worker selects its saved Agent, account and model. Existing threads keep the original assignment. Follow the returned run id with get_run or list_runs.',
     inputSchema: z.object({
       workspaceId: id.optional(), issueId: id, agentId: id,
       repo: z.string().trim().min(1).max(4_000).describe('GitHub owner/repo or an HTTPS/SSH git URL. The daemon clones it; no repository registration is needed.'),
@@ -338,20 +338,6 @@ function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return creat
   }, async (_input, ctx) => {
     const { stopThreadPullRequest } = await import('@/lib/eve/thread-pr-subscriptions')
     return json(await stopThreadPullRequest(worker.workerRun(ctx.http?.authInfo)))
-  })
-
-  // A run delegates bounded work to a sub-agent (docs/factory/3089-run-delegation.md).
-  // The authenticated run is the parent; scope, credentials and the one-live
-  // child rule are enforced by the ordinary local admission, never by the call.
-  server.registerTool('delegate_subagent', {
-    description: 'Queue one bounded sub-agent run on this task. It runs on your own Agent, computer and repository with your `task` text appended after the task brief, is claimed through the normal device path, and reports on this task’s thread. Only one delegated run may be live at a time and retries must reuse `requestKey`. Returns the child run id; track it with list_runs/get_run. It never names a different account, repository, credential or device.',
-    inputSchema: z.object({
-      task: z.string().trim().min(1).max(4000).describe('The bounded work for the sub-agent.'),
-      requestKey: z.string().trim().min(1).max(140).describe('Idempotency key; a retry of this same call must reuse it.'),
-    }).strict(),
-  }, async (input, ctx) => {
-    const { delegateSubagent } = await import('@/lib/mcp/run-delegation')
-    return json(await delegateSubagent(worker.workerRun(ctx.http?.authInfo), input))
   })
 
   server.registerTool('report', {

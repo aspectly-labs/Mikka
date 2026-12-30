@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { WorkspaceError } from '@/lib/workspace-error'
+import { workspaceIdQuery, workspaceSelection } from '@/lib/workspace-selection'
 import { routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { AgentProfileError, type AgentProfileScope } from './agent-profile-definition'
@@ -11,6 +13,16 @@ import {
   updateWorkspaceWorker,
   type WorkerProfileStore,
 } from './worker-service'
+
+// The URL can select a workspace only when it agrees with any active selection.
+export function workerWorkspaceId({ request }: { request: Request }) {
+  const workspaceId = workspaceIdQuery({ request })
+  const selected = workspaceSelection(request.headers)
+  if (workspaceId === null || (selected.present && workspaceId && selected.workspaceId !== workspaceId)) {
+    throw new WorkspaceError('workspaceAccessDenied')
+  }
+  return workspaceId
+}
 
 function workerErrorResponse(error: unknown, requestId: string): Response {
   if (error instanceof AgentProfileError) {

@@ -92,7 +92,7 @@ describe("run skills", () => {
   it("reads the skills into the instructions, with the run's rules", async () => {
     const ctx = await context([skill()])
     const instructions = ctx.instructions()
-    expect(instructions).toContain("You are running as an Mikka agent")
+    expect(instructions).toContain("You are running as a Mikka agent")
     expect(instructions).toContain("Skills from your workspace")
     expect(instructions).toContain("### Triage")
     expect(instructions).toContain("Read the inbox, then label everything.")

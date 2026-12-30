@@ -1,4 +1,6 @@
 import 'server-only'
+import { sameRunInput } from './run-prompt-copy'
+import { isDeepStrictEqual } from 'node:util'
 import { pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import type { agentRuns } from '@/lib/db/schema'
@@ -76,7 +78,6 @@ function placeContinuation(target: WorkerDefinitionSnapshot, prompt: string, pla
     definition.repositoryAdmission = placement.repositoryAdmission
     definition.taskCompute = placement.taskCompute
     definition.taskMachine = placement.taskMachine
-    if (!placement.allowLocalRecovery) delete definition.allowLocalRecovery
     definition.definitionDigest = workerDefinitionDigest(definition)
   }
   return definition
@@ -84,14 +85,18 @@ function placeContinuation(target: WorkerDefinitionSnapshot, prompt: string, pla
 
 function sameAuthority(prior: ExecutionIdentity | null | undefined, current: ExecutionIdentity | undefined) {
   const authority = ['requester', 'executionPrincipal', 'outputOwner', 'botId', 'botOwner', 'workspaceId'] as const
-  return !prior || !!current && authority.every(field => prior[field] === current[field])
+  // A quota decision changes only the model account. The billed runtime
+  // identifies the local device or the cloud platform and its payer.
+  return !prior || !!current && authority.every(field => prior[field] === current[field]) &&
+    isDeepStrictEqual(prior.billingAccount.runtime, current.billingAccount.runtime)
 }
 
 /** The host admitted a credential and cloud placement, never a replacement
  * standing policy. Rebuild from the locked parent and verify actual content. */
 export function quotaContinuationMatches(prior: Run, retry: Run) {
   const source = prior.agentDefinition, actual = retry.agentDefinition
-  if (!source || !actual || retry.workspaceId !== prior.workspaceId || !sameAuthority(source.executionIdentity, actual.executionIdentity)) return false
+  if (!source || !actual || retry.agentId !== prior.agentId || retry.workspaceId !== prior.workspaceId || !sameAuthority(source.executionIdentity, actual.executionIdentity)) return false
+  if (!sameRunInput(prior, retry)) return false
   if (actual.apiKey && actual.apiKey.model !== quotaKeyModel(source)) return false
   const target = actual.apiKey ?? (actual.credits && { credits: actual.credits.model })
   const identity = actual.executionIdentity

@@ -2,9 +2,12 @@ import 'server-only'
 import { isCloudEdition } from '@/lib/edition'
 import { readEnv } from '@/lib/env/server'
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
 import { start } from 'workflow/api'
 import { environmentSnapshotWorkflow } from '@/workflows/environment-snapshot/workflow'
 import { ActionFailureError } from '@/lib/action-error'
+import { JSONB_UUID_PATTERN } from '@/lib/primitives/jsonb-predicates'
+import { withTaskWorkspace } from '@/lib/task-workspace'
 import { workspacePool } from '@/lib/workspace-db'
 import { gatedFeatures } from '@/lib/feature-flags'
 import { serverFlagEnabled } from '@/lib/posthog-server'
@@ -15,7 +18,7 @@ import { pool as appPool } from '@/lib/db'
 import { cliPolicyLayerSchema, mergeCliPolicyValues } from '@/lib/agent-tool-approval/policy-store'
 import { githubRepositoryReadCredential } from '@/lib/github/user-access'
 import type { EnvironmentConfiguration } from './contracts'
-import { listProjectResources } from './store'
+import { actorId, environmentRepositoryRows, visibleEnvironment, type EnvironmentRow, type Reader } from './environment-persistence'
 import { CLOUDFLARE_ENVIRONMENT_SCOPE, CLOUDFLARE_ENVIRONMENT_TEMPLATE, E2B_ENVIRONMENT_RUNTIME_SCOPE, E2B_ENVIRONMENT_RUNTIME_TEMPLATE } from './cloudflare-environment-snapshot'
 import {
   snapshotInput,
@@ -25,9 +28,8 @@ import {
   type SnapshotView,
 } from './environment-snapshot-contract'
 
-type Reader = Parameters<typeof listProjectResources>[0]
-const userOf = (reader: Reader) => (typeof reader === 'string' ? reader : reader.id)
-const enabled = (reader: Reader) => serverFlagEnabled(gatedFeatures.environmentSnapshots.key, userOf(reader))
+const storedEnvironmentId = new RegExp(JSONB_UUID_PATTERN)
+const enabled = (reader: Reader) => serverFlagEnabled(gatedFeatures.environmentSnapshots.key, actorId(reader))
 
 function configuredProvider() {
   try {
@@ -38,10 +40,30 @@ function configuredProvider() {
   }
 }
 
+function snapshotEnvironment(reader: Reader, workspaceId: string, environmentId: string) {
+  return withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
+    // Match the exact stored Environment ID before PostgreSQL can normalize or reject the input.
+    if (!storedEnvironmentId.test(environmentId)) return null
+    const { rows: [row] } = await tx.execute<Pick<EnvironmentRow, 'revision' | 'configuration' | 'repositories'> & {
+      mode: string | null
+      repositoryKeys: string[] | null
+    }>(sql`SELECT e.revision,e.configuration,e.repositories,p.mode,p."repositoryKeys"
+      FROM workspace_environments e
+      LEFT JOIN workspace_repository_policies p ON p."workspaceId"=e."workspaceId"
+      WHERE e."workspaceId"=${workspaceId} AND e.id=${environmentId}
+        AND e."archivedAt" IS NULL AND ${visibleEnvironment(actorId(reader))}`)
+    if (!row) return null
+    return {
+      environment: { revision: row.revision, configuration: row.configuration, repositories: environmentRepositoryRows(row) },
+      policy: { mode: row.mode ?? 'inherit', repositoryKeys: row.repositoryKeys ?? [] },
+    }
+  })
+}
+
 export async function snapshotConfiguration(reader: Reader, input: SnapshotInput) {
-  const resources = await listProjectResources(reader, input.workspaceId)
-  const environment = resources.environments.find((row) => row.id === input.environmentId && !row.archivedAt)
-  if (!environment) throw new ActionFailureError('projectEnvironmentUnavailable')
+  const target = await snapshotEnvironment(reader, input.workspaceId, input.environmentId)
+  if (!target) throw new ActionFailureError('projectEnvironmentUnavailable')
+  const { environment, policy } = target
   const config = environment.configuration
   const harness = input.templateKind === 'claude' ? 'claude_code' : input.templateKind
   const {
@@ -58,7 +80,7 @@ export async function snapshotConfiguration(reader: Reader, input: SnapshotInput
   const eligible =
     configured.networkAllow === undefined &&
     (config.harness === 'any' || config.harness === harness) &&
-    eligibleConfiguration(config, environment.repositories, resources.policy)
+    eligibleConfiguration(config, environment.repositories, policy)
   return { eligible, environment }
 }
 
@@ -127,7 +149,7 @@ export async function readEnvironmentSnapshot(
   const { repositoryIds, ...snapshot } = row
   if (
     snapshot.state === 'ready' &&
-    !(await hasRepositoryAccess(userOf(reader), environment.repositories, runtime ? undefined : repositoryIds))
+    !(await hasRepositoryAccess(actorId(reader), environment.repositories, runtime ? undefined : repositoryIds))
   )
     snapshot.state = 'outdated'
   return {
@@ -208,8 +230,9 @@ export async function requestEnvironmentSnapshot(reader: Reader, raw: SnapshotIn
   if (!templateId) throw new ActionFailureError('projectEnvironmentUnavailable')
   const workerSha = readEnv('MIKKA_CLOUD_WORKER_SHA')
   if (!workerSha || !/^[a-f0-9]{40}$/.test(workerSha)) throw new ActionFailureError('projectEnvironmentUnavailable')
-  if (!(await hasRepositoryAccess(userOf(reader), environment.repositories))) throw new ActionFailureError('projectEnvironmentUnavailable')
-  const claim = await reserveEnvironmentBuild({ ...input, revision:environment.revision, userId:userOf(reader),templateId,workerSha },trigger)
+  const userId = actorId(reader)
+  if (!(await hasRepositoryAccess(userId, environment.repositories))) throw new ActionFailureError('projectEnvironmentUnavailable')
+  const claim = await reserveEnvironmentBuild({ ...input, revision: environment.revision, userId, templateId, workerSha }, trigger)
   if (claim.enqueue) await enqueueEnvironmentBuild(claim.id)
   return { id: claim.id, revision: environment.revision }
 }
@@ -226,8 +249,7 @@ export async function rebuildMissingEnvironmentSnapshot(userId: string, input: S
 
 export async function buildSnapshotsOnSave(reader: Reader, workspaceId: string, environmentId: string) {
   if (!(await enabled(reader)) || !configuredProvider()) return
-  const { environments } = await listProjectResources(reader, workspaceId)
-  const row = environments.find((item) => item.id === environmentId && !item.archivedAt)
+  const row = (await snapshotEnvironment(reader, workspaceId, environmentId))?.environment
   if (!row || !row.repositories.some((repo) => repo.clone === 'start')) return
   const kinds: SnapshotInput['templateKind'][] =
     row.configuration.harness === 'any'

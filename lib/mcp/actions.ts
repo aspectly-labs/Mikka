@@ -7,6 +7,7 @@ import { and, asc, desc, eq, gt, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { FactoryError } from '@/lib/factory/contract'
+import { factoryEventId } from '@/lib/factory/event-id'
 import { AgentProfileError } from '@/lib/factory/agent-profile-definition'
 import { AgentProfileAdmissionError } from '@/lib/factory/profile-admission'
 import { issueForUser } from '@/lib/issue-access'
@@ -23,7 +24,7 @@ import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, tea
 import { deviceIsOnline } from '@/lib/device-presence'
 import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
-import { getIssue, saveIssue } from '@/app/actions/issues'
+import { getIssue, saveIssue, type IssueView } from '@/app/actions/issues'
 import { updateIssueMetadata, type IssueMetadataPatch } from '@/app/actions/issue-metadata'
 import { updateIssueRelation } from '@/app/actions/issue-operations'
 import { createIssueInput, updateIssueInput } from '@/lib/coordinator/issue-input'
@@ -93,7 +94,7 @@ interface IssueChanges {
 
 /** Applies the changes one action at a time, each on the revision the last one left. */
 async function applyChanges(issueId: string, changes: IssueChanges, resolvedLabelIds?: string[]) {
-  let issue = unwrap(await getIssue(issueId)).issue
+  let issue: IssueView = unwrap(await getIssue(issueId)).issue
   const labelIds = resolvedLabelIds ?? (changes.labels === undefined ? undefined : (await resolveTaskLabelNames(db, issue.workspaceId!, changes.labels)).labelIds)
   // Historical invitations do not grant personal-task or revoked workspace
   // access. Check the proposed person's effective access before any mutation.
@@ -226,13 +227,18 @@ export async function dispatchRun(userId: string, input: { issueId: string; agen
   const workspaceId = taskReaderScope(userId).workspaceId
   if (!workspaceId || issue?.workspaceId !== workspaceId) return { error: 'issueNotFound' }
   const { dispatchToTask } = await import('@/lib/thread-dispatch')
+  const key = input.requestKey
+  const command = key ? (botId: string) => ({
+    workspaceId, botId, key, creation: false as const,
+    fingerprint: factoryEventId('mcp-command', JSON.stringify([input.issueId, input.agentId, input.repo, input.note])),
+  }) : undefined
   return attempt(async () => dispatchToTask(userId, input.issueId, {
-    note: input.note,
+    note: input.note, command,
     start: async (previous, note) => {
       const { mcpWorker } = await import('./dispatch-worker')
       const { botId, pending, selection } = await mcpWorker(userId, workspaceId, input, previous)
       const queue = (existing?: import('../factory/task-dispatch').FactoryTaskTransaction) =>
-        queueTaskRun(userId, { ...input, ...selection, note }, botId, undefined, pending?.sourceEventId ?? undefined,
+        queueTaskRun(userId, { ...input, ...selection, note, command: command?.(botId) }, botId, undefined, pending?.sourceEventId ?? undefined,
           { source: 'mcp', origin: 'api', originRef: { kind: 'api' } }, existing)
       if (!pending?.active) return { status: 'queued' as const, ...await queue() }
       // A concurrent stop, replacement or retry cannot inherit this selection.

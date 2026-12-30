@@ -92,7 +92,7 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
     const { resolveReviewScope, withReviewTransaction } = await import('./authority')
     const { readDiffSnapshot, readStoredDiffFile, retainDiffFilePatch } = await import('./store')
     const { validateReviewAnchor } = await import('./patch')
-    const { reviewFeedbackText } = await import('./feedback')
+    const { deviceWork } = await import('../../device-link')
     const { deliverAgentReview, readAgentReviewBatch } = await import('./agent-delivery')
     const { factoryRuntimeForBot } = await import('../../factory/runtime')
     const { authorizeBlueprintWorker } = await import('../../factory/blueprint-authority')
@@ -270,12 +270,23 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       assert.equal(rows.batches[0].state, 'accepted'); assert.equal(rows.batches[0].receipt.delivery.id, rows.messages[0].id)
       assert.ok(rows.comments.every(row => !row.draft)); assert.ok(f.source.reads >= 2, 'delivery recaptures the actual source')
       const text = String(rows.messages[0].text)
-      for (const comment of f.comments) {
-        assert.ok(text.includes(comment.id)); assert.ok(text.includes(comment.body))
-        assert.ok(text.includes(JSON.stringify(comment.anchor)))
-      }
-      for (const expected of [f.runId, f.repoId, f.snapshot.id, f.snapshot.revision.version, repositoryKey]) assert.ok(text.includes(expected))
-      for (const privateKey of ['maskPolicy', 'sourcePolicy', 'base64', 'blobs']) assert.ok(!text.includes(`"${privateKey}":`))
+      assert.ok(!('text' in rows.batches[0].input.agent))
+      assert.doesNotMatch(text, /Apply this workspace review|hunkFingerprint/)
+      for (const comment of f.comments) assert.ok(text.includes(comment.body) && text.includes(comment.anchor.path))
+      const { commands } = await deviceWork(f.deviceId, [])
+      const command = commands[0]
+      assert.equal(commands.length, 1); assert.ok(command?.kind === 'input' && command.inputContext)
+      assert.equal(command.messageId, receipt.delivery!.id)
+      assert.match(command.text, /^Apply this workspace review/)
+      assert.equal(command.inputContext[0]!.kind, 'instructions')
+      assert.ok(command.inputContext.slice(1).every(block => block.kind === 'evidence'))
+      const [source, ...comments] = command.inputContext.slice(1).map(block => JSON.parse(block.text))
+      assert.deepEqual(comments, rows.batches[0].input.agent.comments)
+      assert.deepEqual(source, { version: 1, runId: f.runId, repoId: f.repoId, snapshotId: f.snapshot.id,
+        repositoryKey, sourceVersion: f.snapshot.revision.version, source: f.snapshot.revision.source,
+        baseSha: f.snapshot.revision.baseSha, headSha: f.snapshot.revision.headSha, treeSha: f.snapshot.revision.treeSha })
+      assert.doesNotMatch(JSON.stringify(command), /mikka_task_message_source|maskPolicy|sourcePolicy|base64|blobs/)
+      assert.deepEqual((await deviceWork(f.deviceId, [])).commands, commands)
       assert.deepEqual(await f.read(receipt.batchId), receipt)
     })
 
@@ -475,23 +486,25 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       await unchanged(f)
     })
 
-    for (const bound of ['10K characters', '32 KiB UTF-8'] as const)
-      await t.test(`feedback above ${bound} rejects the whole selection without partial messages or accepted drafts`, async () => {
-        const f = await fixture(bound === '10K characters' ? { count: 4, body: 'x'.repeat(3000) } : { count: 4, body: '界'.repeat(1250) })
-        const selected = f.comments.map(comment => comment.body).join('')
-        if (bound === '10K characters') assert.ok(selected.length > 10_000)
-        else {
-          const comments = f.comments.map(({ id, anchor, body }) => ({ id, anchor, body })).sort((a, b) => a.id.localeCompare(b.id))
-          const text = reviewFeedbackText(f.snapshot, comments, '', [])
-          assert.ok(text.length < 10_000, 'the UTF-8 case must pass the independent text length limit')
-          const frozen = { version: 1, sourceVersion: f.snapshot.revision.version, runId: f.runId, repoId: f.repoId,
-            commentIds: comments.map(comment => comment.id), agent: { text, comments, note: '', failedCheckRefs: [] } }
-          const bytes = Number((await pool.query('SELECT octet_length($1::jsonb::text) AS bytes', [JSON.stringify(frozen)])).rows[0].bytes)
-          assert.ok(bytes > 32_768, 'real PostgreSQL JSONB bytes exceed the immutable batch limit')
-        }
-        await assert.rejects(async () => f.deliver(await f.input()), code('workspace_limit_exceeded'))
-        await unchanged(f)
-      })
+    await t.test('reviews above 10K characters retain every complete comment in the live turn', async () => {
+      const f = await fixture({ count: 4, body: 'x'.repeat(3000) }), note = 'Keep every finding.'
+      const receipt = await f.deliver(await f.input({ note })), rows = await f.rows()
+      assert.equal(receipt.state, 'accepted')
+      assert.ok(rows.messages[0].text.length > 10_000)
+      const { commands: [command] } = await deviceWork(f.deviceId, [])
+      assert.ok(command?.kind === 'input' && command.inputContext)
+      assert.equal(command.text, note)
+      const evidence = command.inputContext.filter(block => block.kind === 'evidence').map(block => JSON.parse(block.text))
+      assert.deepEqual(evidence.filter(item => item.anchor), rows.batches[0].input.agent.comments)
+      assert.equal(evidence.at(-1).authorKind, 'human')
+    })
+
+    await t.test('feedback above 32 KiB UTF-8 rejects the whole selection without partial messages or accepted drafts', async () => {
+      const f = await fixture({ count: 4, body: '界'.repeat(3000) })
+      assert.ok(Buffer.byteLength(f.comments.map(comment => comment.body).join('')) > 32_768)
+      await assert.rejects(async () => f.deliver(await f.input()), code('workspace_limit_exceeded'))
+      await unchanged(f)
+    })
 
     await t.test('a newer successor Run rejects the old source review instead of redirecting its message', async () => {
       const f = await fixture(), successor = randomUUID()

@@ -174,7 +174,7 @@ mock.module(new URL('../subscription-workflow-model.ts', import.meta.url).href, 
 } } })
 
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-const { eveFactoryTurnStarted, modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
+const { modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { eveGoalAuth } = await import('./goal-auth')
 const eveRequire = createRequire(new URL('../../apps/eve/package.json', import.meta.url))
 mock.module(eveRequire.resolve('eve/hooks'), { namedExports: { defineHook: (value: unknown) => value } })
@@ -226,11 +226,14 @@ test('messages for different Bot accounts cannot share a turn or impersonate the
   })
 })
 
-test('a Factory plan cannot supply an unverified reasoning level', () => {
-  contextStorage.run(new ContextContainer(), () => {
-    const role = { model: 'fixture/model', effort: 'high' }
-    eveFactoryTurnStarted(role)
-    assert.deepEqual(turnModel.get(), { harness: 'ai_sdk', model: role.model })
+test('a private Factory session cannot fall through to a Bot model or its chat tools', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = context({ surface: 'factory' })
+    await assert.rejects(started({ data: { turnId: 'turn_1' } }, ctx), /authRequired/)
+    await assert.rejects(instructionsForSession(ctx), /authRequired/)
+    assert.equal(modelReads, 0)
+    assert.equal(policyReads, 0)
+    assert.equal(rpcCalls.length, 0)
   })
 })
 
@@ -438,7 +441,9 @@ test('delegated scheduled work keeps its original read-only occurrence without r
     await started({ data: { turnId: 'turn_1' } }, ctx)
     assert.equal(turnRequest.get().sourceEventId, 'fixture-parent-source')
     assert.equal(await readConnections(ctx), null)
-    assert.match(await instructionsForSession(ctx), /authorized scheduled read-only task/)
+    const policy = await instructionsForSession(ctx)
+    assert.match(policy, /authorized scheduled read-only task/)
+    assert.doesNotMatch(policy, /read only/, 'the prompt is not a system instruction')
     assert.equal(scheduleReads, 1)
     assert.equal(instructionCalls.length, 0)
   })

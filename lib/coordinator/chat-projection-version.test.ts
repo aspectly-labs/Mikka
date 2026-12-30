@@ -14,7 +14,7 @@ const botRead = 'select "workspaceId" from "bots" where ("bots"."id" = $1 and "b
 const prefixHash = 'a'.repeat(32)
 const storedHash = 'b'.repeat(32)
 const createdAt = '2026-11-08T00:00:00.000Z'
-const foreman = { stage: 'approval', status: 'passed', outcome: 'answer', createdAt, finishedAt: createdAt }
+const foreman = { stage: 'approval', visited: ['clarify', 'approval'], status: 'passed', outcome: 'answer', createdAt, finishedAt: createdAt }
 const messages = [
   { id: 'row-1', position: 1, message: { role: 'user', content: 'First question' }, createdAt },
   { id: 'row-2', position: 2, message: { role: 'assistant', content: '', mikkaStopped: true, mikkaStreamId: 'stopped:0' }, createdAt },

@@ -1,5 +1,4 @@
 import { eveEventSubscriptionsEnabled } from '@/lib/eve/subscription-release'
-import { withFactoryQuestionDeliveryContext } from '@/lib/factory/questions/continuation-delivery-context'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { isDeepStrictEqual } from 'node:util'
 import { CodedError, causeFields, logCodedError } from '@mikka/protocol/coded-error'
@@ -26,8 +25,9 @@ import { mcpResourceURL } from '@/lib/mcp/resource'
 import { issueRunToken, revokeRunTokens } from '@/lib/mcp/worker'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { RUN_DECISION_CATALOGUE } from '@/lib/project-map/mcp-tool'
-import { continuationFollowUp } from '@/lib/thread-continuation'
-import { providerContinuationNote, quotaContinuationNote, retryNote } from '@/lib/run-retry'
+import { RUN_INPUT_CONTEXT_HEADER, runInputBlockLimit } from '@mikka/protocol/device'
+import { ownerReferences, readFactoryInput } from '@/lib/factory/worker-input'
+import { recoveryNote } from '@/lib/run-retry'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '@/lib/run-assignment-policy'
 import { localComputerAuthority } from '@/lib/computer/local-authority'
 import { profileSkillRunAssignment } from '@/lib/factory/agent-profile-skills'
@@ -65,6 +65,13 @@ async function failPreparingClaim(ctx: LeasedClaim, failure: CodedError, message
 async function acquireRunLease(ctx: AdmittedClaim) {
   const { request, caller, device, deviceId, runId, run, agent, harness, standalone, policy, projectEnvironment,
     cloudDesktop, leaseExpiresAt, portableTask, canCapturePortableTask, creditsTokenHash } = ctx
+  const inputDigest = run.agentDefinition?.inputDigest
+  // A standalone turn without a brief already stores its literal message.
+  // Every issue-bound attempt must claim its frozen Factory input.
+  if (!standalone && !inputDigest) return conflict('Task input is unavailable.', 'runInvalid')
+  if ((inputDigest || run.retryOf) && request.headers.get(RUN_INPUT_CONTEXT_HEADER) !== '1')
+    return conflict('Update the worker to receive structured task input.')
+  let nativeInput: Awaited<ReturnType<typeof readFactoryInput>>
   let factoryClaim: Record<string, unknown> = {}, factoryToken: Awaited<ReturnType<typeof issueRunToken>> | undefined
   let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined, fromEnvironmentSnapshot = false
   const beforeClaim = async (tx: import('pg').PoolClient, blueprint: AdmittedClaim['blueprint']) => {
@@ -76,6 +83,12 @@ async function acquireRunLease(ctx: AdmittedClaim) {
       const { guardFactoryClaim } = await import('@/lib/factory/runtime')
       try { factoryClaim = await guardFactoryClaim(tx, caller.userId, deviceId, runId) }
       catch (error) { if (error instanceof FactoryError) return false; throw error }
+    }
+    if (inputDigest) {
+      if (!blueprint) return false
+      try { nativeInput = await readFactoryInput(tx, blueprint.taskId, inputDigest) }
+      catch (error) { if (error instanceof FactoryError) return false; throw error }
+      if (!nativeInput || (run.retryOf && nativeInput.inputContext.length >= runInputBlockLimit)) return false
     }
     if (portableTask) {
       await tx.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, caller.userId])
@@ -128,7 +141,7 @@ async function acquireRunLease(ctx: AdmittedClaim) {
     const current = await localComputerAuthority(pool, caller.userId, deviceId, runId)
     if (current && (!caller.scopeWorkspaceId || caller.scopeWorkspaceId === current.workspaceId)) localComputer = current
   }
-  return { ...ctx, computer, localComputer, factoryClaim, factoryToken, portableTaskWorkspace, fromEnvironmentSnapshot }
+  return { ...ctx, computer, localComputer, nativeInput, factoryClaim, factoryToken, portableTaskWorkspace, fromEnvironmentSnapshot }
 }
 
 async function prepareCredentials(ctx: LeasedClaim, githubRepository: boolean) {
@@ -214,17 +227,27 @@ async function prepareAssignment(ctx: LeasedClaim) {
   const mcp = await provisionRunMcp(ctx)
   const frozenControl = run.agentDefinition?.followUpControl
   const planControl = frozenControl?.kind === 'plan' ? frozenControl : recovery.lostControl?.kind === 'plan' ? recovery.lostControl : undefined
+  // A fresh session needs the full request. A resumed one gets only
+  // the current message and its own brief/references.
+  const references = ctx.standalone ? await ownerReferences(caller.userId, run.workspaceId, run.prompt) : []
+  const fresh = ctx.nativeInput?.inputContext ?? []
+  const followUp = ctx.nativeInput?.followUpContext ?? []
+  const delta = run.retryOf ? recoveryNote(run.attempt, recovery.lost?.stopReason) : undefined
+  const inputContext = delta || references.length
+    ? [...fresh, ...references, ...(delta ? [{ kind: 'recovery' as const, text: delta }] : [])]
+    : ctx.nativeInput?.inputContext
   const continuation = run.retryOf ? {
     continuesRunId: run.retryOf,
-    followUp: planControl?.task ?? (recovery.lost?.stopReason === 'provider_failure' ? providerContinuationNote()
-      : recovery.lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt)),
+    followUp: planControl?.task ?? delta,
     resumeSessionId: recovery.resumeSessionId,
     resumeFrom: requireWorktreeContinuation ? undefined : recovery.resumeFrom ?? undefined,
     requireWorktreeContinuation: requireWorktreeContinuation || undefined,
   } : earlier && run.continuesRunId ? {
     continuesRunId: ctx.standalone ? earlier.id : run.continuesRunId,
-    followUp: (ctx.standalone ? run.prompt : run.agentDefinition?.workspaceReview
-      ? await (await import('@/lib/coding-workspace/diff/feedback-brief')).reviewBatchFollowUp(pool, run) : continuationFollowUp(run.prompt)) || undefined,
+    ...(!ctx.standalone && run.agentDefinition?.workspaceReview
+      ? await (await import('@/lib/coding-workspace/diff/feedback-brief')).reviewBatchFollowUp(pool, run)
+      : { followUp: (ctx.standalone ? run.prompt : ctx.nativeInput?.followUp) || undefined,
+        ...(followUp.length || references.length ? { followUpContext: [...followUp, ...references] } : {}) }),
     resumeSessionId: ctx.resumeSessionId,
   } : {}
   const settings = repo.remoteUrl ? await readRepositorySettings(caller.userId, repo.remoteUrl) : null
@@ -251,7 +274,7 @@ async function prepareAssignment(ctx: LeasedClaim) {
   const connected = policy.receivesRunCredentials ? Boolean(creds.githubCredential) : repo.repoPath.startsWith('v2/github.com/') && await githubMachineConfigured(caller.userId)
   const repository = connected && githubRepository ? repo.repoPath.slice('v2/github.com/'.length) : undefined
   const followUpControl = ctx.claudeGoal || earlier && run.continuesRunId ? frozenControl : planControl
-  return { ...ctx, ...creds, publication, skillAssignment, benchmarkAssignment, mcp, continuation, followUpControl,
+  return { ...ctx, ...creds, publication, skillAssignment, benchmarkAssignment, mcp, continuation, followUpControl, inputContext,
     settings, verifyCommand, assignmentPolicy, repository }
 }
 
@@ -275,13 +298,14 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
     repo: initialRepository,
     ...profileSkillRunAssignment(current.agentDefinition?.agentProfile?.skills ?? []),
     runId: run.id, issueId: run.issueId, deviceId, repoId: repo.id,
-    ...(!run.issueId ? { threadId: current.threadId } : {}),
+    threadId: current.threadId ?? undefined,
     ...(!run.issueId && request.headers.get(STANDALONE_PRELAUNCH_HEADER) === '1' &&
       !current.sessionId && !current.worktreePath && !current.questionContinuation && !goal
       ? { acceptsPrelaunchCancellation: true } : {}),
     ...(run.agentDefinition?.traceContext ? { traceContext: { ...run.agentDefinition.traceContext, runId: run.id } } : {}),
     ...(repo.remoteUrl ? { remoteUrl: repo.remoteUrl, expectedRepoRemote: repo.remoteUrl } : {}),
-    ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}), harness, prompt: current.prompt,
+    ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}), harness, prompt: ctx.standalone ? current.prompt : ctx.nativeInput!.prompt,
+    inputContext: ctx.inputContext,
     kind: current.kind, leaseExpiresAt, policyRevision: cliPolicy.revision,
     fixture: runTestFixture(harness),
     ...(verifyCommand ? { verifyCommand } : {}), ...(cliPolicy.gitIdentity ? { gitIdentity: cliPolicy.gitIdentity } : {}), mcp,
@@ -293,6 +317,7 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
     ...(run.agentDefinition?.model ? { model: run.agentDefinition.model } : {}), ...(effort ? { effort } : {}),
     serviceTier: run.agentDefinition?.modelDispatch?.serviceTier,
     modelCredential,
+    ...(current.agentDefinition?.modelSource === 'local_cli' ? { localCli: true as const } : {}),
     ...(subscription ? { ...(run.agentDefinition?.cliModelSelection ? {} : { model: subscription.modelId }), subscriptionBinding: { bindingId: subscription.id, ownerId: subscription.ownerId, workspaceId: subscription.workspaceId, consumerId: subscription.consumerId, route: subscription.route } } : {}),
     ...(subscriptionContext ? { subscriptionContext, model: subscriptionContext.modelId } : {}),
     ...(computer && assignmentPolicy.permissions.computer_use !== 'deny' ? { computer: { botId: computer.botId, ownerId: computer.ownerId, display: computer.display, policyVersion: computer.policyVersion } } : {}),
@@ -302,10 +327,7 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
     ...(taskSecrets ? { taskSecrets } : {}), ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...continuation, codexGoal: goal,
     followUpControl,
-    ...(run.issueId ? withFactoryQuestionDeliveryContext(factoryClaim, {
-      issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly, gitPush: assignmentPolicy.permissions.git_push,
-      repository, branch: publication?.pushBranch, baseBranch: run.baseBranch ?? undefined,
-    }) : {}),
+    ...(run.issueId ? factoryClaim : {}),
     ...skillAssignment, ...benchmarkAssignment, policy: assignmentPolicy, blueprint: ctx.blueprint,
     ...(distribution ? { policySnapshotRequired: distribution.required, policySnapshot: issuePolicySnapshot(distribution, assignmentPolicy) } : {}),
   }, { headers: PRIVATE_NO_STORE })
@@ -325,8 +347,8 @@ async function verifyClaimFence(current: PreparedClaim['run'], tx: ClaimFenceTx,
   if (goal && (definition?.harness !== 'codex' || definition.followUpControl)) return refuse('requeue')
   if (claudeGoal && (!isDeepStrictEqual(definition?.followUpControl, run.agentDefinition?.followUpControl)
     || !matchesClaudeGoalModel(earlier?.agentDefinition, definition) || definition?.pinnedDeviceId !== deviceId || definition.readOnly)) return refuse('requeue')
-  if (current.threadId !== run.threadId || !run.issueId && (current.continuesRunId !== run.continuesRunId ||
-      current.retryOf !== run.retryOf || definition?.projectExecution?.repositoryKey !== (repo.remoteUrl ? repo.repoPath : null)))
+  if (current.threadId !== run.threadId || current.retryOf !== run.retryOf || definition?.inputDigest !== run.agentDefinition?.inputDigest ||
+      !run.issueId && (current.continuesRunId !== run.continuesRunId || definition?.projectExecution?.repositoryKey !== (repo.remoteUrl ? repo.repoPath : null)))
       return refuse('revoked')
   const currentEnvironment = definition?.projectExecution?.environment, workspaceId = current.workspaceId
   if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt
@@ -407,12 +429,7 @@ async function claimAdmittedRun(admitted: AdmittedClaim) {
   return response ?? settleRefusedClaim(refusal, leased)
 }
 
-/**
- * `POST /v1/devices/:deviceId/runs/:runId/claim`: hands the daemon everything
- * it needs to run. 409 means the run is not queued for this device — the
- * daemon's `RunNotPinnedHereError`, and it stops asking. A subscription
- * precondition failure closes its queued run with durable upgrade guidance.
- */
+/** A 409 ends polling for this run. Failed subscription preconditions leave upgrade guidance on the queued run. */
 async function handlePOST(request: Request, { params }: { params: Promise<{ deviceId: string; runId: string }> }) {
   const { deviceId, runId } = await params
   const attributes = cloudStartupRunAttributes(runId)

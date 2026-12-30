@@ -1,7 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { AgentProfileError, type AgentProfile, type AgentProfileScope } from './agent-profile-definition'
+import { AgentProfileError, profileWorkerRole, type AgentProfile, type AgentProfileScope } from './agent-profile-definition'
 import { validateProfileScope, type AgentProfileStore } from './agent-profile-store'
 import {
   BUILTIN_FACTORY_WORKERS,
@@ -10,8 +10,8 @@ import {
   workerArchiveInputSchema,
   workerCreateInputSchema,
   workerUpdateInputSchema,
+  WORKER_STAGE,
   type FactoryWorker,
-  type WorkerCapabilityRole,
   type WorkerCreateInput,
   type WorkerUpdateInput,
 } from './worker-contract'
@@ -25,31 +25,16 @@ function configured(worker: FactoryWorker, settings?: import('./worker-route').W
 
 const BUILTIN_BY_ID = new Map(BUILTIN_FACTORY_WORKERS.map(worker => [worker.id, worker]))
 
-const ROLE_DEFAULT_STAGES: Record<WorkerCapabilityRole, readonly string[]> = {
-  classifier: ['triage'],
-  analyst: ['spec'],
-  implementer: ['implement'],
-  reviewer: ['review'],
-}
-
-function inferCapabilityRole(roles: readonly string[]): WorkerCapabilityRole {
-  const lowered = new Set(roles.map(role => role.trim().toLowerCase()))
-  if (lowered.has('reviewer') || lowered.has('review')) return 'reviewer'
-  if (lowered.has('analyst') || lowered.has('planner') || lowered.has('spec') || lowered.has('research')) return 'analyst'
-  if (lowered.has('classifier') || lowered.has('triage') || lowered.has('triager')) return 'classifier'
-  return 'implementer'
-}
-
 /** Project a persisted content-only `AgentProfile` row into the unified `FactoryWorker` contract. */
 function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
-  const capabilityRole = inferCapabilityRole(profile.roles)
+  const capabilityRole = profileWorkerRole(profile)
   return factoryWorkerSchema.parse({
     id: profile.id,
     name: profile.name,
     description: profile.description,
     kind: 'custom',
     capabilityRole,
-    stageIds: [...ROLE_DEFAULT_STAGES[capabilityRole]],
+    stageIds: [WORKER_STAGE[capabilityRole]],
     conversationMode: 'isolated',
     routing: DEFAULT_WORKER_ROUTING,
     instructions: profile.instructions,
@@ -136,7 +121,8 @@ export async function createWorkspaceWorker(
   }
   const effectiveKey = bodyKey?.toLowerCase() ?? (z.uuid().safeParse(headerKey).success ? headerKey?.toLowerCase() : headerKey)
   const requestId = effectiveKey ? deriveScopedRequestId(scope, effectiveKey) : undefined
-  const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark, input.routing)
+  const stage = input.capabilityRole === 'analyst' ? 'spec' : 'execute'
+  const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark, input.routing, stage)
   return {...agentProfileToWorker(created), routing:input.routing}
 }
 
@@ -156,6 +142,10 @@ export async function updateWorkspaceWorker(
   }
   const id = assertMutableWorkerId(workerId)
   const current = await store.get(scope, id)
+  const role = profileWorkerRole(current)
+  if ((input.capabilityRole && input.capabilityRole !== role) || (input.stageIds.length && input.stageIds[0] !== WORKER_STAGE[role])) {
+    throw new AgentProfileError('agentProfilePinConflict')
+  }
   const updated = await store.update(scope, id, input.version ?? current.version, {
     name: input.name,
     description: input.description ?? current.description,

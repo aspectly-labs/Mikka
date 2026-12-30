@@ -1,9 +1,8 @@
-import { reviewPolicyForRun } from '../tenant-data/factory-attempts'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { JSONContent } from '@tiptap/core'
 import { z } from 'zod'
-import { defaultRunPolicy, readOnlyRunPolicy, legacyApprovalModeSchema, networkAllowSchema, runPolicySchema, storedPermissionsSchema, type PermissionDecision, type RunPolicy } from '@mikka/protocol/agent-policy'
+import { defaultRunPolicy, legacyApprovalModeSchema, networkAllowSchema, runPolicySchema, storedPermissionsSchema, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { runGitIdentitySchema, type RunGitIdentity } from '@mikka/protocol/device'
 import { resolveSettingValue } from '@/lib/settings/registry'
 import { intersectRunPolicy } from '../run-assignment-policy'
@@ -227,29 +226,6 @@ export async function lockCliRunPolicy(
  * existing hierarchy without taking a run lock; admission freezes it later. */
 export function prelockCliRunPolicy(tx: PoolClient, runId: string, userId: string) {
   return lockCliRunPolicy(tx, runId, userId, { freezeHierarchy: false })
-}
-
-/** Capture the source's effective policy while the caller holds policy locks
- * before Factory/issue/run locks. New credentials and harnesses do not inherit
- * a broader worker default, including after later target settings edits. */
-export async function providerContinuationPolicy(tx: PoolClient, userId: string, sourceRunId: string): Promise<RunPolicy> {
-  const { rows: [source] } = await tx.query<{ readOnly: boolean | null; computerUse: PermissionDecision | null }>(`SELECT "agentDefinition"->>'readOnly'='true' AS "readOnly",
-    "agentDefinition"#>>'{policyCeiling,permissions,computer_use}' AS "computerUse"
-    FROM agent_runs WHERE id=$1 AND "userId"=$2`, [sourceRunId, userId])
-  if (!source) throw new Error('agentPolicyUnavailable')
-  const current = await lockCliRunPolicy(tx, sourceRunId, userId)
-  let policy = structuredClone(current.policy)
-  // The generic CLI default is not an independent computer grant. The broker
-  // reauthorizes it, but an existing host ceiling (especially deny) survives.
-  if (source.computerUse) policy.permissions.computer_use = source.computerUse
-  else delete policy.permissions.computer_use
-  if (source.readOnly || policy.readOnly) policy = readOnlyRunPolicy(policy)
-  const { rows: assignments } = await tx.query<{ policy: unknown }>(...reviewPolicyForRun(userId, sourceRunId))
-  for (const assignment of assignments) {
-    policy = intersectRunPolicy(policy, runPolicySchema.parse(assignment.policy))
-    policy = readOnlyRunPolicy(policy)
-  }
-  return policy
 }
 
 export async function policyMemberships(current: Awaited<ReturnType<typeof lockCliAgentPolicy>>, userId: string, signal: AbortSignal, membership: CliMembershipGuard): Promise<MailboxTransactionLease> {

@@ -95,8 +95,8 @@ export class AgentProfileStore {
     await client.query('INSERT INTO factory_agent_profile_versions ("profileId","ownerId","workspaceId",version,definition,skills,digest,action) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [row.id, row.ownerId, row.workspaceId, row.version, JSON.stringify(row.definition), JSON.stringify(row.skills), row.digest, action])
   }
   /** The mark is presentation only: it is outside the definition and its digest, and an unchosen part is derived and stored. */
-  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput, routing?: WorkerRouting) {
-    const definition = contentOnlyAgentProfile(parseAgentProfile(input))
+  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput, routing?: WorkerRouting, stage: 'spec' | 'execute' = 'execute') {
+    const definition = contentOnlyAgentProfile(parseAgentProfile(input), stage)
     const chosen = profileMarkInputSchema.parse(markInput ?? {}), derived = deriveProfileMark(definition)
     const mark = { icon: chosen.icon ?? derived.icon, color: chosen.color ?? derived.color }
     const id = requestId ? z.uuid().parse(requestId) : randomUUID()
@@ -127,13 +127,15 @@ export class AgentProfileStore {
   /** A left-out mark keeps the stored one; null clears a part back to the derived default. */
   async update(scope: AgentProfileScope, id: string, version: number, input: unknown, markInput?: ProfileMarkInput, routing?: WorkerRouting) {
     // Saving keeps the content only; an older row's model settings are dropped.
-    const definition = contentOnlyAgentProfile(parseAgentProfile(input))
+    const content = contentOnlyAgentProfile(parseAgentProfile(input))
     const chosen = markInput === undefined ? undefined : profileMarkInputSchema.parse(markInput)
     z.number().int().positive().parse(version)
     return this.transaction(scope, async client => {
       const current = await readProfileRow(client, scope, id, 'update')
       if (current.archivedAt) throw new AgentProfileError('agentProfileArchived')
       if (current.version !== version) throw new AgentProfileError('agentProfileVersionConflict')
+      // Preserve the locked role even if a legacy Profile client sends a different tag.
+      const definition = { ...content, roles: current.definition.roles }
       // A disconnected old source must not prevent disabling its profile. An
       // unchanged reference set keeps the exact pinned envelope; changing a
       // Skill reference re-resolves against current entitlements.

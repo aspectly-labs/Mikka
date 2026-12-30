@@ -142,7 +142,7 @@ test('run tokens recheck current task, workspace and execution authority', { ski
     assert.deepEqual(await updateOwnIssue(auth, { issueId: shared, title: 'Revoked' }), { error: 'workspaceAccessDenied' })
     assert.equal((await pool.query('SELECT revision FROM issues WHERE id=$1', [shared])).rows[0].revision, before + 1)
   })
-  await t.test('the exported MCP HTTP handler rejects a removed member before report writes', async () => {
+  await t.test('worker MCP allows delivery checks, rejects worker dispatch and refuses reports after removal', async () => {
     const { createServer } = await import('node:http')
     t.mock.module('@/lib/background', { namedExports: { afterJob: () => {} } })
     const { POST } = await import('../../app/api/mcp/route')
@@ -167,11 +167,22 @@ test('run tokens recheck current task, workspace and execution authority', { ski
         authorization: `Bearer ${run.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     })
+    const rpc = async (method: string, params: unknown) => {
+      const response = await request(method, params)
+      assert.equal(response.status, 200)
+      const text = await response.text()
+      return JSON.parse(text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? text)
+    }
     try {
-      const allowed = await request('tools/list', {})
-      assert.equal(allowed.status, 200)
-      const catalogue = await allowed.text()
-      assert.match(catalogue, /update_issue/)
+      const catalogue = await rpc('tools/list', {})
+      const names = catalogue.result.tools.map((tool: { name: string }) => tool.name)
+      assert.ok(names.includes('update_issue') && names.includes('pr_status'))
+      assert.ok(!names.includes('delegate_subagent'))
+      const retired = await rpc('tools/call', { name: 'delegate_subagent', arguments: { task: 'Review the patch', requestKey: 'review' } })
+      assert.equal(retired.error?.code, -32602)
+      const status = await rpc('tools/call', { name: 'pr_status', arguments: {} })
+      const delivery = JSON.parse(status.result.content[0].text)
+      assert.deepEqual([delivery.issueId, delivery.pullRequest, delivery.checks], [shared, null, null])
       const issueRevision = (await pool.query('SELECT revision FROM issues WHERE id=$1', [shared])).rows[0].revision
       const update = await request('tools/call', { name: 'update_issue', arguments: { issueId: shared, title: 'HTTP verified worker update' } })
       assert.equal(update.status, 200)

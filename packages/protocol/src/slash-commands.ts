@@ -429,7 +429,7 @@ export interface HostCommandModelCapabilities {
 }
 
 export interface HostCommandOptions {
-  /** Include coding-thread controls like `/machine`, `/tags`, `/folder`, `/fork`, `/fork-summary`, `/side`. */
+  /** Include coding-thread controls like `/machine`, `/tags`, `/folder`, `/side`. */
   threadSurface?: 'coding' | 'bot'
   /** Whether `/stop` is currently relevant. Emitted only when explicitly `true`. */
   canStop?: boolean
@@ -459,8 +459,6 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
   ]
   if (surface === 'coding') {
     base.push(
-      { name: 'fork', description: 'Fork full history into a new thread', _meta: { source: 'mikka' } },
-      { name: 'fork-summary', description: 'Fork with a summary into a new thread', _meta: { source: 'mikka' } },
       {
         name: 'side',
         description: 'Ask a side question without interrupting',

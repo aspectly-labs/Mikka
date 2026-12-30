@@ -79,15 +79,16 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const auth = foremanAuth(input)
     const session = current ?? (await args.from(address).create({ auth })).session
     await host.bindForemanSession(input, session.id)
-    const message = turn.previousWork || turn.quote != null
-      ? JSON.stringify({ previousWork: turn.previousWork, quote: turn.quote, userMessage: turn.message })
-      : turn.message
+    const { previousWork, quote, message } = turn
+    const context = quote != null ? `Quote from another conversation\n${quote}\n\n`
+      : previousWork ? `Previous Worker report (${previousWork.stage}, ${previousWork.status})\n${previousWork.summary}\n\n`
+        : undefined
     let delivery
     try {
-      delivery = await session.send(message, {
+      delivery = await session.send(context ? [{ type: 'text', text: context }, { type: 'text', text: message }] : message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
-        outputSchema: z.toJSONSchema(turn.quote == null ? foremanReply : foremanReply.extend({
-          kind: foremanReply.shape.kind.exclude(['execution']),
+        outputSchema: z.toJSONSchema(quote == null ? foremanReply : foremanReply.extend({
+          kind: foremanReply.shape.kind.exclude(['execution', 'research']),
         })) as Parameters<Session['send']>[1]['outputSchema'],
       })
     } catch (error) {

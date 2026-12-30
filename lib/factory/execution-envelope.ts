@@ -21,7 +21,7 @@ const ANSWER_PERMITTED_STAGES = new Set<FactoryStage>(['clarify', 'execute'])
 
 /**
  * Unified Warp Factory execution envelope attached across all execution entrypoints
- * (Side Thread / Local Fork, Group Chat, Automation, Web Subagent, Direct Thread).
+ * (Group Chat, Automation, Web Subagent, Direct Thread).
  */
 export const factoryExecutionEnvelopeSchema = z.strictObject({
   version: z.literal(FACTORY_EXECUTION_ENVELOPE_VERSION),

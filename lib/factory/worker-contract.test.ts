@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { EVE_FACTORY_CONTRACT_VERSION, eveFactoryPlanSchema } from '../eve/factory/contract'
-import { eveFactoryConversationAddress, eveFactoryScopeAuth, eveFactorySessionAuth } from '../eve/factory/session'
 import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
-import { FactoryError } from './contract'
 import {
   BUILTIN_FACTORY_WORKERS,
   factoryWorkerSchema,
-  resolveWorkerExecutionRoute,
   resolveWorkerForStage,
   workerCreateInputSchema,
   workerUpdateInputSchema,
@@ -30,7 +26,7 @@ test('built-in Factory workers cover all 4 core work stages with implementer per
   assert.equal(BUILTIN_FACTORY_WORKERS.find(w => w.id === 'reviewer')?.conversationMode, 'isolated')
 })
 
-test('fail-closed worker contract invariants reject persistent reviewer, device eve_factory/provider, and unpersisted custom overrides', () => {
+test('fail-closed worker contract invariants reject persistent reviewers, unsupported harnesses and unpersisted overrides', () => {
   // Reviewer cannot use persistent conversation mode on any schema.
   const persistentReviewer = {
     id: 'custom-reviewer',
@@ -59,7 +55,6 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
     false,
   )
 
-  // eve_factory and any provider route execute on cloud only (reject place === 'device').
   const workerWithRouting = (routing: Record<string, unknown>) =>
     factoryWorkerSchema.safeParse({
       id: 'worker-a',
@@ -70,7 +65,7 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
     })
   assert.equal(workerWithRouting({ harness: 'eve_factory', place: 'device', provider: 'openrouter' }).success, false)
   assert.equal(workerWithRouting({ harness: 'inherit', place: 'device', provider: 'openrouter' }).success, false)
-  assert.equal(workerWithRouting({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }).success, true)
+  assert.equal(workerWithRouting({ harness: 'eve_factory', place: 'cloud' }).success, false)
   assert.equal(workerWithRouting({ harness: 'codex', place: 'cloud', provider: 'openrouter' }).success, false)
 
   // Custom worker mutations reject non-default fields that content-only AgentProfileStore does not persist.
@@ -86,10 +81,17 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
   }
   checkCustomRejection({ routing: { harness: 'codex', place: 'cloud' } }, 'routing')
   checkCustomRejection({ conversationMode: 'persistent' }, 'conversationMode')
-  checkCustomRejection({ capabilityRole: 'analyst' }, 'capabilityRole')
+  for (const capabilityRole of ['reviewer', 'classifier', 'planner']) checkCustomRejection({ capabilityRole }, 'capabilityRole')
+  checkCustomRejection({ capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds')
+  checkCustomRejection({ capabilityRole: 'implementer', stageIds: ['spec'] }, 'stageIds')
   checkCustomRejection({ stageIds: ['review'] }, 'stageIds')
 
-  // Default content-only custom worker payload succeeds (including echoing default stageIds: ['implement']).
+  // Creation defaults to implementation. A partial edit must not change a planner's role.
+  assert.equal(workerCreateInputSchema.parse({ name: 'New' }).capabilityRole, 'implementer')
+  assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst' }).success)
+  assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
+  assert.ok(workerUpdateInputSchema.safeParse({ name: 'Revised', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
+  assert.ok(!('capabilityRole' in workerUpdateInputSchema.parse({ name: 'Revised' })))
   assert.equal(workerCreateInputSchema.safeParse({ name: 'Content Only', instructions: 'Be strict.' }).success, true)
   assert.equal(workerUpdateInputSchema.safeParse({ version: 1, name: 'Content Only', stageIds: ['implement'] }).success, true)
 
@@ -98,12 +100,17 @@ test('fail-closed worker contract invariants reject persistent reviewer, device 
   assert.equal(workerCreateInputSchema.safeParse({ name: 'Extra', token: 'secret' }).success, false)
 })
 
-test('a Worker must inherit or select one concrete model account', () => {
+test('a Worker selects a concrete location, registered Agent and model account', () => {
   const source = { kind: 'api_key', keyId: randomUUID() }
-  const model = { harness: 'codex', model: 'gpt-5' }
+  const model = { harness: 'codex', model: 'gpt-5', place: 'cloud' }
   const valid = (routing: unknown) => workerUpdateInputSchema.safeParse({ version: 1, routing }).success
-  assert.ok(valid({ harness: 'inherit' }))
+  assert.equal(valid({ harness: 'inherit' }), false)
   assert.ok(valid({ ...model, source }))
+  const local = { ...model, source, place: 'device', deviceId: randomUUID() }
+  assert.equal(valid(local), false)
+  assert.equal(valid({ ...model, source, deviceId: local.deviceId }), false)
+  assert.equal(valid({ ...model, source, place: 'inherit' }), false)
+  assert.ok(valid({ ...local, agentId: randomUUID() }))
   assert.ok(valid({ ...model, source: { kind: 'subscription', connectionId: randomUUID() } }))
   for (const incomplete of [model, { source }, { ...model, source: { kind: 'credits' } },
     { ...model, source: { ...source, connectionId: randomUUID() } }, { ...model, source: { ...source, keyId: 'default' } }])
@@ -123,128 +130,4 @@ test('resolveWorkerForStage maps internal and blueprint stages and leaves human 
   for (const humanStage of ['approval', 'publish', 'handoff']) {
     assert.equal(resolveWorkerForStage(humanStage), null)
   }
-})
-
-test('resolveWorkerExecutionRoute reuses #3081 matrix and refuses eve_factory on device', () => {
-  const mkWorker = (routing: Record<string, unknown>) =>
-    factoryWorkerSchema.parse({
-      id: 'route-test',
-      name: 'Route Test',
-      kind: 'custom',
-      capabilityRole: 'implementer',
-      routing,
-    })
-
-  assert.equal(
-    resolveWorkerExecutionRoute(mkWorker({ harness: 'inherit', place: 'inherit' }), { place: 'cloud', harness: 'claude_code' }).routeId,
-    'cloud.claude_code',
-  )
-  assert.equal(
-    resolveWorkerExecutionRoute(mkWorker({ harness: 'codex', place: 'device' }), { place: 'cloud', harness: 'claude_code' }).routeId,
-    'device.codex',
-  )
-  assert.equal(
-    resolveWorkerExecutionRoute(mkWorker({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }), { place: 'cloud' }).routeId,
-    'cloud.eve_factory',
-  )
-
-  // eve_factory with inherited device place refuses fail-closed!
-  assert.throws(
-    () => resolveWorkerExecutionRoute(mkWorker({ harness: 'eve_factory', place: 'inherit', provider: 'openrouter' }), { place: 'device' }),
-    (error: unknown) => error instanceof FactoryError && error.code === 'factoryRouteUnavailable',
-  )
-})
-
-test('Eve keeps sessions per attempt and rejects reviewer requests for persistent access', () => {
-  const basePlan = {
-    version: EVE_FACTORY_CONTRACT_VERSION,
-    role: 'implementer' as const,
-    provider: 'openrouter',
-    model: 'openrouter/vendor/model-a',
-    effort: null,
-    sessionOpens: 0,
-    sessionId: null,
-    deliveryId: null,
-    capabilityLimitations: [],
-    releasedWhileWaiting: true as const,
-  }
-
-  // Omitted conversationMode defaults to isolated for backwards compatibility.
-  const parsedDefault = eveFactoryPlanSchema.parse(basePlan)
-  assert.equal(parsedDefault.conversationMode, 'isolated')
-
-  // Implementer may declare persistent mode on contract schema with workerId.
-  const parsedPersistent = eveFactoryPlanSchema.parse({
-    ...basePlan,
-    workerId: 'implementer',
-    conversationMode: 'persistent',
-  })
-  assert.equal(parsedPersistent.conversationMode, 'persistent')
-  assert.equal(parsedPersistent.workerId, 'implementer')
-
-  // Reviewer + persistent fails closed on BOTH eveFactoryPlanSchema and eveFactorySessionSchema!
-  assert.equal(
-    eveFactoryPlanSchema.safeParse({
-      ...basePlan,
-      role: 'reviewer',
-      workerId: 'reviewer',
-      conversationMode: 'persistent',
-    }).success,
-    false,
-  )
-  assert.equal(
-    eveFactorySessionAuth({
-      authenticator: 'mikka',
-      principalType: 'user',
-      principalId: 'owner-1',
-      attributes: {
-        surface: 'factory',
-        eveFactory: JSON.stringify({
-          version: EVE_FACTORY_CONTRACT_VERSION,
-          runId: randomUUID(),
-          taskId: randomUUID(),
-          attemptId: randomUUID(),
-          role: 'reviewer',
-          provider: 'openrouter',
-          model: 'openrouter/vendor/model-a',
-          effort: null,
-          readOnly: true,
-          workerId: 'reviewer',
-          conversationMode: 'persistent',
-        }),
-      },
-    }),
-    null,
-  )
-
-  // Stored plans can express native continuity. The Eve session itself
-  // must always identify a single attempt, including for implementers.
-  const taskId = randomUUID()
-  const attempt1 = randomUUID()
-  const address = { ownerId: 'owner-1', workspaceId: 'ws-1', taskId, attemptId: attempt1 }
-  const first = eveFactoryConversationAddress(address)
-  assert.equal(first, JSON.stringify(['mikka-factory', 'owner-1', 'ws-1', taskId, attempt1]))
-  assert.notEqual(first, eveFactoryConversationAddress({ ...address, attemptId: randomUUID() }))
-
-  const implAuth = eveFactoryScopeAuth('owner-1', { botId: randomUUID(), workspaceId: randomUUID() }, {
-    ...parsedPersistent,
-    runId: randomUUID(),
-    taskId,
-    attemptId: attempt1,
-    readOnly: false,
-  })
-  assert.equal(eveFactorySessionAuth(implAuth)?.workerId, 'implementer')
-  assert.equal(eveFactorySessionAuth(implAuth)?.conversationMode, 'isolated')
-
-  const reviewerAuth = eveFactoryScopeAuth('owner-1', { botId: randomUUID(), workspaceId: randomUUID() }, {
-    ...parsedDefault,
-    role: 'reviewer',
-    workerId: 'reviewer',
-    conversationMode: 'persistent',
-    runId: randomUUID(),
-    taskId,
-    attemptId: attempt1,
-    readOnly: true,
-  })
-  assert.equal(eveFactorySessionAuth(reviewerAuth)?.conversationMode, 'isolated')
 })

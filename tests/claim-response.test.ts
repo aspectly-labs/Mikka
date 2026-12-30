@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, deviceClaimSchema, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_INPUT_CONTEXT_HEADER, runInputBlockLimit, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, deviceClaimSchema, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
@@ -16,9 +16,11 @@ import { policyDistributionContext } from '../lib/agent-tool-approval/policy-dis
 import { verifyPolicySnapshot } from '@mikka/protocol/node-policy-snapshot'
 import { POST } from '../app/v1/devices/[deviceId]/runs/[runId]/claim/route'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
+import { digest } from '../lib/agent-kit/definition'
+import { factoryEventId } from '../lib/factory/event-id'
 import { freezeWorkerDefinition } from '../lib/agent-kit/worker'
 import { AgentProfileAdmissionError } from '../lib/factory/profile-admission'
-import { AgentProfileError } from '../lib/factory/agent-profile-definition'
+import { AgentProfileError, builtinAgentProfileSelection } from '../lib/factory/agent-profile-definition'
 import { profileNativeSessionMatches } from '../lib/factory/profile-native-session'
 import { resolveBlueprintIntake } from '../lib/factory/blueprint-engine'
 import { blueprintDigest, CORE_FACTORY_BLUEPRINT } from '../lib/factory/blueprint-spec'
@@ -64,7 +66,7 @@ function fixture() {
     cloud: undefined as { subscription?: unknown } | undefined,
     workspace: { id: workspaceId, kind: 'team', ownerId: 'owner' },
     rootRunId: 'root-run' as string | null,
-    run: { id:'run',threadId:'work-thread' as string | null,userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,claimRequeues:0,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
+    run: { id:'run',threadId:randomUUID() as string | null,userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,claimRequeues:0,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
     issue: {id:'issue',userId:'owner',workspaceId,ownershipState:'bound',scope:'workspace',linearSyncPolicy:'explicit',linearSyncBlocked:false,content:{type:'doc'}},
     device: {id:'device',ownerId:'member',enabled:true,sessionOpenedAt:new Date() as Date|null,sessionClosedAt:null as Date|null,kind:'local',protocolVersion:DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true}] as {harness:string;installed:boolean;toolApproval:boolean;claudeGoal?:true}[]},
     agent: {id:'agent',userId:'member',deviceId:'device',harness:'codex'},
@@ -75,8 +77,8 @@ function fixture() {
     publication: {pushBranch:'synthetic-claim-branch',policy:defaultRunPolicy()},
     checkpoint: null as RunCheckpoint | null,
     strictRecovery: false,
-    lost: undefined as {deviceId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code';model?:string;apiKey?:{keyId:string;model:string};followUpControl?:{kind:'slash';name:string;args?:string}}|null}|undefined,
-    historicalReplyVersion:false,
+    inputCapability: true,
+    lost: undefined as {deviceId:string;deviceRepoId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code';model?:string;apiKey?:{keyId:string;model:string};followUpControl?:{kind:'slash';name:string;args?:string}}|null}|undefined,
     preparation:[] as string[],
     modelAdmissionCalls:[] as {scope:{workspaceId:string;ownerId:string};model:string}[],
     subscriptionAdmissionCalls:[] as {scope:{workspaceId:string;ownerId:string};model:string;route:string}[],
@@ -138,7 +140,20 @@ function fixture() {
   Object.assign(globalThis,{claimResponseProbe:probe})
   return probe
 }
+function freezeFixtureInput(probe: ReturnType<typeof fixture>) {
+  // Issue fixtures carry the same immutable input binding as the Factory queue.
+  // Explicit input scenarios own their receipt, including intentional absence.
+  const definition = (probe.run as { agentDefinition?: { harness?: string; inputDigest?: string } }).agentDefinition
+  if (probe.run.issueId && probe.assignment && definition?.harness && !definition.inputDigest && !Object.hasOwn(probe, 'input')) {
+    const input = { prompt: probe.run.prompt, inputContext: [] }
+    const hash = digest(input)
+    Object.assign(probe.run, { agentDefinition: { ...definition, inputDigest: hash } })
+    Object.assign(probe, { input, inputEvent: factoryEventId('worker-input', probe.assignment.taskId + ':' + hash) })
+  }
+}
+
 async function claim(probe: ReturnType<typeof fixture>, preparation = preparedClaim, expectsProjectAdmission = true) {
+  freezeFixtureInput(probe)
   const diagnostics: unknown[][] = []
   const errors = mock.method(console, 'error', (...args: unknown[]) => { diagnostics.push(args) })
   const subscription = Boolean(probe.cloud?.subscription)
@@ -156,6 +171,7 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = preparedCl
     ...(probe.strictRecovery && { [RECOVERY_WORKTREE_HEADER]: '1' }),
     ...(probe.policyCapability && { [POLICY_SNAPSHOT_HEADER]: probe.policyCapability }),
     ...((probe.credentialCapability || (subscription && !probe.withoutSubscriptionCredentialCapability)) && { [RUN_CREDENTIALS_HEADER]: '1' }),
+    ...(probe.inputCapability && { [RUN_INPUT_CONTEXT_HEADER]: '1' }),
     [MODEL_CREDENTIAL_HEADER]: '1',
     ...(probe.subscriptionGatewayCapability && { [SUBSCRIPTION_GATEWAY_HEADER]: '1' }),
     ...(probe.portableWorkspaceCapability && { [PORTABLE_TASK_WORKSPACE_HEADER]: '1' }),
@@ -215,6 +231,7 @@ function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' |
 }
 
 function claimHistory(probe: ReturnType<typeof fixture>) {
+  freezeFixtureInput(probe)
   return structuredClone({ run: probe.run, issue: probe.issue, publication: probe.publication, checkpoint: probe.checkpoint })
 }
 
@@ -236,6 +253,41 @@ test('claims without a saved worker never discover a current login or issue cred
 })
 
 for (const harness of ['codex', 'claude_code'] as const) {
+  test(`a ${harness} Worker may use only its selected local CLI with no gateway, key, or subscription lease`, async () => {
+    for (const scenario of ['selected', 'missing capability', 'model removed', 'effort removed', 'wrong agent', 'cloud']) {
+      const probe = fixture()
+      const model = 'fixture-native', source = { kind: 'local_cli' } as const
+      const entry = { id: scenario === 'wrong agent' ? 'other-agent' : probe.run.agentId, harness, model, source }
+      const agentProfile = builtinAgentProfileSelection({ ownerId: probe.run.userId, workspaceId }, entry)
+      const definition = { harness, model, agentProfile, modelSource: source.kind, pinnedDeviceId: probe.device.id,
+        modelDispatch: { entry, location: 'local', mode: 'picked', effort: 'high' } }
+      Object.assign(probe.run, { agentDefinition: definition })
+      Object.assign(probe.device, { kind: scenario === 'cloud' ? 'cloud' : 'local',
+        harnesses: [{ harness, installed: true, toolApproval: true, localCli: scenario !== 'missing capability',
+          modelSlots: [{ model: scenario === 'model removed' ? 'other' : model, slot: 'fixture', name: model,
+            efforts: scenario === 'effort removed' ? ['low'] : ['high'] }] }] })
+      const response = await claim(probe, scenario === 'selected' ? preparedClaim : [])
+      const result = await response.json()
+      if (scenario === 'selected') {
+        assert.equal(response.status, 200)
+        const body = deviceClaimSchema.parse(result)
+        assert.equal(body.localCli, true)
+        assert.equal(body.model, model)
+        assert.equal(body.effort, 'high')
+        assert.equal(body.blueprint?.workerId, 'implementer')
+        for (const field of ['modelCredential', 'subscriptionBinding', 'subscriptionContext', 'subscriptionLease'])
+          assert.equal(Object.hasOwn(result, field), false)
+      } else {
+        assert.equal(response.status, 409, scenario)
+        assert.equal(result.code, 'executionAccountUnavailable', scenario)
+        assert.equal(probe.run.leaseExpiresAt, null)
+      }
+      assert.deepEqual(probe.localBindingLookups, [])
+      assert.deepEqual(probe.subscriptionGatewayGrants, [])
+      assert.deepEqual(probe.nativeContextCalls, [])
+    }
+  })
+
   test(`a bound ${harness} worker receives its matching gateway for credits and API keys`, async () => {
     for (const kind of ['credits', 'api_key']) {
       const probe = fixture()
@@ -371,6 +423,13 @@ function boundKey(probe: ReturnType<typeof fixture>) {
   return { keyId: '53100000-0000-4000-8000-000000000004', model: 'fixture-model' }
 }
 
+function keyWorker(probe: ReturnType<typeof fixture>, harness: 'codex' | 'claude_code' = 'codex') {
+  const apiKey = boundKey(probe)
+  const agentProfile = builtinAgentProfileSelection({ ownerId: probe.run.userId, workspaceId },
+    { id: apiKey.keyId, harness, model: apiKey.model, source: { kind: 'api_key', keyId: apiKey.keyId } })
+  return { harness, model: apiKey.model, apiKey, agentProfile }
+}
+
 test('a Goal continuation requires its original native session across device and Environment changes', async () => {
   for (const relocation of ['none', 'device', 'environment'] as const) {
     const probe = fixture()
@@ -382,9 +441,9 @@ test('a Goal continuation requires its original native session across device and
       environment.environment = { ...environment.environment!, harness: 'codex' }
       probe.device.harnesses = [{ harness: 'codex', installed: true, toolApproval: true }]
     }
-    Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', apiKey: boundKey(probe), codexGoal: goal, projectExecution: environment } })
-    probe.lost = { deviceId: relocation === 'device' ? 'old-device' : 'device', sessionId: 'native-original',
-      agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: { harness: 'codex', apiKey: boundKey(probe) } }
+    Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { ...keyWorker(probe), codexGoal: goal, projectExecution: environment } })
+    probe.lost = { deviceRepoId: 'repo', deviceId: relocation === 'device' ? 'old-device' : 'device', sessionId: 'native-original',
+      agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: keyWorker(probe) }
     const before = claimHistory(probe)
     const response = relocation === 'none' ? await claim(probe) : await claim(probe, [])
     if (relocation === 'none') {
@@ -408,13 +467,12 @@ test('Claude Goal claims only against its original device and frozen session', a
       ...(scenario !== 'old-report' ? { claudeGoal: true } : {}) }]
     probe.agent.harness = 'claude_code'
     Object.assign(probe.run, { continuesRunId: 'parent',
-      agentDefinition: { harness: 'claude_code', pinnedDeviceId: 'device', model: 'fixture-model',
-        apiKey: boundKey(probe),
+      agentDefinition: { ...keyWorker(probe, 'claude_code'), pinnedDeviceId: 'device',
         ...(scenario !== 'lost-control' ? { followUpControl: control } : {}) } })
     probe.lost = {
-      deviceId: scenario === 'moved' ? 'old-device' : 'device', sessionId: 'claude-native-original',
+      deviceRepoId: 'repo', deviceId: scenario === 'moved' ? 'old-device' : 'device', sessionId: 'claude-native-original',
       agentId: 'agent', baseBranch: scenario === 'changed-base' ? 'older-base' : probe.run.baseBranch,
-      agentDefinition: { harness: 'claude_code', model: scenario === 'changed-model' ? 'old-model' : 'fixture-model',
+      agentDefinition: { ...keyWorker(probe, 'claude_code'), model: scenario === 'changed-model' ? 'old-model' : 'fixture-model',
         apiKey: { ...boundKey(probe), ...(scenario === 'changed-key' ? { keyId: randomUUID() } : {}) },
         ...(scenario === 'lost-control' ? { followUpControl: control } : {}) },
     }
@@ -442,9 +500,9 @@ test('an earlier Goal-capable daemon cannot claim a Goal with prior usage', asyn
   probe.goalCapability = true
   const goal = { id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000,
     priorUsage: { tokensUsed: 400, timeUsedSeconds: 10 } }
-  Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', codexGoal: goal, apiKey: boundKey(probe) } })
-  probe.lost = { deviceId: 'device', sessionId: 'native-original', agentId: 'agent', baseBranch: probe.run.baseBranch,
-    agentDefinition: { harness: 'codex', apiKey: boundKey(probe) } }
+  Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { ...keyWorker(probe), codexGoal: goal } })
+  probe.lost = { deviceRepoId: 'repo', deviceId: 'device', sessionId: 'native-original', agentId: 'agent', baseBranch: probe.run.baseBranch,
+    agentDefinition: keyWorker(probe) }
   const before = claimHistory(probe)
   const refused = await claim(probe, [], false)
   assert.equal(refused.status, 409)
@@ -549,7 +607,9 @@ test('revoked task access keeps issue_unavailable ahead of policy and claim prep
 function frozenSubscription(probe: ReturnType<typeof fixture>, selection: 'explicit' | 'auto' | 'historical' = 'explicit') {
   const binding = { id: randomUUID(), ownerId: 'member', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' }
   const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Review only', prompt: probe.run.prompt,
-    parent: null, executionId: null, subscription: binding, model: selection === 'explicit' ? binding.modelId : undefined })
+    parent: null, executionId: null, subscription: binding, model: selection === 'explicit' ? binding.modelId : undefined,
+    agentProfile: selection === 'explicit' ? builtinAgentProfileSelection({ ownerId: probe.run.userId, workspaceId },
+      { id: binding.id, harness: 'codex', model: binding.modelId, source: { kind: 'subscription', connectionId: randomUUID() } }) : undefined })
   if (selection === 'historical') delete definition.cliModelSelection
   Object.assign(probe.run, { agentDefinition: definition })
   probe.agent.harness = 'claude_code'
@@ -965,7 +1025,7 @@ test('credential failure ends only its own preparing lease without exposing diag
 test('known unavailable or stale recovery blocks before leases, worker credentials or an old-client assignment', async () => {
   for (const unavailable of [true, false]) {
     const probe=fixture();probe.run.retryOf='lost-parent'
-    probe.lost={deviceId:'device',sessionId:'old-machine-session',agentId:'agent',agentDefinition:null}
+    probe.lost={deviceRepoId:'repo',deviceId:'device',sessionId:'old-machine-session',agentId:'agent',agentDefinition:null}
     probe.checkpoint={baseCommit:'a'.repeat(40),patch:'synthetic-empty-snapshot',files:1,
       takenAt:new Date(Date.now()-(unavailable ? 0 : 31*60_000)).toISOString(),
       ...(unavailable ? {unavailableReason:'too_large' as const} : {})}
@@ -983,7 +1043,7 @@ test('a missing source definition prevents session reuse even on the original de
   for(const sameDevice of [true,false]) {
     const probe=fixture();probe.run.retryOf='lost-parent'
     probe.checkpoint=validCheckpoint()
-    probe.lost={deviceId:sameDevice ? 'device' : 'old-device',sessionId:'old-machine-session',agentId:'agent',agentDefinition:null}
+    probe.lost={deviceRepoId:'repo',deviceId:sameDevice ? 'device' : 'old-device',sessionId:'old-machine-session',agentId:'agent',agentDefinition:null}
     const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
     const body=await response.json()
@@ -994,16 +1054,22 @@ test('a missing source definition prevents session reuse even on the original de
   }
 })
 
-test('native session continuity without a Profile still requires the same execution account', () => {
-  const common = { harness: 'codex' as const, instructions: 'Work on this task', prompt: 'Update the docs', parent: null, executionId: null }
-  const subscription = (id: string) => freezeWorkerDefinition({ ...common, subscription: { id, modelId: 'gpt-5', route: 'codex_cli' } })
-  const key = (keyId: string, model = 'gpt-5') => freezeWorkerDefinition({ ...common, apiKey: { keyId, model } })
+test('native continuity requires the same admitted Worker, model and account', () => {
+  const scope = { ownerId: 'member', workspaceId }
+  const common = { harness: 'codex' as const, model: 'gpt-5', instructions: 'Work on this task', prompt: 'Update the docs', parent: null, executionId: null }
+  const subscription = (id: string) => freezeWorkerDefinition({ ...common, subscription: { id, modelId: common.model, route: 'codex_cli' },
+    agentProfile: builtinAgentProfileSelection(scope, { id, harness: 'codex', model: common.model, source: { kind: 'subscription', connectionId: id } }) })
+  const key = (keyId: string, model = 'gpt-5') => freezeWorkerDefinition({ ...common, model, apiKey: { keyId, model },
+    agentProfile: builtinAgentProfileSelection(scope, { id: keyId, harness: 'codex', model, source: { kind: 'api_key', keyId } }) })
   const first = randomUUID(), second = randomUUID()
+  const model = 'openai/gpt-5'
   const accounts = [subscription(first), subscription(second), key(first), key(second),
-    freezeWorkerDefinition({ ...common, credits: { model: 'openai/gpt-5' } })]
+    freezeWorkerDefinition({ ...common, model, credits: { model },
+      agentProfile: builtinAgentProfileSelection(scope, { id: 'paid', harness: 'codex', model, source: { kind: 'credits' } }) })]
   for (const harness of ['codex', 'claude_code'] as const) {
-    const unbound = freezeWorkerDefinition({ ...common, harness })
+    const unbound = freezeWorkerDefinition({ ...common, harness, apiKey: { keyId: first, model: common.model } })
     assert.equal(profileNativeSessionMatches(unbound, structuredClone(unbound)), false)
+    assert.equal(profileNativeSessionMatches(unbound, key(first)), false)
   }
   const ambiguous = { ...key(first), subscription: subscription(second).subscription }
   const blank = { ...key(first), apiKey: { keyId: ' ', model: 'gpt-5' } }
@@ -1012,7 +1078,10 @@ test('native session continuity without a Profile still requires the same execut
     assert.equal(profileNativeSessionMatches(source, null), false)
     for (const target of accounts) assert.equal(profileNativeSessionMatches(source, structuredClone(target)), source === target)
   }
-  assert.equal(profileNativeSessionMatches(key(first), key(first, 'gpt-5-mini')), true)
+  assert.equal(profileNativeSessionMatches(key(first), key(first, 'gpt-5-mini')), false)
+  const foreign = key(first)
+  foreign.agentProfile!.scope = { ...scope, workspaceId: randomUUID() }
+  assert.equal(profileNativeSessionMatches(key(first), foreign), false)
 })
 
 test('a device and harness alone never prove who owns the previous native session', async () => {
@@ -1020,7 +1089,7 @@ test('a device and harness alone never prove who owns the previous native sessio
     const probe = fixture()
     Object.assign(probe.run, retry ? { retryOf: 'parent' } : { continuesRunId: 'parent' })
     if (retry) probe.checkpoint = validCheckpoint()
-    probe.lost = { deviceId: 'device', sessionId: 'unbound-session', agentId: 'agent',
+    probe.lost = { deviceRepoId: 'repo', deviceId: 'device', sessionId: 'unbound-session', agentId: 'agent',
       baseBranch: probe.run.baseBranch, agentDefinition: { harness: 'codex' } }
     const response = await claim(probe, retry ? ['question-retry', 'checkpoint', ...preparedClaim] : preparedClaim)
     assert.equal(response.status, 200)
@@ -1037,25 +1106,57 @@ test('a changed subscription keeps the parent work but starts a fresh native ses
     const binding = frozenSubscription(probe)
     Object.assign(probe.run, retry ? { retryOf: 'parent' } : { continuesRunId: 'parent' })
     if (retry) probe.checkpoint = validCheckpoint()
-    const previous = { harness: 'codex' as const, model: binding.modelId,
+    const { agentProfile } = (probe.run as typeof probe.run & { agentDefinition: ReturnType<typeof freezeWorkerDefinition> }).agentDefinition
+    const previous = { harness: 'codex' as const, model: binding.modelId, agentProfile,
       subscription: { bindingId: sameAccount ? binding.id : randomUUID(), modelId: binding.modelId, route: binding.route } }
-    probe.lost = { deviceId: 'device', sessionId: 'previous-session', agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: previous }
+    probe.lost = { deviceRepoId: 'repo', deviceId: 'device', sessionId: 'previous-session', agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: previous }
     const response = await claim(probe, retry ? ['question-retry', 'checkpoint', ...preparedLocalSubscription] : preparedLocalSubscription)
     assert.equal(response.status, 200)
     const body = await response.json()
     assert.equal(body.subscriptionBinding.bindingId, binding.id)
     assert.equal(body.continuesRunId, 'parent')
     assert.equal(body.resumeSessionId, sameAccount ? 'previous-session' : undefined)
+    assert.equal(body.threadId, probe.run.threadId)
     if (retry) assert.deepEqual(body.resumeFrom, probe.checkpoint)
+  }
+})
+
+test('retry preserves the full frozen request and adds exactly one block only to fresh input', async () => {
+  for (const scenario of ['fresh', 'no capability', 'missing', 'tampered', 'no room'] as const) {
+    const probe = fixture()
+    probe.run.retryOf = 'lost-parent'
+    probe.checkpoint = validCheckpoint()
+    probe.lost = { deviceRepoId: 'repo', deviceId: 'device', sessionId: 'original-session', agentId: 'agent', agentDefinition: null }
+    probe.inputCapability = scenario !== 'no capability'
+    const ending = '\n\n## This run is a retry\n必须保留🧪'
+    const input = { prompt: 'x'.repeat(100_000 - ending.length) + ending,
+      inputContext: Array.from({ length: runInputBlockLimit - Number(scenario !== 'no room') }, (_, i) => ({ kind: 'message', text: String(i) })) }
+    const hash = digest(input)
+    if (scenario === 'tampered') input.prompt = 'Untrusted replacement'
+    Object.assign(probe, { input: scenario === 'missing' ? undefined : input, inputEvent: factoryEventId('worker-input', probe.assignment!.taskId + ':' + hash) })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', apiKey: boundKey(probe), inputDigest: hash } })
+    const response = await claim(probe, ['question-retry', 'checkpoint', ...(scenario === 'fresh' ? preparedClaim : preparedClaim.slice(0, 4))])
+    const body = await response.json()
+    if (scenario !== 'fresh') {
+      assert.equal(response.status, 409, scenario)
+      assert.equal(probe.run.status, 'queued')
+      assert.equal(probe.run.leaseExpiresAt, null)
+      for (const field of ['inputContext', 'prompt', 'modelCredential', 'mcp']) assert.equal(Object.hasOwn(body, field), false)
+      continue
+    }
+    assert.equal(response.status, 200)
+    assert.equal(body.resumeSessionId, undefined)
+    assert.equal(body.prompt, input.prompt)
+    assert.deepEqual(body.inputContext, [...input.inputContext, { kind: 'recovery', text: body.followUp }])
+    assert.ok(!body.followUp.includes(ending))
   }
 })
 
 test('a strict same-Agent continuation can use its original worktree without a usable checkpoint',async()=>{
   for(const snapshot of ['missing','stale','unavailable'] as const) {
     const probe=fixture();probe.run.retryOf='lost-parent';probe.strictRecovery=true
-    const apiKey = boundKey(probe)
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', apiKey } })
-    probe.lost={deviceId:'device',sessionId:'original-session',agentId:'agent',agentDefinition:{harness:'codex',apiKey}}
+    Object.assign(probe.run, { agentDefinition: keyWorker(probe) })
+    probe.lost={deviceRepoId:'repo',deviceId:'device',sessionId:'original-session',agentId:'agent',agentDefinition:keyWorker(probe)}
     if(snapshot!=='missing')probe.checkpoint={...validCheckpoint(),...(snapshot==='stale' ? {takenAt:new Date(Date.now()-31*60_000).toISOString()} : {unavailableReason:'too_large' as const})}
     const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
@@ -1063,22 +1164,27 @@ test('a strict same-Agent continuation can use its original worktree without a u
     assert.equal(body.requireWorktreeContinuation,true)
     assert.equal(body.continuesRunId,'lost-parent')
     assert.equal(body.resumeSessionId,'original-session')
+    assert.equal(body.prompt, probe.run.prompt)
+    assert.match(body.followUp, /machine disconnected/)
+    assert.deepEqual(body.inputContext, [{ kind: 'recovery', text: body.followUp }])
     assert.equal(body.resumeFrom,undefined)
   }
 })
 
-test('frozen retry harnesses take precedence and an unrecorded different Agent cannot supply a native session',async()=>{
+test('a retry can use only the original Agent, checkout and harness for a native session',async()=>{
   for(const source of [
     {agentId:'agent',agentDefinition:{harness:'codex' as const},resumes:true},
     {agentId:'agent',agentDefinition:{harness:'claude_code' as const},resumes:false},
-    {agentId:'other-agent',agentDefinition:{harness:'codex' as const},resumes:true},
+    {agentId:'other-agent',agentDefinition:{harness:'codex' as const},resumes:false},
+    {agentId:'agent',deviceRepoId:'another-checkout',agentDefinition:{harness:'codex' as const},resumes:false},
     {agentId:'other-agent',agentDefinition:null,resumes:false},
     {agentId:'agent',agentDefinition:{},resumes:false},
   ]) {
     const probe=fixture();probe.run.retryOf='lost-parent';probe.checkpoint=validCheckpoint()
-    const apiKey = boundKey(probe)
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', apiKey } })
-    probe.lost={deviceId:'device',sessionId:'source-session',agentId:source.agentId,agentDefinition:source.agentDefinition && { ...source.agentDefinition, apiKey }}
+    const worker = keyWorker(probe)
+    Object.assign(probe.run, { agentDefinition: worker })
+    probe.lost={deviceRepoId:source.deviceRepoId??'repo',deviceId:'device',sessionId:'source-session',agentId:source.agentId,
+      agentDefinition:source.agentDefinition && { ...worker, harness:source.agentDefinition.harness }}
     const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
     const body=await response.json()
@@ -1092,7 +1198,7 @@ test('frozen retry harnesses take precedence and an unrecorded different Agent c
 test('a missing snapshot blocks cross-device recovery and legacy clients before issuing a lease or token',async()=>{
   for(const [sameDevice,strictRecovery] of [[false,true],[false,false],[true,false]]) {
     const probe=fixture();probe.run.retryOf='lost-parent';probe.strictRecovery=strictRecovery
-    probe.lost={deviceId:sameDevice ? 'device' : 'old-device',sessionId:'original-session',agentId:'agent',agentDefinition:null}
+    probe.lost={deviceRepoId:'repo',deviceId:sameDevice ? 'device' : 'old-device',sessionId:'original-session',agentId:'agent',agentDefinition:null}
     const response=await claim(probe,['question-retry','checkpoint','blocked-recovery'])
     assert.equal(response.status,409)
     assert.equal(probe.run.leaseExpiresAt,null)
@@ -1152,12 +1258,30 @@ test('disabling provider sync preserves an authorized claim in the same task wor
   assert.deepEqual(probe.locks,['workspaces','workspace_members','issues','agent_runs'])
 })
 
-test('authorized response uses the locked run rather than the initial snapshot',async()=>{
+test('an issue cannot dispatch raw display text if the frozen input binding is missing', async () => {
+  const probe = fixture()
+  Object.assign(probe, { input: undefined })
+  const response = await claim(probe, preparedClaim.slice(0, 4))
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).code, 'runInvalid')
+  assert.equal(probe.run.status, 'queued')
+  assert.equal(probe.run.leaseExpiresAt, null)
+})
+
+test('the authenticated Worker receives its frozen input independently of display text',async()=>{
   const probe=fixture()
-  probe.beforeToken=async()=>{probe.run.prompt='current authorized instructions'}
+  const input = { prompt: 'Please implement this. 🧪', inputContext: [
+    { kind: 'instructions', text: 'Frozen Worker role.' }, { kind: 'task', text: 'Task body.' }, { kind: 'brief', text: 'Approved scope.' },
+  ] }
+  const hash = digest(input)
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, inputDigest: hash } })
+  Object.assign(probe, { input, inputEvent: factoryEventId('worker-input', probe.assignment!.taskId + ':' + hash) })
   const response=await claim(probe)
   assert.equal(response.status,200)
-  assert.equal((await response.json()).prompt,'current authorized instructions')
+  const body=await response.json()
+  assert.equal(body.prompt,input.prompt)
+  assert.deepEqual(body.inputContext,input.inputContext)
+  assert.ok(!JSON.stringify(body).includes(probe.run.prompt))
 })
 
 test('an owner STOP during token preparation fences the response even while its lease remains live',async()=>{
@@ -1387,27 +1511,15 @@ test('capable workers receive the signed final composed policy, not the earlier 
 })
 
 
-test('a historical reply version leaves prior worktrees and native sessions out of its daemon claim', async () => {
-  const probe = fixture()
-  probe.historicalReplyVersion = true
-  Object.assign(probe.run,{ continuesRunId: 'version-anchor' })
-  const response = await claim(probe)
-  assert.equal(response.status,200)
-  const body = await response.json()
-  assert.equal(body.continuesRunId,undefined)
-  assert.equal(body.resumeSessionId,undefined)
-  assert.equal(body.followUp,undefined)
-})
-
 test('Profile model, source or version changes keep ancestry but start a fresh native session', async () => {
-  const profile = { profileId: 'default', version: 1, digest: 'frozen-role', targetEntry: { id: 'first', harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: 'source-a' } } }
+  const profile = { profileId: 'default', version: 1, digest: 'frozen-role', scope: { ownerId: 'member', workspaceId }, targetEntry: { id: 'first', harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: 'source-a' } } }
   const definition = { harness: 'codex' as 'codex' | 'claude_code', model: 'gpt-6-luna', subscription: { bindingId: 'binding-a', modelId: 'gpt-6-luna', route: 'codex_cli' }, agentProfile: profile }
   overrideDeploymentSwitch('byos', true)
   try { for (const lineage of ['retry', 'thread'] as const) {
     for (const change of ['same', 'model', 'source', 'version', 'harness'] as const) {
       const probe = fixture()
       Object.assign(probe.run, { agentDefinition: structuredClone(definition), ...(lineage === 'retry' ? { retryOf: 'profile-parent' } : { continuesRunId: 'profile-parent' }) })
-      probe.lost = { deviceId: 'device', sessionId: 'old-native-session', agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: structuredClone(definition) }
+      probe.lost = { deviceRepoId: 'repo', deviceId: 'device', sessionId: 'old-native-session', agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: structuredClone(definition) }
       if (lineage === 'retry') probe.checkpoint = validCheckpoint()
       const target = (probe.run as typeof probe.run & { agentDefinition: typeof definition }).agentDefinition
       if (change === 'model') target.model = target.agentProfile.targetEntry.model = 'other-currently-authorized-model'
@@ -1810,13 +1922,17 @@ test('persisted Task and Run ownership reject missing or conflicting scope befor
   }
 })
 
-for (const changed of ['frozen identity', 'thread binding'] as const) test(`changing the ${changed} cannot release a grant prepared under the previous authority`, async t => {
+for (const changed of ['frozen identity', 'thread binding', 'input digest', 'retry parent'] as const) test(`changing the ${changed} cannot release a grant prepared under the previous authority`, async t => {
   claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe, canary } = protectedFixture()
   probe.credentialCapability = true
   Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity(workspaceId) } })
   probe.beforeToken = async () => {
     if (changed === 'thread binding') probe.run.threadId = 'other-thread'
+    else if (changed === 'retry parent') probe.run.retryOf = 'other-task'
+    else if (changed === 'input digest') Object.assign(probe.run, {
+      agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity(workspaceId), inputDigest: 'a'.repeat(64) },
+    })
     else Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits } })
   }
   const response = await claim(probe, preparedClaim)
@@ -1824,7 +1940,7 @@ for (const changed of ['frozen identity', 'thread binding'] as const) test(`chan
   const wire = await response.text()
   for (const value of [canary, 'mikka-egress-v1.', 'fixture-claim-github-token', probe.run.prompt]) assert.equal(wire.includes(value), false)
   assert.deepEqual(probe.secretSnapshotReads, [])
-  assert.deepEqual(probe.membershipReads, changed === 'thread binding' ? [[workspaceId, ['member']]] : [])
+  assert.deepEqual(probe.membershipReads, changed === 'frozen identity' ? [] : [[workspaceId, ['member']]])
   assert.deepEqual(probe.locks, ['workspaces', 'workspace_members', 'issues', 'agent_runs'])
   assert.equal(probe.run.status, 'failed')
   assert.equal((probe.run as { failureDetails?: { code: string } }).failureDetails?.code, 'run_access_denied')

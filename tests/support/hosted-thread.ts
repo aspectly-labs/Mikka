@@ -38,8 +38,8 @@ export async function submitHostedWorker(t: TestContext, pool: Pool, input: Host
   return active()
 }
 
-export async function resumeHostedWorker(t: TestContext, pool: Pool, input: HostedWorker) {
-  const completed = await submitHostedWorker(t, pool, input)
+export async function resumeHostedWorker(t: TestContext, pool: Pool, input: HostedWorker, kind:'execution'|'research'='execution') {
+  const completed = await submitHostedWorker(t, pool, input, {kind,text:input.text})
   assert.deepEqual([completed.outcome, completed.failure_code], ['execution', null])
   assert.ok(completed.worker_run_id)
   return { runId: completed.worker_run_id as string, continued: true as const }

@@ -4,8 +4,7 @@ import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
 import { calls, deliveries, delivery, parts, session } from 'eve/events'
 import { scopeFromAuth, registerSession, evePlanIssuer, eveModelIssuer } from '../../../../lib/eve/scope'
-import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
-import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
+import { turnModel, turnPolicy, turnRequest } from '../../../../lib/eve/runtime'
 import { foremanResult, matchesForemanDelivery, threadForeman } from '../../../../lib/eve/foreman/session'
 import { foremanRuntime } from '../../../../lib/eve/foreman/model'
 import { eveGoalAuth, matchesEveGoalDelivery, readEveGoalAuthority, readEveGoalStartingIssuer } from '../../../../lib/eve/goal-auth'
@@ -61,11 +60,6 @@ export default defineHook({events:{
     if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     const scope = scopeFromAuth(ctx.session.auth.current)
-    // #3082: a Factory role session has no chat source event, no Bot runtime
-    // subscription and no product catalogue — its model and boundaries come
-    // from the frozen Factory role plan carried on its session auth.
-    const factory = eveFactorySessionAuth(ctx.session.auth.current)
-    if (factory) { eveFactoryTurnStarted(factory, ctx.position?.line); return }
     const goalAuthority = readEveGoalAuthority(ctx.session.auth.current)
     const previousGoal = turnRequest.get().goal
     let goal: { id: string; generation: number; objective: string } | undefined
@@ -195,12 +189,8 @@ export default defineHook({events:{
       : undefined
     // Product retry timers and task workflows belong to the Mikka app host.
     // Children retain their read authority but never publish or settle the
-    // root occurrence; only root requests carry compatibility messages.
-    // Factory role turns keep their structured `result` parts: the host
-    // settlement turns them into the bound run's report.
-    const factory = eveFactorySessionAuth(ctx.session.auth.current)
+    // root occurrence. Only the root reports its messages.
     const messages = ctx.session.parent ? undefined
-      : factory ? eveFactoryProjectTurn(ctx.view, ctx.session.id, event.data.turnId)
       : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText,webChat ? turnModel.get()?.model : undefined)
     await productRpc(scope,{
       operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,

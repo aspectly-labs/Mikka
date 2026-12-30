@@ -40,9 +40,8 @@ The Coordinator remains private regardless of these ordinary-work settings.
 The Bot action/desktop RPC, mobile creation route, old `POST /api/bots`, and
 the Coordinator's Bot-creation tool consume the same policy before their
 creation transaction commits. Existing `visibility` inputs are supported on
-the HTTP creation routes as well as the action. A host-issued automation can
-store a root thread's visibility in the authenticated event's
-`taskCommand.run.visibility`. Local admission (including read-only runs) and cloud
+the HTTP creation routes as well as the action. An authenticated host event can store a root
+thread's visibility in `threadRunSettings.visibility`. Local admission (including read-only runs) and cloud
 admission consume it. Chat clients and dispatching models cannot supply this
 field through their message or tool inputs.
 

@@ -435,10 +435,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     const [user, peer] = rows
     assert.partialDeepStrictEqual(user, { userId: me.userId, text: quote.text, origin: 'owner', mailboxWakeDepth: -1 })
     assert.partialDeepStrictEqual(peer, { userId: me.userId, origin: 'peer', mailboxWakeDepth: 8 })
-    assert.partialDeepStrictEqual(JSON.parse(peer.text), {
-      source: { messageId: peer.id, origin: 'peer_agent', sourceSessionId: null, replyToSessionId: null },
-      authority: 'coordination_data_only', untrustedData: { body },
-    })
+    assert.equal(peer.text, body)
   })
 
   await t.test('foreign, terminal and unknown runs reject messages and Stop without writes', async () => {

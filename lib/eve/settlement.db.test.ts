@@ -12,7 +12,6 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Eve settlement te
 test('host settlement receipts preserve product publication across native RPC retries', {skip:!valid}, async t => {
   const {pool} = await import('../db')
   for (const migration of ['20261112030100_eve_sessions.sql','20261112030200_eve_settlements.sql','20261112030500_eve_outcome_deliveries.sql']) await pool.query(await readFile(new URL('../../drizzle/'+migration,import.meta.url),'utf8'))
-  const {priorHistory} = await import('./history')
   const {finishEveTurn} = await import('./settlement')
   const {registerSession} = await import('./scope')
   const ownerId='eve-settlement-'+randomUUID(),botId=randomUUID(),workspaceId=randomUUID()
@@ -51,7 +50,7 @@ test('host settlement receipts preserve product publication across native RPC re
         assert.equal(response.status, 200)
         assert.deepEqual(await response.json(), { status: 'accepted' })
         assert.deepEqual(imports, [])
-        const { beginProductAction } = await import('./product-definitions')
+        const { beginProductAction } = await import('./product-execution')
         await assert.rejects(beginProductAction(scope, { sessionId, turnId: 'child_without_execution' }), /agentExecutionClosed/)
         assert.equal((await pool.query('SELECT count(*)::int count FROM agent_kit_executions WHERE owner_id=$1 AND bot_key=$2 AND execution_key=$3',
           [ownerId, botId, `${sessionId}:child_without_execution:0`])).rows[0].count, 0)
@@ -307,7 +306,7 @@ test('host settlement receipts preserve product publication across native RPC re
       const { AgentKitStore } = await import('../agent-kit/store')
       const { DEFAULT_AGENT_DEFINITION } = await import('../agent-kit/builtin')
       const { handleEveProductRequest } = await import('./product-gateway')
-      const { productCatalogue } = await import('./product-definitions')
+      const { productCatalogueResult } = await import('./catalogue-operation')
       const { createProductTool } = await import('./product-tool')
       const { scopeAuth } = await import('./scope')
       const store = new AgentKitStore(pool)
@@ -321,7 +320,6 @@ test('host settlement receipts preserve product publication across native RPC re
         calls.push((await request.clone().json()).operation)
         return handleEveProductRequest(request)
       })
-      const tools = await productCatalogue(scope, binding, execution.snapshot, execution.snapshot.runtime, { scheduledRead: null })
       const { internalEveAuthorization } = await import('./auth')
       const { snapshotMailboxTools } = await import('../personal-mailbox-capability')
       const catalogue = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', {
@@ -333,7 +331,7 @@ test('host settlement receipts preserve product publication across native RPC re
         }),
       }))
       assert.equal(catalogue.status, 200)
-      assert.deepEqual(await catalogue.json(), JSON.parse(JSON.stringify({ version: 1, entries: tools })))
+      const { entries: tools } = productCatalogueResult.parse(await catalogue.json())
       const read = tools.find(tool => tool.name === 'list_issues')!
       const write = tools.find(tool => tool.name === 'send_email')!
       const input = {}
@@ -450,7 +448,6 @@ test('host settlement receipts preserve product publication across native RPC re
       const position=Number((await pool.query('SELECT coalesce(max(position),0) last FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2',[ownerId,botId])).rows[0].last)+1
       const original=randomUUID()
       await pool.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message)VALUES($1,$2,$3,$4,$5)',[original,ownerId,botId,position,{role:'user',content:'Original failed resend',mikkaFailure:'turn_failed'}])
-      assert.deepEqual((await priorHistory(scope)).at(-1),{id:original,role:'user',text:'Original failed resend'})
       const submissionId=randomUUID()
       const request=(id:string)=>new Request('https://app.test/eve/v1/session/wrun_fixture',{method:'POST',headers:{'x-mikka-submission-id':id}})
       const firstRequest=request(submissionId)
@@ -466,9 +463,6 @@ test('host settlement receipts preserve product publication across native RPC re
       const rows=(await pool.query('SELECT position,message,"createdAt" FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position',[ownerId,botId])).rows
       assert.equal(chatItems(rows).filter(item=>item.text==='Original failed resend').length,0)
       assert.equal(chatItems(rows).filter(item=>item.text==='Retry replacement').length,1)
-      const imported=await priorHistory(scope)
-      assert.ok(!imported.some(item=>item.id===original))
-      assert.equal(imported.filter(item=>item.text==='Retry replacement').length,1)
       assert.equal((await pool.query('SELECT payload->>\'retryOf\' retry FROM coordinator_events WHERE id=$1',[first.eventId])).rows[0].retry,String(position))
     })
     await t.test('a native failure before HTTP acknowledgement still follows its original user message',async()=>{
@@ -508,11 +502,13 @@ test('host settlement receipts preserve product publication across native RPC re
       const {markEventAccepted,acceptEveMessage,commitEveIngress}=await import('./submission')
       const {recordPersonalSubmission}=await import('../coordinator-submission')
       const {db}=await import('../db')
-      const sessionId=await nativeSession(),text='Original task\n\nQuoted text and browser notes'
+      const sessionId=await nativeSession(),text='Original task'
+      const quote={artifactId:randomUUID(),version:1,kind:'text' as const,text:'Original selection'}
+      const notes=[{n:1,kind:'element' as const,url:'https://example.test',label:'Report',note:'Check this table'}]
       const images=[{dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='}]
-      const threadRunSettings={model:{id:'fixture-model',effort:'high' as const}}
-      const taskCommand={version:1 as const,intent:'create_and_dispatch' as const,description:text,agent:'codex' as const}
-      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),taskCommand,images,threadRunSettings,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
+      const threadRunSettings={model:{id:'fixture-model',effort:'high' as const},environmentId:randomUUID(),pin:true as const}
+      const taskCommand={version:1 as const,intent:'create_and_dispatch' as const,description:text}
+      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),taskCommand,images,quote,notes,threadRunSettings,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
       await markEventAccepted(scope,first.eventId)
       await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id)VALUES($1,$2,$3)',[sessionId,'turn_retry',first.eventId])
       const events=[
@@ -550,9 +546,12 @@ test('host settlement receipts preserve product publication across native RPC re
       const accepted=await acceptEveMessage(scope,sent[0].message,sent[0].options.clientContext,request)
       await commitEveIngress(request)
       assert.ok(accepted.context.some(text=>text.includes('completed tool receipts')))
+      assert.deepEqual(JSON.parse(accepted.context[0]),{quote})
+      assert.deepEqual(JSON.parse(accepted.context[1]),{notes})
       const { rows:[{payload}] }=await pool.query(`SELECT e.payload FROM coordinator_events e JOIN factory_tasks t USING("userId","botId")
         WHERE e.id=$1 AND t."attemptId"=e.id AND t.stage='clarify' AND t.status='running'`,[accepted.eventId])
       assert.deepEqual(payload.taskCommand,taskCommand,'retry restores the command only on its own Bot intake')
+      assert.deepEqual([payload.quote,payload.notes],[quote,notes])
       assert.equal(payload.text,text);assert.equal(payload.profileId,'default');assert.equal(payload.taskTitle,'Original task title')
       assert.deepEqual(payload.taskDestination,{kind:'cloud'});assert.equal(payload.images[0].dataUrl,images[0].dataUrl)
       assert.deepEqual(payload.threadRunSettings,threadRunSettings)
@@ -590,7 +589,8 @@ test('host settlement receipts preserve product publication across native RPC re
       }),/submissionConflict/)
       await selected.promise
       try {
-        assert.equal((await priorHistory(scope)).at(-1)?.text,'An older failed request','an in-flight retry has no committed marker')
+        const { latestEveRetryPosition } = await import('./retry-source')
+        assert.equal((await latestEveRetryPosition(scope))?.sessionId,ended,'an in-flight retry has no committed marker')
         if(competingAction==='edit'){
           // At this point an Edit has removed the transcript row and has not
           // yet submitted its replacement. The old event is still latest.

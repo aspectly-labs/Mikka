@@ -69,6 +69,14 @@ function coordinator(c) {
   if (!task) return reply(`Created ${issue.id}`)
   const selected = original.match(new RegExp(`(?:设备ID |deviceId )(${uuid})`))?.[1]
   if (!selected) return { status: 422, code: 'fixture_device_not_selected' }
+  // Device exercises use the explicitly configured Worker. A model tool must
+  // not override its host, Agent or account when another daemon comes online.
+  if (/-item(?:9|10)$/.test(task)) {
+    const run = recent.results('dispatch_run', true).at(-1)
+    if (!run) return c.call('dispatch_run', { issueId: issue.id, repo: 'https://github.com/mikka-e2e/core-loop.git',
+      note: original, readOnly: false, needsSpec: false, newThread: true })
+    return run.runId && !run.error ? reply('Started on the configured worker.') : { status: 422, code: 'fixture_run_not_queued' }
+  }
   const identities = recent.results('list_agents', true).at(-1)
   if (!identities) return c.call('list_agents', {})
   const identity = identities.find(row => row.deviceId === selected && row.harness === 'claude_code' && row.deviceOnline)

@@ -41,6 +41,16 @@ An independent read-only reviewer inspects the fixed candidate and evidence. The
 
 The acceptance Artifact combines the producer's observations, separate review evidence and real captures. Its association is scoped to the task, candidate and producing run. A changed report creates a version. A duplicate retry does not. The current projection omits the report while a new candidate is being prepared. Media links require authenticated access. [Task activity](task-activity-v1.md) describes the timeline, workers and evidence.
 
+## What a plan approval covers
+
+The human opens a specific task from its thread or Inbox. During `spec_review` only, the authenticated flow read returns the submitted plan in `specification`. It contains the planning run ID, title, summary, sections, grouped acceptance criteria and a digest. These fields use the same masking as the plan document. A missing or inconsistent submission cannot be approved. A summary on its own is usable only if the planner actually submitted it without a conflicting structured proposal. An empty submission grants no authority.
+
+Send the displayed digest as `input.specificationDigest` with the task revision and event ID. The host locks the task, attempt and submitted run, verifies the digest and records the approved text with the decision. A different snapshot invalidates the click, even at an unchanged task revision. A replay must match both the revision and digest. Private tool logs, unshown planner commands and the planner's own permissions never become execution instructions.
+
+Implementation, review and repair receive the same approved text, including stable IDs for each criterion. The host budgets the plan separately from the recent activity excerpt. Each report can cover up to 200 criteria. The structured plan with criterion IDs must fit in 48,000 characters of the 100,000-character execution prompt, leaving room for the original request, role, evidence and history. A larger submission remains readable with a null digest and needs a narrower scope. There is no partial approval. A long execution history may be reduced to its recorded receipt, marked `historyTruncated`. The host keeps the assigned request, its recorded constraints and the entire approved plan together. If they cannot fit, dispatch rolls back and device recovery stops.
+
+The report accounts for every approved criterion, even when a worker omits it. Missing implementation evidence or a missing check from the current candidate's independent review is unverified. A mismatch is a failure. Duplicate observations cannot turn a missing item into a pass. Work with no approved criteria keeps the observations actually submitted.
+
 ## Browser operations
 
 The API paths below are relative to the application origin. Use a live human session and the application origin for writes. Reload the current target after a stale request. Repeating a submission uses the original idempotency identifier. A new user decision gets a new identifier.
@@ -50,10 +60,13 @@ The API paths below are relative to the application origin. Use a live human ses
 | Follow progress | `GET /api/factory/tasks/:taskId/flow` | Authorized task and current source in one read snapshot |
 | Inspect worker evidence | `GET /api/factory/tasks/:taskId/activity` | Same task and visible attempts |
 | Answer | `GET /api/factory/questions?taskId=…`, then `POST /api/factory/questions/:questionId` | Current question reference, answer ID and text |
-| Confirm the plan | `POST /api/factory/tasks/:taskId/flow` with `approve_spec` | Task ID, revision, completed plan and event ID |
+| Request a plan revision | `POST /api/factory/tasks/:taskId/flow` with `revise_spec` | Task ID, revision, displayed run ID and digest, feedback and event ID |
+| Confirm the plan | `POST /api/factory/tasks/:taskId/flow` with `approve_spec` | Task ID, revision, displayed specification digest and event ID |
 | Inspect a handoff | `GET /api/factory/tasks/:taskId/approval` | Current binding and evidence manifest |
 | Accept or merge | `POST /api/factory/tasks/:taskId/approval` with `accept` or `merge` | Exact task, issue, attempt, revision, candidate and event ID |
 | Request changes | Same endpoint with `reject` | Current revision and candidate, event ID, optional note or failed evidence |
+
+[Request changes](../../lib/factory/spec-revision.ts) takes the Blueprint’s Plan → Plan transition. The owner supplies 1–2,000 characters of feedback. A plan too large to approve can still be revised using its run ID and null digest. The same Planner revises the draft on the same task, thread and execution identity. If dispatch fails, the transaction leaves the draft pending. Replaying the same request returns its receipt. Implementation waits for the owner to approve the revised plan at its current revision and digest.
 
 [Plan approval](../../lib/factory/spec-approval.ts) verifies the successful submitted run, records the human decision and dispatches the executor in the same host transaction. The executor has its own profile and permissions. [Acceptance](../../lib/factory/acceptance.ts) records the owner decision locally. [Merge](../../lib/factory/merge.ts) uses the person's GitHub identity, verifies the live target and records the result. An uncertain provider response stays pending as `merging`. Reconciliation reads the provider state before any retry. The [Skill approval](494-approve-and-publish.md) path is separate and only activates the exact allowed target.
 

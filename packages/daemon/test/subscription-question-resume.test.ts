@@ -174,7 +174,8 @@ for (const harness of ['codex', 'claude_code'] as const) {
 }
 
 for (const harness of ['codex', 'claude_code'] as const) {
-  it(`${harness}: daemon supervisor delivers a required question answer to the original subscription session`, async () => {
+  it.each(['question', 'subscription', 'api_key'])(`${harness}: daemon resumes %s on the original hosted session`, async kind => {
+    const question = kind === 'question'
     vi.stubEnv('HOME', tempDir()); vi.stubEnv('CODEX_HOME', join(process.env.HOME!, '.codex')); vi.stubEnv('FIXTURE_MACHINE_AUTH', '1')
     const dataDir = tempDir('question-supervisor-'), repo = await makeRepo(), deviceId = randomUUID(), repoId = randomUUID()
     const server = new MemoryServer(deviceId)
@@ -186,10 +187,13 @@ for (const harness of ['codex', 'claude_code'] as const) {
     const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
     const daemon = await new Daemon({ dataDir, flavor: 'dev', link, credential: 'synthetic', hostedSubscriptions: true,
       harnessBinaries: { [harness]: binary }, quotaSource: null, log: createLogger({ level: 'silent' }) }).start()
-    const input = { issueId: randomUUID(), blueprint: blueprintGrant(), repoId, baseBranch: 'main', harness, prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', effort: 'high' as const,
-      modelCredential: gatewayCredential(harness), subscriptionContext: subscriptionContext(harness),
-      preserveQuestionWorktree: true, subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(),
-        consumerId: randomUUID(), route: harness === 'codex' ? 'codex_cli' as const : 'claude_code_cli' as const } }
+    const input = { issueId: randomUUID(), threadId: randomUUID(), repoId, baseBranch: 'main', harness, model: 'fixture-model', effort: 'high' as const,
+      ...(question ? { kind: 'acceptance' as const, blueprint: blueprintGrant('review'), prompt: 'ORIGINAL_QUESTION', preserveQuestionWorktree: true }
+        : { kind: 'implement' as const, blueprint: blueprintGrant(), prompt: 'FIRST_TURN' }),
+      modelCredential: gatewayCredential(harness),
+      ...(kind === 'api_key' ? {} : { subscriptionContext: subscriptionContext(harness),
+        subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(),
+          consumerId: randomUUID(), route: harness === 'codex' ? 'codex_cli' as const : 'claude_code_cli' as const } }) }
     const finish = async (runId: string) => {
       await daemon.syncWithServer()
       await waitFor(() => daemon.supervisor.list().some(run => run.runId === runId))
@@ -200,18 +204,16 @@ for (const harness of ['codex', 'claude_code'] as const) {
       const first = server.queueRun(deviceId, input), original = await finish(first)
       expect(original.sessionId).toBeTruthy()
       const next = server.queueRun(deviceId, { ...input, blueprint: { ...input.blueprint, attemptId: randomUUID() }, prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'OWNER_ANSWER',
-        continuesRunId: first, resumeSessionId: original.sessionId!, requireSessionResume: true })
+        continuesRunId: first, resumeSessionId: original.sessionId!, requireSessionResume: question })
       const resumed = await finish(next)
       expect(resumed).toMatchObject({ sessionId: original.sessionId, worktree: original.worktree })
-      expect(new RunJournal(join(dataDir, 'runs.json')).get(next)?.questionResumeState).toBe('accepted')
+      if (question) expect(new RunJournal(join(dataDir, 'runs.json')).get(next)?.questionResumeState).toBe('accepted')
       const config = join(process.env.HOME!, harness === 'codex' ? '.codex' : '.claude')
       expect(JSON.parse(readFileSync(join(config, 'fixture-effort.json'), 'utf8'))).toMatchObject({ effort: 'high', sessionId: original.sessionId })
       const historyPath = harness === 'codex' ? join(config, 'sessions', 'fixture-subscription-thread.json')
         : join(config, 'projects', 'fixture-question.json')
       const history = JSON.parse(readFileSync(historyPath, 'utf8'))
-      expect(history.messages).toHaveLength(2)
-      expect(history.messages[1]).toBe('OWNER_ANSWER')
-      expect(history.messages.join('')).not.toContain('FULL BRIEF MUST NOT REPLAY')
+      expect(history.messages).toEqual([input.prompt, 'OWNER_ANSWER'])
     } finally { await daemon.stop() }
   }, 45000)
 }

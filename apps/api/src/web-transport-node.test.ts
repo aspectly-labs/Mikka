@@ -60,16 +60,18 @@ for (const [path, method, authenticated] of [
   ['/api/desktop/discovery', 'GET', false],
   ['/api/web/begin', 'POST', false],
   ['/api/web/revoke', 'POST', true],
-] as const) test(`official-Origin ${method} ${path} adapts the real Node facade without losing its body or after lifetime`, { timeout: 5_000 }, async () => {
+] as const) test(`official-Origin ${method} ${path} dispatches the adapted Node request once and preserves body and after lifetime`, { timeout: 5_000 }, async () => {
   let authenticationReads = 0, afterRuns = 0, traces = 0
+  let preparedRequest: Request | undefined, dispatchedRequest: Request | undefined
   const finished = Promise.withResolvers<void>()
   const body = JSON.stringify({ state: 'synthetic-state', content: '保留 HTTP 请求体' })
   const transport = createWebTransport({ env: {}, authenticate: async incoming => {
     authenticationReads++
     assert.deepEqual([...incoming], [['authorization', authorization]])
     return { user: { id: 'fixture-owner' }, session: { id: 'fixture-session' } }
-  }, scope: (_identity, work) => work() })
+  } })
   const app = createApiHandler([fixture(path, method, async request => {
+    dispatchedRequest = request
     assert.equal(request.headers.get('origin'), officialOrigin, 'handoff routes retain the exact caller origin')
     assert.equal(request.headers.get('authorization'), authenticated ? authorization : null)
     for (const name of ['cookie', 'x-mikka-session-cache', 'x-mikka-session-token']) assert.equal(request.headers.has(name), false)
@@ -83,7 +85,15 @@ for (const [path, method, authenticated] of [
       finished.resolve()
     })
     return Response.json({ body: received }, { headers: { 'x-mikka-session-cache': 'must-not-cross' } })
-  })], original => { assertOriginalNodeRequest(original); return { run: work => work(), finish: () => { traces++ } } }, transport)
+  })], original => {
+    assertOriginalNodeRequest(original)
+    return { run: work => work(), finish: () => { traces++ } }
+  }, async (original, route) => {
+    const prepared = await transport(original, route)
+    assert.ok(prepared && !(prepared instanceof Response))
+    preparedRequest = prepared.request
+    return prepared
+  })
   const server = await nodeApplication(app)
   try {
     const response = await fetch(`${server.origin}/mikka${path}`, { method, headers: credentialHeaders,
@@ -97,6 +107,7 @@ for (const [path, method, authenticated] of [
     await finished.promise
     await server.drain()
     assert.equal(server.facades, 1)
+    assert.equal(dispatchedRequest, preparedRequest, 'dispatch must reuse the request prepared by the Web transport')
     assert.equal(authenticationReads, authenticated ? 1 : 0)
     assert.equal(afterRuns, 1); assert.equal(traces, 1)
     assert.equal(currentRequestScope(), undefined)
@@ -133,7 +144,7 @@ for (const outcome of ['complete', 'cancel'] as const) test(`authenticated Node 
     authenticate: async incoming => {
       assert.deepEqual([...incoming], [['authorization', authorization]])
       return { user: { id: 'fixture-owner' }, session: { id: 'fixture-session' } }
-    }, scope: (_identity, work) => work(),
+    },
   }))
   const server = await nodeApplication(app)
   serverOrigin = server.origin
@@ -167,7 +178,7 @@ test('the official Web client can send its original Eve submission id to a selec
   const transport = createWebTransport({ env: {}, authenticate: async incoming => {
     assert.deepEqual([...incoming], [['authorization', authorization]])
     return { user: { id: 'owner' }, session: { id: 'session' } }
-  }, scope: (_, work) => work() })
+  } })
   const route = fixture(path, 'POST', async request => {
     assert.equal(request.headers.get(key), id)
     assert.equal(request.headers.get('idempotency-key'), id)
@@ -207,7 +218,7 @@ test('only a successful authenticated Eve stream exposes its version and availab
     if (!params.has('noTail')) headers.set(tail, '3')
     return new Response('{}\n', { status: params.has('gone') ? 404 : 200, headers })
   }
-  const transport = createWebTransport({ env: {}, authenticate: async () => ({ user: { id: 'owner' }, session: { id: 'session' } }), scope: (_, work) => work() })
+  const transport = createWebTransport({ env: {}, authenticate: async () => ({ user: { id: 'owner' }, session: { id: 'session' } }) })
   const server = await nodeApplication(createApiHandler([fixture(eve, 'GET', stream), fixture(rpc, 'GET', stream)], () => ({ run: work => work(), finish: () => {} }), transport))
   const get = (path: string, bearer = true) => fetch(server.origin + '/mikka' + path, { headers: bearer ? { origin: officialOrigin, authorization } : { origin: officialOrigin } })
   const exposed = (response: Response) => response.headers.get('access-control-expose-headers')?.split(', ').filter(name => name.startsWith('x-eve-'))

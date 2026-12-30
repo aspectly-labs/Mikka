@@ -13,7 +13,6 @@ import { pgStatement } from '../tenant-data/pg-statement'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { lockApprovedHandoff, type PausedPlanner } from './approved-spec-handoff'
 import { authorizeBlueprintWorker } from './blueprint-authority'
-import { factoryEventId } from './event-id'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { withPoolTransaction } from '../db/pool-transaction'
@@ -22,13 +21,9 @@ type Actor = { userId: string; workspaceId: string }
 type HandoffResult = boolean | { retryAt: number; planner?: PausedPlanner }
 
 /** Host-only durable work: never called inside the completed worker's request. */
-export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false, planner?: PausedPlanner): Promise<HandoffResult> {
+export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, planner?: PausedPlanner): Promise<HandoffResult> {
   const retry = (retryAt: number) => planner ? { retryAt, planner } : { retryAt }
-  const { rows: [handoff] } = await pool.query(...pgStatement(sql`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue,
-    EXISTS(SELECT 1 FROM factory_attempts current_attempt JOIN factory_attempts prior
-      ON prior."taskId"=current_attempt."taskId" AND prior.position=current_attempt.position-1 AND prior.stage=current_attempt.stage
-      JOIN factory_events adoption ON adoption."taskId"=current_attempt."taskId" AND adoption."eventId"=${factoryEventId('adopt-retry', runId)}
-      WHERE current_attempt."runId"=r.id AND prior.output->>'recovery'='provider_failure') AS "providerRetry"
+  const { rows: [handoff] } = await pool.query(...pgStatement(sql`SELECT r.status,to_jsonb(r) AS run
     FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     JOIN ${issues} i ON i.id=r."issueId"
@@ -41,14 +36,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
       AND (${previousRunId}::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
         AND previous.status IN ('succeeded','failed','stopped','cancelled')))`))
-  if (!handoff || handoff.providerRetry !== providerContinuation || !await authorizeBlueprintWorker(pool, { ...actor, runId })) return false
-  if (providerContinuation) {
-    const [{ providerContinuationLaunchMatches }, { mayCompleteIssue }] = await Promise.all([import('../run-provider-fallback'), import('../run-completion')])
-    // A provider continuation needs both the current assignment and its host receipt.
-    if (!handoff.previous || handoff.previous.status !== 'failed' || !await providerContinuationLaunchMatches(pool, handoff.previous, handoff.run) ||
-      handoff.run.agentDefinition?.executionIdentity?.workspaceId !== actor.workspaceId ||
-      ['done', 'cancelled', 'canceled'].includes(handoff.issue.status) || !await mayCompleteIssue(handoff.issue, actor.userId)) return false
-  }
+  if (!handoff || !await authorizeBlueprintWorker(pool, { ...actor, runId })) return false
   // A lost step response can replay after the worker claimed. Continue this
   // durable workflow's lifecycle without parking or bootstrapping active work.
   if (handoff.status !== 'queued') return true

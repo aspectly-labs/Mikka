@@ -1,16 +1,17 @@
 import { registerFactoryProfile, withFactoryTransaction } from './transaction'
-import { adoptThreadProviderContinuation, readFlowTaskRecord } from './thread-flow-task'
+import { readFlowTaskRecord } from './thread-flow-task'
 import { withDatabaseClient } from '../db'
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, factoryTasks, runCaptures, runChunks, type factoryAttempts, type factoryCandidates } from '../db/schema'
+import { agentRuns, factoryAttempts, factoryTasks, runCaptures, runChunks, type factoryCandidates } from '../db/schema'
+import { jsonbText } from '../primitives/jsonb-predicates'
 import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
 import type { JSONContent } from "@tiptap/core";
-import { factoryTransition, factoryReviewPerformed, factoryRepairTransition, requiresSpecApproval } from './flow'
+import { factoryTransition, activeOrReportedReview, factoryRepairTransition, requiresSpecApproval } from './flow'
 import { completedPath, resumeWorker } from './blueprint-authority'
-import { blueprintStart, resolveBlueprintIntake } from './blueprint-engine'
+import { blueprintStart, evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
 import { blueprintReceipt, CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { assertQuestionExecutionRetry } from './questions/execution-continuation'
@@ -24,9 +25,10 @@ import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
 import { quotaContinuationMatches } from "../run-quota-continuation";
-import { runPolicySchema } from '@mikka/protocol/agent-policy';
-import { intersectRunPolicy } from '../run-assignment-policy';
-import { factoryRunBotMatches } from './run-scope'
+import { sameRunInput } from '../run-prompt-copy'
+import { sameExecutionTarget } from '../execution-identity'
+import { factoryRunBotMatches, factoryStageAccountMatches } from './run-scope'
+import { AgentProfileError } from './agent-profile-definition'
 import { randomUUID } from "node:crypto";
 import { factoryChanged } from '../live/factory';
 import { issueListChanged } from '../live/lists';
@@ -37,11 +39,9 @@ import { factoryTaskDetail, type FactoryTaskDetail } from "./task-detail";
 import { factoryStagesSql, readFactoryFlowStates } from './public-flow';
 import { publicFactoryTaskSummary, type FactoryPublicTaskSummary } from './public-task';
 import { factoryScopeAllows, type FactoryIssueScope } from "./scope";
-import { runtimeEnv } from '@/lib/env/server';
 import { captureIdOf, hasFactoryVisualEvidence, factoryHandoffEvidenceError, factoryEvidenceBlockReason, FACTORY_VISUAL_EVIDENCE_REQUIRED, FACTORY_PUBLIC_EVIDENCE_REQUIRED } from "./evidence";
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from "pg";
 import { z } from "zod";
-import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import {
   revisionBindingSchema,
   factoryRetrySchema,
@@ -65,37 +65,11 @@ export function isSelectResult(value: unknown): value is Pick<QueryResult, 'comm
     && result.rows.every(row => row !== null && typeof row === 'object' && !Array.isArray(row));
 }
 
-type ProviderRun = Parameters<typeof import('../run-provider-fallback').providerContinuationMatches>[0]
 const evidenceRefusalCodeSchema = z.object({ code: z.enum([FACTORY_VISUAL_EVIDENCE_REQUIRED, FACTORY_PUBLIC_EVIDENCE_REQUIRED]) });
 const evidenceBlockBindingSchema = evidenceRefusalCodeSchema.extend({ eventId: z.uuid(), candidateId: z.uuid(), sourceEventId: z.uuid() });
 const handoffEvidenceSchema = evidenceBlockBindingSchema.extend({
   action: z.enum(['advance','retry']), stage: z.string(), status: z.string(), reason: z.string(),
 });
-
-/** Model changes are authorized by the host receipt. Repository authority
- * remains independently checked, including read-only and no-repository runs
- * which intentionally have no writable publication admission. */
-async function providerRepositoryRetryMatches(tx: PoolClient, prior: ProviderRun, retry: ProviderRun) {
-  if (prior.agentDefinition?.repositoryAdmission || retry.agentDefinition?.repositoryAdmission)
-    return (await import('../run-admission-store')).admittedRepositoryRetryMatches(tx, prior, retry)
-  const { rows } = await tx.query(`SELECT r.id,repo."repoPath",repo."remoteUrl",d.kind,b."workspaceId",b."botId"
-    FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-    JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" AND (a."deviceId"=d.id OR d.kind='cloud')
-    LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    WHERE r.id=ANY($1::uuid[]) AND r."userId"=$2 AND r."issueId"=$3`, [[prior.id, retry.id], prior.userId, prior.issueId])
-  const before = rows.find(row => row.id === prior.id), after = rows.find(row => row.id === retry.id)
-  if (!before || !after) return false
-  if (!before.remoteUrl && !after.remoteUrl)
-    return before.kind === 'cloud' && after.kind === 'cloud' && before.repoPath === after.repoPath &&
-      Boolean(before.workspaceId && before.botId) && before.workspaceId === after.workspaceId && before.botId === after.botId &&
-      before.workspaceId === prior.agentDefinition?.executionIdentity?.workspaceId && after.workspaceId === retry.agentDefinition?.executionIdentity?.workspaceId
-  if (prior.agentDefinition?.readOnly !== true || retry.agentDefinition?.readOnly !== true || !before.remoteUrl || !after.remoteUrl) return false
-  const options = { allowFile: daemonTestMode(runtimeEnv()) }
-  return before.repoPath === after.repoPath &&
-    repositoryBindingMatches(before.repoPath, before.remoteUrl, options) &&
-    repositoryBindingMatches(after.repoPath, after.remoteUrl, options)
-}
 
 type TaskRow = typeof factoryTasks.$inferSelect;
 export type FactoryTaskRecord = Omit<TaskRow, 'createdAt' | 'updatedAt' | 'workspaceId' | 'threadId' | 'route'> & {
@@ -105,31 +79,18 @@ export type FactoryTaskRecord = Omit<TaskRow, 'createdAt' | 'updatedAt' | 'works
 export type FactoryTask = FactoryTaskRecord & { issueId: string; sourceEventId: string; route: TaskRow['route'] };
 export type ThreadFactoryTask = FactoryTaskRecord & { threadId: string };
 
-/** Bind a host-created provider continuation before its queue transaction is committed. */
-export async function adoptProviderContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string,
-  storeFor?: (botId: string | null) => ReturnType<typeof createFactoryStore>) {
-  return adoptWorkerContinuation(tx, userId, sourceRunId, retryRunId, 'provider', storeFor)
-}
-
-/** Device retries of direct turns are admitted separately by admitDirectTurn. */
-export function adoptDeviceContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string) {
-  return adoptWorkerContinuation(tx, userId, sourceRunId, retryRunId, 'device')
-}
-
-async function adoptWorkerContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string,
-  recovery: 'provider' | 'device', storeFor?: (botId: string | null) => ReturnType<typeof createFactoryStore>) {
+/** A lost cloud machine can resume the existing assignment on the same platform. */
+export async function adoptDeviceContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string) {
   const { rows: bindings } = await tx.query<FactoryTaskRecord & { sourceAttemptId: string; requestEpoch: string | null }>(
     `SELECT t.*,a.id AS "sourceAttemptId",a.output->>'requestEpoch' AS "requestEpoch"
      FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY t.id FOR UPDATE OF t`, [sourceRunId, userId])
   if (!bindings.length) return 0
-  const runtime = !storeFor && bindings.some(bound => Boolean(bound.issueId)) ? await import('./runtime') : null
-  const stores = storeFor ?? ((botId: string | null) => runtime!.factoryRuntimeForBot(botId).store)
+  const { factoryRuntimeForBot } = await import('./runtime')
   for (const bound of bindings) {
-    if (recovery === 'provider' && !bound.issueId && bound.threadId) { await adoptThreadProviderContinuation(tx, { ...bound, threadId: bound.threadId }, sourceRunId, retryRunId); continue }
     if (!bound.issueId || !bound.sourceEventId || bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId || bound.requestEpoch !== bound.sourceEventId)
       throw new FactoryError('factoryStale')
-    const reason = recovery === 'device' ? 'Resume the existing execution after device loss' : 'Continue with the next preferred model after the provider failed'
-    await stores(bound.botId).apply(userId, factoryBinding({ ...bound, issueId: bound.issueId }),
+    const reason = 'Resume the existing execution after device loss'
+    await factoryRuntimeForBot(bound.botId).store.apply(userId, factoryBinding({ ...bound, issueId: bound.issueId }),
       factoryEventId('adopt-retry', retryRunId), { action: 'adopt_retry', runId: retryRunId, reason }, tx)
   }
   return bindings.length
@@ -395,20 +356,17 @@ async function applyAdoptRetryChange(
     fail("factoryTransition");
   const prior = await runFor(tx, task, attempt.runId);
   const retry = await runFor(tx, task, change.runId);
-  const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
   const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed", "paused"].includes(prior.status);
   if (
-    (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
-    retry.retryOf !== prior.id ||
-    (providerRetry ? !(await (await import('../run-provider-fallback')).providerContinuationMatches(prior, retry)) || !(await providerRepositoryRetryMatches(tx, prior, retry))
-      : retry.agentId !== prior.agentId && !(await (await import('../run-admission-store')).admittedRepositoryRetryMatches(tx, prior, retry))) ||
+    (!quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
+    retry.retryOf !== prior.id || !sameExecutionTarget(prior, retry) || !sameRunInput(prior, retry) ||
     retry.kind !== prior.kind || retry.baseBranch !== prior.baseBranch ||
-    (!providerRetry && (quotaRetry ? !quotaContinuationMatches(prior, retry) : retry.agentDefinition?.definitionDigest !== prior.agentDefinition?.definitionDigest))
+    (quotaRetry ? !quotaContinuationMatches(prior, retry) : retry.agentDefinition?.definitionDigest !== prior.agentDefinition?.definitionDigest)
   )
     fail("factoryRunMismatch");
   await tx.query(
-    'UPDATE factory_attempts SET status=\'failed\',reason=$2,"sessionId"=$3,output=output || $4::jsonb,"finishedAt"=clock_timestamp() WHERE id=$1',
-    [attempt.id, String(prior.error ?? (providerRetry ? "Model provider failed" : "Device lost")).slice(0, 4000), prior.sessionId, JSON.stringify(providerRetry ? { recovery: "provider_failure" } : {})],
+    'UPDATE factory_attempts SET status=\'failed\',reason=$2,"sessionId"=$3,"finishedAt"=clock_timestamp() WHERE id=$1',
+    [attempt.id, String(prior.error ?? (quotaRetry ? "Quota exhausted" : "Device lost")).slice(0, 4000), prior.sessionId],
   );
   if (task.stage === "execute") task.candidateId = null;
   await freshAttempt(tx, task, task.stage, change.reason);
@@ -420,23 +378,17 @@ async function applyAdoptRetryChange(
         !prior.thread_id || retry.thread_id !== prior.thread_id || retry.continuesRunId || retry.questionContinuation)
       fail("factoryRunMismatch");
     const database = drizzle(tx);
-    const definition = (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt);
-    if (!definition) fail("factoryRunMismatch");
+    if (!retry.agentDefinition) fail("factoryRunMismatch");
     const updated = await database.update(agentRuns).set({
-      retryOf: null, sessionId: null, prompt: prior.prompt,
-      agentDefinition: sql`jsonb_set(${agentRuns.agentDefinition}, '{promptDigest}', to_jsonb(${definition.promptDigest}::text))`,
-      promptTaskStart: prior.promptTaskStart, promptTaskLength: prior.promptTaskLength,
+      retryOf: null, sessionId: null,
     }).where(and(
       eq(agentRuns.id, retry.id), eq(agentRuns.retryOf, prior.id), eq(agentRuns.userId, task.userId),
       eq(agentRuns.workspaceId, task.workspaceId), eq(agentRuns.issueId, task.issueId),
     ));
     if (updated.rowCount !== 1) fail("factoryRunMismatch");
-    const check = attempt.output.check;
-    if (providerRetry && (!check || typeof check !== "object" || Array.isArray(check))) fail("factoryRunMismatch");
-    const assignment = { check: providerRetry ? { ...(check as Record<string, unknown>), deviceRepoId: retry.deviceRepoId, environment: `device:${retry.deviceId}`,
-        ...(retry.agentDefinition?.policyCeiling ? { policy: intersectRunPolicy(runPolicySchema.parse((check as Record<string, unknown>).policy), retry.agentDefinition.policyCeiling) } : {}) } : check };
+    const assignment = { check: attempt.output.check };
     await tx.query('UPDATE factory_attempts SET "sessionId"=NULL,output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify(assignment)]);
-    await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [task.id, factoryEventId(providerRetry ? 'provider-check-continuation' : 'quota-check-continuation', prior.id), JSON.stringify({ priorRunId: prior.id }), JSON.stringify({ runId: retry.id })]);
+    await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [task.id, factoryEventId('quota-check-continuation', prior.id), JSON.stringify({ priorRunId: prior.id }), JSON.stringify({ runId: retry.id })]);
   }
   task.status = "running";
 }
@@ -455,6 +407,22 @@ async function applyBindRunChange(
   if (task.stage === "review") {
     const { rows } = await tx.query('SELECT 1 FROM factory_attempts WHERE "taskId"=$1 AND "runId"=$2', [task.id, run.id]);
     if (rows.length) fail("factoryIndependentRunRequired");
+  }
+  // Select the last binding before looking up its run. Deleting it cannot
+  // turn a retry or repair into a fresh dispatch or revive an older account.
+  const database = drizzle(tx);
+  const [bound] = attempt.position === 1 ? [] : await database.select({ runId: factoryAttempts.runId }).from(factoryAttempts).where(and(
+    eq(factoryAttempts.taskId, task.id), eq(factoryAttempts.stage, task.stage),
+    eq(jsonbText(factoryAttempts.output, 'requestEpoch'), task.sourceEventId),
+    lt(factoryAttempts.position, attempt.position), isNotNull(factoryAttempts.runId),
+  )).orderBy(desc(factoryAttempts.position)).limit(1);
+  if (bound?.runId) {
+    const [prior] = await database.select({ deviceId: agentRuns.deviceId, deviceRepoId: agentRuns.deviceRepoId, agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition })
+      .from(agentRuns).where(and(eq(agentRuns.id, bound.runId), eq(agentRuns.userId, task.userId),
+        eq(agentRuns.issueId, task.issueId), eq(agentRuns.workspaceId, run.workspaceId), isNull(agentRuns.deletedAt))).for('share');
+    if (!prior || !sameExecutionTarget(prior,run) ||
+        !(await factoryStageAccountMatches(tx, task, prior, run)))
+      throw new AgentProfileError('agentProfileModelUnavailable');
   }
   await tx.query(`UPDATE factory_attempts SET "runId"=$2,"sessionId"=$3,status='running',reason=$4,"finishedAt"=NULL WHERE id=$1`,
     [attempt.id, run.id, run.sessionId, task.reason]);
@@ -660,11 +628,11 @@ async function applyRetryOrRepairChange(
 ) {
   if (task.stage === "clarify") fail("factoryTransition");
   // A completed review can lead to repair or human judgment, never a
-  // second review of this task. Its authenticated question continuation,
+  // second review of this request. Its authenticated question continuation,
   // or a host-qualified Owner retry without any submitted result, only
   // completes that one review and keeps its exact custody checks.
   if (change.action === 'retry' && task.stage === 'review' &&
-      !continuingQuestion && !retryingUnfinishedCheck && await factoryReviewPerformed(tx, task)) fail('factoryTransition');
+      !continuingQuestion && !retryingUnfinishedCheck && await activeOrReportedReview(tx, task)) fail('factoryTransition');
   const pendingQuestion = await tx.query(
     "SELECT id FROM factory_questions WHERE \"taskId\"=$1 AND \"attemptId\"=$2 AND status IN ('open','waiting_user') LIMIT 1",
     [task.id, attempt.id],
@@ -766,7 +734,7 @@ export function createFactoryStore(
         !isDeepStrictEqual(change.output, { dispatch: { code: 'agentProfileDecisionUnavailable' } }) ||
         !recorded || (['id', 'userId', 'botId', 'issueId', 'sourceEventId', 'stage', 'status', 'revision', 'attemptId', 'candidateId'] as const)
           .some(key => recorded[key] !== task[key])) return undefined;
-    if (task.stage === 'review' && await factoryReviewPerformed(tx, task)) return undefined;
+    if (task.stage === 'review' && await activeOrReportedReview(tx, task)) return undefined;
     const { rows: [blocked] } = await tx.query(`SELECT
       EXISTS(SELECT 1 FROM factory_questions WHERE "taskId"=$1 AND status NOT IN ('resolved','cancelled','expired','superseded')) AS question,
       EXISTS(SELECT 1 FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId"
@@ -1175,12 +1143,22 @@ export function createFactoryStore(
       case "finish":
         await applyFinishChange(tx, task, attempt, change, eventId, lifecycle, completion);
         break;
+      case "revise_spec": {
+        if (!requiresSpecApproval(task) || task.status !== 'passed' || attempt.status !== 'passed' || attempt.runId !== change.runId)
+          fail('factoryTransition');
+        const revision = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+          currentInternalStage: task.stage, outcome: factoryOutcome(task), repair: true,
+        });
+        if (revision.nextInternalStage !== 'spec') fail('factoryTransition');
+        await freshAttempt(tx, task, 'spec', 'The owner requested changes to the plan', revision.transitionIds);
+        break;
+      }
       case "advance": {
         if (task.status !== "passed") fail("factoryTransition");
         const decision = await factoryTransition(tx, task);
         if (change.stage !== decision.nextInternalStage) fail("factoryTransition");
         if (requiresSpecApproval(task)) {
-          const approved = await tx.query('SELECT 1 FROM factory_spec_approvals WHERE "taskId"=$1 AND "attemptId"=$2 AND "sourceEventId"=$3 AND "userId"=$4',
+          const approved = await tx.query('SELECT 1 FROM factory_spec_approvals WHERE specification IS NOT NULL AND "taskId"=$1 AND "attemptId"=$2 AND "sourceEventId"=$3 AND "userId"=$4',
             [task.id, task.attemptId, task.sourceEventId, task.userId]);
           if (!approved.rowCount) fail('factory_spec_approval_required');
         }

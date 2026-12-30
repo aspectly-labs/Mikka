@@ -8,7 +8,6 @@ import { withActivitySession } from './fixtures/activity-runtime.mjs'
 test('chat history excludes superseded turns and stays private to the current Bot owner and workspace', { skip: !disposableDatabase() }, async t => {
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
-  const { priorHistory } = await import('../lib/eve/history')
   const { coordinatorHistory } = await import('../app/actions/coordinator')
   const owner = `history-owner-${randomUUID()}`, member = `history-member-${randomUUID()}`, stranger = `history-stranger-${randomUUID()}`
   const team = randomUUID(), home = randomUUID(), strangerHome = randomUUID()
@@ -39,8 +38,6 @@ test('chat history excludes superseded turns and stays private to the current Bo
     withActivitySession(userId, () => coordinatorHistory(botId, messages.length), workspaceId)
   const history = await read(owner, team, bot)
   assert.deepEqual(history.items.map(item => item.text), ['first', 'current'])
-  const replay = await priorHistory({ ownerId: owner, botId: bot, workspaceId: team, surface: 'web' })
-  assert.deepEqual(replay.map(row => row.text), ['first', 'current'])
   assert.deepEqual((await read(owner, home, homeBot)).items, [])
   for (const [userId, workspace, target] of [[stranger, strangerHome, bot], [member, team, bot], [owner, home, bot], [owner, team, memberBot]]) {
     await assert.rejects(read(userId, workspace, target), { code: 'botNotFound' })

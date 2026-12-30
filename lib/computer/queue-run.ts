@@ -18,7 +18,7 @@ import { checkoutSourceForIssue, runCheckoutColumns } from '../project-resources
 import { continuationCheckout, resolveContinuationEnvironment } from '../project-resources/continuation-environment'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { z } from 'zod'
-import { runPromptParts } from '@/lib/run-prompt'
+import { runTaskText } from '@/lib/run-prompt'
 import { freezeWorkerDefinition, type WorkerModelDispatch } from '@/lib/agent-kit/worker'
 import { captureTraceContext } from '@/lib/tracing/context'
 import type { AgentExecution } from '@/lib/agent-kit/store'
@@ -44,14 +44,6 @@ type QueueCloudRunActor = { userId: string; workspaceId: string }
 
 type QueueCloudRunInput = {
   botId: string; issueId: string; agentId: string; deviceRepoId: string; title: string; body: string; note?: string
-  /** A fork already contains a bounded, authorized transcript. */
-  forkPrompt?: string
-  /** Explicit host-owned Fork; unlike a continuation, it has a new Thread. */
-  forkParentRunId?: string
-  /** Spawn copies the source configuration but starts an independent history. */
-  spawnThread?: true
-  /** Host recovery guidance belongs to execution instructions, never the person's run note. */
-  executionNote?: string
   /** The run keeps no bot of its own, like the run it continues (an MCP client's): it still runs on `botId`'s computer. */
   withoutBot?: boolean
   /** Required (lib/computer/run-model.ts): a new run's from 优先使用的模型, a thread's next run its own. Never 'auto' or empty. */
@@ -67,8 +59,6 @@ type QueueCloudRunInput = {
   retry?: { attempt: number; updatedAt?: Date }
   /** Host provider recovery retains resource configuration without inheriting a native session or Profile. */
   refreshTaskEnvironment?: true
-  /** Explicit Environment pin inherited by a non-destructive Fork (`null` pins no Environment). */
-  pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
   idempotencyKey?: string; execution?: AgentExecution
   /** The API key the 优先使用的模型 entry names; used only when the run may use it (lib/run-credential-source.ts). */
@@ -81,8 +71,8 @@ type QueueCloudRunInput = {
   allowGitHubWrite?: boolean
   /** Unified Warp Factory execution envelope frozen into agentDefinition. */
   factoryExecution?: FactoryExecutionEnvelope
-  /** Internal host placement grant, never a model/tool argument. The current owner source can only narrow it. */
-  allowLocalRecovery?: true
+  /** Fresh Factory stages inherit only the admitted compute platform from this run. */
+  providerSourceRunId?: string
   sourceEventId?: string
   /** Optional control directive for a continuation run's followUp (compact, allowed slash command, or literal client_composed, #3333). */
   followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']
@@ -125,16 +115,14 @@ async function buildFrozenWorkerDefinition(
   actor: QueueCloudRunActor,
   input: QueueCloudRunInput,
   target: CloudTaskTargetRow,
-  instructions: string,
   prompt: string,
-  allowLocalRecovery: true | undefined,
   model: string,
   runBotId: string | null,
 ) {
   // Every cloud run freezes its definition (Agent, model, credential source) when it is created (orchestration.md § 5):
   // the Agent's subscription bound here, else the person's API key. The key is opened only when the run is claimed.
   const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, target.harness, model)
-  const frozen = freezeWorkerDefinition({ harness: target.harness, instructions, prompt, parent: input.execution?.snapshot ?? null, executionId: input.execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, allowLocalRecovery, mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: runBotId, workspaceId: actor.workspaceId }, readOnly: input.readOnly })
+  const frozen = freezeWorkerDefinition({ harness: target.harness, instructions: target.instructions, prompt, parent: input.execution?.snapshot ?? null, executionId: input.execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: runBotId, workspaceId: actor.workspaceId }, readOnly: input.readOnly })
   if (input.followUpControl) frozen.followUpControl = input.followUpControl
   return frozen
 }
@@ -151,20 +139,16 @@ async function resolveComputeAndEnvironment(
 ) {
   const tx = drizzle(client)
   const sourceId = input.frozenSourceRunId ?? input.threadRunId
-  if (input.forkParentRunId) {
-    const [parent] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
-      eq(agentRuns.id, input.forkParentRunId), eq(agentRuns.userId, actor.userId),
-      eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId), isNull(agentRuns.deletedAt),
-    )).for('share')
-    if (!parent) throw new ComputerError(404, 'Original task execution is unavailable')
-  }
-  const [prior] = sourceId ? await tx.select({
+  const placementSourceId = sourceId ?? input.providerSourceRunId
+  const [placementSource] = placementSourceId ? await tx.select({
     id: agentRuns.id, agentDefinition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId, threadRelation: agentRuns.threadRelation,
   }).from(agentRuns).where(and(
-    eq(agentRuns.id, sourceId), eq(agentRuns.userId, actor.userId),
-    eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId),
+    eq(agentRuns.id, placementSourceId), eq(agentRuns.userId, actor.userId),
+    eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId), isNull(agentRuns.deletedAt),
+    sourceId ? eq(agentRuns.agentId, input.agentId) : undefined,
   )).for('share') : []
-  if ((sourceId || input.retry) && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
+  const prior = sourceId ? placementSource : undefined
+  if ((placementSourceId && (!placementSource || placementSource.threadRelation === 'fork')) || (input.retry && !prior)) throw new ComputerError(409, 'Original task execution is unavailable')
   const retainSource = prior && resolveContinuationEnvironment(prior.agentDefinition?.projectExecution, input.refreshTaskEnvironment).retainSourceSnapshot
   if (retainSource && prior) {
     const { assertRunProjectExecution } = await import('@/lib/project-resources/run-lease')
@@ -176,12 +160,15 @@ async function resolveComputeAndEnvironment(
     ? prior.agentDefinition.preferredMachineSize : undefined
   if (threadPreferredSize) frozen.preferredMachineSize = threadPreferredSize
   const effectiveBaseBranch = effectiveExecution ? effectiveExecution.baseBranch : retainSource && prior ? prior.baseBranch : projectExecution.baseBranch
-  const earlierPlacement = prior?.agentDefinition?.taskMachine
+  const earlierPlacement = placementSource?.agentDefinition?.taskMachine
+  // Repository tasks that predate taskCompute used E2B unless sponsored.
+  const previousProvider = placementSource
+    ? placementSource.agentDefinition?.taskCompute?.provider ?? earlierPlacement?.provider ?? 'e2b'
+    : undefined
   const planLimit = await taskMachinePlanLimit(actor.workspaceId)
   if (planLimit === null) throw new ComputerError(409, 'Task machine size is unavailable on this workspace plan.')
   if (target.remoteUrl) {
-    const { provider, source } = await selectTaskProvider(actor, sponsored, earlierPlacement ? 'cloudflare' : undefined)
-    if (source === 'remote') delete frozen.allowLocalRecovery
+    const { provider, source } = await selectTaskProvider(actor, sponsored, previousProvider)
     const requestedSize = threadPreferredSize ?? settings.machineSize ?? effectiveExecution?.environment?.defaultMachineSize
     const compute = taskComputeSku(provider, {
       cloudflare: requestedSize, e2b: threadPreferredSize ? undefined : effectiveExecution?.environment?.e2bMachineSize ?? undefined,
@@ -195,14 +182,14 @@ async function resolveComputeAndEnvironment(
       const provision = requestedSize ? provisionableMachineSize(requestedSize, verifiedMachineQuota()) : null
       frozen.taskMachine = { provider: 'cloudflare', payer: 'mikka', ownerId: actor.userId, workspaceId: actor.workspaceId,
         taskId: input.issueId, botId: input.botId, repositoryKey: effectiveExecution.repositoryKey,
-        requestEventId: sponsored ? input.sourceEventId! : source === 'previous' ? earlierPlacement?.requestEventId ?? null : null,
+        requestEventId: source === 'previous' ? earlierPlacement?.requestEventId ?? null : sponsored ? input.sourceEventId! : null,
         size: frozen.taskCompute.size,
         ...(provision && provision.requested !== compute.size
           ? { requestedSize: provision.requested, sizeReason: compute.size !== provision.size ? 'plan_limit' : provision.adjusted ?? undefined } : {}) }
     } else {
       await admitE2BCompute(client, actor.userId, frozen, compute, planLimit)
     }
-  } else if (sponsored) {
+  } else if (sponsored || previousProvider === 'cloudflare') {
     throw new ComputerError(409, 'Cloudflare coding task requires a repository.')
   }
   return { sourceId, prior, effectiveExecution, effectiveBaseBranch }
@@ -240,30 +227,24 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     if (!existing) await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
     if (digest) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-task:${digest}`])
-    const request = input.sourceEventId ? (await client.query(`SELECT payload->'taskDestination' AS destination,COALESCE(payload->'taskCommand'->'run',payload->'threadRunSettings') AS run FROM coordinator_events
+    const request = input.sourceEventId ? (await client.query(`SELECT payload->'taskDestination' AS destination,payload->'threadRunSettings' AS run FROM coordinator_events
       WHERE id=$1 AND "userId"=$2 AND kind='user_message' AND ("issueId"=$3 OR "issueId" IS NULL) FOR SHARE`, [input.sourceEventId, actor.userId, input.issueId])).rows[0] : undefined
     const sponsored = request?.destination?.kind === 'cloud' && request.destination.provider === 'cloudflare'
     // The request's run settings apply to the thread it starts, not to a continuation.
     const settings = !input.threadRunId && !input.frozenSourceRunId && request ? storedRunSettings(request.run, input.sourceEventId) : {}
-    const allowLocalRecovery = input.allowLocalRecovery === true && request && request.destination == null ? true as const : undefined
-    // Absent stays byte-compatible with historical fingerprints; a replay
-    // cannot upgrade an old cloud-only run to a newly inferred permission.
-    const selectionFingerprint = createHash('sha256').update(JSON.stringify([input.subscriptionBindingId ?? null, model, input.apiKeyId ?? null, null /* reserved fingerprint slot */, ...(allowLocalRecovery ? [{ allowLocalRecovery }] : []), ...(sponsored ? [{ cloudflareRequest: input.sourceEventId }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(settings.visibility ? [{ visibility: settings.visibility }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])])).digest('hex')
     const target = await cloudTaskTarget(client, actor, input, input.desktopSourceRunId
       ? { runId: input.desktopSourceRunId, issueId: input.issueId } : undefined)
     if (input.desktopSourceRunId && !target) throw new ActionFailureError('executionPlaceInvalid')
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
     assertProjectExecutionTarget(projectExecution, { userId: actor.userId, workspaceId: actor.workspaceId, repositoryKey: target.remoteUrl ? target.repoPath : null, runtime: 'cloud', harness: target.harness })
-    const instructions = [target.instructions, input.agentProfile?.instructions, input.executionNote].filter(Boolean).join('\n\n')
-    const { prompt, taskLength: promptTaskLength } = input.forkPrompt === undefined
-      ? runPromptParts(input.title, input.body, instructions, input.note)
-      : { prompt: input.forkPrompt, taskLength: input.forkPrompt.length }
+    const selectionFingerprint = createHash('sha256').update(JSON.stringify([input.title, input.body, input.note, target.instructions, input.subscriptionBindingId ?? null, model, input.apiKeyId ?? null, null /* reserved fingerprint slot */, ...(sponsored ? [{ cloudflareRequest: input.sourceEventId }] : []), ...(input.providerSourceRunId ? [{ providerSourceRunId: input.providerSourceRunId }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(settings.visibility ? [{ visibility: settings.visibility }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])])).digest('hex')
+    const { prompt, promptTaskLength } = runTaskText(input.title, input.body, input.note)
     if (digest && await checkIdempotentReplay(client, actor, input, runId, target, prompt, selectionFingerprint)) {
       if (!existing) await client.query('COMMIT')
       return { runId }
     }
     const runBotId = input.withoutBot ? null : input.botId
-    const frozen = await buildFrozenWorkerDefinition(client, actor, input, target, instructions, prompt, allowLocalRecovery, model, runBotId)
+    const frozen = await buildFrozenWorkerDefinition(client, actor, input, target, prompt, model, runBotId)
     const tx = drizzle(client)
     const { sourceId, prior, effectiveExecution, effectiveBaseBranch } = await resolveComputeAndEnvironment(client, actor, input, target, settings, sponsored, projectExecution, frozen)
     if (input.factoryExecution) {
@@ -280,12 +261,12 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     const github = !githubWriteBlocked && target.repoPath.startsWith('v2/github.com/')
     const push = !github ? null : await (await import('./cloud-push')).admitCloudPush(client, { userId: actor.userId, issueId: input.issueId, agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, baseBranch: effectiveBaseBranch, workspaceId: actor.workspaceId, now: new Date() })
     const agentDefinition = push ? { ...frozen, repositoryAdmission: push.admission } : frozen
-    const threadSource = input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior
+    const threadSource = factoryContext?.repositoryThread ?? prior
     const relation = threadSource?.threadRelation
     const threadId = await admitWorkThread(tx, {
       workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
-      threadIntake: !input.spawnThread && factoryContext?.factoryExecution?.entrypoint === 'thread',
+      threadIntake: factoryContext?.factoryExecution?.entrypoint === 'thread',
     })
     const traceContext = captureTraceContext({ runId, threadId, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
     if (traceContext) agentDefinition.traceContext = traceContext
@@ -294,10 +275,9 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     await tx.insert(agentRuns).values({
       id: runId, userId: actor.userId, workspaceId: actor.workspaceId, threadId, issueId: input.issueId,
       agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, botId: runBotId,
-      continuesRunId: factoryContext?.previousRunId, parentRunId: input.forkParentRunId,
+      continuesRunId: factoryContext?.previousRunId,
       ...(input.retry && prior ? { ...retryFields(prior, input.retry.attempt), updatedAt: input.retry.updatedAt }
-        : { threadRelation: input.forkParentRunId ? 'fork'
-          : relation === 'side' || relation === 'fork' ? relation : null }),
+        : { threadRelation: relation === 'side' ? relation : null }),
       status: 'queued', kind: 'implement', baseBranch: effectiveBaseBranch, prompt, promptTaskStart: 0, promptTaskLength,
       agentDefinition, dispatchFingerprint: digest ? selectionFingerprint : null, origin: entry.origin, originRef: entry.originRef ?? null,
     })
@@ -323,11 +303,11 @@ export async function admitE2BCompute(client: PoolClient, userId: string, frozen
     try { sizedTaskTemplate(frozen.harness, compute.size, runtimeEnv(), true) }
     catch (error) {
       if (!(error instanceof E2BKeyError)) throw error
-      throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true, { cause: error })
+      throw new TaskProviderAdmissionUnavailable('e2b', { cause: error })
     }
     frozen.taskCompute = { ...compute, requireVerifiedHardware: true }
   }
-  if (!await hasE2BRuntimeCredential(client, userId)) throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true)
+  if (!await hasE2BRuntimeCredential(client, userId)) throw new TaskProviderAdmissionUnavailable('e2b')
 }
 
 export async function bindCloudMachine(client: PoolClient, actor: CloudActor, runId: string, botId: string, sponsoredIssueId: string | null) {
@@ -363,9 +343,6 @@ async function resolveProjectExecutionAndQueue(
     baseBranch = checkout.baseBranch
   } else if (factoryContext?.repositoryThread) {
     environmentId = factoryContext.repositoryThread.environmentId
-    preserveChosen = false
-  } else if (input.pinnedEnvironmentId !== undefined) {
-    environmentId = input.pinnedEnvironmentId
     preserveChosen = false
   } else {
     environmentId = (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId

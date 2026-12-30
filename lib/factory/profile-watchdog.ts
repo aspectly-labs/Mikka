@@ -2,6 +2,7 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { entryKey } from '@/lib/model-order-plan'
+import { sameExecutionTarget } from '../execution-identity'
 import { factoryEventId } from './event-id'
 import { isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile-definition'
 
@@ -85,7 +86,8 @@ export async function watchdogProfileAdmission(query: Query, input: {
   if (!handoff.rowCount) return 'invalid'
   if (context.runId) {
     const { rows: [run] } = await query.query(`SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE`, [context.runId, input.ownerId, input.issueId])
-    if (!run || run.retryOf !== source.id || run.continuesRunId !== source.id || run.stopRequestedAt ||
+    if (!run || !sameExecutionTarget(source,run) ||
+        run.retryOf !== source.id || run.continuesRunId !== source.id || run.stopRequestedAt ||
         run.agentDefinition?.profileOriginRunId || run.agentDefinition?.executionIdentity?.workspaceId !== input.workspaceId ||
         !isDeepStrictEqual(run.agentDefinition?.agentProfile, input.selection)) return 'invalid'
   }

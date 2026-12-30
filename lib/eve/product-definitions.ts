@@ -1,24 +1,19 @@
 import 'server-only'
 import { asSchema, type ToolSet } from 'ai'
 import type { AgentExecution } from '../agent-kit/store'
-import type { DefinitionSnapshot } from '../agent-kit/definition'
-import type { HostedApiKeySnapshot, HostedRuntimeSnapshot } from '../hosted-model-selection'
-import type { ScheduledRead } from '../schedules/contract'
-import { productRpc } from './product-rpc'
+import type { HostedApiKeySnapshot } from '../hosted-model-selection'
+import { productRpc, type ProductCatalogueEntry } from './product-rpc'
 import { requiresEveProductApproval } from './approval-bridge'
 import { snapshotMailboxTools } from '../personal-mailbox-capability'
 import type { EveScope } from './scope'
-import type { ProductCatalogueEntry } from './product-rpc'
 import { supportsWritePlanning } from '../operations/write-planning-model'
 import type { ProductCatalogueOperation } from './catalogue-operation'
 import { asProductPrincipal } from './product-principal'
 import { readEveTurnSource } from './turn-source'
 export { asProductPrincipal } from './product-principal'
-export { beginProductAction } from './product-execution'
 
 type Scope = EveScope
 type ExecutionBinding = { sessionId: string; turnId: string; executionId?: string | null }
-type TurnRequest = { sourceEventId?: string; scheduledRead: ScheduledRead | null; planMode?: boolean }
 
 // Eve owns native discovery and skills. The browser subagent starts a
 // workflow outside Factory, so a Bot cannot advertise or call it.
@@ -33,21 +28,13 @@ const describeProductTools = (tools: ToolSet): Promise<ProductCatalogueEntry[]> 
 )
 
 /** Native discovery uses the Bot's business policy; actions resolve their own execution. */
-export function productCatalogue(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>,
-  policy: Pick<DefinitionSnapshot, 'definition' | 'effectiveTools'> | null, runtime: HostedRuntimeSnapshot,
-  request: TurnRequest): Promise<ProductCatalogueEntry[]> {
-  return describeNativeCatalogue(scope, binding, policy ? {
-    effectiveTools: policy.effectiveTools,
-    mailboxTools: snapshotMailboxTools(policy),
-  } : null, runtime, supportsWritePlanning(runtime), request)
-}
-
-type CataloguePolicy = ProductCatalogueOperation['policy']
-
-async function describeNativeCatalogue(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>,
-  policy: CataloguePolicy, runtime: HostedRuntimeSnapshot, writePlanning: boolean,
-  { scheduledRead, sourceEventId, planMode }: TurnRequest): Promise<ProductCatalogueEntry[]> {
-  return asProductPrincipal(scope, async () => {
+export async function readProductCatalogue(scope: Scope, input: ProductCatalogueOperation) {
+  const { sessionId, turnId, policy } = input
+  const { sourceEventId, planMode } = await readEveTurnSource(scope, input)
+  const scheduledRead = sourceEventId ? await (await import('./scheduled-read')).loadScheduledRead(scope, sourceEventId) : null
+  const runtime = { harness: input.runtime.harness, model: input.runtime.model }
+  const writePlanning = input.runtime.managed && supportsWritePlanning(runtime)
+  const entries = await asProductPrincipal(scope, async () => {
     const steps = await import('../../workflows/coordinator/steps')
     const { coordinatorTools, coordinatorWriteCatalogue, readCoordinatorSwitches } = await import('../../workflows/coordinator/tools')
     const mailboxTools = policy?.mailboxTools ?? []
@@ -59,21 +46,12 @@ async function describeNativeCatalogue(scope: Scope, binding: Pick<ExecutionBind
         writeEnabled: Boolean(policy) && writePlanning && !readOnly && await steps.personalWriteToolsEnabled(),
         mailboxEnabled: !readOnly && mailboxTools.length > 0 && await steps.mailboxToolsEnabled(), mailboxTools,
         writeTools: { catalog: coordinatorWriteCatalogue, submit: async call => (await productRpc<{ output: unknown }>(scope, {
-          ...binding, operation: 'execute', name: call.action, input: call.input, callId: call.toolCallId,
+          sessionId, turnId, operation: 'execute', name: call.action, input: call.input, callId: call.toolCallId,
         })).output },
         ...(readOnly ? { readOnly: true, readToolIds: scheduledRead?.allowedActions } : {}),
       })
     return describeProductTools(hostedTools(tools))
   })
-}
-
-export async function readProductCatalogue(scope: Scope, input: ProductCatalogueOperation) {
-  const { sourceEventId, planMode } = await readEveTurnSource(scope, input)
-  const scheduledRead = sourceEventId ? await (await import('./scheduled-read')).loadScheduledRead(scope, sourceEventId) : null
-  const runtime = { harness: input.runtime.harness, model: input.runtime.model }
-  const binding = { sessionId: input.sessionId, turnId: input.turnId }
-  const entries = await describeNativeCatalogue(scope, binding, input.policy, runtime,
-    input.runtime.managed && supportsWritePlanning(runtime), { sourceEventId, scheduledRead, planMode })
   return { version: 1 as const, entries }
 }
 

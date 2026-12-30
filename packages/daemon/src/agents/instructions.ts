@@ -6,12 +6,13 @@ export function delivers(github: RunGitHub | undefined, policy: RunPolicy | unde
 }
 
 /** Appended to the harness's system prompt (or the first message). */
-export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread = false): string {
+export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread = false,
+  questionTool?: 'request_user_input' | 'AskUserQuestion'): string {
   const goal = lifecycle === 'goal'
   const permissions = runPolicy(policy)
   const readOnly = permissions.readOnly === true
   return [
-    "You are running as an Mikka agent, unattended, in a git worktree:",
+    "You are running as a Mikka agent in this git worktree:",
     `${worktree}`,
     "Rules for this run:",
     ...policyInstructions(permissions),
@@ -43,11 +44,14 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       "- Use the native goal tools to track progress and mark the goal complete after verifying the objective.",
     ] : [
       ...(readOnly ? [] : ["- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends."]),
-      "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
+      ...(standaloneThread ? [] : ["- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully."]),
     ]),
-    standaloneThread
-      ? "- Use the thread and existing facts. Include any missing information you need from the person in your reply."
-      : "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval. Work within the rules above. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
-    ...(goal ? [] : ["- Ending your turn without calling one of these tools counts as unfinished work."]),
+    standaloneThread ? "- Use the thread and existing facts."
+      : "- First use the issue and existing facts. Call `report_blocked` only for a real external blocker such as a service outage, quota or sign-in.",
+    "- Never ask anyone for permission or approval. Never invent authorization.",
+    questionTool ? `- Use \`${questionTool}\` for a genuinely unresolved product decision or missing information.`
+      : standaloneThread ? "- Include any missing information you need from the person in your reply."
+        : "- Call `request_help` for missing task context and `ask_human` for an unresolved product decision.",
+    ...(goal || standaloneThread ? [] : ["- Ending your turn without calling one of these tools counts as unfinished work."]),
   ].join("\n")
 }

@@ -16,7 +16,7 @@ export const foremanInput = foremanRequest.omit({ operation: true }).extend({
 // Eve can ask the host to consider execution. All settings and permissions
 // for the task come from the host's admitted attempt.
 export const foremanReply = z.strictObject({
-  kind: z.enum(['answer', 'question', 'execution']),
+  kind: z.enum(['answer', 'question', 'research', 'execution']),
   text: z.string().trim().min(1).max(32_000),
 })
 
@@ -38,9 +38,9 @@ export type ThreadForemanOperation = z.infer<typeof foremanOperation>
 // The child can only read, bind and return the daemon's already-admitted job.
 export const deviceForemanJob = foremanInput.extend({
   message: z.string().trim().min(1).max(10_000),
-  quote: z.string().max(6_000).optional(),
+  quote: z.string().max(100_000).optional(),
   previousWork: z.strictObject({
-    stage: z.string().max(64), status: z.string().max(64), summary: z.string().max(6_000),
+    stage: z.string().max(64), status: z.string().max(64), summary: z.string().max(100_000),
   }).optional(),
 })
 export const deviceForemanExchange = z.strictObject({

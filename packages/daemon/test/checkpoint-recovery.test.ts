@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, expect, it } from 'vitest'
 import { RUN_CHECKPOINT_MAX_BYTES, RUN_CHECKPOINT_TURN_MAX_BYTES, RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol'
+import { runRecoveryCheckpointSchema } from '@mikka/protocol/device'
 import { applyCheckpoint, assertCheckpointFresh, headCommit, takeCheckpoint } from '../src/agents/checkpoint'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
 
@@ -32,6 +33,36 @@ it('restores tracked, binary and untracked work through an actual git checkpoint
   expect([...readFileSync(join(moved, 'blob.bin'))]).toEqual([0, 1, 255, 0, 128])
   expect(existsSync(join(moved, '.env.local'))).toBe(false)
   expect(git(moved, 'status', '--porcelain')).not.toContain('.env.local')
+})
+
+it('recovers the last uploaded files into a clean clone with no access to the lost sandbox', async () => {
+  const repo = await makeRepo(), base = git(repo, 'rev-parse', 'HEAD')
+  const other = tempDir()
+  git(other, 'clone', '--quiet', '--no-local', repo, '.')
+  // A fresh sandbox may only reach the base repository and the checkpoint.
+  git(other, 'remote', 'remove', 'origin')
+  const first = await freshWorktree(repo, base)
+  writeFileSync(join(first, 'feature.txt'), 'not pushed\n')
+  git(first, 'add', 'feature.txt')
+  git(first, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'local work')
+  const local = git(first, 'rev-parse', 'HEAD')
+  writeFileSync(join(first, 'README.md'), 'before checkpoint\n')
+  writeFileSync(join(first, 'binary.dat'), Buffer.from([0, 255, 37]))
+  writeFileSync(join(first, '.env.local'), 'FIXTURE=local\n')
+  writeFileSync(join(repo, 'outside-worktree.jsonl'), 'local session')
+  git(first, 'rm', '-q', 'package.json')
+  const snapshot = await takeCheckpoint({ repoPath: repo, worktree: first, baseCommit: base })
+  const checkpoint = runRecoveryCheckpointSchema.parse(JSON.parse(JSON.stringify(snapshot!.checkpoint)))
+  writeFileSync(join(first, 'README.md'), 'not uploaded\n')
+  const replacement = await freshWorktree(other, base)
+  expect(git(other, 'rev-list', '--all')).not.toContain(local)
+  expect(await applyCheckpoint({ repoPath: other, worktree: replacement, checkpoint })).toBe(true)
+  expect(await headCommit(other, replacement)).toBe(base)
+  expect(readFileSync(join(replacement, 'feature.txt'), 'utf8')).toBe('not pushed\n')
+  expect(readFileSync(join(replacement, 'README.md'), 'utf8')).toBe('before checkpoint\n')
+  expect([...readFileSync(join(replacement, 'binary.dat'))]).toEqual([0, 255, 37])
+  for (const path of ['package.json', '.env.local', 'outside-worktree.jsonl'])
+    expect(existsSync(join(replacement, path))).toBe(false)
 })
 
 it('returning to the clean tree uploads a real empty snapshot instead of retaining discarded changes', async () => {

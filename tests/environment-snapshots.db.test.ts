@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID, createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { Pool } from 'pg'
+import { Pool, type PoolClient, type QueryResult } from 'pg'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { repositorySeed, eligibleConfiguration } from '../lib/project-resources/environment-snapshot-contract'
 import { environmentConfiguration, portableEnvironmentDefinition, PORTABLE_ENVIRONMENT_BASE } from '../lib/project-resources/contracts'
@@ -63,10 +63,10 @@ test(
         else process.env[key] = value
     })
     const { environmentSnapshotScope } = await import('../lib/secrets/e2b-runtime')
-    const { saveEnvironment } = await import('../lib/project-resources/store')
+    const { saveEnvironment, saveWorkspaceRepositoryPolicy } = await import('../lib/project-resources/store')
     const { abandonEnvironmentSnapshotBuild, buildEnvironmentSnapshot, expireEnvironmentSnapshot } =
       await import('../lib/project-resources/environment-snapshot-build')
-    const { readyEnvironmentSnapshot, readEnvironmentSnapshot } =
+    const { buildSnapshotsOnSave, readyEnvironmentSnapshot, readEnvironmentSnapshot, requestEnvironmentSnapshot, snapshotConfiguration } =
       await import('../lib/project-resources/environment-snapshots')
     const owner = await seedUser(fixture, 'snapshot-owner'),
       peer = await seedUser(fixture, 'snapshot-peer')
@@ -119,6 +119,53 @@ test(
     process.env.MIKKA_FLAG_OVERRIDES = '{"mikka-environment-snapshots":true}'
     const ready = { id, providerId: 'fixture-good' }
     assert.deepEqual(await readyEnvironmentSnapshot(input), ready)
+    await t.test('snapshot reads and builds select one visible active Environment with its current repository policy', async t => {
+      const { id: workspaceId } = await seedWorkspace(fixture, owner, [
+        { userId: owner, role: 'admin' },
+        { userId: peer, role: 'member' },
+      ])
+      await saveEnvironment(owner, { workspaceId, name: 'Shared', configuration: {} })
+      const archived = await saveEnvironment(owner, { workspaceId, name: 'Archived', configuration: {}, archived: true })
+      const key = 'v2/github.com/acme/mine'
+      const mine = await saveEnvironment(peer, {
+        workspaceId, scope: 'personal', name: 'Mine', configuration: { repositoryKeys: [key] },
+      })
+      // Older rows keep startup clones only in configuration.repositoryKeys.
+      await fixture.query('UPDATE workspace_environments SET repositories=DEFAULT WHERE id=$1 AND "workspaceId"=$2', [mine.id, workspaceId])
+      const target = { ...readInput, workspaceId, environmentId: mine.id }
+      const unavailable = { code: 'projectEnvironmentUnavailable' }
+      await assert.rejects(readEnvironmentSnapshot(owner, target), unavailable)
+      for (const environmentId of [archived.id, readInput.environmentId, randomUUID(), mine.id.replaceAll('-', ''), 'invalid']) {
+        await assert.rejects(snapshotConfiguration(peer, { ...target, environmentId }), unavailable)
+        await buildSnapshotsOnSave(peer, workspaceId, environmentId)
+      }
+      assert.equal((await snapshotConfiguration(peer, target)).eligible, true)
+      await saveWorkspaceRepositoryPolicy(owner, { workspaceId, revision: 0, mode: 'restricted', repositoryKeys: [] })
+      assert.equal((await snapshotConfiguration(peer, target)).eligible, false)
+
+      const { workspacePool, withWorkspaceConnection } = await import('../lib/workspace-db')
+      const observe = (client: PoolClient) => t.mock.method(client, 'query')
+      let queries!: ReturnType<typeof observe>
+      workspacePool.once('acquire', client => { queries = observe(client) })
+      await withWorkspaceConnection(async () => {
+        assert.equal((await readEnvironmentSnapshot({ id: peer }, target)).snapshot, null)
+        await assert.rejects(requestEnvironmentSnapshot(peer, target), unavailable)
+        await buildSnapshotsOnSave(peer, workspaceId, mine.id)
+      })
+      queries.mock.restore()
+      const reads = queries.mock.calls.filter(call => {
+        const query = call.arguments[0] as string | { text: string }
+        return /\bworkspace_(environments|repository_policies)\b/i.test(typeof query === 'string' ? query : query.text)
+      })
+      const results = await Promise.all(reads.map(call => call.result as unknown as Promise<QueryResult>))
+      const counts = results.map(result => result.rowCount)
+      const bytes = results.reduce((sum, result) => sum + Buffer.byteLength(JSON.stringify(result.rows)), 0)
+      t.diagnostic(`Environment and policy rows per statement: ${counts.join(', ')} (${bytes} JSON bytes)`)
+      // One read, a denied manual build, save planning and a fresh check for each template.
+      assert.deepEqual(counts, [1, 1, 1, 1, 1])
+      await saveWorkspaceRepositoryPolicy(owner, { workspaceId, revision: 1, mode: 'restricted', repositoryKeys: [key] })
+      assert.equal((await snapshotConfiguration(peer, target)).eligible, true)
+    })
     await t.test('Cloudflare preparation is scoped independently and needs the exact authenticated guest', async () => {
       const { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild, finishTaskEnvironmentPreparation } = await import('../lib/project-resources/cloudflare-environment-snapshot')
       const cloudInput = { ...readInput, provider: 'cloudflare' } as const

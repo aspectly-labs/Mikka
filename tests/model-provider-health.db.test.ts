@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { gatewayCatalog } from './support/gateway-catalog'
 import { test } from 'node:test'
 import type { EntrySource, OrderEntry, OrderHarness, StoredEntry } from '../lib/model-order-plan'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('provider health persists across dispatches without changing credential ownership', { skip: !dbUrl }, async t => {
   gatewayCatalog(t)
@@ -334,77 +334,5 @@ test('provider health persists across dispatches without changing credential own
     assert.deepEqual([...(await read({ ownerId: scope.ownerId, workspaceId: otherWorkspace.id })).states.values()][0].credential, { usable: false, reason: 'keyRefused' })
     await run(scope, source, { kind: 'balance', retryable: false }, now - 10_000, { botId: null })
     assert.deepEqual([...(await read(scope)).states.values()][0].credential, { usable: false, reason: 'balance' }, 'the frozen dispatch workspace is enough without a bot')
-  })
-
-  await t.test('thread feedback reads owner-bound receipts only within the authorized chain', async () => {
-    const scope = await person('provider-feedback')
-    const stranger = await person('provider-feedback-stranger')
-    const saved = await key(scope, ['fixture-feedback'])
-    const source = { kind: 'api_key' as const, keyId: saved.id }
-    const sourceId = await run(scope, source, { kind: 'balance', retryable: false }, now - 20_000)
-    const retryId = await run(scope, source, null, now - 10_000)
-    const unrelatedId = await run(stranger, source, null, now - 5_000)
-    const from = { harness: 'codex', model: 'fixture-feedback', source: 'api_key' }
-    const receipt = { state: 'switched', fallback: 'balance', from, to: { ...from, model: 'fixture-next' }, retryRunId: retryId, attempted: ['private-entry'], nextDefinitionDigest: 'a'.repeat(64) }
-    await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{modelFallback}',$2) WHERE id=$1`, [sourceId, JSON.stringify(receipt)])
-    const { threadModelFallbackView } = await import('../lib/run-quota-view')
-    const view = await threadModelFallbackView(scope.ownerId, [sourceId, retryId])
-    assert.equal(view.length, 1)
-    assert.equal(view[0].state, 'switched')
-    assert.ok(!JSON.stringify(view).includes('private-entry'))
-    assert.deepEqual(await threadModelFallbackView(stranger.ownerId, [sourceId, retryId]), [])
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId]), [], 'a continuation outside the requested chain is not claimed')
-    await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{modelFallback,retryRunId}',to_jsonb($2::text)) WHERE id=$1`, [sourceId, unrelatedId])
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId, unrelatedId]), [], 'even a supplied id must be owned before it can confirm a continuation')
-    await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{modelFallback,state}','"pending"'::jsonb) WHERE id=$1`, [sourceId])
-    const { threadModelFallbackState } = await import('../lib/run-quota-view')
-    assert.deepEqual(await threadModelFallbackState(scope.ownerId, [sourceId], sourceId), { notices: [], pending: true }, 'a terminal run keeps polling while its host continuation is pending, without displaying a switch')
-    assert.equal((await threadModelFallbackState(scope.ownerId, [sourceId, retryId], retryId)).pending, false, 'an old pending receipt cannot keep a later run polling')
-    assert.deepEqual(await threadModelFallbackState(stranger.ownerId, [sourceId], sourceId), { notices: [], pending: false })
-    await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{modelFallback,state}','"stopped"'::jsonb) WHERE id=$1`, [sourceId])
-    assert.deepEqual(await threadModelFallbackState(scope.ownerId, [sourceId], sourceId), { notices: [], pending: false }, 'obsolete recovery stops polling without inventing an unavailable-model card')
-  })
-
-  await t.test('an independent check switch needs its host event, matching definition and same owned task', async () => {
-    const scope = await person('provider-check-feedback')
-    const stranger = await person('provider-check-stranger')
-    const issueId = await seedIssue(pool, scope.ownerId, scope.workspaceId)
-    const saved = await key(scope, ['fixture-check'])
-    const source = { kind: 'api_key' as const, keyId: saved.id }
-    const sourceId = await run(scope, source, { kind: 'unavailable', retryable: true }, now - 20_000)
-    const childId = await run(scope, source, null, now - 10_000)
-    await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[sourceId, childId], issueId])
-    await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{definitionDigest}',to_jsonb($2::text)) WHERE id=$1`, [childId, 'b'.repeat(64)])
-    const from = { harness: 'codex', model: 'fixture-check', source: 'api_key' }
-    const receipt = { state: 'switched', fallback: 'unavailable', from, to: { ...from, model: 'fixture-next' }, retryRunId: childId, nextDefinitionDigest: 'a'.repeat(64) }
-    await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{modelFallback}',$2) WHERE id=$1`, [sourceId, JSON.stringify(receipt)])
-    const { threadModelFallbackView } = await import('../lib/run-quota-view')
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId]), [], 'a host intent alone does not prove a separate check was adopted')
-    const taskId = randomUUID(), priorAttemptId = randomUUID(), childAttemptId = randomUUID(), sourceEventId = randomUUID()
-    const { factoryEventId } = await import('../lib/factory/event-id')
-    const eventId = factoryEventId('provider-check-continuation', sourceId)
-    const tx = await pool.connect()
-    try {
-      await tx.query('BEGIN')
-      await tx.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,$4,'user_message',$5,'{}')`,
-        [sourceEventId, scope.ownerId, scope.botId, issueId, `fixture:${sourceEventId}`])
-      await tx.query(`INSERT INTO factory_tasks (id,"userId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-        VALUES ($1,$2,$3,$4,$5,'{}','review','running',$6,'Fixture')`, [taskId, scope.ownerId, scope.botId, issueId, sourceEventId, childAttemptId])
-      for (const [index, [id, runId]] of [[priorAttemptId, sourceId], [childAttemptId, childId]].entries()) {
-        await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
-          VALUES ($1,$2,'review',$3,$3,$4,$5,'Fixture')`, [id, taskId, index + 1, index === 0 ? 'failed' : 'running', runId])
-      }
-      await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',
-        [taskId, eventId, JSON.stringify({ priorRunId: sourceId }), JSON.stringify({ runId: childId })])
-      await tx.query('COMMIT')
-    } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId]), [], 'the adopted child must still match the frozen definition receipt')
-    await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{definitionDigest}',to_jsonb($2::text)) WHERE id=$1`, [childId, 'a'.repeat(64)])
-    assert.equal((await threadModelFallbackView(scope.ownerId, [sourceId]))[0]?.state, 'switched', 'an independent check remains visible after retryOf is cleared')
-    await pool.query('UPDATE factory_tasks SET "userId"=$2 WHERE id=$1', [taskId, stranger.ownerId])
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId]), [], 'another owner task cannot prove a continuation')
-    await pool.query('UPDATE factory_tasks SET "userId"=$2 WHERE id=$1', [taskId, scope.ownerId])
-    await pool.query(`UPDATE factory_events SET request='{}' WHERE "taskId"=$1 AND "eventId"=$2`, [taskId, eventId])
-    assert.deepEqual(await threadModelFallbackView(scope.ownerId, [sourceId]), [], 'the matching source event payload is required')
   })
 })

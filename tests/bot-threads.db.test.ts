@@ -197,7 +197,7 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE agent_runs SET status='stopped',outcome='needs_input' WHERE id=$1`, [origin])
     const resumed = await seedWorkRun(pool, {
       ...thread, status: 'running',
-      questionContinuation: { questionId: question, originRunId: origin, originSessionId: 'synthetic', followUp: 'Answer', requireSessionResume: true },
+      questionContinuation: { questionId: question, originRunId: origin, originSessionId: 'synthetic', followUp: 'Answer', followUpContext: [], requireSessionResume: true },
     })
     const next = randomUUID()
     await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)

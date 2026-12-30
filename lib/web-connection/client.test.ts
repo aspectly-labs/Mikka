@@ -438,6 +438,32 @@ test('a revoked account stays on its installation across reload and cannot write
   assert.equal(f.calls.at(-1)!.headers.has('authorization'), false)
 })
 
+test('signing out a connected account also retires its duplicated window without signing out another server', async () => {
+  const f = fixture()
+  await f.signIn('a')
+  await f.signIn('b')
+  const duplicate = () => {
+    const sessionStorage = new Storage()
+    for (const [key, value] of f.sessionStorage.values) sessionStorage.setItem(key, value)
+    const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage, BroadcastChannel } as unknown as Window
+    installWebServerTransport(target)
+    return Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  }
+  const first = duplicate(), second = duplicate(), separate = duplicate()
+  try {
+    await separate.switchServer('https://a.test/mikka', 'a')
+    const retired = new Promise<void>(resolve => second.subscribe(resolve))
+    await first.signOut()
+    await retired
+    assert.equal(first.getSnapshot().account, null)
+    assert.equal(second.getSnapshot().account, null)
+    assert.equal(second.getSnapshot().expiredServer, 'https://b.test/mikka')
+    assert.equal(separate.getSnapshot().account.user.id, 'a')
+  } finally {
+    await Promise.all([first, second, separate].map(transport => transport.switchServer(null)))
+  }
+})
+
 test('the installed browser transport selects public identities and signs out only the active remote', async () => {
   const f = fixture()
   await f.signIn('a')

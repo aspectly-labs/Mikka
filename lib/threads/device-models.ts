@@ -111,9 +111,6 @@ export async function deviceModelForTurn(scope: Owner, botId:string, settings:Fo
   const pick = await selected(scope,botId,rows,id)
   if(!pick?.device.available || settings.foremanModel?.effort)
     throw new ActionFailureError('threadModelUnavailable')
-  if(settings.machine && (settings.machine.kind!=='device'||settings.machine.deviceId!==pick.device.id))
-    throw new ActionFailureError('executionPlaceInvalid')
   settings.foremanModel={id:optionId(pick.device.id,pick.model)}
-  settings.machine={kind:'device',deviceId:pick.device.id}
   return {deviceId:pick.device.id,model:pick.model}
 }

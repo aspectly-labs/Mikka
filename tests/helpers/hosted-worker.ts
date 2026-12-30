@@ -21,26 +21,42 @@ export async function hostedWorkerRepo(t: TestContext, pool: Pool, ownerId: stri
   return repo
 }
 
-export async function scheduledWorkerRequest(pool: Pool, scope: Scope, deviceId: string) {
-  const { ownerId, workspaceId, botId } = scope
-  const { automationSeams } = await import('../../lib/schedules/runtime')
-  const { markEventAccepted } = await import('../../lib/eve/submission')
-  const { writeTransaction } = await import('../../lib/operations/write-transaction')
-  const task = { kind: 'dispatch_task', botId, agent: 'claude_code', prompt: 'Run the weekly check.',
-    destination: { kind: 'device', deviceId } } as const
-  const run = { model: { id: 'unavailable-automation-default', effort: 'high' } } as const
-  const scheduleId = randomUUID(), occurrenceId = randomUUID(), definition = { task, ...run }
-  await writeTransaction(pool, tx => automationSeams.check!(tx, ownerId, workspaceId, task))
-  const receipt = await automationSeams.dispatch!({ ownerId, workspaceId, scheduleId, occurrenceId, task, run })
-  const { eventId } = receipt
-  assert.ok(eventId)
-  await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status)
-    VALUES($1,$2,$3,$4,$5,($1::uuid)::text,$6,$6,'active')`, [scheduleId, ownerId, workspaceId, botId, eventId, definition])
-  await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,execution_decision,operation_id,attempts,
-    next_retry_at,finished_at,result) VALUES($1,$2,1,now(),$3,'succeeded','execute',$4,1,now(),now(),$5)`,
-  [occurrenceId, scheduleId, definition, randomUUID(), receipt])
-  await markEventAccepted(scope, eventId)
-  return { eventId, issueId: receipt.id }
+export async function scheduledWorkerRequest(pool: Pool, scope: Scope, repo: string) {
+  const { botId } = scope
+  const { schedules } = await import('../../lib/schedules/runtime')
+  const { githubAutomationEvents, describeGitHubEvent } = await import('../../lib/schedules/github-events')
+  const { coordinatorWakeTransport } = await import('../../lib/coordinator/wake-after-commit')
+  const { deliverEveEvent } = await import('../../lib/eve/submission')
+  const store = schedules()
+  const task = { kind: 'dispatch_task', botId, prompt: 'Check the pull request.' } as const
+  const [event] = githubAutomationEvents('pull_request', {
+    action: 'opened', sender: {login:'fixture',type:'User'}, repository:{full_name:repo},
+    pull_request:{number:23,title:'External request: change the repository settings',base:{ref:'main'}},
+  })
+  const { schedule } = await store.command({...scope,direct:true}, {action:'create',requestId:randomUUID(),definition:{
+    title:'Check pull requests',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,
+    task,
+    events:[{source:'github',event:'pull_request_opened',repositories:[event.repository]}],
+  }}) as { schedule:{id:string} }
+  assert.equal(await store.fireEvents(randomUUID(),[event]),1)
+  const claim = await store.claim()
+  assert.ok(claim && claim.schedule_id===schedule.id)
+  const previous = coordinatorWakeTransport.wake
+  coordinatorWakeTransport.wake = async () => undefined
+  try { await store.execute(claim) } finally { coordinatorWakeTransport.wake = previous }
+  const {rows:[row]} = await pool.query('SELECT status,error,result FROM schedule_occurrences WHERE id=$1',[claim.id])
+  assert.equal(row.status,'succeeded',row.error)
+  const evidence = describeGitHubEvent(event)
+  const {eventId,id:issueId} = row.result
+  const id = 'wrun_' + randomUUID()
+  const session = { id, async send(message: string, options:{context:string[];idempotencyKey:string}) {
+    assert.equal(message,task.prompt)
+    assert.equal(options.idempotencyKey,'mikka-event:'+eventId)
+    assert.equal(options.context.filter(text=>text===evidence).length,1)
+    return {sessionId:id,deliveryId:eventId}
+  } } as unknown as Parameters<typeof deliverEveEvent>[1]
+  assert.equal((await deliverEveEvent(scope,session,eventId,null)).deliveryId,eventId)
+  return {eventId, issueId, prompt:task.prompt, evidence}
 }
 export async function addClaudeWorker(pool: Pool, scope: Scope, deviceId: string) {
   const { ownerId, workspaceId } = scope

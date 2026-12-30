@@ -1,7 +1,15 @@
 import { sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
-import { bots, coordinatorEvents, factoryAttempts, factoryTasks, issues } from '../db/schema'
+import { agentRuns, bots, coordinatorEvents, factoryAttempts, factoryTasks, issues } from '../db/schema'
 import { pgStatement } from './pg-statement'
+
+export function stopUnfundedRun(scope: { userId: string; workspaceId: string }, runId: string, reason: string) {
+  return pgStatement(sql`UPDATE ${agentRuns}
+    SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"stopReason"=COALESCE("stopReason",${reason}),
+      error=COALESCE(error,${reason}),"updatedAt"=now()
+    WHERE id=${runId} AND "userId"=${scope.userId} AND "workspaceId"=${scope.workspaceId}
+      AND status NOT IN ('succeeded','failed','stopped','cancelled')`)
+}
 
 // The route has checked issue visibility. Only the authenticated actor's
 // pending dispatch or Factory task can control their computer selection.
@@ -29,7 +37,7 @@ export async function pendingComputerDispatch(client: Pick<PoolClient, 'query'>,
         AND c.payload->>'stopRequested' IS DISTINCT FROM 'true' AND c.payload->>'stoppedBeforeTurn' IS DISTINCT FROM 'true' AS ready
       FROM ${coordinatorEvents} c
       WHERE c."userId"=${scope.ownerId} AND c.kind='user_message' AND (
-        (t.id IS NULL AND c."issueId"=i.id AND c.payload ?| ARRAY['taskDestination','taskCommand','profileId','schedule'])
+        (t.id IS NULL AND c."issueId"=i.id AND c.payload ?| ARRAY['taskDestination','taskCommand','profileId','plannerId','schedule'])
         OR (c.id=t."sourceEventId" AND (c."issueId" IS NULL OR c."issueId"=i.id) AND c."botId"=t."botId"
           AND EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=c."botId" AND b."ownerId"=c."userId"
             AND b."workspaceId"=i."workspaceId" AND b."archivedAt" IS NULL)))

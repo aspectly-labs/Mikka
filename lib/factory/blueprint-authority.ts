@@ -89,19 +89,13 @@ export function authorizeQuotaRecovery(tx: Pick<PoolClient,'query'>, input: Work
   return currentGrant(tx, input, 'quota')
 }
 
-// This validates the failed source only. A recovery worker needs its own
-// normal launch grant after the transaction adopts the replacement run.
-export function authorizeProviderRecovery(tx: Pick<PoolClient,'query'>, input: WorkerBinding) {
-  return currentGrant(tx, input, 'provider')
-}
-
 async function currentGrant(tx: Pick<PoolClient,'query'>, input: WorkerBinding, use: GrantUse): Promise<BlueprintGrant | null> {
   const rows = await lockedWorkerRuns(tx, input, use)
   const current=rows[0]
   if(rows.length!==1 || !current)return null
   try {
     const {stage,workerId,digest}=blueprintWorker(current.stage,current.blueprint)
-    const profile=stage==='execute' ? current.profileId : null
+    const profile = stage === 'review' ? null : current.profileId
     if (profile && profile!=='default' && !z.uuid().safeParse(profile).success) return null
     return {taskId:current.taskId,attemptId:current.attemptId,stage,workerId:profile && profile!=='default'?profile:workerId,digest}
   } catch(error) {

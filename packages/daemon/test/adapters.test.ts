@@ -90,7 +90,7 @@ function queue(
   verifyCommand = "test -f NOTES.md",
 ) {
   return server.queueRun(DEVICE, {
-    issueId: `issue-${harness}`, blueprint: blueprintGrant(),
+    issueId: `issue-${harness}`, threadId: crypto.randomUUID(), blueprint: blueprintGrant(),
     repoId: "repo",
     baseBranch: "main",
     harness, modelCredential: modelCredential(harness),
@@ -502,8 +502,9 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       continuesRunId: string,
       resumeSessionId: string,
     ) {
+      const prior = server.runs.get(continuesRunId)!.assignment
       return server.queueRun(DEVICE, {
-        issueId: `issue-${harness}`, blueprint: blueprintGrant(),
+        issueId: `issue-${harness}`, threadId: prior.threadId, blueprint: { ...prior.blueprint!, attemptId: crypto.randomUUID() },
         repoId: "repo",
         baseBranch: "main",
         harness, modelCredential: modelCredential(harness),
@@ -531,16 +532,15 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       expect(shown).not.toContain("REPLAYED HISTORY")
     })
 
-    it("starts a new session with the brief when the earlier one is gone", async () => {
+    it("stops without replaying the brief when the earlier session is gone", async () => {
       const { server, daemon } = await setup()
       const earlier = await earlierRun(server, daemon)
       const runId = queueFollowUp(server, earlier.runId, "gone-session")
       await started(daemon, runId)
       const run = await ended(daemon, runId)
-      expect(run.stopReason).toBe("turn_ended")
-      expect(run.sessionId).not.toBe("gone-session")
-      expect(run.worktree).toBe(earlier.worktree)
-      expect(texts(server.chunksFor(runId))).toContain("BRIEF")
+      expect(run.state).toBe("failed")
+      expect(texts(server.chunksFor(runId))).not.toContain("BRIEF")
+      expect(texts(server.chunksFor(runId))).not.toContain(FOLLOW_UP)
     })
     it.skipIf(harness === "cursor")(
       "question continuation refuses a missing original session without a fresh prompt",

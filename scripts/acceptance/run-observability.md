@@ -79,44 +79,29 @@ email addresses. In browser mode, select the reported workspace separately.
 | bot_configuration | Exactly one dedicated test Bot owned by the account in the selected personal workspace |
 | model_selection | The Bot has already selected the exact subscription, connection, provider and model, with no fallback |
 | quota_recovery_unverified | The server must confirm `quotaRecovery: 'owner_choice'` on the read-only API key list |
-| profiles_active | No existing enabled Agent Profiles in this owner/workspace |
+| reviewer_unavailable | Configure the Blueprint reviewer with a cloud subscription approved for this test |
 | source_missing / source_ambiguous / source_blocked | Exactly one usable owned subscription source for the exact required model |
 | cloud_unavailable | Existing owner cloud configuration and model support ready |
 | live_unavailable | Authenticated live channel exposes bot_chat, run, factory_task and factory_issue invalidations |
-| previous_fixture | This deployment/model has already created its deterministic Profile; never silently spend again |
-| owner_busy | Optional preparation/restoration requires all visible owner runs across workspaces to be terminal |
-| preparation_conflict / preparation_restore_failed | Optional preparation/restoration must retain its acknowledged version and values |
+| previous_fixture | A Worker with this deployment and model marker already exists |
+| owner_busy | Optional preparation requires all visible owner runs across workspaces to be terminal |
 
 The task inventory follows the existing /api/issues/search cursor API, preserving
 the server's opaque cursor. It reads every page, then checks the first page once
 for concurrent changes. This removes the old mobile endpoint's 100-row cap without
 introducing periodic application polling.
 
-### Optional temporary preparation
+### Optional read-only preparation
 
 The driver checks the quota recovery capability during preflight, before
 submission and as it observes each run. Missing or unrecognized proof stops
 the driver. The driver never writes account settings, Bot model choices or
 the global model order.
 
-By default, enabled Profiles block execution. After the other checks pass,
-`--prepare` can temporarily disable enabled Profiles in the selected workspace.
-In all mode a model-specific refusal leaves other eligible cases available.
-
-Before each preparation or restoration write, both existing owner-wide run
-readers must report only terminal runs, including other workspaces. Each exposes
-at most 200 rows in its 30-day window. The report covers this visible scope.
-The current workspace's bots, threads and full Factory inventory must also be
-quiet before preparation.
-
-Full Profile snapshots stay only in RAM. Disabling and restoring a Profile use
-the server's version CAS. Restoration also compares its last acknowledged digest
-and definition to preserve intervening edits. Definitions return to their
-prior values, while version counters advance normally. If a write response
-is lost, the driver stops and reports the uncertainty. A failed or conflicting
-restoration returns blocked and a specific error code. `report.preparation`
-contains counts and results only. Process termination that prevents `finally`
-from running can leave Profiles disabled.
+With `--prepare`, the driver reads the owner's visible runs across all
+authorized workspaces and requires every visible run to be terminal. Both
+readers expose at most 200 rows within a 30-day window. The report records
+this coverage. The driver leaves existing Workers and their versions unchanged.
 
 ## What execution does
 
@@ -132,15 +117,15 @@ owner and workspace. Browser runs always require a unique matching name as well.
 The driver reads the selected model before dispatch, during execution and at
 cleanup. A missing or inherited selection blocks that case.
 
-API execution creates one temporary fixed Agent Profile and submits through the authenticated Eve
-session endpoint with a cloud destination and the Profile ID. The task requests a
-tiny text Artifact with exact bytes, plus the ordinary independent review and
-normal delivery acceptance. The frozen Factory flowVersion controls the checks:
-v2 requires execute and one independent review; historical tasks also require
-verify. Because the temporary Profile is the only enabled Profile, the
-automatic checks also select that fixed subscription. Every native run is checked
-against its frozen identity, model, harness, credential type, cloud owner and
-Profile receipt.
+API execution creates a temporary implementer through `/api/factory/workers`
+with an explicit cloud, harness, model and subscription. The Eve request uses
+the returned Worker ID. The task requests a small text Artifact with exact
+bytes, an independent review and normal delivery acceptance. Configure the
+Blueprint reviewer before execution with an authorized cloud subscription
+for the selected test cases. The driver checks each native run against the
+configured model, harness, credential type, cloud owner and frozen receipt.
+The implementer uses its custom content and the reviewer uses the built-in
+content. Other enabled Workers remain untouched.
 
 Only a no-repository deliverable candidate is eligible. Once its required native
 stages have passed for the current candidate and request epoch, the driver
@@ -288,18 +273,17 @@ records `ended` only for HTTP 200 with the exact run ID and state, or `not_creat
 after HTTP 404 plus a fresh owned terminal run and an explicit null machine read.
 Reading state `ended` alone is not a kill receipt. Any failed end keeps
 `ownMachinesEnded` false and cleanup incomplete; other owned machines are still closed.
-The driver archives its temporary Profile only after work is quiet.
+The driver archives its temporary Worker by ID and version once work is quiet.
 It reports a concurrent model edit and preserves that choice. The test
 Bot's turn is stopped only while all new human messages still belong
 to the exact submitted fixture. Incomplete cleanup is reported as blocked and
 halts later cases. The driver's authentication session is closed in finally.
 
-A deterministic Profile ID (and API submission ID) per deployment and model prevents a
-workflow rerun from silently repeating paid work. An uncertain POST response is
-reconciled through the normal reads and cleanup; the POST is never resent.
-In browser mode the application's real client generates the submission ID; the
-driver neither overrides nor fabricates it. A created Profile still prevents an
-automatic rerun, including after a browser-wait timeout.
+The deployment and model determine a stable creation request ID. The server
+returns a distinct Worker ID scoped to the owner and workspace. After a lost
+creation response, the driver can repeat the same idempotent request once to
+obtain the ID for cleanup. It never repeats a task submission or approval.
+In browser mode the application generates its own submission ID.
 
 ## Result meanings
 

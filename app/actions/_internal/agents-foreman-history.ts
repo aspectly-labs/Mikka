@@ -3,6 +3,9 @@ import { sql } from 'drizzle-orm'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
+import { threadExecutionScope } from '@/lib/tenant-data/work-thread-state'
+import { threadParentVisible } from '@/lib/tenant-data/thread-bindings'
 import { firstWorkerAnchor } from '@/lib/tenant-data/foreman-work'
 import { foremanFlowSubquery, publicForemanFlow } from '@/lib/factory/foreman'
 import { historyModelLabel } from '@/lib/history-model'
@@ -17,19 +20,37 @@ type Turn = {
   message: string
   response: string | null
   modelLabel?: string
+  childThreadId?: string
   outcome: 'answer' | 'question' | 'execution' | 'failed' | 'cancelled' | null
   at: string
   finishedAt: string | null
 }
-type StoredTurn = Omit<Turn, 'modelLabel'> & { model: unknown }
+type StoredTurn = Omit<Turn, 'modelLabel' | 'childThreadId'> & { model: unknown; childThreadId: string | null }
 const pageSize = 100
+
+// A copied message, a shared issue or a similar title cannot establish a
+// child. Match the delegated attempt and its visible worker in this Bot.
+function childThreadId(ownerId:string,workspaceId:string) {
+  return sql`(SELECT child.id FROM ${agentRuns} r
+  JOIN threads child ON child.id=r.thread_id AND child.owner_id=r."userId"
+    AND child.workspace_id=r."workspaceId" AND child.bot_id=r."botId" AND child.issue_id=r."issueId"
+    AND child.environment_id=turns.environment_id AND child.kind='work' AND child.archived_at IS NULL
+  JOIN factory_thread_turns copy ON copy.thread_id=child.id AND copy.owner_id=child.owner_id
+    AND copy.workspace_id=child.workspace_id AND copy.bot_id=child.bot_id AND copy.environment_id=child.environment_id
+    AND copy.worker_run_id=r.id AND copy.outcome='execution' AND copy.request_hash=turns.request_hash
+  JOIN factory_attempts a ON a.id=copy.attempt_id AND a.output->>'delegatedBy'=turns.attempt_id::text
+  WHERE turns.outcome='execution' AND r.id=turns.worker_run_id AND r.thread_id<>turns.thread_id
+    AND r."userId"=turns.owner_id AND r."workspaceId"=turns.workspace_id AND r."botId"=turns.bot_id
+    AND ${threadParentVisible(ownerId,workspaceId,sql`child.issue_id`)}
+    AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."conversationArchivedAt" IS NULL)`
+}
 
 // Compare at database precision and use the attempt as a tie breaker. The
 // cursor is always an authorized turn from the requested thread.
-function turnHistory(older: boolean) {
+function turnHistory(ownerId:string,workspaceId:string,older: boolean) {
   return sql`JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(
         'id',turns.attempt_id,'message',turns.message,'response',turns.response,'outcome',turns.outcome,
-        'model',${jsonbPath(sql`turns.runtime`, 'model')},
+        'model',${jsonbPath(sql`turns.runtime`, 'model')},'childThreadId',${childThreadId(ownerId,workspaceId)},
         'at',turns.created_at,'finishedAt',turns.finished_at) ORDER BY turns.created_at,turns.attempt_id) AS turns
       FROM (SELECT * FROM factory_thread_turns f WHERE f.thread_id=t.id AND f.owner_id=t.owner_id
         AND f.workspace_id=t.workspace_id AND f.bot_id=t.bot_id AND f.environment_id=t.environment_id
@@ -38,7 +59,8 @@ function turnHistory(older: boolean) {
 }
 
 function pageOf(turns: StoredTurn[]) {
-  const page = turns.slice(-pageSize).map(({ model, ...turn }): Turn => {
+  const page = turns.slice(-pageSize).map(({ model, childThreadId, ...turn }): Turn => {
+    if (childThreadId) return { ...turn, childThreadId }
     const modelLabel = turn.outcome === 'answer' || turn.outcome === 'question' ? historyModelLabel(model) : undefined
     return modelLabel ? { ...turn, modelLabel } : turn
   })
@@ -55,9 +77,9 @@ export async function readEarlierTurns(reader: Reader, workspaceId: string, thre
     JOIN factory_thread_turns anchor ON anchor.thread_id=t.id AND anchor.owner_id=t.owner_id
       AND anchor.bot_id=t.bot_id AND anchor.workspace_id=t.workspace_id AND anchor.environment_id=t.environment_id
       AND anchor.attempt_id=${turnId}
-    ${turnHistory(true)}
+    ${turnHistory(reader.id,workspaceId,true)}
     WHERE t.id=${threadId} AND t.workspace_id=${workspaceId} AND t.owner_id=${reader.id}
-      AND t.kind='work' AND t.archived_at IS NULL`)
+      AND t.kind='work' AND t.archived_at IS NULL AND ${threadParentVisible(reader.id,workspaceId,sql`t.issue_id`)}`)
   if (!record) throw new ActionFailureError('runNotFound')
   return { threadId, ...pageOf(record.turns ?? []) }
 }
@@ -67,7 +89,6 @@ type Snapshot = {
   botId: string
   choice: unknown
   failureCode: string | null
-  machine: unknown
   runtime: HostedRuntimeSnapshot
   executionDeviceId: string | null
   stopping: boolean
@@ -91,10 +112,10 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   await requireTaskWorkspace(reader, workspaceId)
   const ownerId = reader.id
   const { rows: [record] } = await db.execute<Snapshot>(sql`SELECT t.title, t.bot_id AS "botId",
-      latest.failure_code AS "failureCode", latest.settings->'machine' AS machine,
+      latest.failure_code AS "failureCode",
       latest.settings->'foremanModel' AS choice, latest.runtime, latest.execution_device_id AS "executionDeviceId",
       latest.stop_requested_at IS NOT NULL AND latest.outcome IS NULL AS stopping,
-      EXISTS (SELECT 1 FROM agent_runs r WHERE r.thread_id=t.id) AS "hasWorker",
+      EXISTS (SELECT 1 FROM ${agentRuns} r WHERE ${threadExecutionScope}) AS "hasWorker",
       (SELECT a.output ? 'continuation' FROM factory_thread_turns f JOIN factory_attempts a ON a.id=f.attempt_id
          WHERE f.thread_id=t.id AND f.owner_id=t.owner_id AND f.workspace_id=t.workspace_id
          ORDER BY f.created_at,f.attempt_id LIMIT 1) AS "workerFirst",
@@ -105,7 +126,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
       WHERE f.thread_id=t.id AND f.owner_id=t.owner_id AND f.bot_id=t.bot_id
         AND f.workspace_id=t.workspace_id AND f.environment_id=t.environment_id
       ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1) latest ON true
-    ${turnHistory(false)}
+    ${turnHistory(ownerId,workspaceId,false)}
     WHERE t.id=${threadId} AND t.workspace_id=${workspaceId} AND t.owner_id=${ownerId} AND t.kind='work' AND t.archived_at IS NULL`)
   if (!record) {
     const work = await native()
@@ -115,7 +136,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
     if (!first || first.workspaceId !== workspaceId) return work
     const active = first.question || thread.question || UNFINISHED_RUN_STATUSES.some(s => s === thread.status)
     const foreman = {
-      target:active ? 'worker' as const : 'foreman' as const, machine:first.settings.machine,
+      target:active ? 'worker' as const : 'foreman' as const,
       turnId:null, turns:[] as Turn[], before:null, choice:null, model:null, effort:null,
     }
     return { ...work, foreman, thread:{ ...thread, replyAvailable:active ? thread.replyAvailable : true,
@@ -124,6 +145,8 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   const last = record.turns.at(-1)
   if (!last) throw new ActionFailureError('runNotFound')
   const worker = record.hasWorker ? await native() : null
+  if (worker && (!worker.thread.ownedByCurrentUser || worker.thread.threadId !== threadId.toLowerCase()))
+    throw new ActionFailureError('runNotFound')
   const factoryFlow = publicForemanFlow(record.flow)
   // Steering a live worker and answering its open question address that run.
   // Once any worker finishes the next request re-enters triage, including PR threads.
@@ -131,7 +154,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
     UNFINISHED_RUN_STATUSES.some(status => status === worker.thread.status))
   const foreman = {
     target: workerActive ? 'worker' as const : 'foreman' as const,
-    turnId: last.id, ...pageOf(record.turns), machine:record.machine, model: record.runtime.model, effort: record.runtime.effort ?? null,
+    turnId: last.id, ...pageOf(record.turns), model: record.runtime.model, effort: record.runtime.effort ?? null,
     choice: displayedForemanModel({ ownerId, workspaceId, botId: record.botId }, record.runtime, record.executionDeviceId, record.choice),
   }
   // A Worker-originated thread has its own opening prompt. Threads born
@@ -140,8 +163,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   // A question about an existing candidate cannot replace its pending review.
   if (worker && (!factoryFlow || (worker.thread.issueId && last.outcome === 'answer'))) return {
     ...worker, foreman,
-    thread: { ...worker.thread, prompt, replyAvailable: workerActive ? worker.thread.replyAvailable : true,
-      detail: { ...worker.thread.detail, name: record.title } },
+    thread: { ...worker.thread, prompt, replyAvailable: workerActive ? worker.thread.replyAvailable : true },
   }
   if (!factoryFlow) throw new ActionFailureError('threadReplaced')
   const status = !last.outcome ? 'running' : last.outcome === 'failed' ? 'failed'
@@ -149,7 +171,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   const thread: ForemanThread = {
     id: threadId, threadId, issueId: worker?.thread.issueId ?? null, factoryTaskId: worker?.thread.factoryTaskId ?? null, factoryFlow, prompt,
     latestRunId: worker?.thread.latestRunId ?? null, attempts: worker?.thread.attempts ?? [],
-    detail: { ...worker?.thread.detail, name: record.title, botId: record.botId },
+    detail: { ...worker?.thread.detail, name: worker?.thread.detail?.name ?? record.title, botId: record.botId },
     ownedByCurrentUser: true, stopping: record.stopping, status, replyAvailable: !!last.outcome,
     error: last.outcome === 'failed' ? record.failureCode ?? 'coordinatorUnavailable' : null,
   }

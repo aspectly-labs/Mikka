@@ -7,7 +7,7 @@ import { credentialStates, orderCandidates, selectedOrderCandidates, readOrder, 
 import { entryKey, planDispatch, sameModelSource, sourceId as entrySourceId, type OrderEntry, type OrderHarness, type RunLocation } from '@/lib/model-order-plan'
 import { cloudModelSupport } from '@/lib/cloud-template-models'
 import { cloudReady } from '@/lib/rule-dispatch'
-import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
+import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, profileStage, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
 import { acquireProfileMembership, profileView, readProfileRow, readProfileRows, validateProfileScope, type ProfileMembership, type ProfileQuery, type ProfileRow } from './agent-profile-store'
 import { agentProfileSkillAvailability, agentProfileSkillCatalog, agentProfileSkillSource } from './agent-profile-skills'
 import { resolveProfileMark, type ProfileMarkValue } from './agent-profile-mark'
@@ -31,10 +31,6 @@ export interface AgentProfileDispatchRequest {
   cloudPurpose?: import('../cloud-template-models').CloudModelPurpose
   /** Bot-level fallback. An explicit Worker or selected Agent wins. */
   defaultHarness?: OrderHarness
-  /** Only an explicit Worker assignment can override an inherited account. */
-  inheritFrom?: import('../computer/run-model').RunModel | null
-  /** Host-only continuation of a default thread. Never reselect its role. */
-  defaultOnly?: boolean
 }
 export interface AgentProfileDispatchResult {
   target: ModelDispatch
@@ -58,21 +54,13 @@ const requestConstraints = async (pool: Pool, scope: AgentProfileScope, request:
     harness = agent.harness; deviceId = agent.deviceId
   }
   harness ??= request.defaultHarness
-  // The account's general preference may be for a harness unavailable on
-  // this device. Only an inherited Worker may use its sole installed option.
-  if (!harness && request.stage && deviceId && !request.defaultOnly) {
-    const device = (await poolDevices(pool, scope.ownerId)).find(row => row.id === deviceId && row.enabled)
-    const available = new Set(device?.harnesses.flatMap(({installed,harness}) =>
-      installed && (harness === 'claude_code' || harness === 'codex') ? [harness] : []))
-    if (available.size === 1) harness = available.values().next().value
-  }
   const model = request.requestedModel?.id ?? request.asked?.model
   return { harness, deviceId, asked: harness && model ? { harness, model } : undefined }
 }
 type Eligible = { row: ProfileRow; public: PublicAgentProfile }
 function publicProfile(row: ProfileRow, skills: ProfileRow['skills']): PublicAgentProfile {
   return {
-    id: row.id, name: row.definition.name, description: row.definition.description,
+    id: row.id, name: row.definition.name, description: row.definition.description, stage: profileStage(row.definition),
     // Only trusted, bounded metadata enters model context: never a body,
     // private path or source revision.
     skills: skills.slice(0, 12).map(skill => ({ id: skill.id, name: skill.name, description: skill.description.slice(0, 200), source: agentProfileSkillSource(skill.id) })),
@@ -118,6 +106,7 @@ export async function agentProfileDispatchAvailability(pool: Pool, scope: Dispat
     if (request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID) {
       const [explicit] = await readProfileRows(pool, scope, request.profileId)
       if (!explicit) return { available: false, reason: 'agentProfileNotFound' }
+      if (profileStage(explicit.definition) !== (request.stage ?? 'execute')) return { available: false, reason: 'agentProfilePinConflict' }
       if (!explicit.definition.enabled) return { available: false, reason: 'agentProfileDisabled' }
       const { eligible, availability } = await eligibleProfiles(pool, scope, [explicit])
       if (!eligible.length) { await member.check(); return { available: false, reason: availability[explicit.id]?.reason ?? 'agentProfileUnavailable' } }
@@ -198,20 +187,31 @@ export async function assertProfileTarget(query: ProfileQuery, scope: AgentProfi
   const entry = selection.targetEntry, harness = profileHarness(selection), fixed = profileFixedModel(selection)
   if (!entry || (harness && harness !== entry.harness) || (fixed && entryKey(fixed) !== entryKey(entry))) throw new AgentProfileError('agentProfilePinConflict')
   if (selection.profileId !== BUILTIN_AGENT_PROFILE_ID && (selection.source === 'explicit' || selection.source === 'decision') && fixed) {
-    await assertFrozenModelCandidates(query, scope, entry, await selectedOrderCandidates(query, scope, entry))
+    const selected = await selectedOrderCandidates(query, scope, entry)
+    // The exact lookup is intentionally narrow. On a miss, distinguish a
+    // missing model from a disconnected account without selecting a substitute.
+    if (!selected.length) return assertFrozenModelTarget(query, scope, entry)
+    await assertFrozenModelCandidates(query, scope, entry, selected)
   } else await assertFrozenModelTarget(query, scope, entry)
 }
 
-/** The same source fence also serves historical runs that predate Profiles.
- * This validates one frozen entry; it never selects another role or model. */
+/** Check the exact configured source without selecting another role or model. */
 export async function assertFrozenModelTarget(query: ProfileQuery, scope: AgentProfileScope, entry: OrderEntry): Promise<void> {
   validateProfileScope(scope)
+  if (entry.source.kind === 'local_cli') {
+    const { readLocalCliModels } = await import('../local-cli-models')
+    if (!z.uuid().safeParse(entry.id).success ||
+        !(await readLocalCliModels(query, scope.ownerId, entry.harness, entry.id)).some(offer => offer.model === entry.model))
+      throw new AgentProfileError('agentProfileModelUnavailable')
+    return
+  }
   await assertFrozenModelCandidates(query, scope, entry, await orderCandidates(query, scope))
 }
 
 async function assertFrozenModelCandidates(query: ProfileQuery, scope: AgentProfileScope, entry: OrderEntry, candidates: Awaited<ReturnType<typeof orderCandidates>>): Promise<void> {
   // Mikka 额度 is no connected credential: any catalogue model may run, and the
   // model gateway charges or refuses each request (decision 2026-11-15-2000).
+  if (entry.source.kind === 'local_cli') throw new AgentProfileError('agentProfileModelUnavailable')
   if (entry.source.kind === 'credits') {
     if (!(await import('@/lib/model-catalog')).isCatalogId(entry.model)) throw new AgentProfileError('agentProfileModelUnavailable')
     return
@@ -245,27 +245,26 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   // Catalogue/credential refresh and model routing can outlive the 20-second
   // membership lease. Plan without holding that lease or writing a binding,
   // then acquire current authority again for the short admission transaction.
-  if (request.defaultOnly && profileId) throw new AgentProfileError('agentProfilePinConflict')
-  // A Profile is used only when someone names it: the request owner,
-  // or the Coordinator by id. Nothing chooses one automatically.
+  // Only an authenticated choice or the assigned stage can supply a Profile.
   if (profileId && !row) throw new AgentProfileError('agentProfileNotFound', 404)
+  if (row && profileStage(row.definition) !== (request.stage ?? 'execute')) throw new AgentProfileError('agentProfilePinConflict')
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
   // Worker settings apply only at a fresh Blueprint stage. An exact retry
   // remains bound to the original agent, credential, and reasoning options.
-  const worker = !request.defaultOnly && request.stage
+  const worker = request.stage
     ? await (await import('./worker-route')).workerChoice(deps.transaction??pool,scope,request.stage,profileId) : undefined
-  if (worker) request={...request,asked:{harness:worker.harness,model:worker.model.id},
-    requestedModel:worker.model,defaultHarness:worker.harness,agentId:undefined}
-  let inherited: OrderEntry | undefined
-  if (!worker && request.inheritFrom !== undefined) {
-    const prior = request.inheritFrom
-    inherited = (await import('../computer/run-model')).sameAccountEntry(prior, request.asked?.model)
-    if (!inherited || !prior || (request.asked && request.asked.harness !== inherited.harness))
-      throw new AgentProfileError('agentProfileModelUnavailable', 409, { detail: 'missing' })
-    const effort = inherited.model === prior.model ? prior.modelDispatch?.effort : undefined
-    request = { ...request, asked: { harness: inherited.harness, model: inherited.model },
-      requestedModel: { id: inherited.model, ...(effort ? { effort } : {}) } }
+  if (worker) {
+    const machine = worker.machine
+    const location = machine.kind==='device' ? 'local' : 'cloud'
+    const local = machine.kind==='device' ? machine : undefined
+    if ((request.location && request.location!==location) ||
+        (request.deviceId && request.deviceId!==local?.deviceId) ||
+        (request.agentId && request.agentId!==local?.agentId) || (request.withoutCloud && !local))
+      throw new AgentProfileError('agentProfilePinConflict')
+    request={...request,asked:{harness:worker.harness,model:worker.model.id},
+      requestedModel:worker.model,defaultHarness:worker.harness,location,withoutCloud:!!local,
+      deviceId:local?.deviceId,agentId:local?.agentId}
   }
   const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
   const selectionMode = asked ? 'picked' as const : 'preference' as const
@@ -275,15 +274,18 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, {
     requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness,
     agentId: request.agentId, bindSubscription: false,
-    exactEntry: workerEntry ?? inherited,
+    exactEntry: workerEntry,
   })
-  if (inherited && target.kind !== 'none' && (entryKey(target.entry) !== entryKey(inherited) ||
-      (request.requestedModel?.effort && target.effort !== request.requestedModel.effort)))
-    throw new AgentProfileError('agentProfileModelUnavailable')
+  if (worker && target.kind === 'none' && target.reason === 'cloudNotConfigured') return { target }
+  if (worker && target.kind==='none' && (target.reason==='noDevice' || target.reason==='pickedNoDevice'))
+    throw new AgentProfileError('executionPlaceInvalid')
   if (worker && target.kind==='none' && target.reason==='namedDevice') throw new AgentProfileError('agentHarnessMissing')
-  if (workerEntry && target.kind==='none' && (target.reason==='pickedUnavailable'||target.reason==='notOffered'))
+  if (workerEntry && workerEntry.source.kind !== 'local_cli' && target.kind==='none' && (target.reason==='pickedUnavailable'||target.reason==='notOffered'))
     await assertFrozenModelTarget(deps.transaction ?? pool,scope,workerEntry)
-  if (worker && (target.kind==='none' || target.entry.harness!==worker.harness || !sameModelSource(target.entry.source,worker.source) ||
+  if (worker && (target.kind==='none' ||
+      (worker.machine.kind==='device'
+        ? target.kind!=='device' || worker.machine.deviceId!==target.deviceId || worker.machine.agentId!==target.agentId
+        : target.kind!=='cloud') || target.entry.harness!==worker.harness || !sameModelSource(target.entry.source,worker.source) ||
       (target.matchedCatalogId??target.model)!==worker.model.id ||
       (worker.model.effort && worker.model.effort!==target.effort)))
     throw new AgentProfileError('agentProfileModelUnavailable')

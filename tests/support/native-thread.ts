@@ -10,15 +10,17 @@ import { messageReferences } from '../../lib/composer-references'
 import { ensureCoordinatorBot } from '../../lib/computer/auto-runtime'
 import { assertCredentialSafeChat } from '../../lib/credentials/chat-guard'
 import { pool } from '../../lib/db'
-import { agentRuns } from '../../lib/db/schema'
-import { admitDirectTurn } from '../../lib/factory/direct-turn-store'
+import { agentRuns, agents } from '../../lib/db/schema'
+import { readOrder } from '../../lib/model-order-candidates'
 import { unavailableReferences } from '../../lib/message-references'
-import { writeTransaction } from '../../lib/operations/write-transaction'
+import { withFactoryTransaction } from '../../lib/factory/transaction'
 import { withProjectResourceLease } from '../../lib/project-resources/store'
 import { readOwnedBotEnvironment, readOwnedBotForEnvironment } from '../../lib/tenant-data/bot-ownership'
-import { queueStandaloneDevice } from '../../lib/threads/queue-device'
-import { wakeThreadExecution } from '../../lib/threads/standalone'
-import { startThreadInput, type StartThreadInput } from '../../lib/threads/standalone-input'
+import { enqueueThreadWorker, wakeThreadExecution } from '../../lib/threads/standalone'
+import { seedWorkerAssignments } from './worker-routing'
+import type { TaskDestination } from '../../lib/task-destination'
+import type { TaskRunSettings } from '../../lib/task-run-settings-schema'
+import type { FactoryThreadStart } from '../../lib/threads/foreman-input'
 import { createThread } from '../../lib/threads/store'
 
 async function resolveStartThreadBinding(
@@ -63,13 +65,18 @@ async function admissionReceipt(database: typeof pool | PoolClient, userId: stri
   return { threadId: prior.threadId, duplicate: true as const }
 }
 
+type NativeThreadFixture = Pick<FactoryThreadStart,
+  'expectedOwnerId' | 'expectedWorkspaceId' | 'requestId' | 'message' | 'environmentId' | 'repositoryKey'> & {
+  botId?: string | null
+  research?:boolean
+  machine: Extract<TaskDestination, { kind: 'device' }>
+  model?: TaskRunSettings['model']
+}
+
 /** Seed a worker using a real Foreman grant and the native queue. */
-export async function seedNativeThread(reader: { id: string }, workspaceId: string, input: StartThreadInput) {
-  const parsed = startThreadInput.safeParse(input)
-  if (!parsed.success) throw new ActionFailureError('validationGeneric')
+export async function seedNativeThread(reader: { id: string }, workspaceId: string, input: NativeThreadFixture) {
   const { expectedOwnerId, expectedWorkspaceId, requestId, message, machine,
-    botId = null, environmentId = null, model, repositoryKey } = parsed.data
-  if (machine?.kind !== 'device') throw new ActionFailureError('validationGeneric')
+    botId = null, environmentId = null, model, repositoryKey } = input
   const userId = reader.id
   if (userId !== expectedOwnerId) throw new ActionFailureError('authRequired')
   if (workspaceId !== expectedWorkspaceId.toLowerCase()) throw new ActionFailureError('workspaceAccessDenied')
@@ -80,16 +87,16 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
   // Keep the original request serialization when no Bot was specified. An
   // accepted request must replay even if the default Bot has since changed.
   const request = { userId, workspaceId, message, machine, environmentId: requestedEnvironmentId, model, repositoryKey,
-    botId: requestedBotId ?? undefined }
+    research:input.research,botId: requestedBotId ?? undefined }
   const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
   const receipt = await admissionReceipt(pool, userId, workspaceId, key, fingerprint)
   if (receipt) return receipt
   const binding = await resolveStartThreadBinding(userId, workspaceId, requestedBotId, requestedEnvironmentId)
   const params = {
     userId, workspaceId, botId: binding.botId, message, machine,
-    environmentId: binding.environmentId, model, repositoryKey,
+    environmentId: binding.environmentId, repositoryKey,
   }
-  const result = await withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
+  const result = await withProjectResourceLease(reader, workspaceId, () => withFactoryTransaction(pool, async client => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
     // unique index also fences retries from another workspace.
@@ -110,18 +117,29 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
     const { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } = await import('../../lib/factory/foreman')
     const scope = { threadId: thread.id, ownerId: userId, workspaceId, botId: params.botId }
     const { attemptId } = await admitForemanTurn(client, scope, crypto.randomUUID())
-    await authorizeForemanDelegation(client, scope, attemptId, { outcome: 'deliverable', needsSpec: false })
+    await authorizeForemanDelegation(client, scope, attemptId, { outcome: input.research ? 'answer' : 'deliverable', needsSpec: false })
     await settleForemanTurn(client, scope, attemptId, 'execution')
-    const { runId } = await queueStandaloneDevice(client, { ...params, threadId: thread.id, foremanAttemptId: attemptId })
-    await tx.update(agentRuns).set({ dispatchKey: key, dispatchFingerprint: fingerprint }).where(and(
-      eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.threadId, thread.id),
+    // The device and model are fixture setup, never Foreman message settings.
+    // Every caller provides a single eligible registration and account.
+    const registrations = await tx.select({ id: agents.id, harness: agents.harness }).from(agents).where(and(
+      eq(agents.userId, userId), eq(agents.deviceId, machine.deviceId), machine.agentId ? eq(agents.id, machine.agentId) : undefined,
     ))
-    await admitDirectTurn(client, runId, userId, workspaceId, attemptId)
+    assert.equal(registrations.length, 1)
+    const [agent] = registrations
+    const { entries } = await readOrder(client, scope)
+    const eligible = entries.filter(entry => entry.harness === agent.harness && (!model || entry.model === model.id))
+    assert.equal(eligible.length, 1)
+    const [entry] = eligible
+    await seedWorkerAssignments(client, scope, {
+      place: 'device', deviceId: machine.deviceId, agentId: agent.id, harness: entry.harness,
+      model: entry.model, source: entry.source, effort: model?.effort,
+    })
+    const runId = await enqueueThreadWorker(client, { ...params, threadId: thread.id }, key, fingerprint, attemptId)
     const modelName = 'test-foreman'
     await client.query(`INSERT INTO device_foremen (device_id,owner_id,model,models)
       VALUES ($1,$2,$3,ARRAY[$3::text]) ON CONFLICT (device_id) DO UPDATE SET seen_at=clock_timestamp()`,
     [machine.deviceId,userId,modelName])
-    const settings = {machine:{kind:'device',deviceId:machine.deviceId}, repositoryKey,
+    const settings = { repositoryKey,
       foremanModel:{id:'device:'+machine.deviceId+':'+modelName}}
     await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
       request_id,request_hash,message,settings,runtime,execution_device_id,outcome,worker_run_id,created_at,finished_at)
@@ -143,7 +161,7 @@ export async function pairForeman(ownerId:string,deviceId:string) {
 }
 
 export async function resumeNativeWorker(ownerId:string, runId:string, text:string, requestId:string=crypto.randomUUID(),
-  workerModel?:import('../../lib/thread-model-choice').ThreadModelChoice) {
+  workerModel?:import('../../lib/thread-model-choice').ThreadModelChoice, kind:'execution'|'research'='execution') {
   const {replyFactoryThread}=await import('../../lib/threads/foreman-intake')
   const {rows:[source]}=await drizzle(pool).execute<{thread_id:string;workspaceId:string;deviceId:string;attempt_id:string|null}>(sql`SELECT r.thread_id,r."workspaceId",r."deviceId",f.attempt_id
     FROM ${agentRuns} r LEFT JOIN factory_thread_turns f ON f.thread_id=r.thread_id AND f.owner_id=r."userId"
@@ -161,10 +179,10 @@ export async function resumeNativeWorker(ownerId:string, runId:string, text:stri
     assert.ok(known?.worker_run_id)
     return {runId:known.worker_run_id as string, continued:true}
   }
-  return finishNativeDelegation(ownerId,threadId,deviceId,text)
+  return finishNativeDelegation(ownerId,threadId,deviceId,text,text,kind)
 }
 
-export async function finishNativeDelegation(ownerId:string,threadId:string,deviceId:string,text:string) {
+export async function finishNativeDelegation(ownerId:string,threadId:string,deviceId:string,text:string,brief = text,kind:'execution'|'research'='execution') {
   const {relayForeman}=await import('../../lib/threads/device-relay')
   const actor={ownerId,deviceId,tokenId:crypto.randomUUID()}
   const {job}=deviceForemanResponses.next.parse(await relayForeman(actor,{action:'next'}))
@@ -172,7 +190,7 @@ export async function finishNativeDelegation(ownerId:string,threadId:string,devi
   assert.equal(job.threadId,threadId)
   assert.equal(job.message,text)
   const {attemptId,leaseId}=job
-  assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind:'execution',text}}),{accepted:true})
+  assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind,text:brief}}),{accepted:true})
   const {rows:[turn]}=await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',[attemptId])
   if(turn.outcome==='failed') throw new ActionFailureError(turn.failure_code)
   assert.equal(turn.outcome,'execution')

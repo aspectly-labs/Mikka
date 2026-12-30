@@ -1,9 +1,13 @@
+import { lockAdmittedWorker, lockWorkerForDispatch, saveFrozenWorker } from '../tenant-data/factory-dispatch'
 import { factoryRunBotMatches } from './run-scope'
+import type { RunInputBlock } from '@mikka/protocol/device'
 import type { Pool, PoolClient } from 'pg';
 import { requirePendingBlueprintWorker } from './blueprint-authority'
+import { assertReviewDevice } from './review-device'
 import { freezeWorkerDefinition, retryWorkerDefinition } from '../agent-kit/worker';
-import { configureFactoryCheck, factoryRepairBrief } from './checks';
-import { factoryHandoffPrompt, persistFactoryHandoff } from './handoff';
+import { configureFactoryCheck, factoryRepairBrief, type RepairBrief } from './checks';
+import { persistFactoryHandoff } from './handoff';
+import { freezeFactoryInput } from './worker-input';
 import { factoryReviewPreferences } from '../code-review/configuration';
 import type { CodeReviewConfiguration } from '../code-review/settings-contract';
 import type { DispatchInput, DispatchResult } from '../run-dispatch';
@@ -29,7 +33,7 @@ export type FactoryQueueContext = {
   questionHistoryRunId?: string
   /** Preserve the work thread across fresh roles and repository changes.
    * This binding alone cannot resume the predecessor's native session. */
-  repositoryThread?: { threadId: string; environmentId: string | null; threadRelation?: 'fork' | 'side' | null }
+  repositoryThread?: { threadId: string; environmentId: string | null; threadRelation?: 'side' | null }
 }
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;
@@ -37,6 +41,7 @@ export type FactoryQueue = (tx: PoolClient, userId: string, input: {
 
 function taskExecutionAuthority(task: FactoryTask) {
   const route = task.route && typeof task.route === 'object' ? task.route as Record<string, unknown> : undefined;
+  if (route && 'eveFactory' in route) throw new FactoryError('factoryRouteUnavailable');
   const parsed = route?.factoryExecution !== undefined ? factoryExecutionEnvelopeSchema.safeParse(route.factoryExecution) : null;
   if (parsed && !parsed.success) throw new FactoryError('factoryTransition');
   const envelope = parsed?.success ? parsed.data : undefined;
@@ -49,8 +54,8 @@ function taskExecutionAuthority(task: FactoryTask) {
 export interface FactoryDispatchAdapters {
   previousRunId?: string;
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput, questionOriginRunId?: string) =>
-    Promise<Pick<FactoryDispatchInput, 'agentId' | 'profileId'> | void>;
-  configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { preservePrompt?: true; reviewConfig?: CodeReviewConfiguration }>>>;
+    Promise<{agentId: string; profileId?: string} | void>;
+  configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { reviewConfig?: CodeReviewConfiguration; inputs?: RunInputBlock[]; repair?: RepairBrief }>>>;
   freeze: (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>;
 }
 export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
@@ -59,16 +64,14 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
     execute: factoryRepairBrief, review: configureFactoryCheck,
   },
   freeze: async(tx,task,id)=>{
-    const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
+    const {rows:[run]}=await tx.query(...lockWorkerForDispatch(task, id));
     if(!run)throw new FactoryError('factoryRunMismatch');
-    // Stage configuration may replace the task brief. Keep the selected role's
-    // frozen effective instructions in the real prompt delivered to its harness.
-    const profileInstructions=run.agentDefinition?.agentProfile?.instructions;
-    const prompt=profileInstructions && !run.prompt.includes(profileInstructions) ? `${run.prompt}\n\n${profileInstructions}` : run.prompt;
-    if(prompt.length>100000)throw new FactoryError('factoryCheckBindingMismatch');
-    const snapshot=run.agentDefinition?retryWorkerDefinition(run.agentDefinition,prompt):freezeWorkerDefinition({harness:run.harness,instructions:run.instructions,prompt,parent:null,executionId:null});
+    const prompt = run.prompt;
+    const snapshot = retryWorkerDefinition(run.agentDefinition, prompt) ?? freezeWorkerDefinition({
+      harness: run.harness, instructions: run.instructions, prompt, parent: null, executionId: null,
+    });
     const authority = taskExecutionAuthority(task);
-    if (snapshot && (authority.envelope || authority.readOnly || !authority.allowGitHubWrite)) {
+    if (authority.envelope || authority.readOnly || !authority.allowGitHubWrite) {
       snapshot.factoryExecution = authority.envelope ?? buildFactoryExecutionEnvelope({
         entrypoint: 'thread',
         requestedOutcome: authority.outcome,
@@ -81,7 +84,8 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
         snapshot.definitionDigest = workerDefinitionDigest(snapshot);
       }
     }
-    await tx.query('UPDATE agent_runs SET "agentDefinition"=$2,prompt=$3 WHERE id=$1',[id,JSON.stringify(snapshot),prompt]);
+    const saved = await tx.query(...saveFrozenWorker(task, id, snapshot));
+    if (saved.rowCount !== 1) throw new FactoryError('factoryRunMismatch');
   },
 };
 export interface FactoryDispatchResult extends FactorySnapshot {
@@ -102,10 +106,8 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
     const tx = existing ?? await pool.connect();
     try {
       if (!existing) await beginFactoryTransaction(tx);
-      // Keep the caller's exact request for replay. Only the host can
-      // select a different harness on this repository's registered device.
+      // A replay uses the original request even if the owner changed Worker defaults.
       const admission = await adapters.lockAdmission?.(tx, userId, request, questionOriginRunId);
-      const input = admission ? { ...request, agentId: admission.agentId, profileId: admission.profileId } : request;
       const task = await store.lockTask(tx, userId, binding.taskId);
       if (task.issueId !== binding.issueId) fail('factoryNotFound');
       if (['cancelled','revoked'].includes(task.status)) fail('factoryStopped');
@@ -121,50 +123,50 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       }
       if (task.revision !== binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
       if (task.status !== 'pending' || !['spec','execute','review'].includes(task.stage)) fail('factoryTransition');
+      const agentId = admission?.agentId ?? request.agentId;
+      if (!agentId) fail('factorySourceMismatch');
+      const input = { ...request, agentId, profileId: admission?.profileId };
       const authorized = await requirePendingBlueprintWorker(tx,task);
       const { assertBotWorkerDelegation, bindBotWorkerDelegation } = await import('../eve/authorize-delegation');
       await assertBotWorkerDelegation(tx, userId, task.botId, task.issueId, authorized.stage);
       const configure = adapters.configure[authorized.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);
+      await assertReviewDevice(tx, task, input.deviceRepoId, authority);
       const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(adapters.previousRunId ? {previousRunId:adapters.previousRunId} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
-      await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ requestEpoch: task.sourceEventId })]);
+      const workerRoute = task.stage === 'spec'
+        ? await (await import('./profile-request')).planningWorkerRoute(tx, task)
+        : undefined;
+      await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ requestEpoch: task.sourceEventId, workerRoute })]);
       const configured = await configure(tx,task,queued.runId);
       const handoff = await persistFactoryHandoff(tx, task);
-      const handoffText = factoryHandoffPrompt(handoff);
-      if (configured?.preservePrompt) {
-        // Automatic repair keeps the entire admitted request. A later handoff
-        // must not silently remove its final criteria before the definition freezes.
-        const { rows: [configuredRun] } = await tx.query('SELECT prompt FROM agent_runs WHERE id=$1', [queued.runId]);
-        if (!configuredRun || configuredRun.prompt.length + handoffText.length > 100000) fail('factoryCheckBindingMismatch');
-        await tx.query('UPDATE agent_runs SET prompt=prompt || $2 WHERE id=$1', [queued.runId, handoffText]);
-      } else {
-        await tx.query('UPDATE agent_runs SET prompt=left(prompt,$2) || $3,"promptTaskStart"=CASE WHEN "promptTaskStart" IS NOT NULL AND "promptTaskLength" IS NOT NULL THEN LEAST("promptTaskStart",$2) END,"promptTaskLength"=CASE WHEN "promptTaskStart" IS NOT NULL AND "promptTaskLength" IS NOT NULL THEN LEAST("promptTaskLength",GREATEST(0,$2-"promptTaskStart")) END WHERE id=$1', [queued.runId, 100000 - handoffText.length, handoffText]);
+      const inputs = configured?.inputs ?? [];
+      if (task.stage === 'spec') {
+        const { planningRevisionInput } = await import('./spec-revision');
+        inputs.push(...await planningRevisionInput(tx, task));
       }
       if (configured?.reviewConfig) {
-        const { rows: [row] } = await tx.query<{ prompt: string }>('SELECT prompt FROM agent_runs WHERE id=$1', [queued.runId]);
-        const preferences = factoryReviewPreferences(configured.reviewConfig, row.prompt);
-        if (preferences) await tx.query('UPDATE agent_runs SET prompt=prompt || $2 WHERE id=$1', [queued.runId, preferences]);
+        const preferences = factoryReviewPreferences(configured.reviewConfig, '');
+        if (preferences.trim()) inputs.push({ kind: 'instructions', text: preferences });
       }
       await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ handoff: { eventId: handoff.eventId, digest: handoff.digest, requestEpoch: task.sourceEventId } })]);
       const { rows: [review] } = await tx.query('SELECT output->\'workspaceReview\' AS reference FROM factory_attempts WHERE id=$1 AND "taskId"=$2', [task.attemptId, task.id]);
-      if (review?.reference != null) await (await import('../coding-workspace/diff/feedback-brief')).appendReviewBatchToRun(tx, task, queued.runId, review.reference);
+      let feedback;
+      if (review?.reference != null) {
+        const { bindReviewBatch } = await import('../coding-workspace/diff/feedback-brief')
+        feedback = await bindReviewBatch(tx, task, queued.runId, review.reference)
+      }
       await adapters.freeze(tx,task,queued.runId);
-      const { rows: [run] } = await tx.query('SELECT * FROM agent_runs WHERE id=$1 FOR UPDATE',[queued.runId]);
+      const { rows: [run] } = await tx.query(...lockAdmittedWorker(task, queued.runId));
       if (!run || run.userId !== userId || run.issueId !== task.issueId || !(await factoryRunBotMatches(tx, task, run)) || run.agentId !== input.agentId || run.deviceRepoId !== input.deviceRepoId || run.status !== 'queued' || run.stopRequestedAt || !run.agentDefinition) fail('factoryRunMismatch');
-      // #3081: the run's actual place (its device row) and frozen harness must
-      // resolve to a route in the explicit execution matrix. An unmatched
-      // combination refuses the dispatch outright — no substitution and no
-      // silent fallback. The resolved route is frozen on the attempt as its
-      // audit receipt in the same transaction as the run binding.
+      await freezeFactoryInput(tx, task, run, handoff, input.note, inputs, feedback, configured?.repair);
+      // Record exactly the admitted device and harness with this attempt.
       const { rows: [routeDevice] } = run.deviceId
         ? await tx.query<{ kind: string | null }>('SELECT kind FROM devices WHERE id=$1 AND "ownerId"=$2', [run.deviceId, userId])
         : { rows: [] as { kind: string | null }[] }
       const { executionRouteForRun, recordExecutionRoute } = await import('./execution-route')
-      const eveProvider = typeof run.agentDefinition?.provider === 'string' && run.agentDefinition?.executor === 'eve_factory'
-        ? run.agentDefinition.provider : null
       await recordExecutionRoute(tx, { taskId: task.id, attemptId: task.attemptId },
-        executionRouteForRun({ deviceKind: routeDevice?.kind ?? null, harness: eveProvider ? null : (typeof run.agentDefinition?.harness === 'string' ? run.agentDefinition.harness : null), provider: eveProvider }))
+        executionRouteForRun(routeDevice?.kind, run.agentDefinition))
       const state = await store.apply(userId,binding,binding.attemptId,{action:'bind_run',runId:run.id},tx);
       await bindBotWorkerDelegation(tx, task.id, task.attemptId, queued.runId);
       const result = {...state,runId:run.id as string,replayed:false,binding:factoryBinding(state.task)};

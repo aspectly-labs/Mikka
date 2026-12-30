@@ -18,6 +18,7 @@
  */
 import type { HarnessInfo, SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import type { CloudModelState } from './cloud-template-models'
+import type { ModelRoutingEffort } from './model-routing'
 import { isCatalogId, presetCatalogId } from './model-catalog'
 
 export type OrderHarness = 'claude_code' | 'codex'
@@ -28,10 +29,10 @@ export type RunLocation = 'cloud' | 'local'
  * thread gets it only when its chat chose it or someone named it. */
 /** A credential the person connected: what 优先使用的模型 and the candidates list. */
 type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
-export type EntrySource = CredentialSource | { kind: 'credits' }
+export type EntrySource = CredentialSource | { kind: 'credits' } | { kind: 'local_cli' }
 
 /** The credential an entry names: a subscription connection, an API key, or Mikka 额度. */
-export const sourceId = (source: EntrySource): string => source.kind === 'subscription' ? source.connectionId : source.kind === 'api_key' ? source.keyId : 'credits'
+export const sourceId = (source: EntrySource): string => source.kind === 'subscription' ? source.connectionId : source.kind === 'api_key' ? source.keyId : source.kind
 
 /** An equal model name conveys no authority to move between billing sources. */
 export const sameModelSource = (a: EntrySource, b: EntrySource): boolean =>
@@ -65,7 +66,7 @@ export interface PoolDevice {
   joinedAt: number
   /** Last time the device was heard from (shown as "last seen"); server reads normalize it to ms. */
   lastSeenAt?: Date | string | number | null
-  harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'models' | 'modelSlots' | 'subscriptionBroker' | 'subscriptionModelCatalogue' | 'subscriptionPreflight'>[]
+  harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'localCli' | 'models' | 'modelSlots' | 'subscriptionBroker' | 'subscriptionModelCatalogue' | 'subscriptionPreflight'>[]
 }
 
 export type EntryBlock =
@@ -89,7 +90,27 @@ export interface SkippedEntry { entry: OrderEntry; block: EntryBlock }
  */
 export type NothingReason = 'noModels' | 'cloudNotConfigured' | 'cloudModelsUnknown' | 'cloudModelNotReported' | 'noDevice' | 'checking' | 'unavailable'
 
-/** Credentials admit models; a device only supplies an installed Agent and
+type LocalModel = { model: string; efforts: ModelRoutingEffort[]; defaultEffort: ModelRoutingEffort | null }
+
+/** Only a device's own CLI can report this catalogue. A managed account or an
+ * installed binary alone says nothing about support for using a local login. */
+export function localCliModels(harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'localCli' | 'models' | 'modelSlots'>[], harness: string): LocalModel[] {
+  const info = harnesses.find(item => item.harness === harness)
+  if (!info?.installed || !info.localCli || (harness !== 'codex' && harness !== 'claude_code')) return []
+  const models = new Map<string, LocalModel>()
+  for (const { model, efforts = [], defaultEffort } of info.modelSlots ?? []) {
+    if (model && model !== 'auto') models.set(model, {
+      model, efforts, defaultEffort: defaultEffort && efforts.includes(defaultEffort) ? defaultEffort : null,
+    })
+  }
+  for (const model of info.models ?? []) {
+    if (model && model !== 'auto' && !models.has(model) && !info.modelSlots?.some(slot => slot.slot === model))
+      models.set(model, { model, efforts: [], defaultEffort: null })
+  }
+  return [...models.values()]
+}
+
+/** Server credentials admit models; a device only supplies an installed Agent and
  * subscription injection. CLI shortcut menus never constrain full model IDs. */
 export function deviceModel(device: PoolDevice, entry: OrderEntry): string | null {
   return deviceStage(device, entry) === 'ready' ? entry.model : null
@@ -105,6 +126,8 @@ export function deviceSupport(device: Pick<PoolDevice, 'harnesses'>, entry: Orde
   // subscription auth, so their existing installed-Agent path is unchanged.
   if (entry.source.kind === 'subscription' && info?.subscriptionPreflight) return 'subscriptionRuntimeUnavailable'
   if (!info?.installed) return 'notInstalled'
+  if (entry.source.kind === 'local_cli')
+    return localCliModels(device.harnesses, entry.harness).some(offer => offer.model === entry.model) ? 'ready' : 'notInstalled'
   if (entry.source.kind !== 'subscription') return 'ready'
   if (!info.subscriptionBroker) return 'needsUpdate'
   return 'ready'
@@ -206,12 +229,6 @@ export function pickedModelEntries(entries: readonly StoredEntry[], candidates: 
   return saved.length ? saved : aliases
 }
 
-/** An explicitly selected model may be available outside the saved order. */
-export function threadModelHarness(order: { entries: readonly StoredEntry[]; preferredHarness: OrderHarness },
-  model?: string, candidates: readonly ModelOffer[] = []) {
-  return effectiveAgentHarness(model ? pickedModelEntries(order.entries, candidates, model) : order.entries, order.preferredHarness)
-}
-
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
   /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */
@@ -230,11 +247,11 @@ export function planDispatch(input: {
   if (input.explicit) {
     // Explicit 3-choice selection (Agent + Model + Connection): never silently swap to another
     // Agent, model, or unauthorized paid fallback (decision 2026-11-17-1800, #4074).
-    entries = input.harness && input.explicit.harness !== input.harness ? [] : [input.explicit]
+    entries = input.explicit.source.kind === 'local_cli' || (input.harness && input.explicit.harness !== input.harness) ? [] : [input.explicit]
   } else if (targetHarness) {
     // Single-Agent dispatch only: keep same-Agent ordered fallback, never cross-Agent or
     // unauthorized Mikka-credits fallback.
-    entries = entriesForAgent(input.entries, targetHarness).filter(entry => entry.source.kind !== 'credits')
+    entries = entriesForAgent(input.entries, targetHarness).filter(entry => entry.source.kind !== 'credits' && entry.source.kind !== 'local_cli')
   } else {
     entries = []
   }

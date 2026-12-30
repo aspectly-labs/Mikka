@@ -7,7 +7,7 @@ const origin = 'https://app.aspectlylabs.com'
 const bearer = `Bearer ${'s'.repeat(40)}`
 const request = (path: string, options: RequestInit = {}) => new Request(`https://self.test/mikka${path}`, { ...options, headers: { origin, ...options.headers } })
 test('CORS preflight has exact origin/header allowlists and never enables cookie credentials', async () => {
-  const prepare = createWebTransport({ env: {}, authenticate: async () => { throw new Error('preflight cannot authenticate') }, scope: (_, work) => work() })
+  const prepare = createWebTransport({ env: {}, authenticate: async () => { throw new Error('preflight cannot authenticate') } })
   const preflight = (path: string, method: string, header: string) => prepare(request(path, { method: 'OPTIONS', headers: {
     'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type,' + header,
   } }), path)
@@ -38,7 +38,7 @@ test('fresh bearer validation precedes adaptation; cookie/cache authority and re
   const prepare = createWebTransport({ env: {}, authenticate: async headers => {
     reads++; assert.deepEqual([...headers], [['authorization', bearer]])
     return revoked ? null : { session: { id: 'session' }, user: { id: 'owner' } }
-  }, scope: (identity, work) => { assert.equal(identity.user.id, 'owner'); return work() } })
+  } })
   const input = request('/api/coordinator/messages', { method: 'POST', body: 'body', headers: { authorization: bearer, cookie: 'cloud=do-not-read', 'x-mikka-session-cache': 'stale-proof', 'sec-fetch-site': 'cross-site' } })
   const prepared = await prepare(input, '/api/coordinator/messages')
   assert.ok(prepared && !(prepared instanceof Response))
@@ -56,7 +56,7 @@ test('fresh bearer validation precedes adaptation; cookie/cache authority and re
 })
 
 test('public discovery never receives ambient authority, and disabling blocks an existing bearer', async () => {
-  const create = (env = {}) => createWebTransport({ env, authenticate: async () => { throw new Error('must not authenticate') }, scope: (_, work) => work() })
+  const create = (env = {}) => createWebTransport({ env, authenticate: async () => { throw new Error('must not authenticate') } })
   const prepared = await create()(request('/api/desktop/discovery', { headers: { authorization: bearer, cookie: 'cloud=secret' } }), '/api/desktop/discovery')
   assert.ok(prepared && !(prepared instanceof Response)); assert.equal(prepared.request.headers.has('authorization'), false); assert.equal(prepared.request.headers.has('cookie'), false)
   for (const [sample, template] of [
@@ -83,7 +83,7 @@ test('Workspace preference has an explicit header contract without transporting 
   const prepare = createWebTransport({ env: {}, authenticate: async headers => {
     assert.deepEqual([...headers], [['authorization', bearer]])
     return { user: { id: 'owner' }, session: { id: 'real-session' } }
-  }, scope: (_, work) => work() })
+  } })
   const preflight = await prepare(request('/api/desktop/rpc', { method: 'OPTIONS', headers: {
     'access-control-request-method': 'POST', 'access-control-request-headers': `authorization,${WORKSPACE_SELECTION_HEADER}`,
   } }), '/api/desktop/rpc')

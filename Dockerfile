@@ -37,7 +37,26 @@ WORKDIR /app
 COPY --from=subscription-workers /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chown=node:node /source/.output/ ./
 COPY --from=build --chown=node:node /source/drizzle/ ./drizzle/
-COPY --from=build --chown=node:node /source/scripts/ ./scripts/
+COPY --from=build --chown=node:node \
+    /source/scripts/self-hosted-start.mjs \
+    /source/scripts/self-hosted-health.mjs \
+    /source/scripts/self-hosted-update-smoke.mjs \
+    /source/scripts/migrate.mjs \
+    /source/scripts/migration-guard.mjs \
+    /source/scripts/migration-order.mjs \
+    /source/scripts/migration-steps.mjs \
+    /source/scripts/migration-targets.mjs \
+    /source/scripts/integration-migration-history.mjs \
+    /source/scripts/scope-migration-history.mjs \
+    /source/scripts/postgres-connection.mjs \
+    /source/scripts/preview-database-url.mjs \
+    /source/scripts/project-v2-backfill.mjs \
+    /source/scripts/resource-acl-backfill.mjs \
+    /source/scripts/task-identity-backfill.mjs \
+    /source/scripts/task-workspace-backfill.mjs \
+    /source/scripts/task-workspace-evidence.mjs \
+    /source/scripts/bot-environment-backfill.mjs \
+    ./scripts/
 RUN ln -s server/node_modules node_modules && mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000

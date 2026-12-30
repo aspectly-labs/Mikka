@@ -45,7 +45,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
-          WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
+          WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued' AND n."threadRelation" IS DISTINCT FROM 'fork'
             AND ${taskMachineContinuationSource(sql`COALESCE(n."continuesRunId", n."retryOf")`, sql`n.thread_id`)}
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
             AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
@@ -86,8 +86,8 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
   const targetCompute = admittedTaskCompute(placement?.agentDefinition)
   const sourceCompute = admittedTaskCompute(run.agentDefinition)
-  const isNewSiblingRoot = (placement?.threadRelation === 'fork' || placement?.threadRelation === 'side') && !placement.retryOf && !placement.continuesRunId
-  if (!placement || isNewSiblingRoot ||
+  const sideRoot = placement?.threadRelation === 'side' && !placement.retryOf && !placement.continuesRunId
+  if (!placement || sideRoot ||
     targetCompute?.provider !== 'e2b' || placement.sourcePath !== placement.targetPath || placement.sourceRemote !== placement.targetRemote || threadMachineTemplateKind(machine) !== nextKind ||
     (targetCompute.sku && sourceCompute?.sku && targetCompute.sku.size !== sourceCompute.sku.size) ||
     (placement.agentDefinition?.taskCompute?.requireVerifiedHardware === true && run.agentDefinition?.taskCompute?.requireVerifiedHardware !== true)) {

@@ -1,9 +1,8 @@
 // Checkpoints (work in progress saved outside the machine): after tool calls
 // and on a timer, the daemon diffs the whole worktree against the commit it
-// started from and hands the patch to the server. When this machine goes
-// offline, the server gives the run to another one, which starts at the same
-// commit and applies the patch. The agent never takes part: models differ in
-// whether they commit or push on their own, so nothing here relies on it.
+// started from and uploads a patch. An authorized replacement cloud
+// sandbox can restore that patch on the original base commit. Saving a
+// checkpoint does not make a personal device's session transferable.
 //
 // Git runs pinned to the git dir the main repo lists for the worktree, with
 // hooks off, the same way publishing does (./publish).

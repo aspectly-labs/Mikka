@@ -113,7 +113,7 @@ it.each([false, true])('keeps the real stdio and official SDK catalogues identic
   const actual = await client.listTools()
   expect(actual.tools).toEqual(old.result!.tools)
   expect(actual.tools.map((tool: { name: string }) => tool.name)).toEqual(['submit', 'request_help', 'ask_human', 'report_blocked',
-    'record_decision', 'pr_status', 'delegate_subagent', 'watch_pr', 'stop_pr_watch', 'switch_repository',
+    'record_decision', 'pr_status', 'watch_pr', 'stop_pr_watch', 'switch_repository',
     ...(profileSkills ? ['load_skill'] : []), 'submit_capture', 'inspect_artifact', 'inspect_repository'])
   f.profile.captures = false // Later edits cannot change the frozen SDK profile sent to the worker.
   await bridge.bind(f.config, authority())
@@ -154,10 +154,21 @@ it('advertises only real static metadata and refuses all unbound or mid-bind too
   expect(JSON.parse(readFileSync(f.config.handoffFile, 'utf8'))).toMatchObject({ kind: 'submit', summary: 'bound' })
 })
 
+it('omits Mikka questions from the prewarmed SDK catalogue and rejects direct calls with native input', async () => {
+  const f = fixture(), { bridge, client } = await sdk({ ...f.profile, nativeInput: true })
+  const names = (await client.listTools()).tools.map((tool: { name: string }) => tool.name)
+  await bridge.bind({ ...f.config, nativeInput: true }, authority())
+  for (const name of ['request_help', 'ask_human']) {
+    expect(names).not.toContain(name)
+    await expect(client.callTool({ name, arguments: { question: 'Choose one' } })).rejects.toThrow()
+  }
+  expect(existsSync(f.config.handoffFile)).toBe(false)
+})
+
 it('retains the same handoff, capture bounds and repository selection handlers after one binding', async () => {
   const f = fixture(), { bridge, client } = await sdk(f.profile)
   await bridge.bind(f.config, authority())
-  await client.callTool({ name: 'ask_human', arguments: { question: 'Choose one', kind: 'decision' } })
+  await client.callTool({ name: 'ask_human', arguments: { question: 'Choose one' } })
   expect(JSON.parse(readFileSync(f.config.handoffFile, 'utf8'))).toMatchObject({ kind: 'ask', question: { question: 'Choose one', kind: 'decision' } })
   const same = await client.callTool({ name: 'switch_repository', arguments: { repository: 'example/project', reason: 'same repository' } })
   expect(JSON.stringify(same)).toContain('already_active')
@@ -207,35 +218,23 @@ it('returns a safe pr_status error without relaying transport detail on endpoint
   expect(api.calls).toHaveLength(1)
 })
 
-it('forwards delegate_subagent to the bound worker endpoint verbatim and returns the child run id', async () => {
-  const api = await httpServer((_id, response) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-    jsonrpc: '2.0', id: _id, result: { content: [{ type: 'text', text: JSON.stringify({ childRunId: 'run-child-1', status: 'queued', replayed: false }) }] },
-  })))
-  const f = fixture(), { bridge, client } = await sdk(f.profile)
-  await bridge.bind({ ...f.config, decisionUrl: api.url }, authority())
-  const result = await client.callTool({ name: 'delegate_subagent', arguments: { task: 'Review the new module', requestKey: 'k-1' } })
-  expect(result.isError).not.toBe(true)
-  expect(JSON.parse((result.content as { type: string; text: string }[])[0].text)).toMatchObject({ childRunId: 'run-child-1', status: 'queued' })
-  expect(api.calls).toEqual([{ authorization: 'Bearer ' + token, method: 'tools/call',
-    params: { name: 'delegate_subagent', arguments: { task: 'Review the new module', requestKey: 'k-1' } } }])
+it('refuses direct worker delegation on both bound transports without contacting Mikka', async () => {
+  const api = await httpServer(), f = fixture()
+  const config = { ...f.config, decisionUrl: api.url }
+  const pipe = await stdio(config), { bridge, client } = await sdk(f.profile)
+  await bridge.bind(config, authority())
+  const params = { name: 'delegate_subagent', arguments: { task: 'Review the new module', requestKey: 'k-1' } }
+  expect((await pipe.request('tools/call', params)).error).toEqual({ code: -32602, message: 'Unknown tool: delegate_subagent' })
+  await expect(client.callTool(params)).rejects.toThrow('Mikka MCP binding unavailable')
+  expect(api.calls).toEqual([])
   expect(existsSync(f.config.handoffFile)).toBe(false)
-})
-
-it('returns a safe delegate_subagent error on endpoint failure', async () => {
-  const api = await httpServer((_id, response) => response.writeHead(500).end('server exploded'))
-  const f = fixture(), { bridge, client } = await sdk(f.profile)
-  await bridge.bind({ ...f.config, decisionUrl: api.url }, authority())
-  const failed = await client.callTool({ name: 'delegate_subagent', arguments: { task: 'x', requestKey: 'k' } })
-  expect(failed.isError).toBe(true)
-  expect(JSON.stringify(failed.content)).not.toContain('server exploded')
-  expect(api.calls).toHaveLength(1)
 })
 
 it('neither advertises nor dispatches worker tools without a worker endpoint', async () => {
   const f = fixture(), backend = createMikkaMcpBackend({ ...f.config, decisionUrl: undefined, decisionToken: undefined, decisionCatalogue: undefined })
   cleanups.push(() => backend.close())
   const names = (await backend.tools()).map(tool => tool.name)
-  for (const name of ['pr_status', 'delegate_subagent', 'arbitrary_remote_tool']) {
+  for (const name of ['pr_status', 'arbitrary_remote_tool']) {
     expect(names).not.toContain(name)
     expect((await backend.handle(call(name))).error).toEqual({ code: -32602, message: 'Unknown tool: ' + name })
   }

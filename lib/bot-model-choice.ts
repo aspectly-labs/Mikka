@@ -148,6 +148,12 @@ export async function confirmBotModel(settings: ExecutionSettings, scope: Execut
   return assertBotChoice(settings, scope, choice, expectedId)
 }
 
+export async function assertHostedModelCredits(workspaceId: string) {
+  if (!isCloudEdition()) return
+  const reason = await (await import('./points-fallback')).hostedPointsRefusal(workspaceId)
+  if (reason) throw new ActionFailureError('threadModelUnavailable', { reason })
+}
+
 async function assertBotChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope, choice: BotModelChoice, expectedId?: string) {
   if (choice.kind === 'subscription' && !choice.quota) {
     if (!expectedId || choice.binding.bindingId === expectedId) return choice.binding.bindingId
@@ -163,8 +169,10 @@ async function assertBotChoice(settings: ExecutionSettings, scope: ExecutionSett
   }
   if (choice.kind === 'hosted') {
     const id = creditsOptionId(choice.model.id)
-    if ((!expectedId || id === expectedId) &&
-        (!isCloudEdition() || !await (await import('./points-fallback')).hostedPointsRefusal(scope.workspaceId))) return id
+    if (!expectedId || id === expectedId) {
+      await assertHostedModelCredits(scope.workspaceId)
+      return id
+    }
   }
   throw new ActionFailureError('threadModelUnavailable')
 }

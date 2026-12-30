@@ -42,7 +42,7 @@ test("a schedule's events name the schedule, never 'a thread'; its result is no 
   assert.equal(eventLine('run_report', skipped).status, 'skipped')
 
   const due = eventPrompt({ kind: 'run_report', issueId: null, runId: null, payload: { source: 'schedule_due', scheduleId, title: 'Morning read', text: 'Read my open PRs' } })
-  assert.match(due, /An Agent reports coordination data: Read my open PRs/, 'the instructions still reach the model as before')
+  assert.doesNotMatch(due, /Read my open PRs|coordination data/, 'delivery reads the authorized request from its occurrence')
   assert.deepEqual(eventLine('run_report', due), { kind: 'scheduleDue', runId: null, issueId: null, status: null, title: 'Morning read' })
 
   // Events written before they carried a title: the schedule, unnamed.

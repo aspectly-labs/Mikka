@@ -25,8 +25,8 @@ const sha = value => createHash('sha256').update(value).digest('hex')
 const env = { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run', EXPECTED_SOURCE_SHA: SOURCE,
   RUNNER_TEMP: '/tmp/runner', SMOKE_OWNER_EMAIL: 'acceptance+mikka-smoke@example.invalid', SMOKE_OWNER_PASSWORD: 'PRIVATE_PASSWORD', E2B_API_KEY: 'PRIVATE_PROVIDER_KEY' }
 const scope = { ownerId: OWNER, adminId: ADMIN, workspaceId, botId, evidence: { teamWorkspaceHash: DIGEST } }
-const profile = { id: id(5), version: 1, digest: DIGEST, harness: 'claude_code',
-  model: { mode: 'fixed', harness: 'claude_code', model: MODELS.claude_code, source: { kind: 'subscription', connectionId: id(6) } } }
+const profile = { id: id(5), version: 1, digest: DIGEST,
+  routing: { place: 'cloud', harness: 'claude_code', model: MODELS.claude_code, source: { kind: 'subscription', connectionId: id(6) } } }
 const fixture = () => {
   const record = { caseId: id(10), sourceCommit: SOURCE, markerValue: 'c'.repeat(32), runId: id(11), continuationRunId: id(12),
     issueId: id(13), taskId: id(14), sandboxId: 'owned-case-vm', correlation: {}, provider: {} }
@@ -232,10 +232,6 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
   const client = {
     request: async (path, init) => {
       calls.push({ path, method: init?.method })
-      if (path.startsWith('/api/factory/agent-profiles/')) {
-        const profile = profiles.find(item => item.id === path.split('/').at(-1).split('?')[0])
-        return profile ? { ok: true, status: 200, json: async () => ({ profile }) } : { ok: false, status: 404 }
-      }
       return { ok: true, status: 200 }
     },
     clear: () => calls.push({ action: 'clear' }),
@@ -250,15 +246,21 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
         return { version: 1, ok: true, result: { ok: true, data: { workspaceId: selected } } }
       }
       if (path.startsWith('/api/bots/')) { const bot = path.split('/').at(-1); return { id: bot, name: botNames.get(bot) } }
-      if (path === '/api/factory/agent-profiles') {
-        const body = JSON.parse(init.body), profile = { ...body.profile, id: body.requestId, version: 1, digest: DIGEST }
-        profiles.push(profile)
-        if (loseFirstProfileResponse && profiles.length === 1) throw new Error('PRIVATE_LOST_CREATE_RESPONSE')
-        return { profile }
+      if (path === '/api/factory/workers?workspaceId=' + workspaceId) {
+        const body = JSON.parse(init.body)
+        const prior = profiles.find(row => row.requestId === body.requestId)
+        if (prior) return { worker: prior }
+        const worker = { ...body, kind: 'custom', capabilityRole: 'implementer', id: id(100 + profiles.length), version: 1, digest: DIGEST }
+        profiles.push(worker)
+        if (loseFirstProfileResponse && profiles.length === 1) throw new Error('startup_request_failed', { cause: new Error('PRIVATE_LOST_CREATE_RESPONSE') })
+        return { worker }
       }
-      if (path.startsWith('/api/factory/agent-profiles/') && init?.method === 'DELETE') {
+      if (path.startsWith('/api/factory/workers/') && init?.method === 'DELETE') {
         if (errorOnArchive) throw new Error('PRIVATE_ARCHIVE_ERROR')
-        return { profile: { id: path.split('/').at(-1), archivedAt: new Date(epoch).toISOString() } }
+        const worker = profiles.find(row => path === '/api/factory/workers/' + row.id + '?workspaceId=' + workspaceId)
+        assert.ok(worker)
+        assert.deepEqual(JSON.parse(init.body), { version: 1 })
+        return { worker: { ...worker, archivedAt: new Date(epoch).toISOString() } }
       }
       assert.fail(`unhandled JSON ${path}`)
     },
@@ -292,7 +294,7 @@ test('missing Owner cloud key records both fixed subscription preconditions with
   assert.equal(report.ownerCloud.configured, false)
   assert.equal(report.cases.length, 2)
   assert.ok(report.cases.every(item => item.subscription.available && item.error === 'lifecycle_owner_cloud_key_not_configured'))
-  assert.ok(!f.calls.some(call => call.action === 'bots.createBot' || call.path === '/api/factory/agent-profiles'))
+  assert.ok(!f.calls.some(call => call.action === 'bots.createBot' || call.path === '/api/factory/workers?workspaceId=' + workspaceId))
   assert.equal(report.cleanup.status, 'passed')
   assert.ok(f.calls.some(call => call.path === '/api/auth/sign-out'))
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|acceptance\+|apiKey|cookie|password/i)
@@ -324,7 +326,7 @@ test('a failed first leg still runs the second fixed model; the account and prof
   const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => {
       legs.push(input.harness); sources.push(input.source)
-      assert.equal(input.profile.model.model, MODELS[input.harness]); assert.equal(input.profile.model.source.kind, 'subscription')
+      assert.equal(input.profile.routing.model, MODELS[input.harness]); assert.equal(input.profile.routing.source.kind, 'subscription')
       assert.equal(input.scope.ownerId, OWNER); assert.equal(input.scope.adminId, ADMIN)
       return { harness: input.harness, status: legs.length === 1 ? 'failed' : 'partial', cleanup: { status: 'passed', errors: [] } }
     } })
@@ -406,12 +408,12 @@ test('a lost dispatch response and empty discovery leave cleanup unconfirmed and
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE_DISPATCH_CONNECTION_LOST/)
 })
 
-test('lost Profile create response is recovered by its exact request ID and archived before the other leg', async () => {
+test('lost Worker create response replays the same key and archives only the returned ID before the other leg', async () => {
   const f = mainClient({ loseFirstProfileResponse: true }), legs = []
   const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => {
       legs.push(input.harness)
-      assert.ok(f.calls.some(call => call.path === `/api/factory/agent-profiles/${f.profiles[0].id}` && call.method === 'DELETE'))
+      assert.ok(f.calls.some(call => call.path === '/api/factory/workers/' + f.profiles[0].id + '?workspaceId=' + workspaceId && call.method === 'DELETE'))
       return { harness: input.harness, status: 'partial', cleanup: { status: 'passed', errors: [] } }
     } })
   assert.deepEqual(legs, ['codex'])

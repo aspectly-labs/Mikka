@@ -98,6 +98,7 @@ export interface RunContextOptions extends RunMcpOptions {
   /** What the run is for; `plan` runs are told to write a spec (ADR ORV-205). */
   kind?: RunKind
   standaloneThread?: boolean
+  nativeInput?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   worktree: string
   /** The workspace's agent policy (ADR 0028); defaults when absent. */
@@ -235,7 +236,7 @@ export function runMcpProfile(options: RunContextOptions) {
   const repositorySelection = allowsRepositorySelection(options)
   const readOnlyInspection = !options.factoryCheck && ['implement', 'fix', 'plan'].includes(options.kind ?? '') && runPolicy(options.policy).readOnly === true
   return {
-    captures: true, repositorySelection,
+    captures: true, repositorySelection, nativeInput: options.nativeInput,
     artifactInspection: Boolean(options.factoryCheck || readOnlyInspection),
     profileSkills: Boolean(options.profileSkills?.length || options.repositorySkills?.length),
     decisionCatalogue: options.mcp?.decisionCatalogue ? JSON.stringify(options.mcp.decisionCatalogue) : undefined,
@@ -249,6 +250,7 @@ function runMcpServer(options: RunContextOptions, files: Pick<RunContext, 'workt
       command,
       args: [
         MCP_SERVER_SCRIPT, "--handoff", files.handoffFile,
+        ...(profile.nativeInput ? ['--native-input'] : []),
         "--captures", files.capturesDir, "--capture-root", files.worktree, "--capture-root", files.tmpDir,
         ...(profile.profileSkills ? ['--profile-skills', join(files.runDir, PROFILE_SKILLS_DIR)] : []),
         ...(profile.artifactInspection ? ['--factory-artifacts', files.worktree] : []),
@@ -266,6 +268,7 @@ export function runMcpBackendContext(options: RunContextOptions, files: Pick<Run
   const profile = runMcpProfile(options)
   return {
     handoffFile: files.handoffFile, capturesDir: files.capturesDir, captureRoots: [files.worktree, files.tmpDir],
+    nativeInput: profile.nativeInput,
     ...(profile.repositorySelection ? { repositoryRoot: files.worktree } : {}),
     ...(profile.artifactInspection ? { artifactRoot: files.worktree } : {}),
     ...(profile.profileSkills ? { profileSkillsDir: join(files.runDir, PROFILE_SKILLS_DIR) } : {}),
@@ -397,7 +400,7 @@ export class RunContext {
    * does not is listed by description, and the file holding its text is named
    * (`skillBodyPath`). The directory is named so attached files can be opened.
    */
-  instructions(lifecycle?: 'goal'): string {
+  instructions(lifecycle?: 'goal' | 'plan'): string {
     // The same pure plan the report is derived from, so what the app shows and
     // what the agent was given cannot disagree.
     const skills = skillsPromptSection(
@@ -405,8 +408,12 @@ export class RunContext {
       this.skillsDir,
       skillPromptPlan(this.options.skills ?? []),
     )
+    // Native /plan has no Mikka hand-in tools. Blueprint spec runs still
+    // need the ordinary planning and delivery instructions below.
+    if (lifecycle === 'plan') return [skills, PERSONAL_MESSAGE_INSTRUCTIONS].filter(Boolean).join("\n\n")
     return [
-      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle, this.options.standaloneThread),
+      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle, this.options.standaloneThread,
+        this.options.nativeInput ? (this.options.harness === 'codex' ? 'request_user_input' : 'AskUserQuestion') : undefined),
       this.options.factoryCheck
         ? "Use `inspect_repository` and `inspect_artifact` for read-only observations. Report what you could establish for each criterion with its evidence. Submit a reviewVerdict and identify any missing evidence."
         : "",
@@ -514,7 +521,7 @@ export function planInstructions(): string {
     "- Keep tightly coupled work in one issue, and keep each issue near three files: name them in `predictedFiles` and size it in `sizeEstimate`.",
     "- Give an issue a `verifyCommand` whenever a command can check it.",
     "",
-    'Ask instead of guessing: a product decision that is not yours to make goes in the spec\'s "Open questions" section and into an `ask_human` call. That stops the run, a person answers, and the run continues with the answer.',
+    'Ask about unresolved product decisions before finalizing the spec.',
     "When the spec and the split are written, call `submit` with both. A person approves the spec and then the split; no issue exists until they do.",
   ].join("\n")
 }
@@ -524,3 +531,5 @@ export { runInstructions }
 /** Message sent when a session is resumed after a daemon restart. */
 export const RESUME_MESSAGE =
   "Mikka was restarted while you were working. Continue the task where you left off, and call the mikka `submit` tool when you are done."
+export const RESUME_PLAN_MESSAGE =
+  "Mikka was restarted while you were working. Continue the read-only plan where you left off."

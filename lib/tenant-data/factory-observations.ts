@@ -3,6 +3,7 @@ import { agentRuns, coordinatorEvents, factoryAttempts, factoryCandidates, facto
 import { pgStatement } from './pg-statement'
 
 type TaskScope = { id: string; userId: string; issueId: string }
+
 type CurrentTask = TaskScope & { sourceEventId: string; candidateId: string | null; attemptId: string; stage: string }
 type Execution = { runId: string; sessionId: string }
 

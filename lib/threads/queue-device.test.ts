@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { PoolClient } from 'pg'
 import { db, withDatabaseClient } from '../db'
-import { threadModelHarness } from '../model-order-plan'
 import type { StandaloneAdmission } from './standalone-input'
 
 const deviceId = randomUUID()
@@ -49,21 +48,39 @@ function admission(request: StandaloneAdmission, rows: unknown[][][]) {
   })
 }
 
-test('a named model selects the matching CLI before the general preference', () => {
-  const offer = (harness: 'codex' | 'claude_code', model: string) => ({
-    harness, model, provider: 'openai', source: { kind: 'api_key' as const, keyId: 'key' },
-  })
-  const entries = [{ ...offer('codex', 'first'), id: '1' }, { ...offer('claude_code', 'second'), id: '2' }]
-  const order = { preferredHarness: 'codex', entries } as const
-  assert.equal(threadModelHarness(order), 'codex')
-  assert.equal(threadModelHarness(order, 'second'), 'claude_code')
-  assert.equal(threadModelHarness({ ...order, preferredHarness: 'claude_code' }, 'first'), 'codex')
-  assert.equal(threadModelHarness(order, 'shared', [offer('claude_code', 'shared'), offer('codex', 'shared')]), 'codex')
-  const extra = offer('claude_code', 'extra')
-  assert.equal(threadModelHarness(order, 'extra', [extra]), 'claude_code')
-  assert.equal(threadModelHarness(order, 'openai/extra', [extra]), 'claude_code')
-  assert.equal(threadModelHarness(order, 'openai/second', [entries[1], offer('codex', 'second')]), 'claude_code')
-  assert.equal(threadModelHarness(order, 'openai/second', [entries[1], offer('codex', 'openai/second')]), 'codex')
+test('a destination alone cannot choose a Worker or a credential', async () => {
+  const { withStandaloneAdmission } = await import('./queue-admission')
+  const client = {} as PoolClient
+  const run = (request: StandaloneAdmission) => () => withStandaloneAdmission(client, request, async () => assert.fail('unexpected queue'))
+  for (const machine of [input.machine, { ...input.machine, agentId: randomUUID() }, { kind: 'cloud' as const }]) {
+    assert.throws(run({ ...input, machine, foremanAttemptId: randomUUID() }), { code: 'threadModelUnavailable' })
+  }
+  const target = { kind: 'device', deviceId, agentId: randomUUID(), model: 'model',
+    entry: { id: 'implementer', harness: 'codex', model: 'model', source: { kind: 'api_key', keyId: randomUUID() } } } as const
+  const selection = { selectionMode: 'picked' as const, target }
+  assert.throws(run({ ...input, selection }), { code: 'threadCannotContinue' })
+  assert.throws(run({ ...input, selection, foremanAttemptId: randomUUID() }), { code: 'threadCannotContinue' })
+  assert.throws(run({ ...input, sourceRun }), { code: 'threadCannotContinue' })
+  assert.throws(run({ ...input, selection, foremanAttemptId: randomUUID(), machine: { kind: 'cloud' } }),
+    { code: 'threadCannotContinue' })
+  assert.throws(run({ ...input, sourceRun, selection: { target, selectionMode: 'preference' }, foremanAttemptId: randomUUID() }),
+    { code: 'threadCannotContinue' })
+})
+
+test('a model choice cannot replace a missing Worker on a prior turn', async () => {
+  const { selectThreadAccount } = await import('./worker-selection')
+  const { resolveContinuationRunModel } = await import('../thread-continue-runs')
+  const { freezeWorkerDefinition } = await import('../agent-kit/worker')
+  const keyId = randomUUID(), model = 'fixture-model'
+  const agentDefinition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: input.message,
+    parent: null, executionId: null, apiKey: { keyId, model } })
+  const run = { ...sourceRun, workspaceId, agentDefinition }
+  const choice = { model, source: { kind: 'api_key' as const, keyId } }
+  await assert.rejects(selectThreadAccount({} as PoolClient, { ...input, sourceRun: run }, choice),
+    { code: 'threadCannotContinue' })
+  const previous = { harness: 'codex', runModel: { model, apiKeyId: keyId } } as Parameters<typeof resolveContinuationRunModel>[2]
+  for (const selected of [undefined, choice])
+    await assert.rejects(resolveContinuationRunModel(input.userId, run, previous, selected), { code: 'threadModelUnavailable' })
 })
 
 test('first admission reserves an empty logical workspace for this device and thread', async t => {

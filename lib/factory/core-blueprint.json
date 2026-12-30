@@ -17,7 +17,8 @@
         "onMissingInput": "wait",
         "answer": "Answer directly when the person asks for an explanation, advice or a result you can provide from this conversation.",
         "question": "Ask one useful question when you lack a necessary decision, detail or permission.",
-        "execution": "Delegate only when the request requires work by a worker. Describe the requested work faithfully."
+        "research": "Use read-only research when the user asks you to investigate, look up, verify or explain something that requires inspecting files, live data or tools. Return findings and sources without changing anything. Research alone never authorizes an edit.",
+        "execution": "Request implementation only when the person actually wants a change or a new artifact. Describe the requested work faithfully."
       },
       "to": [
         {
@@ -32,7 +33,7 @@
         },
         {
           "to": "implement",
-          "when": "If the answer needs research or a tool",
+          "when": "If the answer needs a read-only investigation",
           "rule": {
             "outcomeIn": [
               "answer"
@@ -67,7 +68,13 @@
       "to": [
         {
           "to": "implement",
-          "when": "Once the owner approves the plan"
+          "when": "Once the owner approves the plan",
+          "rule": { "repair": false }
+        },
+        {
+          "to": "spec",
+          "when": "If the owner requests changes to the plan",
+          "rule": { "repair": true }
         }
       ]
     },
@@ -100,7 +107,7 @@
         },
         {
           "to": "handoff",
-          "when": "If this task has already had its independent review",
+          "when": "If this request has already had its independent review",
           "rule": {
             "outcomeNotIn": [
               "answer"

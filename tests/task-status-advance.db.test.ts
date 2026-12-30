@@ -114,7 +114,7 @@ test('a task status advances forward only, once, as a versioned system change, a
 
     for (const relation of ['side', 'fork'] as const) {
       const parent = await task('todo'), child = randomUUID()
-      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: relation === 'side' ? 'side_thread' : 'fork', requestedOutcome: 'answer' })
+      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', requestedOutcome: 'answer' })
       await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"startedAt","threadRelation","agentDefinition")
         VALUES ($1,'owner',$2,$3,'running',now(),$4,$5)`, [child, parent, agentId, relation, { readOnly: true, factoryExecution }])
       assert.equal(await advanceTaskForStartedRun(pool, { ...claim, id: child, issueId: parent }), null, `a ${relation} answer does not start its parent task`)

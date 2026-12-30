@@ -1,5 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
@@ -14,7 +15,6 @@ import { coordinatorSessionChanged } from '../live/coordinator-session'
 import { credentialMasker, maskDeep } from '../secrets/mask'
 import { cleanShortTitle, isCjk } from '../short-title'
 import { appendHomeReply, markHomeFailure } from '../tenant-data/work-thread-state'
-import type { TaskDestination } from '../task-destination'
 import { createThread, ensureBotHomeThread } from './store'
 
 type Home = Pick<ThreadForemanInput,'workspaceId'|'botId'|'ownerId'>
@@ -29,7 +29,7 @@ async function changed(client:PoolClient, {ownerId,botId}:Home) {
 
 /** Bot and New Thread share admission. The Bot additionally owns its Home
  * transcript and the personal event that the rest of the UI observes. */
-export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:string, message:string, machine:TaskDestination, expectedQuestionId?:string|null) {
+export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:string, message:string, expectedQuestionId?:string|null) {
   const {ownerId,botId,workspaceId}=scope
   await lockChat(client,scope)
   const tx=drizzle(client)
@@ -38,7 +38,7 @@ export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:s
   const active=await client.query(`SELECT 1 FROM factory_thread_turns
     WHERE thread_id=$1 AND owner_id=$2 AND workspace_id=$3 AND outcome IS NULL`,[home.id,ownerId,workspaceId])
   if(active.rowCount)throw new ActionFailureError('threadCannotContinue')
-  const recorded=await recordPersonalSubmission(tx,ownerId,message,{botId,submissionId:requestId,taskDestination:machine,expectedQuestionId},
+  const recorded=await recordPersonalSubmission(tx,ownerId,message,{botId,submissionId:requestId,expectedQuestionId},
     async()=>{ throw new ActionFailureError('messageRequired') })
   if(recorded.duplicate)throw new ActionFailureError('submissionConflict')
   const {eventId}=recorded
@@ -63,8 +63,9 @@ export async function admitChildThread(client:PoolClient,scope:ThreadForemanInpu
   const child=await createThread(drizzle(client), {ownerId,botId,workspaceId,environmentId,title:threadTitle(message)})
   const binding={ownerId,botId,workspaceId,threadId:child.id}
   const {attemptId}=await admitForemanTurn(client,binding,randomUUID())
-  const accepted=await authorizeForemanDelegation(client,binding,attemptId,authorization)
-  if (accepted.stage!==authorization.stage || accepted.workerId!==authorization.workerId) throw new ActionFailureError('threadReplaced')
+  const {outcome,needsSpec}=authorization
+  const accepted=await authorizeForemanDelegation(client,binding,attemptId,{outcome,needsSpec})
+  if (!isDeepStrictEqual(accepted,authorization)) throw new ActionFailureError('threadReplaced')
   await settleForemanTurn(client,binding,attemptId,'execution')
   await client.query(`UPDATE factory_attempts SET output=output||jsonb_build_object('delegatedBy',$2::text)
     WHERE id=$1`,[attemptId,scope.attemptId])

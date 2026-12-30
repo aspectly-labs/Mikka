@@ -1005,26 +1005,6 @@
       "cc8ba1ef17c400c810051e4b": 1
     }
   },
-  "lib/eve/factory/adapter.ts": {
-    "fingerprints": {
-      "2b7e2b5b9611ee6181192afc": 1,
-      "75d208598467f72dd8829a83": 1,
-      "bcc6e6bb26e07cc599cfd186": 1,
-      "f8d0cfffe038b520df9116ad": 1,
-      "fb6031ff697d74c9bebcc068": 1
-    }
-  },
-  "lib/eve/factory/channel.ts": {
-    "fingerprints": {
-      "707d0dfb04ad7de0ac2abd3a": 1,
-      "96ad18000a3db71bf27dd74b": 1
-    }
-  },
-  "lib/eve/factory/sandbox.ts": {
-    "fingerprints": {
-      "a9d3fa1dc02064f9edfbac3e": 1
-    }
-  },
   "lib/eve/outcome-delivery.ts": {
     "fingerprints": {
       "dfe5004d218ce029203735c8": 1
@@ -1040,11 +1020,6 @@
     "fingerprints": {
       "8341bf0fedc5f3c88e6c8fa1": 1,
       "8d1929cb32aceb3eb68b7a8e": 1
-    }
-  },
-  "lib/eve/runtime.ts": {
-    "fingerprints": {
-      "08e766b1b8c245ff40ed87f8": 1
     }
   },
   "lib/eve/scheduled-read.ts": {
@@ -1745,13 +1720,6 @@
       "354eba4436716d99921eab27": 1
     }
   },
-  "lib/run-provider-fallback.ts": {
-    "fingerprints": {
-      "6a960017f88a009cb7a2f2ea": 1,
-      "7385584a746d386021692207": 1,
-      "c9c7714f8e16b2c60345e393": 1
-    }
-  },
   "lib/run-publications.ts": {
     "fingerprints": {
       "e37117c1d213ac41dd44403c": 1
@@ -2034,13 +2002,6 @@
       "f18de7a67a0856f1c4fa0568": 1
     }
   },
-  "lib/thread-fork-context.ts": {
-    "fingerprints": {
-      "1c55b94f0b202b1cbdb513bf": 1,
-      "777232c987da8a2c68a195bc": 1,
-      "7e8db74e66e20458e0a1d4a9": 1
-    }
-  },
   "lib/thread-history-read.ts": {
     "fingerprints": {
       "e2a66130a6fab7f8d1dc9338": 1
@@ -2076,15 +2037,6 @@
       "3cc253a76fc6cb388be6d319": 1,
       "6e89a25b952396e60910005e": 1,
       "e42de82e8d4f51dcc4832646": 1
-    }
-  },
-  "lib/thread-reply-versions.ts": {
-    "fingerprints": {
-      "09686b864edf2caa8a152857": 1,
-      "350dac32eaa5fe711f7dd7aa": 1,
-      "85cc85d1ade9d7d62a170923": 1,
-      "b76fb4df75102dad7f630917": 1,
-      "d3e22c5dfc1fdce130bf26a4": 1
     }
   },
   "lib/thread-submission.ts": {
@@ -2538,25 +2490,6 @@
   "tests/e2e/workspace.spec.ts": {
     "fingerprints": {
       "1e1436112a4057bf949d73ae": 1
-    }
-  },
-  "tests/epic3076-delegation-http.mts": {
-    "fingerprints": {
-      "2003a6e664c774f7881e6cc1": 1,
-      "33bc600d5119c768b9ab2761": 1,
-      "466aceed2d8cd702154addbc": 1,
-      "8d6c0570c8791c2c1bff0c83": 1
-    }
-  },
-  "tests/epic3076-delegation-loop.mts": {
-    "fingerprints": {
-      "2003a6e664c774f7881e6cc1": 1,
-      "271ea6572fa3aaa2a7dae412": 1,
-      "275a8b4829ca467691467422": 2,
-      "2917abb738c04ef05e2778bf": 1,
-      "6696c28b5716c68dab5cbaab": 1,
-      "8befa19a08fab272be5675e9": 1,
-      "8d6c0570c8791c2c1bff0c83": 1
     }
   },
   "tests/fixtures/claim-response-runtime.mjs": {

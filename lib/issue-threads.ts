@@ -166,7 +166,7 @@ export function projectIssueThreads(rows: readonly (IssueThreadRow | IssueThread
         stopping: runIsActive(row.status) && !!row.stopRequestedAt,
         ownerName: row.userId === viewerId ? null : row.ownerName ?? null,
         detail: readable
-          ? { name: 'prompt' in row ? row.title || threadName(row.prompt, row.agentName) : threadTitle({ name: row.name }) || row.agentName, agentName: row.agentName, harness: row.harness, ...(row.agentId ? { agentId: row.agentId } : {}), ...('report' in row ? runSummaryView({ report: row.report, error: row.error }) : { summary: row.summary, ...('observedModel' in row ? { observedModel: row.observedModel } : {}) }), bot: row.botColor && row.botShape ? { color: row.botColor, shape: row.botShape } : null, ...(row.botId !== undefined ? { botId: row.botId } : {}), ...(row.profile !== undefined ? { profile: threadProfile(row.profile) } : {}) }
+          ? { name: 'prompt' in row ? threadTitle({ title: row.title }) || threadName(row.prompt, row.agentName) : threadTitle({ name: row.name }) || row.agentName, agentName: row.agentName, harness: row.harness, ...(row.agentId ? { agentId: row.agentId } : {}), ...('report' in row ? runSummaryView({ report: row.report, error: row.error }) : { summary: row.summary, ...('observedModel' in row ? { observedModel: row.observedModel } : {}) }), bot: row.botColor && row.botShape ? { color: row.botColor, shape: row.botShape } : null, ...(row.botId !== undefined ? { botId: row.botId } : {}), ...(row.profile !== undefined ? { profile: threadProfile(row.profile) } : {}) }
           : null,
         rootRunId: row.id, latestRunId: row.id,
         attempts: [{ ...(row.pauseReason ? { pauseReason: row.pauseReason } : {}), runId: row.id, attempt: 1, status: row.status, outcome: row.outcome ?? null, stopping: runIsActive(row.status) && !!row.stopRequestedAt, createdAt: row.createdAt, finishedAt: row.finishedAt }],
@@ -186,14 +186,13 @@ export function threadProfile(value: unknown): ThreadProfile | null {
   return { id: row.profileId, name: row.name, ...resolveProfileMark({ name: row.name, roles, description: typeof row.description === 'string' ? row.description : '' }, { icon: row.icon, color: row.color }) }
 }
 
-/** A run that is part of the task's conversation: implement or plan, excluding side and subagent child runs. A read without kinds counts every non-child run. */
+/** A run that is part of the task's conversation: implement or plan, excluding child runs. A read without kinds counts every non-child run. */
 export const isThreadRun = (thread: { kind?: string; threadRelation?: string | null }) =>
-  thread.threadRelation !== 'side' &&
-  thread.threadRelation !== 'subagent' &&
+  thread.threadRelation == null &&
   (!thread.kind || thread.kind === 'implement' || thread.kind === 'plan')
 
 export function isReadOnlyForHuman(run: {
   kind?: string | null; threadRelation?: string | null; independentCheck?: boolean; subagent?: boolean
 }) {
-  return Boolean(run.independentCheck || run.subagent || run.threadRelation === 'subagent' || (run.kind && !isThreadRun({ kind: run.kind })))
+  return Boolean(run.independentCheck || run.subagent || run.threadRelation === 'subagent' || run.threadRelation === 'fork' || (run.kind && !isThreadRun({ kind: run.kind })))
 }

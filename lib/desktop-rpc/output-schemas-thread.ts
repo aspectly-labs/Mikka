@@ -1,12 +1,12 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
-import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { AVAILABLE_COMMAND_SOURCES, mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { count, isoDateTime, machineSize, object, uuid } from './output-schemas-primitives'
 
-const sendIssueThreadReplyError = z.enum([
+const workerReplyError = z.enum([
   'agentHarnessMissing',
   'agentNoDevice',
   'agentRepoMissing',
@@ -31,13 +31,13 @@ const sendIssueThreadReplyError = z.enum([
   'validationGeneric',
   'workspaceAccessDenied',
 ])
-const sendIssueThreadReplyBlocked = object({
+const workerReplyBlocked = object({
   command: z.string().min(1).max(160),
   originalText: z.string().min(1).max(10_000),
   validCommands: z.array(z.string().min(1).max(160)).max(500),
   reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
 })
-export const sendIssueThreadReplyOutput = z.union([
+export const workerReplyOutput = z.union([
   object({
     sent: z.literal(true),
     runId: uuid,
@@ -47,10 +47,10 @@ export const sendIssueThreadReplyOutput = z.union([
     sent: z.literal(true),
     runId: uuid,
     continued: z.literal(false),
-    blocked: sendIssueThreadReplyBlocked,
+    blocked: workerReplyBlocked,
   }),
   object({
-    error: sendIssueThreadReplyError,
+    error: workerReplyError,
     params: z.undefined().optional(),
   }),
 ])
@@ -66,11 +66,10 @@ const availableCommandOutput = object({
     server: z.string().min(1).max(120).refine(alreadyTrimmed).optional(),
   }),
 })
-// Runtime catalogues are bounded at 500 before merge; the fixed coding host
-// catalogue can add at most 9 commands in the current producer implementation.
+const hostCommandCount = mikkaHostCommands({ threadSurface: 'coding', canStop: true }).length
 export const threadCommandsOutput = object({
   harness: z.enum(['claude_code', 'codex', 'mock']),
-  commands: z.array(availableCommandOutput).max(509),
+  commands: z.array(availableCommandOutput).max(500 + hostCommandCount),
   discovering: z.boolean(),
   terminalSlashCommands: z.array(z.string().max(160)).max(200),
 })

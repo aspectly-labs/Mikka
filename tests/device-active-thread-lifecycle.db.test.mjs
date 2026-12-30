@@ -21,18 +21,18 @@ const adminUrl = process.env.E2E_DATABASE_URL
 if (adminUrl) assert.ok(disposableDatabase(process.env, adminUrl), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') assert.fail(E2E_DB_RULE)
 
-// Run the same writers as the person in the application. Only the previous
-// completed transcript and the isolated agent executable are fixtures.
-test('a paired daemon runs the owner’s retried Task and its active directory follows the stable thread until stop', {skip: !adminUrl, timeout: 180_000}, async t => {
+// Start from a signed-in workspace, a paired device and an empty work history.
+test('a paired daemon checks out a new Factory task and acknowledges its owner’s stop', {skip: !adminUrl, timeout: 180_000}, async t => {
   const admin = new Pool({connectionString: adminUrl, max: 1})
   const name = 'device_directory_' + randomUUID().replaceAll('-', '') + '_e2e'
   const ownership = await createTestDatabase(admin, name, 'template0')
   const url = new URL(adminUrl)
   url.pathname = '/' + name
   const pool = new Pool({connectionString: url.href})
-  const root = await mkdtemp(join(tmpdir(), 'mikka-device-directory-'))
-  const local = join(root, 'origin'), home = join(root, 'home')
-  const remote = 'https://github.com/mikka-fixtures/device-directory.git'
+  const root = await mkdtemp(join(tmpdir(), 'mikka-mvp-origin-'))
+  const local = join(root, 'source'), home = join(root, 'home')
+  const bare = join(root, 'mvp-'+randomUUID(), 'origin.git')
+  const remote = 'https://github.com/mikka-e2e/core-loop.git'
   const old = {...process.env}
   let server, runtime, daemon, applicationPool, workspacePool, accounts, lease
   const loader = registerHooks({resolve(specifier, context, next) {
@@ -43,6 +43,7 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     for (const key of ['E2E_DATABASE_URL','DATABASE_URL','MIKKA_DATABASE_URL','ORVILO_DATABASE_URL']) process.env[key] = url.href
     Object.assign(process.env, {NODE_ENV:'test', MIKKA_EDITION:'community', MIKKA_BASE_PATH:'/mikka', MIKKA_TEST_MODE:'1',
       BETTER_AUTH_SECRET:randomBytes(32).toString('hex'), MIKKA_LOCAL_TEST_ACCOUNTS:'1', HOME:home,
+      MIKKA_EXTERNAL_CRON:'1', MIKKA_DEV_SKIP_ENV_FILES:'1', WORKSPACE_SECRETS_KEY:randomBytes(32).toString('hex'),
       GIT_CONFIG_GLOBAL:join(home,'.gitconfig'), GIT_CONFIG_NOSYSTEM:'1', GIT_ALLOW_PROTOCOL:'file'})
     await mkdir(local); await mkdir(home)
     const git = (...args) => execFileSync('git', args, {cwd:local, stdio:'pipe'}).toString().trim()
@@ -50,7 +51,11 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     await writeFile(join(local,'README.md'),'Local, read-only directory test\n')
     git('add','README.md'); git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-m','Local fixture')
     const base = git('rev-parse','HEAD')
-    git('config','--global','url.'+pathToFileURL(local).href+'.insteadOf',remote)
+    // The daemon only accepts this disposable origin layout for local test accounts.
+    git('clone','--bare',local,bare)
+    process.env.MIKKA_DEV_GIT_ORIGIN = bare
+    git('config','--global','url.'+pathToFileURL(bare).href+'.insteadOf',remote)
+    git('config','--global','protocol.file.allow','always')
     const migrations = new URL('../drizzle/',import.meta.url)
     for (const file of orderMigrations((await readdir(migrations)).filter(file=>file.endsWith('.sql')))) {
       await pool.query(await readFile(new URL(file,migrations),'utf8'))
@@ -79,6 +84,12 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     })
     await new Promise((done,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',done)})
     const origin = 'http://127.0.0.1:'+server.address().port
+    // GitHub and the model catalogue have their own local fixtures. No other provider is expected.
+    const { LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL } = await import('../scripts/dev-local/services.mjs')
+    Object.assign(process.env,{ MIKKA_LITELLM_URL:LOCAL_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY:LOCAL_LITELLM_KEY })
+    const transport = await import('../scripts/dev-local/transport.mjs')
+    t.after(transport.installDevLocalTransport())
+    assert.equal(await transport.verifyDevLocalTransport(),true)
     process.env.BETTER_AUTH_URL = origin
     process.env.AUTH_TRUSTED_ORIGINS = origin
     const revision = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
@@ -137,7 +148,8 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     assert.equal(grant.status,200)
     const credential = await registrationLogin({serverUrl:origin+'/mikka',token:(await grant.json()).token})
     const dataDir = join(root,'daemon')
-    daemon = await startDaemon({dataDir,flavor:'dev',link:new HttpServerLink(origin+'/mikka'),credential,
+    const link = new HttpServerLink(origin+'/mikka')
+    daemon = await startDaemon({dataDir,flavor:'dev',link,credential,expectedOwnerId:owner.id,
       harnesses:[{harness:'codex',installed:true,toolApproval:true,version:'fixture'}],
       harnessBinaries:{codex:resolve('packages/daemon/test/fakes/fake-codex.mjs')},
       modelProbe:false, quotaSource:null, retainResources:true})
@@ -159,26 +171,9 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     assert.equal((await owner.request(retiredActiveThreads)).status,404)
     assert.equal((await peer.request(retiredActiveThreads)).status,404)
     t.diagnostic('Paired daemon online. Owner and peer have separate leased password sessions.')
-    const {issue} = await rpc('issues.saveIssue',[{workspaceId:owner.workspace,
-      title:'Paired device Task',content:{type:'doc',content:[]},status:'todo',priority:'normal'}])
-    assert.equal(issue.workspaceId,owner.workspace)
-    assert.equal(issue.userId,owner.id)
-    const taskId = issue.id
-    const {rows:[agent]} = await pool.query('select id from agents where "userId"=$1 and "deviceId"=$2 and harness=\'codex\'',[owner.id,deviceId])
-    const {ensureDeviceRepository} = await import('../lib/device-repositories.ts')
-    const repo = await ensureDeviceRepository(owner.id,deviceId,remote)
-    const {createThread} = await import('../lib/threads/store.ts')
-    const {drizzle} = await import('drizzle-orm/node-postgres')
-    const {id:threadId} = await createThread(drizzle(pool),{ownerId:owner.id,workspaceId:owner.workspace,issueId:taskId})
-    const original = randomUUID(), anchor = randomUUID()
-    await pool.query(`insert into agent_runs(id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId",title,"titleSource",status,"startedAt","finishedAt","lastReply",prompt,"agentDefinition",thread_id)
-      values($1,$2,$3,$4,$5,$6,$7,'Recorded history','manual','succeeded',now()-interval '5 min',now()-interval '1 min','Earlier answer','Read local fixture',$8,$9)`,
-      [original,owner.id,owner.workspace,taskId,agent.id,deviceId,repo.id,{harness:'codex',model:'selfhost-ci',modelSource:'native-default',readOnly:true},threadId])
-    await pool.query(`insert into run_messages(id,"runId","userId",text,origin,"deliveredAt","createdAt") values($1,$2,$3,'WAIT','owner',now()-interval '4 min',now()-interval '4 min')`,[randomUUID(),original,owner.id])
-    await pool.query(`insert into run_chunks(id,"runId",seq,chunk,"createdAt") values($1,$2,1,$3,now()-interval '3 min')`,[randomUUID(),original,{type:'text-delta',id:anchor,delta:'Earlier answer'}])
-    const {runId} = await rpc('agents.createThreadReplyVersion',[{issueId:taskId,runId:original,
-      change:{operation:'rerun',anchorRunId:original,anchorKey:anchor,requestId:randomUUID()}}])
-    assert.ok(runId && runId!==original)
+    const {dispatchDeviceRoot} = await import('./support/device-root-dispatch.mjs')
+    const {threadId, runId, taskId, agentId} = await dispatchDeviceRoot(t,{owner, rpc, pool, deviceId, link, remote})
+    t.diagnostic('The signed-in owner started a new thread. Its registered device claimed the Foreman turn and delegated to the configured Worker.')
     async function waitForStatus(status) {
       const end = Date.now()+45_000
       let latest, lastPhase, sawRunning = false
@@ -202,13 +197,16 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     assert.equal((await owner.request(retiredActiveThreads)).status,404)
     assert.equal((await peer.request(retiredActiveThreads)).status,404)
     const {rows:[active]} = await pool.query(`select r."worktreePath" as checkout, r.status from agent_runs r join device_tokens t on t.id=r."deviceTokenId"
-      where r.id=$1 and r."userId"=$2 and r."workspaceId"=$3 and r."issueId"=$4 and r."continuesRunId"=$5 and r."deviceId"=$6
-      and r.thread_id=$7 and t."userId"=r."userId" and r."startedAt" is not null`,[runId,owner.id,owner.workspace,taskId,original,deviceId,threadId])
+      where r.id=$1 and r."userId"=$2 and r."workspaceId"=$3 and r."issueId"=$4 and r."deviceId"=$5
+      and r.thread_id=$6 and r."agentId"=$7 and t."userId"=r."userId" and r."startedAt" is not null
+      and r."continuesRunId" is null and r."retryOf" is null and r."parentRunId" is null`,
+    [runId,owner.id,owner.workspace,taskId,deviceId,threadId,agentId])
     assert.equal(active?.status,'running')
     assert.equal(active?.checkout,join(dataDir,'worktrees',runId))
     assert.equal(execFileSync('git',['-C',active.checkout,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),base)
     t.diagnostic('Active run matched Device token, Task, thread root and local Git HEAD. Retired active-threads route returned 404 for owner and peer.')
-    assert.ok((await rpc('agents.stopRun',[runId])).stoppedRunIds.includes(runId))
+    const stopped = await rpc('agents.stopThread',[{threadId,expectedLatestRunId:runId}])
+    assert.deepEqual(stopped.stoppedRunIds,[runId])
     await waitForStatus('cancelled')
     const {rows:unfinished} = await pool.query(`select id from agent_runs where "deviceId"=$1 and status in ('queued','preparing','running','finishing','waiting_input','paused')`,[deviceId])
     assert.deepEqual(unfinished,[])

@@ -64,7 +64,11 @@ Timestamps are UTC ISO 8601 strings. Nullable fields remain present as null.
 
 A work-thread clarification can arrive before the first Worker or during a follow-up on delivered work. It has `type=conversation`, `source=foreman`, `reason=needsReply`, and its `id` is the current question turn UUID. `threadId` opens the work thread. `runId`, `issueId` and `factoryTaskId` are null. Keep this interaction independent of any earlier delivery, review and approval. Only the thread owner sees this item. Snoozing or dismissing it changes only that question. Bot home questions stay in the ongoing Bot conversation.
 
-After a reply, Done retains the personal dismissal (if any) and the answer as separate, read-only receipts. The answer receipt uses the admitted reply turn as `completion.id`. The original question remains the item ID. Done uses that question’s text as the title so that two questions from the same thread stay distinguishable. The server records this relationship under the thread lock. A later message alone does not establish that a question was answered.
+Pending and completed Foreman rows carry the exact clarification in `question` and its work thread name in `title`. Show the question first and the name as context. A rename changes the label for the owner only. The title of a potentially shared issue stays independent of the owner's private work thread.
+
+After a reply, Done retains the personal dismissal (if any) and the answer as separate, read-only receipts. Each row uses the question turn as its item ID. The server binds the question to a particular reply under the thread lock.
+
+For the owner's answered Foreman question, `completion.id` identifies the admitted reply turn and `completion.answer` contains the text the owner sent in that turn. Render the text as plain text with line breaks. The owner can use `open` to return to the thread. The original question stays closed. A dismissal of that same question and shared task receipts omit the private answer. Never fill a missing answer from the latest thread message.
 
 A done item additionally contains:
 
@@ -72,9 +76,9 @@ A done item additionally contains:
 {"completion":{"id":"receipt-uuid","action":"answered","actorId":"user-id","at":"2026-11-09T13:05:00.000Z","runId":"attempt-uuid"}}
 ```
 
-Completion actions are `answered`, `approved`, `merged`, `accepted`, and
+Completion actions are `answered`, `approved`, `merged`, `accepted`, `dismissed`, and
 `rejected`. Each receipt remains after undoing a rejection. Multiple handling
-actions can refer to one task; use `completion.id` as the done row's React key.
+actions can refer to one task. Use `completion.id` as the done row's React key.
 History follows current source access: removing workspace membership or deleting
 the source removes its visibility. A teammate can read a shared task's receipts,
 but cannot read another user's suggestions or acquire thread execution rights.

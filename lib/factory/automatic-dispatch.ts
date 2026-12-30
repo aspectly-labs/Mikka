@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg'
 import { queueFactoryRun } from '@/lib/agent-runs'
 import { queueCloudRun } from '@/lib/computer/queue-run'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
-import { chooseLocalRunModel, sameAccountEntry, threadRunModel, type RunModel } from '@/lib/computer/run-model'
+import { sameAccountEntry, threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { deviceSessionOpenSql } from '@/lib/device-presence'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
@@ -15,13 +15,12 @@ import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { observeFactoryProfileDispatch } from './reconcile'
 import { FactoryError } from './contract'
 import { notifyDeviceWork } from '../device-gateway-notify'
-import { assertRecoveredCheck } from './check-start-recovery'
-import { withDatabaseClient } from '@/lib/db'
+import type { FactoryTask } from './store'
+import { assertRecoveredCheck, type FrozenFactoryCheck } from './check-start-recovery'
 import { agentRuns, deviceRepos, devices, factoryAttempts, factoryCandidates, threads } from '../db/schema'
 import { pgStatement } from '../tenant-data/pg-statement'
 import { runOriginEntrySchema } from '../run-origin'
 import { executionRouteForRun } from './execution-route'
-import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
 import type { PausedPlanner } from './approved-spec-handoff'
 
 /** Provider I/O boundary; no model input selects these callbacks. */
@@ -41,20 +40,14 @@ export const factoryAutomaticRuntime = {
   },
 }
 
-/** The host, rather than a model tool call, queues every independent stage. */
-async function assignedImplementer(tx: PoolClient, scope: {
-  ownerId: string; workspaceId: string; botId: string; issueId: string | null
-},sourceEventId: string | null) {
-  const { readBotTaskRequest } = await import('../tenant-data/bot-ownership')
-  const { agentProfileReferenceSchema } = await import('./agent-profile-reference')
-  const prefs = await (await import('../bot-settings-store')).readOwnedBotSettings(tx,scope,scope.botId)
-  const event = sourceEventId ? await readBotTaskRequest(tx,scope,sourceEventId) : undefined
-  const explicit = event?.activeBot && !event.system && (!event.issueId || event.issueId===scope.issueId)
-    ? event.payload.profileId : undefined
-  const profileId = explicit == null ? prefs?.defaultProfileId ?? undefined : agentProfileReferenceSchema.parse(explicit)
-  return { profileId, defaultAgent:prefs?.defaultAgent }
+async function assertFrozenDispatch(tx: PoolClient, task: FactoryTask, checkStart: FrozenFactoryCheck, runId: string) {
+  const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
+    JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND r.id=$3`, [task.attemptId, task.id, runId])
+  if (!queued) throw new FactoryError('factoryCheckBindingMismatch')
+  assertRecoveredCheck(checkStart, queued, queued.checkAssignment)
 }
 
+/** The host queues each independent stage. */
 export function automaticFactoryDispatch(pool: Pool) {
   return observeFactoryProfileDispatch(async (tx, store, task, _run, checkStart) => {
     if (task.status === 'failed' && task.stage === 'review') {
@@ -69,14 +62,8 @@ export function automaticFactoryDispatch(pool: Pool) {
         task = (await store.apply(task.userId, factoryBinding(task), (await import('./event-id')).factoryEventId('check-repair', task.attemptId), { action: 'repair', reason: task.reason.slice(0,4000) }, tx)).task
       }
     }
-    if (task.status !== 'pending' || (task.stage !== 'execute' && task.stage !== 'review')) return
-    const assertFrozenDispatch = async (runId: string) => {
-      if (!checkStart) return
-      const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
-        JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND r.id=$3`, [task.attemptId, task.id, runId])
-      if (!queued) throw new FactoryError('factoryCheckBindingMismatch')
-      assertRecoveredCheck(checkStart, queued, queued.checkAssignment)
-    }
+    const revision = task.stage === 'spec' && _run.kind === 'spec_revision'
+    if (task.status !== 'pending' || (!revision && task.stage !== 'execute' && task.stage !== 'review')) return
     const predecessorThread = checkStart ? sql`${checkStart.run.thread_id ?? null}::uuid` : sql`r.thread_id`
     const { rows: [source] } = await tx.query(...pgStatement(sql`SELECT r.*,repo."remoteUrl",d.kind AS "deviceKind",b."botId" AS "runtimeBotId",b."workspaceId" AS "runtimeWorkspaceId",
         th.id AS "sourceThreadId",th.environment_id AS "sourceEnvironmentId",
@@ -93,33 +80,30 @@ export function automaticFactoryDispatch(pool: Pool) {
     // The runtime join must not shadow the run's persisted tenant (it is
     // absent for local runs). Every later role and recovery selection keeps
     // the task/run tenant, including a botless shared task.
-    if (!source || !workspaceId || source.workspaceId !== workspaceId || source.userId !== task.userId || source.issueId !== task.issueId ||
+    if (!source || !workspaceId || source.threadRelation === 'fork' || source.workspaceId !== workspaceId || source.userId !== task.userId || source.issueId !== task.issueId ||
       // A completed source may have released its live cloud binding. The
       // persisted run/task tenant remains authoritative; only a binding that
       // still exists can contradict it.
       (source.deviceKind === 'cloud' && source.runtimeWorkspaceId != null && source.runtimeWorkspaceId !== workspaceId)) throw new FactoryError('factoryRunMismatch')
-    const check = task.stage !== 'execute'
-    // An approved specification starts a fresh executor without the planner's
-    // native session. Inherit the account only when no explicit Worker is set.
-    const firstImplementation = !check && source.kind === 'plan'
+    if (revision && (source.id !== _run.id || source.kind !== 'plan')) throw new FactoryError('factoryRunMismatch')
+    const note = revision ? _run.feedback : undefined
+    const check = task.stage === 'review'
+    // An approved plan starts its assigned implementer with a fresh session.
+    // A revision remains in the planner's own session.
+    const firstImplementation = task.stage === 'execute' && source.kind === 'plan'
     const selectStageProfile = check || firstImplementation
     const previousRunId = selectStageProfile ? undefined : source.id
-    // This task's producer owns the thread, including a fork of the same
-    // issue. A fresh Worker inherits its binding without inheriting its SID.
+    // A fresh Worker inherits the producer's thread binding without inheriting its SID.
     const relation = (checkStart?.run ?? source).threadRelation
     const repositoryThread = selectStageProfile ? {
       threadId: source.sourceThreadId, environmentId: source.sourceEnvironmentId,
-      threadRelation: relation === 'fork' || relation === 'side' ? relation : null,
+      threadRelation: relation === 'side' ? 'side' as const : null,
     } : undefined
-    if (checkStart && (!check || checkStart.taskId !== task.id || checkStart.candidateId !== task.candidateId ||
+    if (checkStart && (!check || checkStart.run.threadRelation === 'fork' || checkStart.taskId !== task.id || checkStart.candidateId !== task.candidateId ||
         checkStart.sourceEventId !== task.sourceEventId || checkStart.attemptId === task.attemptId ||
-        checkStart.run.deviceKind !== source.deviceKind || checkStart.run.agentDefinition.executionIdentity.workspaceId !== workspaceId))
+        checkStart.run.agentDefinition.executionIdentity.workspaceId !== workspaceId))
       throw new FactoryError('factoryCheckBindingMismatch')
-    // Task-wide provider overrides cannot grant execution for a later role.
-    if (task.route && typeof task.route === 'object' && 'eveFactory' in task.route)
-      throw new FactoryError('eveFactoryRouteMismatch')
-    const harness = source.agentDefinition?.harness
-    executionRouteForRun({ deviceKind: source.deviceKind, harness })
+    const { harness } = executionRouteForRun(source.deviceKind, source.agentDefinition)
     const sourceEntry = runOriginEntrySchema.safeParse({ origin: source.origin, originRef: source.originRef })
     if (!sourceEntry.success) throw new FactoryError('factoryRunMismatch')
     const { origin, originRef } = sourceEntry.data
@@ -131,60 +115,44 @@ export function automaticFactoryDispatch(pool: Pool) {
     // of choosing again from the person's now-current stage preferences.
     const inheritedPolicy = checkStart ? { policyCeiling: checkStart.selection.policyCeiling }
       : source.agentDefinition?.policyCeiling ? { policyCeiling: source.agentDefinition.policyCeiling } : {}
-    let selection: Partial<RunModel> = checkStart?.selection ?? (selectStageProfile ? inheritedPolicy : threadRunModel(source.agentDefinition) ?? inheritedPolicy)
+    const prior = selectStageProfile ? null : threadRunModel(source.agentDefinition)
+    if (revision && !sameAccountEntry(prior)) throw new FactoryError('factoryRecoveryExecutorUnavailable')
+    let selection: Partial<RunModel> = checkStart?.selection ?? prior ?? inheritedPolicy
     if (check && !source.producedCandidate) throw new FactoryError('factoryCheckBindingMismatch')
     // Planning never lends its identity to the implementer. A newly
     // approved stage uses the assigned Worker's current execution settings.
-    const implementer = firstImplementation && task.botId ? await assignedImplementer(tx, {
-      ownerId: task.userId, workspaceId, botId: task.botId, issueId:task.issueId,
-    },task.sourceEventId) : null
-    const reviewConfig = check && !checkStart ? await withDatabaseClient(tx, () => codeReviewConfiguration(workspaceId)) : null
+    const implementerId = firstImplementation ? await (await import('./profile-request')).plannedImplementer(tx, task) : undefined
+    if (firstImplementation && !implementerId) throw new FactoryError('factorySourceMismatch')
     const profileChoice = selectStageProfile && !checkStart ? await (await import('./agent-profile')).resolveAgentProfileDispatch(pool, {
       ownerId: task.userId, workspaceId, botId: task.botId,
-    }, { issueId: task.issueId, stage: task.stage, location: source.deviceKind === 'cloud' ? 'cloud' : 'local',
-      profileId:implementer?.profileId, inheritFrom:threadRunModel(source.agentDefinition),
-      defaultHarness:implementer?.defaultAgent??harness, withoutCloud:source.deviceKind!=='cloud', cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
-      ...(reviewConfig?.model ? { asked: { harness, model: reviewConfig.model } } : {}),
-      ...(source.deviceKind!=='cloud' ? {deviceId:source.agentDefinition?.pinnedDeviceId??source.deviceId} : {}),
+    }, { issueId: task.issueId, stage: task.stage, profileId: implementerId,
+      cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
     }, { transaction: tx }) : undefined
     if (profileChoice?.target.kind === 'none') throw new FactoryError('factoryCheckHarnessUnavailable')
     const { rows: [pending] } = await tx.query('SELECT output,position FROM factory_attempts WHERE id=$1 AND "taskId"=$2', [task.attemptId, task.id])
-    const recovery = pending?.output?.watchdogRecovery
+    const recovery = !check && pending?.output?.watchdogRecovery
+    const retry = recovery ? { attempt: source.attempt + 1 } : undefined
     let agentId = checkStart?.run.agentId ?? source.agentId, deviceId = checkStart?.run.deviceId ?? source.deviceId, deviceRepoId = checkStart?.run.deviceRepoId ?? source.deviceRepoId
-    if (recovery && !check && source.deviceKind !== 'cloud') {
-      if (recovery.requestEpoch !== task.sourceEventId || recovery.previousRunId !== source.id || !source.remoteUrl)
+    if (recovery) {
+      if (recovery.requestEpoch !== task.sourceEventId || recovery.previousRunId !== source.id)
         throw new FactoryError('factoryRecoveryExecutorUnavailable')
-      // Only devices whose session is open (lib/device-session.ts).
-      const { rows: candidates } = await tx.query(`SELECT a.id,d.id AS "deviceId",a.harness FROM agents a JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=a."userId"
-        WHERE a."userId"=$1 AND d.enabled=true AND d.kind='local' AND d.id<>$2 AND a.harness=$3
-          AND d."protocolVersion">=$4 AND ${deviceSessionOpenSql('d')}
-        ORDER BY (d."deviceType"='server') DESC,d."sessionOpenedAt" DESC NULLS LAST,a.id LIMIT 5`,
-      [task.userId, source.deviceId, harness, DAEMON_PROTOCOL_VERSION])
-      const targets = candidates
-      let selected = false
-      const profile = source.agentDefinition?.agentProfile
-      const exactEntry = sameAccountEntry(threadRunModel(source.agentDefinition))
-      if (!exactEntry) throw new FactoryError('factoryRecoveryExecutorUnavailable')
-      for (const target of targets) {
-        const model = await chooseLocalRunModel(pool, { ownerId: task.userId, workspaceId, botId: task.botId }, target, source.agentDefinition?.model, exactEntry, undefined, source.agentDefinition?.modelDispatch?.effort)
-        if ('error' in model) continue
-        agentId = target.id
-        deviceId = target.deviceId
-        deviceRepoId = (await ensureDeviceRepository(task.userId, target.deviceId, source.remoteUrl, tx)).id
-        // A new device must be able to serve the exact admitted account.
-        const modelDispatch = model.modelDispatch?.entry ? { ...model.modelDispatch, entry: model.modelDispatch.entry,
-          mode: source.agentDefinition?.modelDispatch?.mode ?? 'preference' as const } : undefined
-        if (profile && !modelDispatch) throw new FactoryError('factoryRecoveryExecutorUnavailable')
-        const agentProfile = profile && modelDispatch ? profile.source === 'default'
-          ? (await import('./agent-profile')).builtinAgentProfileSelection({ ownerId: task.userId, workspaceId }, modelDispatch.entry)
-          : { ...structuredClone(profile), targetEntry: structuredClone(modelDispatch.entry) } : undefined
-        selection = { ...model, modelDispatch, ...(agentProfile ? { agentProfile } : {}), ...inheritedPolicy }
-        selected = true
-        break
+      // A watchdog retry continues the admitted execution. It cannot choose a
+      // different computer, Agent, checkout, or account on the owner's behalf.
+      if (source.deviceKind !== 'cloud') {
+        const available = await tx.query(`SELECT 1 FROM agents a
+          JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=a."userId"
+          JOIN device_repos r ON r."deviceId"=d.id AND r."userId"=a."userId"
+          WHERE a."userId"=$1 AND d.id=$2 AND a.id=$3 AND r.id=$4 AND a.harness=$5
+            AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
+            AND d."protocolVersion">=$6 AND ${deviceSessionOpenSql('d')}`,
+        [task.userId, source.deviceId, source.agentId, source.deviceRepoId, harness, DAEMON_PROTOCOL_VERSION])
+        if (!available.rowCount) throw new FactoryError('factoryRecoveryExecutorUnavailable')
       }
-      if (!selected) throw new FactoryError('factoryRecoveryExecutorUnavailable')
     }
-    if (source.deviceKind !== 'cloud') {
+    // An explicit role change reads that role's assignment. Every retry,
+    // including one before startup, stays on its own admitted target.
+    const local = profileChoice ? profileChoice.target.kind === 'device' : (checkStart?.run ?? source).deviceKind !== 'cloud'
+    if (local) {
       if (profileChoice) {
         const target = profileChoice.target
         if (target.kind !== 'device') throw new FactoryError('factoryCheckHarnessUnavailable')
@@ -197,24 +165,28 @@ export function automaticFactoryDispatch(pool: Pool) {
           ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
           ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
       }
-      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, { ...context, repositoryThread }, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
+      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, { ...context, repositoryThread }, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: deviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
         checkStart ? { ...defaultFactoryDispatchAdapters, configure: { ...defaultFactoryDispatchAdapters.configure,
           review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
         } } : { ...defaultFactoryDispatchAdapters, previousRunId })
-      const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId, deviceRepoId }, tx)
-      await assertFrozenDispatch(result.runId)
-      if (recovery && !check) await tx.query('UPDATE agent_runs SET "retryOf"=$2,attempt=$3 WHERE id=$1', [result.runId, source.id, source.attempt + 1])
+      const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId, deviceRepoId, note }, tx)
+      if (checkStart) await assertFrozenDispatch(tx, task, checkStart, result.runId)
+      if (retry) await tx.query('UPDATE agent_runs SET "retryOf"=$2,attempt=$3 WHERE id=$1', [result.runId, source.id, retry.attempt])
       return async () => { notifyDeviceWork(deviceId) }
     }
+    if (!runtimeBotId) throw new FactoryError('factoryCheckHarnessUnavailable')
     const selectedHarness = checkStart?.run.agentDefinition.harness ?? (profileChoice?.target.kind === 'cloud' ? profileChoice.target.harness : harness)
     const actor = { userId: task.userId, workspaceId }
-    const runtime = await ensureRecordedBotHarnessRuntime(tx, actor, runtimeBotId, selectedHarness, { freshTask: true })
+    const runtime = await ensureRecordedBotHarnessRuntime(tx, actor, runtimeBotId, selectedHarness, { freshTask: !revision })
     if (!runtime || (checkStart && runtime.agentId !== checkStart.run.agentId)) throw new FactoryError('factoryCheckHarnessUnavailable')
+    if (revision && (runtime.agentId !== source.agentId || runtime.deviceId !== source.deviceId))
+      throw new FactoryError('factoryRecoveryExecutorUnavailable')
     let model: Partial<RunModel> | { error: string } = selection
     if (profileChoice) {
       const target = profileChoice.target
       if (target.kind !== 'cloud') throw new FactoryError('factoryCheckHarnessUnavailable')
       const entry = target.entry.source
+      if (entry.kind === 'local_cli') throw new FactoryError('factoryCheckHarnessUnavailable')
       const { bindAgentToConnection } = await import('@/lib/model-dispatch')
       const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
       model = { model: target.model, agentProfile: profileChoice.agentProfile,
@@ -224,19 +196,21 @@ export function automaticFactoryDispatch(pool: Pool) {
     }
     if ('error' in model || !('model' in model) || typeof model.model !== 'string') throw new FactoryError('factoryCheckHarnessUnavailable')
     const cloudModel = model.model
-    const repoId = source.remoteUrl ? (await ensureDeviceRepository(task.userId, runtime.deviceId, source.remoteUrl, tx)).id : runtime.repoId
+    const repoId = revision ? source.deviceRepoId
+      : source.remoteUrl ? (await ensureDeviceRepository(task.userId, runtime.deviceId, source.remoteUrl, tx)).id : runtime.repoId
     const { rows: [issue] } = await tx.query('SELECT title,content FROM issues WHERE id=$1', [task.issueId])
     const dispatch = createFactoryDispatch(pool, store, (client, _owner, _input, _bot, context) => queueCloudRun(pool, actor, {
       botId: runtimeBotId, issueId: task.issueId, agentId: runtime.agentId, deviceRepoId: repoId, title: issue.title, body: tiptapToText(issue.content), ...model, model: cloudModel, ...inheritedPolicy,
-      withoutBot: task.botId === null, threadRunId: previousRunId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
-      allowLocalRecovery: source.agentDefinition?.allowLocalRecovery, sourceEventId: context.sourceEventId,
+      providerSourceRunId: selectStageProfile && (checkStart?.run ?? source).deviceKind === 'cloud' ? (checkStart?.run ?? source).id : undefined,
+      withoutBot: task.botId === null, threadRunId: previousRunId, retry, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
+      sourceEventId: context.sourceEventId,
       origin, originRef,
     }, client, { ...context, repositoryThread }), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
       ...defaultFactoryDispatchAdapters.configure,
       review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
     } })
-    const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: runtime.agentId, deviceRepoId: repoId }, tx)
-    await assertFrozenDispatch(result.runId)
+    const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: runtime.agentId, deviceRepoId: repoId, note }, tx)
+    if (checkStart) await assertFrozenDispatch(tx, task, checkStart, result.runId)
     return async () => {
       // A host workflow owns the handoff. Parking revokes the completed
       // worker's device token; its request must not perform the next stage's

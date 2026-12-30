@@ -5,6 +5,7 @@ import { activeFactoryQuestion, factoryCandidateEvidence, factoryCompletionFacts
 import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql'
 import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
+import { workThreadTitle } from '../tenant-data/work-thread-state'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { answered, answeredQuestions, foremanQuestions } from './foreman'
 import { latestThreadRunsSql } from '../threads/history-sql'
@@ -70,6 +71,7 @@ export type InboxReader = Parameters<typeof import('../task-workspace').withTask
 export type Guard = <T>(reader: InboxReader, workspaceId: string, work: (scope: Scope) => Promise<T>) => Promise<T>
 export type Changed = (userId: string, workspaceId: string) => Promise<void>
 type SourceRow = InboxSource & {
+  threadTitle?: string | null
   snoozedUntil: Date | null; dismissalId: string | null; occurredAt: Date
   threadId: string | null; botId: string | null; factoryTaskId: string | null
   factoryRevision: number | null; factoryMeta: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null
@@ -86,7 +88,8 @@ function projectInboxEntry(s: SourceRow, done = false, completionAction?: string
     type: s.type, pending: s.pending, reason: s.reason ?? null, completionAction, factory: s.factoryMeta,
   }, status)
   return {
-    id: s.id, type: s.type, source: s.source, occurredAt: s.occurredAt.toISOString(), title: s.title, issueId: s.issueId, ownerId: s.ownerId,
+    ...(s.source === 'foreman' && { question: s.title }),
+    id: s.id, type: s.type, source: s.source, occurredAt: s.occurredAt.toISOString(), title: s.threadTitle ?? s.title, issueId: s.issueId, ownerId: s.ownerId,
     pending: s.pending, rejectedBy: s.rejectedBy ?? null, canReply: s.canReply ?? false, runId: s.runId ?? null, reason: s.reason ?? null,
     rejectedAt: s.rejectedAt?.toISOString() ?? null, status, snoozedUntil, actions,
     workStatus: projected.workStatus, attentionKind: projected.attentionKind,
@@ -228,11 +231,25 @@ export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userI
 // owner of its past action can differ even when the issue is unchanged.
 const byBot = '($9::uuid IS NULL OR "botId"=$9)'
 
+// Resolve a private name only for the authorized thread on this row. A
+// historical receipt may point to a different thread than today's pending task.
+// Peers without that thread retain the shared issue title.
+const inboxTitle = dialect.sqlToQuery(sql`(
+  SELECT ${workThreadTitle} FROM ${threads} t
+  WHERE t.id=item."threadId" AND t.owner_id=$1 AND t.workspace_id=$2 AND t.kind='work' AND t.archived_at IS NULL
+    AND t.bot_id IS NOT DISTINCT FROM item."botId"
+    AND ((item.type='conversation' AND item.source='foreman' AND item."ownerId"=$1)
+      OR (item.type='task' AND t.issue_id=item."issueId" AND EXISTS (
+        SELECT 1 FROM ${agentRuns} r WHERE r.id=item."runId" AND r.thread_id=t.id AND r."userId"=$1
+          AND r."workspaceId"=$2 AND r."issueId"=item."issueId" AND r."deletedAt" IS NULL
+      )))
+) AS "threadTitle"`).sql
+
 // Only the live source determines issue visibility and whether a dismissal can
 // be reopened. Mutable stage, revision and Thread state cannot date a receipt.
 const receipts = dialect.sqlToQuery(sql`SELECT
     s.id,s.type,s.source,s.title,s."issueId",s."ownerId",s."rejectedAt",s."rejectedBy",
-    h.id AS "historyId",h.action,h."actorId",h."createdAt" AS "occurredAt",h.reason,
+    h.id AS "historyId",h.action,h."actorId",h."createdAt" AS "occurredAt",h.reason,h.answer,
     to_char(h."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
     coalesce(s.pending AND h.id=s."dismissalId",false) AS pending,
     CASE WHEN h.id=s."dismissalId" THEN h.id END AS "dismissalId",
@@ -242,11 +259,11 @@ const receipts = dialect.sqlToQuery(sql`SELECT
     CASE WHEN s.type='task' THEN b.id ELSE s."botId" END AS "botId",
     t.id AS "factoryTaskId",NULL::integer AS "factoryRevision",NULL::jsonb AS "factoryMeta"
   FROM (
-    SELECT id,"itemType","itemId",action,"actorId","createdAt","runId","ownerId",NULL::text AS reason FROM inbox_history
+    SELECT id,"itemType","itemId",action,"actorId","createdAt","runId","ownerId",NULL::text AS reason,NULL::text AS answer FROM inbox_history
     UNION ALL
-    SELECT reply_id,'conversation',attempt_id,'answered',owner_id,created_at,NULL::uuid,owner_id,'needsReply' FROM answered
+    SELECT reply_id,'conversation',attempt_id,'answered',owner_id,created_at,NULL::uuid,owner_id,'needsReply',answer FROM answered
     UNION ALL
-    SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId",NULL::text,reason FROM inbox_dismissals
+    SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId",NULL::text,reason,NULL::text FROM inbox_dismissals
     WHERE "workspaceId"=$2 AND "userId"=$1
   ) h JOIN eligible s ON s.type=h."itemType" AND s.id=h."itemId"
   LEFT JOIN ${agentRuns} r ON r.id=h."runId" AND r."issueId"=s."issueId" AND r."workspaceId"=$2
@@ -284,7 +301,7 @@ export class InboxStore {
       if (tab !== 'done') {
         if (cursor && (!/^(task|suggestion|conversation):/.test(cursor) || !isInboxId(cursor.split(':')[1]))) throw new InboxError('inboxInvalid', 422)
         const { rows: items } = await this.pool.query<SourceRow>(`
-          SELECT * FROM (${source.text}) eligible WHERE ${byBot} AND pending AND "dismissalId" IS NULL AND
+          SELECT item.*, ${inboxTitle} FROM (${source.text}) item WHERE ${byBot} AND pending AND "dismissalId" IS NULL AND
             CASE WHEN $10::text='snoozed' THEN "snoozedUntil" IS NOT NULL ELSE "snoozedUntil" IS NULL END
             AND ($11::text IS NULL OR (type||':'||id)>$11) ORDER BY type,id LIMIT $12`, [...source.values, botId ?? null, tab, cursor ?? null, limit + 1])
         return { items: items.slice(0, limit).map(s => projectInboxEntry(s)), nextCursor: items.length > limit ? key(items[limit - 1].type, items[limit - 1].id) : null, historySince: since }
@@ -296,16 +313,23 @@ export class InboxStore {
       }
       // Authorization, history ordering and the page bound run in PostgreSQL;
       // the application never loads an account's entire task/history collection.
-      const { rows } = await this.pool.query<SourceRow & { historyId: string; action: string; actorId: string; cursorAt: string }>(`
+      const { rows } = await this.pool.query<SourceRow & { historyId: string; action: string; actorId: string; cursorAt: string; answer: string | null }>(`
         WITH answered AS (${answered}),
           eligible AS (${source.text} UNION ALL ${answeredQuestions}), receipts AS (${receipts})
-        SELECT * FROM receipts WHERE ${byBot}
+        SELECT item.*, ${inboxTitle} FROM receipts item WHERE ${byBot}
           AND ($10::timestamptz IS NULL OR ("occurredAt","historyId")<($10::timestamptz,$11::uuid))
         ORDER BY "occurredAt" DESC,"historyId" DESC LIMIT $12`, [...source.values, botId ?? null, after?.at ?? null, after?.id ?? null, limit + 1])
       const page = rows.slice(0, limit)
-      return { items: page.map(row => ({ ...projectInboxEntry(row, true, row.action),
-        completion: { id: row.historyId, action: row.action, actorId: row.actorId, at: row.occurredAt.toISOString(), runId: row.runId ?? null } })),
-        nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ at: page.at(-1)!.cursorAt, id: page.at(-1)!.historyId })).toString('base64url') : null, historySince: since }
+      const items = page.map(row => {
+        const entry = projectInboxEntry(row, true, row.action)
+        entry.completion = { id: row.historyId, action: row.action, actorId: row.actorId, at: entry.occurredAt, runId: entry.runId ?? null }
+        if (row.source === 'foreman' && row.action === 'answered' && row.threadId && row.answer !== null) {
+          entry.actions = ['open']
+          entry.completion.answer = row.answer
+        }
+        return entry
+      })
+      return { items, nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ at: page.at(-1)!.cursorAt, id: page.at(-1)!.historyId })).toString('base64url') : null, historySince: since }
     })
   }
 

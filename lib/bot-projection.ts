@@ -37,6 +37,7 @@ interface OwnedBotSettings {
   crewTarget: TaskDestination | null
   defaultAgent: BotDefaultAgent | null
   defaultProfileId: string | null
+  defaultPlannerId: string | null
   runsOn: BotRunsOn | null
   instructions?: string
   effort: ModelRoutingEffort | null
@@ -116,6 +117,7 @@ export function projectOwnedBotSettings(row: OwnedBotSettings & { coordinator?: 
     crewTarget: row.crewTarget ?? null,
     defaultAgent: row.defaultAgent ?? null,
     defaultProfileId: row.defaultProfileId ?? null,
+    defaultPlannerId: row.defaultPlannerId ?? null,
     runsOn: row.runsOn ?? null,
     effort: row.effort ?? null,
   }

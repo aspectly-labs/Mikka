@@ -1,7 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { extname, join, sep } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import type { Session } from 'electron'
-import { desktopRouteTemplate, DRIVE_BLOB_UPLOAD, forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_ORIGIN, RENDERER_URL, rendererAssetPath } from './bundled-policy'
+import { desktopRouteTemplate, DRIVE_BLOB_UPLOAD, forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
 import { DRIVE_MAX_FILE_BYTES } from '../../../../lib/drive/contract'
 import type { BundledAuth } from './bundled-auth'
 import { DESKTOP_SESSION_ACTIVE_HEADER } from '@mikka/protocol/version'
@@ -130,6 +130,7 @@ export function registerBundledProtocol(renderer: Session, serve: ReturnType<typ
 /** Streaming response bodies remain streaming. Only known request/response headers
  * cross the boundary; cookies, auth, redirects and remote policy headers do not. */
 export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'> & Partial<Pick<BundledAuth, 'scope' | 'credentials'>>, reportFailure: (failure: ApiFailure) => void = () => {}): (request: Request, signal?: AbortSignal) => Promise<Response> {
+  const base = resolve(root)
   return async (request, signal = request.signal) => {
     let url: URL
     try { url = new URL(request.url) } catch { return failure(400, 'invalid_url') }
@@ -208,12 +209,13 @@ export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'>
       }
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return failure(405, 'method_not_allowed')
-    let pathOnDisk = rendererAssetPath(root, url.pathname)
-    if (!pathOnDisk) return failure(404, 'not_found')
+    if (!root) return failure(404, 'not_found')
+    let pathOnDisk = resolve(base, `.${path}`)
+    if (pathOnDisk !== base && !pathOnDisk.startsWith(`${base}${sep}`)) return failure(404, 'not_found')
     // SPA routes use the same locally shipped entry; missing assets never become HTML.
-    if (!extname(pathOnDisk) && !path.startsWith('/assets/')) pathOnDisk = join(root, 'index.html')
+    if (!extname(pathOnDisk) && !path.startsWith('/assets/')) pathOnDisk = join(base, 'index.html')
     try {
-      const actualRoot = await realpath(root)
+      const actualRoot = await realpath(base)
       const actual = await realpath(pathOnDisk)
       if (actual !== actualRoot && !actual.startsWith(`${actualRoot}${sep}`)) return failure(403, 'invalid_path')
       const info = await stat(actual)

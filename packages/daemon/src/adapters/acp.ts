@@ -1,4 +1,4 @@
-// Cursor uses one ACP connection per run. Bind callbacks only once the
+// Cursor uses one ACP connection per session. Bind callbacks only once the
 // session opens, so history replay and other sessions cannot affect this run.
 import { Readable, Writable } from "node:stream"
 
@@ -21,7 +21,8 @@ import {
 import type { Logger } from "../log"
 import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
-import type { AgentSession, ExitEvent, SessionOptions, StartOptions } from "./types"
+import { userTexts } from '../agents/run-input'
+import type { AgentSession, ExitEvent, SendOptions, SessionOptions, StartOptions } from "./types"
 
 /** ACP represents both STDIO environment variables and HTTP headers as name/value pairs. */
 const entries = (values: Record<string, string>) =>
@@ -149,7 +150,6 @@ async function openChat(
   ctx: RunContext,
   mcpServers: acp.McpServer[],
   options: CursorStart,
-  log: Logger
 ) {
   const params = { cwd: ctx.worktree, mcpServers }
   const init = agent.request<acp.InitializeResponse, acp.InitializeRequest>("initialize", {
@@ -169,23 +169,38 @@ async function openChat(
   }
   if ("restartId" in options) {
     await load(options.restartId)
-    return { sessionId: options.restartId, message: RESUME_MESSAGE, mode: "restart" }
+    return { sessionId: options.restartId, message: [RESUME_MESSAGE], mode: "restart" }
   }
   if (options.continueSession) {
-    const { sessionId, message } = options.continueSession
-    try {
-      await load(sessionId)
-      return { sessionId, message, mode: "continue" }
-    } catch (error) {
-      // Only an optional follow-up rejected by the agent can use the full brief.
-      if (options.requireSessionResume || !(error instanceof acp.RequestError)) throw error
-      log.info({ err: error, session_id: sessionId }, "could not continue the earlier cursor session; starting a new one")
-    }
+    const { sessionId, message, inputContext } = options.continueSession
+    await load(sessionId)
+    return { sessionId, message: userTexts(message, inputContext), mode: "continue" }
   }
 
   const opened = agent.request<acp.NewSessionResponse, acp.NewSessionRequest>("session/new", params)
   const { sessionId } = await untilReady(child, opened, "cursor session/new")
-  return { sessionId, message: `${ctx.instructions()}\n\n${options.prompt}`, mode: "new" }
+  return { sessionId, message: [ctx.instructions(), ...userTexts(options.prompt, options.inputContext)], mode: "new" }
+}
+
+function connectCursor(child: CliChild, current: () => CursorEvents | undefined) {
+  return acp.client()
+    .onRequest("session/request_permission", ({ params }) => {
+      const choices = current()?.sessionId === params.sessionId ? params.options : []
+      const selected = choices.find(option => option.kind === "allow_always")
+        ?? choices.find(option => option.kind === "allow_once")
+        ?? choices[0]
+      return { outcome: selected
+        ? { outcome: "selected", optionId: selected.optionId }
+        : { outcome: "cancelled" } }
+    })
+    .onNotification("session/update", ({ params }) => {
+      const live = current()
+      if (live?.sessionId === params.sessionId) live.update(params.update)
+    })
+    .connect(acp.ndJsonStream(
+      Writable.toWeb(child.process.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.process.stdout) as ReadableStream<Uint8Array>
+    ))
 }
 
 export async function startCursorSession(
@@ -196,30 +211,21 @@ export async function startCursorSession(
   log: Logger
 ): Promise<AgentSession> {
   let live: CursorEvents | undefined
-  const connection = acp.client()
-    .onRequest("session/request_permission", ({ params }) => {
-      const choices = live?.sessionId === params.sessionId ? params.options : []
-      const selected = choices.find(option => option.kind === "allow_always")
-        ?? choices.find(option => option.kind === "allow_once")
-        ?? choices[0]
-      return { outcome: selected
-        ? { outcome: "selected", optionId: selected.optionId }
-        : { outcome: "cancelled" } }
-    })
-    .onNotification("session/update", ({ params }) => {
-      if (live?.sessionId === params.sessionId) live.update(params.update)
-    })
-    .connect(acp.ndJsonStream(
-      Writable.toWeb(child.process.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(child.process.stdout) as ReadableStream<Uint8Array>
-    ))
-
+  const connection = connectCursor(child, () => live?.idleTurn ? undefined : live)
   const { agent } = connection
-  const pending: string[] = []
+  const pending: string[][] = []
+  let idle = false
   let activePrompt: Promise<acp.PromptResponse>
   let closing: Promise<void> | undefined
   type End = Omit<ExitEvent, "type"> | null
-  const finish = (event: End, cancelId?: string) => closing ??= close(event, cancelId)
+  const finish = (event: End, cancelId?: string) => {
+    if (event && !closing && options.localTurns?.idle(queue, event)) {
+      idle = true
+      pending.length = 0
+      return Promise.resolve()
+    }
+    return closing ??= close(event, cancelId)
+  }
   async function close(event: End, cancelId?: string) {
     const queue = live
     live = undefined
@@ -239,7 +245,7 @@ export async function startCursorSession(
     if (event) queue?.exit(event)
   }
 
-  const { sessionId, mode, message } = await openChat(child, agent, ctx, mcpServers, options, log)
+  const { sessionId, mode, message } = await openChat(child, agent, ctx, mcpServers, options)
     .catch(async error => {
       await finish(null)
       throw new Error(
@@ -251,20 +257,21 @@ export async function startCursorSession(
   const queue = new CursorEvents(sessionId)
   live = queue
   // Closing the SDK rejects its outstanding prompt even if a descendant holds stdout open.
-  void child.exited.then(({ code, signal }) =>
+  void child.exited.then(({ code, signal }) => {
     connection.close(new Error(`cursor agent exited (${signal ?? code})`))
-  )
+    if (queue.idleTurn) queue.exit({ outcome: 'failed' })
+  })
 
   async function run() {
     while (pending.length) {
-      const text = pending.shift()!
+      const blocks = pending.shift()!
       activePrompt = daemonTracer.span(
         "daemon.ai.turn",
         { "mikka.harness": "cursor", "mikka.ai.operation": "agent" },
         async span => {
           const result = await agent.request<acp.PromptResponse, acp.PromptRequest>("session/prompt", {
             sessionId,
-            prompt: [{ type: "text", text }],
+            prompt: blocks.map(text => ({ type: "text", text })),
           })
           if (result.usage) {
             span.set("mikka.ai.input_tokens", result.usage.inputTokens)
@@ -277,7 +284,7 @@ export async function startCursorSession(
       )
       const response = await activePrompt
       if (closing) return
-      const handoff = ctx.readHandoff(log)
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
       if (handoff) return finish(handoff)
       if (response.stopReason === "cancelled") return finish({ outcome: "cancelled" })
       if (response.stopReason === "refusal") return finish({ outcome: "failed", error: "Cursor refused the task" })
@@ -285,20 +292,22 @@ export async function startCursorSession(
     return finish({ outcome: "succeeded" })
   }
 
-  pending.push(message)
-  void run().catch(error => {
+  const prompt = () => void run().catch(error => {
     if (closing) return
-    return finish(ctx.readHandoff(log) ?? {
+    return finish((options.localTurns?.context ?? ctx).readHandoff(log) ?? {
       outcome: "failed",
       error: `Cursor: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
     })
   })
+  pending.push(message)
+  prompt()
   return {
     sessionId,
     events: () => queue.drain(),
-    async send(text) {
+    async send(text, { inputContext }: SendOptions = {}) {
       if (closing) throw new Error("The Cursor session already ended")
-      pending.push(text)
+      pending.push(userTexts(text, inputContext))
+      if (idle) { idle = false; prompt() }
     },
     cancel: () => finish({ outcome: "cancelled" }, sessionId),
     detach: () => finish(null),

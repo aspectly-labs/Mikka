@@ -1,4 +1,5 @@
 import { boundedJson } from '@mikka/protocol/bounded-json'
+import { PaidResourceError } from '@/lib/abuse/policy'
 import { AgentProfileError } from '@/lib/factory/agent-profile-definition'
 import { agentProfileReferenceSchema } from '@/lib/factory/agent-profile-reference'
 import { AgentProfileAdmissionError } from '@/lib/factory/profile-admission'
@@ -59,10 +60,9 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
     const previousThread = await latestTaskRun(pool, session.user.id, body.issueId)
     if (previousThread) checkComputerThread(previousThread, scope, body)
-    const sourceEventId = previousThread && body.note ? await (await import('@/lib/factory/request-epoch')).recordOwnerFactoryContinuation(pool, session.user.id, previousThread.id, body.note) : undefined
     const result = await dispatchToTask(session.user.id, body.issueId, {
-      note: body.note, sourceEventId,
-      checkModel: async previous => {
+      note: body.note,
+      checkThread: async previous => {
         if (previous?.id !== previousThread?.id) throw new ComputerError(409, 'threadProfileMismatch')
         return undefined
       },
@@ -92,7 +92,7 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
             asked, requestedModel: worker.model })
           const target = picked.target
           if (target.kind === 'none' && agentHasNoModel(target.reason)) throw new AgentNoModelError(asked.harness)
-          if (target.kind !== 'cloud') throw new ComputerError(409, 'agentProfileUnavailable')
+          if (target.kind !== 'cloud' || target.entry.source.kind === 'local_cli') throw new ComputerError(409, 'agentProfileUnavailable')
           harness = target.harness
           const ready = await (await import('@/lib/computer/auto-runtime')).ensureBotCloudRuntime(pool, actor, botId, { harness })
           if (!ready) throw new ComputerError(409, 'Bot computer task is unavailable')
@@ -107,10 +107,12 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
         const runtime = await (await import('@/lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, { botId, agentId, harness, ...runModel, ...(previous?.remoteUrl ? { repo: previous.remoteUrl } : {}) })
         if (!runtime) throw new ComputerError(409, 'Bot computer task is unavailable')
         const deviceRepoId = previous?.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(session.user.id, runtime.deviceId, previous.remoteUrl)).id : runtime.repoId
+        const sourceEventId = previous && note ? await (await import('@/lib/factory/request-epoch')).recordOwnerFactoryContinuation(pool, session.user.id, previous.id, note) : undefined
         return queueFactoryCloudRun(pool, actor, { ownerRequested: session.user.id === issue.userId, issueId: body.issueId, note, botId, sourceEventId, needsSpec, agentId: runtime.agentId, deviceRepoId, ...(previous?.botId === null ? {withoutBot:true} : {}), title: issue.title, body: tiptapToText(issue.content), ...(previous?.readOnly ? { readOnly: true } : {}), ...(previous ? { idempotencyKey: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}` } : {}), ...runModel, ...(previous ? { threadRunId: previous.id } : {}) })
       },
     })
-    if ('runId' in result && result.thread !== 'message') {
+    if ('runId' in result && result.thread === 'working') return Response.json(result, { status: 409, headers })
+    if ('runId' in result) {
       const started = await (await import('@/lib/run-leases')).startThreadMachine({ userId: session.user.id, workspaceId: context.workspace.id }, result.runId)
       if (started?.state === 'unavailable' && started.reason === 'billing_refused') {
         return Response.json({ error: started.code, runId: result.runId },
@@ -169,6 +171,8 @@ async function computerRunErrorResponse(error: unknown): Promise<Response> {
   if (error instanceof AgentProfileError) return Response.json({ error: error.code }, { status: error.status, headers })
   if (error instanceof AgentProfileAdmissionError) return Response.json({ error: error.message }, { status: 409, headers })
   if (error instanceof FactoryError) return Response.json({ error: error.code }, { status: 409, headers })
+  if (error instanceof PaidResourceError) return Response.json({ error: error.code },
+    { status: error.code === 'points_exhausted' ? 402 : 409, headers })
   if (error instanceof TaskProviderAdmissionUnavailable) return Response.json({ error: error.message,
     code: 'task_provider_unavailable', provider: error.provider, retryable: true }, { status: error.status, headers })
   if (error instanceof ComputerError) return Response.json({ error: error.message }, { status: error.status, headers })

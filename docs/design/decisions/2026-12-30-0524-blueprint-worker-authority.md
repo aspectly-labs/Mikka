@@ -10,6 +10,12 @@ A person can ask the Bot to dispatch work or send a first message in New chat to
 
 The reviewed [core definition](../../../lib/factory/core-blueprint.json) supplies the stages, worker assignments, ordered transitions and gates. The [evaluator](../../../lib/factory/blueprint-engine.ts) consumes facts from the host. The host implements permissions, provider calls and durable effects. The [worker authorization check](../../../lib/factory/blueprint-authority.ts) verifies the definition digest, transition evidence, task, attempt, stage and worker against the current request. A retry resumes only the authorized stage. A new candidate needs its own approval. Missing evidence, a changed definition or a stale decision must stop execution. Clients display the same graph and actual visits. A status label cannot authorize a transition.
 
+## Approval and resumption
+
+A blueprint transition that needs a plan binds to the specific document the person reviewed. The authenticated preview and approval use the same run, session and request epoch. The approved, masked text is stored in `factory_spec_approvals.specification` and sent to implementation, review and repair independently of the activity history. Each accepted condition has a stable ID. See [the plan approval contract](../../factory/flow.md#what-a-plan-approval-covers).
+
+An attempt can be pending after a human retry and before the Bot asks a device to run it. A current Worker preference could otherwise replace the original subscription during that interval. Before binding work, the host compares the new source to the most recent binding in the same task, request epoch and stage. A failed or never-started attempt still owns its choice. A different key or subscription aborts the transaction. Moving to another device with a new per-agent binding requires the same authorized connection and revision. The initial choice of a different role remains independent.
+
 ## Identity at each stage
 
 1. Authenticate on the selected server under the [sign-in decision](2026-12-30-0158-sign-in-before-work.md). The human account, the computer and the inference account have distinct authority.

@@ -1,7 +1,7 @@
 import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { templateModelsFixture } from '../../tests/support/template-models'
-import { seedBoundBot, seedWorkRun } from '../../tests/support/workspace-admin-db'
+import { seedBoundBot, seedIssue, seedWorkRun } from '../../tests/support/workspace-admin-db'
 // #467 follow-up: ensureThreadMachine never starts a machine for a queued run whose stop was
 // requested. Check 1 runs under the first run lock before any provider call; check 2 re-takes
 // the run lock after the sandbox is created and before the worker is started.
@@ -23,7 +23,7 @@ if (url) {
 
 test("a stop-requested queued run ends instead of provisioning, at both check points", { skip: !url, timeout: 180000 }, async (t) => {
   gatewayCatalog(t)
-  const templates = templateModelsFixture();
+  const templates = templateModelsFixture(["gpt-5", "key-model-a"]);
   t.after(() => templates.restore());
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `thr_stop_${randomUUID().replaceAll("-", "")}_e2e`;
@@ -36,9 +36,11 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     secrets: process.env.WORKSPACE_SECRETS_KEY,
     byos: process.env.MIKKA_BYOS_ENABLED,
     e2b: process.env.E2B_API_KEY,
+    tasks: process.env.MIKKA_CLOUD_COMPUTER_TASKS,
   };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
+  let membershipPool: { end: () => Promise<void> } | null = null;
   try {
     const dir = new URL("../../drizzle/", import.meta.url);
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
@@ -47,9 +49,11 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString("hex");
     process.env.MIKKA_BYOS_ENABLED = "1";
     process.env.E2B_API_KEY = "synthetic-thread-stop-e2b-key";
+    process.env.MIKKA_CLOUD_COMPUTER_TASKS = "1";
     const db = await import("../db");
     appPool = db.pool;
-    const { acknowledgeQueuedThreadStop, ensureThreadMachine, threadMachineProvider } = await import("./thread-machines");
+    membershipPool = (await import("../workspace-db")).workspacePool;
+    const { acknowledgeQueuedThreadStop, ensureThreadMachine, threadMachineAction, threadMachineProvider } = await import("./thread-machines");
     const { stopOwnedRun } = await import("../run-control");
     // The normal API path still runs the real host acknowledgement. Only the
     // provider credential/HTTP boundary is synthetic; no real key is read.
@@ -71,36 +75,51 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId]);
     const { addApiKey } = await import("../model-api-keys");
     const modelList = (async () => Response.json({ data: [{ id: "key-model-a" }] })) as unknown as typeof fetch;
-    await addApiKey(pool, owner, { provider: "anthropic", apiKey: `sk-ant-${randomBytes(16).toString("hex")}` }, { env: process.env, fetch: modelList });
+    const apiKey = await addApiKey(pool, owner, { provider: "anthropic", apiKey: `sk-ant-${randomBytes(16).toString("hex")}` }, { env: process.env, fetch: modelList });
+    const { seedWorkerAssignments } = await import("../../tests/support/worker-routing");
+    await seedWorkerAssignments(pool, { ownerId: owner, workspaceId }, {
+      place: "cloud", harness: "claude_code", model: "key-model-a", source: { kind: "api_key", keyId: apiKey.id },
+    });
+    const queueTask = async () => {
+      const { recordPersonalSubmission } = await import("../coordinator-submission");
+      const { resolveAgentProfileDispatch } = await import("../factory/agent-profile");
+      const { ensureBotCloudRuntime } = await import("../computer/auto-runtime");
+      const { queueFactoryCloudRun } = await import("../factory/queue-cloud");
+      const { workerModelDispatchFromTarget } = await import("../agent-kit/worker");
+      const issueId = await seedIssue(pool, owner, workspaceId);
+      const body = "Inspect the computer.";
+      const { eventId } = await recordPersonalSubmission(db.db, owner, body, { botId, submissionId: randomUUID() });
+      const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool,
+        { ownerId: owner, workspaceId, botId }, { issueId, stage: "execute", location: "cloud", cloudPurpose: "desktop" });
+      assert.equal(target.kind, "cloud");
+      assert.equal(target.harness, "claude_code");
+      assert.deepEqual(target.entry.source, { kind: "api_key", keyId: apiKey.id });
+      const runtime = await ensureBotCloudRuntime(pool, actor, botId, target);
+      assert.ok(runtime);
+      const { runId } = await queueFactoryCloudRun(pool, actor, {
+        botId, issueId, agentId: runtime.agentId, deviceRepoId: runtime.repoId, sourceEventId: eventId,
+        title: "Task", body, model: target.model, apiKeyId: apiKey.id, agentProfile, idempotencyKey: randomUUID(),
+        modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? "picked", location: "cloud" }),
+      });
+      return runId;
+    };
     const queueStandaloneRun = async () => {
-      const { writeTransaction } = await import("../operations/write-transaction");
+      const { withFactoryTransaction } = await import("../factory/transaction");
       const { withProjectResourceLease } = await import("../project-resources/store");
       const { createThread } = await import("../threads/store");
-      const { queueStandaloneCloud } = await import("../threads/queue-cloud");
-      const { admitDirectTurn } = await import("../factory/direct-turn-store");
+      const { enqueueThreadWorker } = await import("../threads/standalone");
+      const { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } = await import("../factory/foreman");
       const { drizzle } = await import("drizzle-orm/node-postgres");
-      const { and, eq, isNull } = await import("drizzle-orm");
-      const { agentRuns } = await import("../db/schema");
-      return withProjectResourceLease(owner, workspaceId, () => writeTransaction(pool, async client => {
-        const tx = drizzle(client);
-        const message = "Inspect";
-        const machine = { kind: "cloud" as const };
-        const model = { id: "key-model-a" };
-        const thread = await createThread(tx, { workspaceId, ownerId: owner, botId, environmentId });
-        const input = { userId: owner, workspaceId, threadId: thread.id, botId, environmentId, machine, message, model };
-        const { runId } = await queueStandaloneCloud(client, input);
-        const key = `standalone:${randomUUID()}`;
-        const params = { userId: owner, workspaceId, message, machine, environmentId, model, botId };
-        const [savedRun] = await tx.update(agentRuns).set({
-          dispatchKey: key, dispatchFingerprint: createHash("sha256").update(JSON.stringify(params)).digest("hex"), continuesRunId: null,
-        }).where(and(
-          eq(agentRuns.id, runId), eq(agentRuns.userId, owner), eq(agentRuns.workspaceId, workspaceId),
-          eq(agentRuns.threadId, thread.id), isNull(agentRuns.issueId), eq(agentRuns.botId, botId),
-          eq(agentRuns.status, "queued"), eq(agentRuns.kind, "implement"),
-        )).returning({ id: agentRuns.id });
-        assert.ok(savedRun, "the production standalone queue admits its own queued run");
-        await admitDirectTurn(client, runId, owner, workspaceId);
-        return { runId, threadId: thread.id };
+      return withProjectResourceLease(owner, workspaceId, () => withFactoryTransaction(pool, async client => {
+        const { id: threadId } = await createThread(drizzle(client), { workspaceId, ownerId: owner, botId, environmentId });
+        const scope = { ownerId: owner, workspaceId, threadId, botId };
+        const { attemptId } = await admitForemanTurn(client, scope, randomUUID());
+        await authorizeForemanDelegation(client, scope, attemptId, { needsSpec: false, outcome: "deliverable" });
+        await settleForemanTurn(client, scope, attemptId, "execution");
+        const input = { userId: owner, workspaceId, threadId, botId, environmentId, machine: { kind: "cloud" as const }, message: "Inspect" };
+        const runId = await enqueueThreadWorker(client, input, `standalone:${randomUUID()}`,
+          createHash("sha256").update(JSON.stringify(input)).digest("hex"), attemptId);
+        return { runId, threadId };
       }));
     };
     const queuedRun = async (binding?: { issueId: string; threadId?: string } | null) => {
@@ -116,7 +135,14 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const calls: string[] = [];
       const provider: typeof threadMachineProvider = {
         connect: async (id) => { calls.push(`connect:${id}`); return { sandboxId: id } as never; },
-        create: async (template, op) => { assert.equal(template, templates.templates.desktop.templateId); calls.push("create"); await onCreate(); return { sandboxId: `sandbox-${op}` } as never; },
+        create: async (template, op) => {
+          assert.equal(template, templates.templates.desktop.templateId);
+          calls.push("create");
+          await onCreate();
+          return { sandboxId: `sandbox-${op}`, commands: {
+            run: async () => { throw new Error("Synthetic workspace initialization failure"); },
+          } } as never;
+        },
         kill: async (id) => { calls.push(`kill:${id}`); },
       };
       return { calls, provider };
@@ -473,7 +499,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     await t.test("check 2: a stop landing while the sandbox is created ends the run before the worker starts", async () => {
-      const runId = await queuedRun();
+      const runId = await queueTask();
       const { calls, provider } = fake(async () => { assert.equal(await stopOwnedRun(db.db, owner, runId), false, "bound: stop is only requested"); });
       await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), { status: 409, message: "Thread stopped" });
       const created = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].operationId;
@@ -489,12 +515,13 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       assert.ok(interval.endedAt, "the successful kill closes the session before the next reconciliation");
     });
 
+    const endDuringCreate = async (runId: string) => {
+      await assert.rejects(threadMachineAction(pool, actor, runId, "end"), { status: 409, message: "Thread creation cleanup pending" });
+      assert.equal((await state(runId)).run.status, "stopped");
+    };
     for (const killFails of [false, true]) await t.test(`a create that arrives after cancellation records only confirmed kill completion (${killFails ? 'failed' : 'acknowledged'})`, async () => {
-      const runId = await queuedRun();
-      const { calls, provider } = fake(async () => {
-        await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
-        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now() WHERE "runId"=$1`, [runId]);
-      });
+      const runId = await queueTask();
+      const { calls, provider } = fake(() => endDuringCreate(runId));
       const kill = provider.kill;
       provider.kill = async (sandbox, userId) => {
         await kill(sandbox,userId);
@@ -517,10 +544,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
 
     for (const killFails of [false, true]) await t.test(`a cancelled standalone late create keeps only an unacknowledged sandbox visible (${killFails ? 'failed' : 'acknowledged'})`, async () => {
       const { runId } = await queueStandaloneRun();
-      const { provider } = fake(async () => {
-        await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
-        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retire_requested"}'::jsonb WHERE "runId"=$1`, [runId]);
-      });
+      const { provider } = fake(() => endDuringCreate(runId));
       const kill = provider.kill;
       provider.kill = async (sandbox, userId) => {
         await kill(sandbox,userId);
@@ -537,24 +561,33 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       assert.equal(Boolean(custody), killFails);
     });
 
-    await t.test("a paused thread whose sandbox is gone gets a new sandbox for the same thread", async () => {
-      const runId = await queuedRun();
-      const oldOperation = randomUUID();
-      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","sandboxId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,'sandbox-gone','snapshot-fixture',$5,'paused',(SELECT "issueId" FROM agent_runs WHERE id=$1))`, [runId, workspaceId, owner, botId, oldOperation]);
-      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationMissingAt":1}'::jsonb WHERE "runId"=$1`, [runId])
+    await t.test("an unclaimed task can replace a missing paused sandbox before any Worker registers", async t => {
+      const runId = await queueTask();
+      const { parkThreadMachine } = await import("./thread-machine-park");
       const { calls, provider } = fake();
+      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), /Synthetic workspace initialization failure/);
+      const { rows: [initial] } = await pool.query('SELECT "operationId","sandboxId","deviceId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1', [runId]);
+      assert.equal(initial.deviceId, null);
+      assert.ok(initial.sandboxId);
+      const leaseExpired = t.mock.method(Date, "now", () => initial.workerLeaseUntil.getTime() + 1);
+      try {
+        await parkThreadMachine(pool, actor, runId, async id => { assert.equal(id, initial.sandboxId); });
+      } finally {
+        leaseExpired.mock.restore();
+      }
+      assert.equal((await state(runId)).machine.state, "paused");
       const { SandboxNotFoundError } = await import("e2b");
       provider.connect = async (id) => { calls.push(`connect:${id}`); throw new SandboxNotFoundError("gone"); };
       const previousEdition = process.env.MIKKA_EDITION;
       process.env.MIKKA_EDITION = 'cloud';
       try {
-        await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => !(e instanceof SandboxNotFoundError), "it goes on past the lost sandbox");
+        await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), /Synthetic workspace initialization failure/);
       } finally {
         if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition;
       }
-      assert.deepEqual(calls.slice(0, 2), ["connect:sandbox-gone", "create"], "a lost historical snapshot is replaced by the verified additive desktop template");
+      assert.deepEqual(calls, ["create", `connect:${initial.sandboxId}`, "create"]);
       const machine = (await pool.query('SELECT "sandboxId","operationId","snapshotId",lifecycle FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
-      assert.notEqual(machine.operationId, oldOperation, "a new operation, so E2B creates a new sandbox");
+      assert.notEqual(machine.operationId, initial.operationId, "a new operation, so E2B creates a new sandbox");
       assert.equal(machine.sandboxId, `sandbox-${machine.operationId}`);
       assert.equal(machine.snapshotId, templates.templates.desktop.templateId);
       assert.equal(machine.lifecycle?.creationProof, 'lease_v1', 'the replacement operation starts with the same lease-gated creation proof');
@@ -562,22 +595,23 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       assert.equal((await state(runId)).run.status, "queued");
     });
 
-    await t.test("control: without a stop, provisioning passes both checks (and fails later on the fake sandbox)", async () => {
-      const runId = await queuedRun();
+    await t.test("control: without a stop, provisioning passes both checks before registration", async () => {
+      const runId = await queueTask();
       const { calls, provider } = fake();
-      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => e.message !== "Thread stopped");
+      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), /Synthetic workspace initialization failure/);
       assert.deepEqual(calls, ["create"], "new threads start from the official template without snapshotting parent files");
       assert.ok(!calls.some((c) => c.startsWith("kill:")));
       assert.equal((await state(runId)).run.status, "queued");
     });
   } finally {
-    await appPool?.end();
+    await Promise.all([appPool?.end(), membershipPool?.end()]);
     for (const [key, value] of Object.entries({
       MIKKA_DATABASE_URL: saved.m,
       DATABASE_URL: saved.d,
       WORKSPACE_SECRETS_KEY: saved.secrets,
       MIKKA_BYOS_ENABLED: saved.byos,
       E2B_API_KEY: saved.e2b,
+      MIKKA_CLOUD_COMPUTER_TASKS: saved.tasks,
     })) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }

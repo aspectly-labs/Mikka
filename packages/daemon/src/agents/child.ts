@@ -12,7 +12,8 @@ import { dirname } from "node:path"
 
 import { execa } from "execa"
 
-import type { AgentEvent, AgentSession, ExitEvent } from "../adapters/types"
+import { answersNativeQuestion, type NativeAnswer, type NativeQuestion } from "@mikka/protocol/device"
+import type { AgentEvent, AgentSession, ExitEvent, PendingInput } from "../adapters/types"
 import type { RunChunk } from "../chunks"
 import { ownDir } from "./harness-home"
 
@@ -21,6 +22,22 @@ export class EventQueue {
   private items: AgentEvent[] = []
   private waiter: (() => void) | null = null
   private ended = false
+  private idleNow = false
+
+  get idleTurn() { return this.idleNow && !this.ended }
+
+  idle(event: Omit<ExitEvent, "type">) {
+    if (this.ended || this.idleNow) return
+    this.cancelInputs()
+    this.push({ type: "exit", ...event, sessionExited: false })
+    this.idleNow = true
+  }
+
+  beginTurn() {
+    if (!this.idleTurn) throw new Error("Native session unavailable")
+    this.idleNow = false
+  }
+  private inputs = new Map<string, PendingInput>()
 
   chunk(chunk: RunChunk) {
     this.push({ type: "chunk", chunk })
@@ -29,9 +46,37 @@ export class EventQueue {
   /** Host-observed tool activity; never serialized as application UI data. */
   progress() { this.push({ type: 'progress' }) }
 
+  /** Hold just the SDK callback. Events (including stop and exit) keep flowing. */
+  requestInput(request: NativeQuestion, signal?: AbortSignal) {
+    const { requestId } = request
+    if (this.ended || this.idleNow || this.inputs.has(requestId) || signal?.aborted) return
+    return new Promise<NativeAnswer | undefined>(resolve => {
+      const cancel = () => pending.reply()
+      const pending: PendingInput = {
+        request,
+        reply: answer => {
+          if (this.inputs.get(requestId) !== pending || (answer && !answersNativeQuestion(request, answer))) return false
+          this.inputs.delete(requestId)
+          signal?.removeEventListener('abort', cancel)
+          this.push({ type: 'input_resolved', requestId })
+          resolve(answer)
+          return true
+        },
+      }
+      this.inputs.set(requestId, pending)
+      signal?.addEventListener('abort', cancel, { once: true })
+      this.push({ type: 'input', pending })
+    })
+  }
+
+  cancelInputs() {
+    for (const pending of this.inputs.values()) pending.reply()
+  }
+
   /** Only the first exit counts; later ones are dropped. */
   exit(event: Omit<ExitEvent, "type">) {
     if (this.ended) return
+    this.cancelInputs()
     this.push({ type: "exit", ...event })
     this.ended = true
   }
@@ -41,7 +86,7 @@ export class EventQueue {
   }
 
   private push(event: AgentEvent) {
-    if (this.ended) return
+    if (this.ended || this.idleNow) return
     this.items.push(event)
     this.waiter?.()
     this.waiter = null

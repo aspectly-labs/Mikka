@@ -7,23 +7,38 @@
 //   the list its SDK exposes as `supportedModels()`; each `value` is a model
 //   alias (slot) the CLI accepts, `resolvedModel` what it maps to, and the
 //   entry whose value is Claude Code's own `default` alias is its default.
-// Each probe runs the daemon's pinned binary in a throwaway home, like a run
-// (agents/harness-home.ts): the person's own ~/.codex and ~/.claude are never
-// read, no task runs, and the home is removed afterwards.
+// Hosted probes use a throwaway home. Device CLI discovery uses the system
+// user's existing configuration and returns only model capabilities.
 import { spawn } from "node:child_process"
-import { mkdtempSync, readdirSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs"
+import { delimiter, isAbsolute, join } from "node:path"
 import { stopGroup } from "./process-group"
 
-import type { HarnessInfo } from "@mikka/protocol"
+import { harnessInfoSchema, type HarnessInfo } from "@mikka/protocol"
+import { buildChildEnv } from "./env"
 
 /** What a probe adds to a harness's report (`@mikka/protocol` harnessInfoSchema). */
 export type ModelReport = Pick<HarnessInfo, "models" | "modelSlots" | "defaultModelSlot">
 
+type ModelSlot = NonNullable<HarnessInfo["modelSlots"]>[number]
+const effort = harnessInfoSchema.shape.modelSlots.unwrap().element.shape.defaultEffort.unwrap()
+
+function modelEfforts(raw: unknown, selected?: unknown): Pick<ModelSlot, "efforts" | "defaultEffort"> {
+  if (!Array.isArray(raw)) return {}
+  const supported = new Set<NonNullable<ModelSlot["defaultEffort"]>>()
+  for (const item of raw) {
+    const parsed = effort.safeParse(typeof item === "object" && item ? item.reasoningEffort : item)
+    if (parsed.success) supported.add(parsed.data)
+  }
+  if (!supported.size) return {}
+  const current = effort.safeParse(selected)
+  return { efforts: [...supported], ...(current.success && supported.has(current.data) ? { defaultEffort: current.data } : {}) }
+}
+
 const MAX = 500
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() && value.trim().length <= max ? value.trim() : null
 
-function report(slots: { slot: string; model: string; name: string }[], defaultSlot: string | null): ModelReport | null {
+function report(slots: ModelSlot[], defaultSlot: string | null): ModelReport | null {
   const seen = new Set<string>()
   // The protocol refuses an `auto` slot (#537); nothing else is filtered by name.
   const unique = slots.filter(slot => slot.slot !== "auto" && !seen.has(slot.slot) && seen.add(slot.slot)).slice(0, MAX)
@@ -39,13 +54,13 @@ function report(slots: { slot: string; model: string; name: string }[], defaultS
 export function parseCodexModelList(result: unknown): ModelReport | null {
   const data = (result as { data?: unknown } | null)?.data
   if (!Array.isArray(data)) return null
-  const slots: { slot: string; model: string; name: string }[] = []
+  const slots: ModelSlot[] = []
   let defaultSlot: string | null = null
   for (const entry of data as Record<string, unknown>[]) {
     if (!entry || entry.hidden === true) continue
     const slot = text(entry.id, 128) ?? text(entry.model, 128)
     if (!slot) continue
-    slots.push({ slot, model: text(entry.model, 128) ?? slot, name: text(entry.displayName, 200) ?? slot })
+    slots.push({ slot, model: text(entry.model, 128) ?? slot, name: text(entry.displayName, 200) ?? slot, ...modelEfforts(entry.supportedReasoningEfforts, entry.defaultReasoningEffort) })
     if (entry.isDefault === true && !defaultSlot) defaultSlot = slot
   }
   return report(slots, defaultSlot)
@@ -55,20 +70,39 @@ export function parseCodexModelList(result: unknown): ModelReport | null {
 export function parseClaudeInitialize(response: unknown): ModelReport | null {
   const models = (response as { models?: unknown } | null)?.models
   if (!Array.isArray(models)) return null
-  const slots: { slot: string; model: string; name: string }[] = []
+  const slots: ModelSlot[] = []
   for (const entry of models as Record<string, unknown>[]) {
     const slot = text(entry?.value, 128)
     if (!slot) continue
-    slots.push({ slot, model: text(entry.resolvedModel, 128) ?? slot, name: text(entry.displayName, 200) ?? slot })
+    slots.push({ slot, model: text(entry.resolvedModel, 128) ?? slot, name: text(entry.displayName, 200) ?? slot, ...modelEfforts(entry.supportedEffortLevels) })
   }
   // Claude Code lists its own default as the alias `default` (its `--model default`).
   return report(slots, slots.some(slot => slot.slot === "default") ? "default" : null)
 }
 
 export type ProbedHarness = "codex" | "claude_code"
+/** Never substitute an auto-installed binary for an explicit system CLI. */
+export function installedBinary(harness: ProbedHarness, override?: string) {
+  const name = harness === "codex" ? "codex" : "claude"
+  const candidates = override ? [override] : (process.env.PATH ?? "").split(delimiter)
+    .filter(isAbsolute).map(dir => join(dir, process.platform === "win32" ? name + ".exe" : name))
+  return candidates.find(file => {
+    if (!isAbsolute(file)) return false
+    const info = statSync(file, { throwIfNoEntry: false })
+    return info?.isFile() && Boolean(info.mode & 0o111)
+  })
+}
+
+export function localCliEnvironment(harness: ProbedHarness, env = buildChildEnv()) {
+  const key = harness === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"
+  const home = process.env[key]
+  return { ...env, ...(home && isAbsolute(home) ? { [key]: home } : {}) }
+}
+
 export interface ProbeOptions {
   /** Where the throwaway home is made; the daemon's data dir. */
   scratchDir: string
+  localCli?: true
   timeoutMs?: number
   spawnImpl?: typeof spawn
 }
@@ -87,6 +121,7 @@ export function sweepModelProbeHomes(scratchDir: string) {
 
 /** Ask one harness CLI for its models. Null when it does not answer in time or answers nothing usable. */
 export async function probeHarnessModels(harness: ProbedHarness, binary: string, options: ProbeOptions): Promise<ModelReport | null> {
+  if (options.localCli) return exchange(harness, binary, options.scratchDir, options)
   const home = mkdtempSync(join(options.scratchDir, HOME_PREFIX))
   try {
     return await exchange(harness, binary, home, options)
@@ -97,8 +132,7 @@ export async function probeHarnessModels(harness: ProbedHarness, binary: string,
 
 function exchange(harness: ProbedHarness, binary: string, home: string, options: ProbeOptions): Promise<ModelReport | null> {
   const args = harness === "codex" ? ["app-server"] : ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-  // Only what the CLI needs to start: no credentials, no person's config.
-  const env = { PATH: process.env.PATH ?? "", HOME: home, CODEX_HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), LANG: process.env.LANG ?? "C.UTF-8" }
+  const env = options.localCli ? localCliEnvironment(harness) : { PATH: process.env.PATH ?? "", HOME: home, CODEX_HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), LANG: process.env.LANG ?? "C.UTF-8" }
   return new Promise(resolve => {
     const child = (options.spawnImpl ?? spawn)(binary, args, { env, cwd: home, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"] })
     let result: ModelReport | null | undefined

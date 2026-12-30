@@ -21,16 +21,6 @@ export const turnRequest = defineState<{
   goal?: { id: string; generation: number; objective: string }
 }>('mikka.request', () => ({ scheduledRead: null }))
 
-/** #3082: a Factory role session selects its model from the frozen role plan
- * — hosted model-gateway metering only, never the person's subscription or
- * API key — and skips Bot-runtime/policy resolution entirely. Called from the
- * turn.started hook. */
-export function eveFactoryTurnStarted(factory: { model: string }, startIndex?: number) {
-  // A Factory plan has no provider capability evidence for its requested effort.
-  turnModel.update(() => ({ harness: 'ai_sdk', model: factory.model }))
-  turnRequest.update(() => ({ scheduledRead: null, ...(startIndex !== undefined ? { startIndex } : {}) }))
-}
-
 export async function modelForSession(ctx: DynamicModelContext) {
   if (deviceForeman()) {
     if (!threadForeman(ctx.session.auth.current) || ctx.session.parent) throw new Error('threadDeliveryUnavailable')
@@ -85,30 +75,8 @@ export async function instructionsForSession(ctx: DynamicModelContext) {
   const evaluation=await evaluationForSession(ctx)
   if(evaluation)return evaluation.instructions
   const scope = scopeFromAuth(ctx.session.auth.current)
-  // #3082: a Factory role session's instructions come from the persisted run
-  // and attempt — the admitted repository, task branch and fixed candidate —
-  // never the person's product principal or chat policy.
-  const { eveFactorySessionAuth, eveFactoryRoleInstructions } = await import('./factory/session')
-  const factory = eveFactorySessionAuth(ctx.session.auth.current)
-  if (factory) {
-    const { pool } = await import('../db')
-    const { rows: [run] } = await pool.query<{
-      remoteUrl: string | null; branch: string | null; baseBranch: string | null; checkSha: string | null
-    }>(
-      `SELECT repo."remoteUrl",p.branch,p."baseBranch",a.output#>>'{check,sha}' AS "checkSha"
-       FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-       LEFT JOIN run_publications p ON p."runId"=r.id
-       LEFT JOIN factory_attempts a ON a.id=$2 AND a."taskId"=$3
-       WHERE r.id=$1 AND r."userId"=$4`,
-      [factory.runId, factory.attemptId, factory.taskId, scope.ownerId],
-    )
-    return eveFactoryRoleInstructions(factory.role, {
-      repository: run?.remoteUrl ?? null, branch: run?.branch ?? null,
-      baseBranch: run?.baseBranch ?? null, executionSha: run?.checkSha ?? null,
-    })
-  }
   const { scheduledRead, planMode, goal } = turnRequest.get()
-  if (scheduledRead) return `This is an authorized scheduled read-only task. Use only the provided read tools. Do not request approval, create schedules or perform writes. Return the result for the original chat.\n${scheduledRead.prompt}`
+  if (scheduledRead) return `This is an authorized scheduled read-only task. Use only the provided read tools. Do not request approval, create schedules or perform writes. Return the result for the original chat.`
   // Slack gets product policy but never private web history, memory or profile.
   const { asProductPrincipal } = await import('./product-principal')
   if (scope.surface === 'slack') {

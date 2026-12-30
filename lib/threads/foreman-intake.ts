@@ -78,9 +78,8 @@ async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: 
   const first = runId && await firstWorkerAnchor(client, owner.ownerId, threadId, runId)
   if (!first || first.workspaceId !== owner.workspaceId) throw new ActionFailureError(purpose === 'revalidate' ? 'threadReplaced' : 'runNotFound')
   if (first.question) throw new ActionFailureError('factoryQuestionNeedsAnswerTool')
-  const { machine } = first.settings
   return { ...first, attemptId:null, outcome:null,
-    host: { kind:'worker', deviceId:machine.kind === 'device' ? machine.deviceId : null } }
+    host: { kind:'worker', deviceId:first.deviceId } }
 }
 
 /** The owner's thread menu and admission use the same persisted binding.
@@ -135,9 +134,9 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       }
     }
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
-    if (target.surface && (!deviceId || settings.machine?.kind !== 'device')) throw new ActionFailureError('threadModelUnavailable')
-    const home = target.surface && settings.machine
-      ? await admitDeviceHome(client,binding,req.requestId,req.message,settings.machine,target.expectedQuestionId) : null
+    if (target.surface && !deviceId) throw new ActionFailureError('threadModelUnavailable')
+    const home = target.surface
+      ? await admitDeviceHome(client,binding,req.requestId,req.message,target.expectedQuestionId) : null
     const threadId = home?.threadId ?? target.threadId ?? (await createThread(drizzle(client), {
       ...binding, title: threadTitle(req.message),
     })).id
@@ -156,6 +155,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       if (chain?.latestRunId !== target.expectedLatestRunId) throw new ActionFailureError('threadReplaced')
       if (chain) {
         continuation = await boundWorkerContext(client,{...binding,threadId},chain.latestRunId)
+        if (continuation.accepted && settings.workerModel) throw new ActionFailureError('threadModelUnavailable')
       }
     }
     const scope = { ...binding, threadId, expectedQuestionId }
@@ -181,14 +181,18 @@ async function deliver(receipt: Receipt) {
   return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
 }
 
-export async function startFactoryThread(owner: Owner, input: unknown, reference?: ForemanSettings['reference']) {
+export async function startFactoryThread(owner: Owner, input: unknown, source?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null }) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const { message, botId, environmentId, machine, delivery, repositoryKey, foremanModel } = parsed.data
-  const req = { ...request(owner, parsed.data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
+  const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
+  // Replay binds to the chosen source, even when two messages have the same
+  // text. A later reply cannot change a previously accepted recent excerpt.
+  const data = source ? { ...parsed.data, sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : parsed.data
+  const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
   const existing = await replay(pool, req)
   if (existing) return deliver(existing)
-  const settings: ForemanSettings = { machine, delivery, repositoryKey, foremanModel, reference }
+  const reference = source && { threadId: source.threadId, quote: source.quote }
+  const settings: ForemanSettings = { delivery, needsSpec, repositoryKey, foremanModel, reference }
   const runtime = await prepare(req, botId, settings)
   return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface, expectedQuestionId:parsed.data.expectedQuestionId }))
 }
@@ -215,7 +219,6 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   if (existing) return deliver(existing)
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
-  if (settings.delivery === 'plan') settings.delivery = 'pull_request'
   delete settings.workerModel
   if (prior.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req,prior.botId,settings,prior.host)
@@ -248,12 +251,6 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
-  // A follow-up cannot approve a pending plan or apply its gate twice.
-  if (expectedLatestRunId && settings.delivery === 'plan') settings.delivery = 'pull_request'
-  if (parsed.data.machine) {
-    if (expectedLatestRunId) throw new ActionFailureError('threadCannotContinue')
-    settings.machine = parsed.data.machine
-  }
   // The worker choice is private to this submission. No funding source is
   // handed to Eve, or copied to an unrelated answer or a later stage.
   settings.workerModel = parsed.data.workerModel

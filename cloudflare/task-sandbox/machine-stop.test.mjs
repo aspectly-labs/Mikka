@@ -11,9 +11,9 @@ const ports = {
 const hooks = registerHooks({ resolve(specifier, context, next) {
   return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
 } })
-let TaskMachine, TaskCapacity, TaskWorkspace
+let TaskMachines, TaskMachine, TaskCapacity, TaskWorkspace
 try {
-  ;({ TaskMachine, TaskCapacity } = await import('./machine.mjs'))
+  ;({ default: TaskMachines, TaskMachine, TaskCapacity } = await import('./machine.mjs'))
   ;({ TaskWorkspace } = await import('./workspace.mjs'))
 } finally {
   hooks.deregister()
@@ -58,6 +58,37 @@ test('parking a native writer prunes archives once, after persisting its stop an
   assert.deepEqual(await machine.meter(abandoned, 0, false), { notStarted: true })
   assert.equal(data.get('closed-operation:' + abandoned.operationId), true)
   assert.equal(data.get('run').grant.operationId, grant.operationId)
+})
+
+test('the private archive bridge captures the continued checkout under the current writer operation', async () => {
+  const grant = machineGrant({ ownerId: 'owner', workspaceId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
+    operationId: randomUUID(), repositoryKey: 'v2/github.com/owner/repo', expiresAt: Date.now() + 60_000 })
+  const cleanup = { ...grant, expiresAt: 0, archiveOnly: true }
+  const data = new Map([['run', { grant, restored: true, expiresAt: grant.expiresAt, state: 'running' }]])
+  const receipt = { size: 1, sha256: 'a'.repeat(64), headSha: 'b'.repeat(40) }
+  const captures = []
+  const container = { running: true, async exec(args) {
+    if (args.includes('/usr/local/bin/node')) captures.push(args.slice(-2))
+    return { async output() { return { exitCode: 0, stdout: new TextEncoder().encode(JSON.stringify(receipt)) } } }
+  } }
+  const machine = Object.assign(Object.create(TaskMachine.prototype), {
+    queue: Promise.resolve(), ctx: { id: 'instance', container, storage: {
+      async get(key) { return data.get(key) }, async put(key, value) { data.set(key, value) },
+    } }, env: { TASKS: { idFromName() { return 'instance' } } },
+  })
+  const binding = Object.assign(new TaskMachines(), { env: { TASKS: { getByName() { return machine } } } })
+  const id = randomUUID(), tree = randomUUID()
+  const capture = (identity, worktreeRunId) => binding.portableArchive(identity, 'capture', id, worktreeRunId)
+  await assert.rejects(capture({ ...cleanup, operationId: randomUUID() }, tree), /Task machine run mismatch/)
+  await assert.rejects(capture(cleanup, '../' + tree), /Invalid task machine grant/)
+  await assert.rejects(capture(grant, tree), /Invalid task machine grant/)
+  data.get('run').restored = false
+  await assert.rejects(capture(cleanup, tree), /Invalid task machine grant/)
+  assert.equal(data.get('run').portableArchiveFence, undefined)
+  data.get('run').restored = true
+  assert.deepEqual(await capture(cleanup, tree), receipt)
+  assert.deepEqual(captures, [['/workspace/worktrees/' + tree, '/tmp/mikka-task-workspace-' + id + '.tar.zst']])
+  assert.equal(data.get('portable-archive:' + grant.operationId), id)
 })
 
 test('the machine starts the billed instance type its grant carries, defaulting to standard-3', async () => {

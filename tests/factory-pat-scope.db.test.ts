@@ -49,11 +49,10 @@ test('Factory HTTP adapters preserve a personal access token workspace', { skip:
   const { getApiSession } = await import('../lib/api-auth')
   const { actAs } = await import('../lib/acting-user')
   const { factoryBinding } = await import('../lib/factory/contract')
-  async function source(foreign: boolean) {
+  async function source(foreign: boolean, botId = foreign ? otherBot : bot) {
     const issueId = randomUUID(), sourceEventId = randomUUID()
     const workspaceId = foreign ? otherWorkspace.id : workspace.id
     const teamId = foreign ? otherTeam.id : team.id
-    const botId = foreign ? otherBot : bot
     await pool.query(`INSERT INTO issues (id,"userId","workspaceId","ownershipState",title,content,status,priority,scope) VALUES ($1,$2,$3,'bound','Factory PAT fixture','{"type":"doc"}','todo','normal','workspace')`, [issueId, owner, workspaceId])
     await pool.query('INSERT INTO mikka_team_issues ("issueId","teamId","workspaceId","userId") VALUES ($1,$2,$3,$4)', [issueId, teamId, workspaceId, owner])
     await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,'user_message',$4,'{"text":"Isolated scope fixture"}')`, [sourceEventId, owner, botId, sourceEventId])
@@ -71,6 +70,28 @@ test('Factory HTTP adapters preserve a personal access token workspace', { skip:
     return new Request(origin + path, { method: body === undefined ? 'GET' : 'POST', headers: currentHeaders, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
   }
   const own = await fixture(false), foreign = await fixture(true)
+  await t.test('the task list, search and deep link agree before either Factory runs a Worker', async () => {
+    const { listWorkspaceTaskPage, getIssue } = await import('../app/actions/issues')
+    const { parseInput } = await import('../lib/federated-search/input')
+    const { readSearchPage } = await import('../lib/federated-search/store')
+    const second = await source(false, await seedBoundBot(pool, workspace.id, owner))
+    await factoryRuntimeForBot(second.botId).store.route(owner, second.input)
+    const session = await getApiSession({ headers: request('/api/factory/tasks').headers })
+    assert.ok(session)
+    await actAs(session.user, async () => {
+      for (const { issueId, botId } of [own, second]) {
+        const workspaceId = workspace.id
+        const page = await listWorkspaceTaskPage({ workspaceId, after: null, botId })
+        assert.deepEqual(page.items.map(row => row.id), [issueId])
+        const input = parseInput(new URLSearchParams({ source: 'tasks', workspaceId, botId, q: 'Factory PAT' }), owner)
+        const found = await (await readSearchPage(owner, input)).revalidate()
+        assert.deepEqual(found.items.map(row => row.id), [issueId])
+        const result = await getIssue(issueId)
+        assert.ok('issue' in result)
+        assert.deepEqual(result.issue.botIds, [botId])
+      }
+    })
+  })
   await t.test('same-workspace task remains readable', async () => {
     const response = await detail.GET(request(`/api/factory/tasks/${own.task.id}`), { params: Promise.resolve({ taskId: own.task.id }) })
     assert.equal(response.status, 200)
