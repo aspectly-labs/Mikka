@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { readAppToolCatalogue } from '@/lib/app-tool-catalogue'
-import { hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
-import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError } from '@/lib/primitives/define-route'
+import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 const toolEntrySchema = z.object({
@@ -26,14 +25,14 @@ const catalogueSuccessSchema = z.object({
 export const GET = defineRoute(
   {
     route: '/api/integrations/github/tools',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: (reason, { requestId }) => reason === 'unauthenticated'
+      ? routeJson({ error: 'authRequired' }, 401)
+      : routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId }),
     origin: 'any',
     workspace: 'none',
   },
   async ({ request, session, requestId }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-      return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId })
-    }
     if (request.url) {
       const unexpectedKey = new URL(request.url).searchParams.keys().next().value
       if (unexpectedKey !== undefined) {

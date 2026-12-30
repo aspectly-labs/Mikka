@@ -1,6 +1,6 @@
 // Mikka 额度 usage and the points balance (card verification is history only, decision 2026-11-15-1900),
-// as the backend reports them (#531, #558, #559), and the UI's helpers for them.
-import { toMikkaErrorContract, type MikkaErrorContract } from '../primitives/error-contract'
+// as the backend reports them (#531, #558, #559).
+import { MICRO_USD_PER_POINT } from './points'
 
 /** Every state `getHostedUsage` reports; a refused model call carries the same code. */
 export const HOSTED_STATES = ['ready', 'verification_required', 'free_allowance_used', 'points_exhausted', 'platform_paused', 'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable', 'usage_budget_exhausted', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing'] as const
@@ -18,29 +18,6 @@ export interface HostedBalance {
   plan?: number
 }
 
-export interface HostedUsage {
-  state: HostedState
-  balance: HostedBalance
-  /** A personal workspace: card verification (the person's, C19) lands here. */
-  personal?: boolean
-  /** The person may choose a plan or add credits here: a personal workspace, or a team admin. */
-  admin?: boolean
-  /** The person has a Claude / ChatGPT subscription connected; it serves them in any workspace (#838). */
-  subscribed?: boolean
-  /** The workspace this was read for, so a dialog opened from the chat acts there. */
-  workspaceId?: string
-}
-
-/** #559 `startPointsPurchase` accepts only these USD amounts. */
-export { POINTS_PURCHASE_AMOUNTS } from './points'
-export const POINTS_PER_USD = 100
-const MICRO_USD_PER_POINT = 10_000
-
-/** Converts whole points to whole USD cents using floor rounding consistently across catalog, checkout, and webhooks. */
-export function pointsToCreditCents(points: number): number {
-  return Math.floor((points * 100) / POINTS_PER_USD)
-}
-
 /**
  * The refusal code in a model failure, or null. Failure records carry the code
  * as the whole message or inside a longer one (`Error: verification_required`).
@@ -51,48 +28,7 @@ export function hostedRefusal(message: string | null | undefined): HostedRefusal
   return match ? match[1] as HostedRefusal : null
 }
 
-/**
- * What the refusal card offers, from the person's real state (`usage`, null
- * until read). Out of Mikka 额度 (decision 2026-11-15-1900): 充值 and 选择套餐
- * in a personal workspace; 打开计费 in a team, where admins pay and members
- * ask them. 改用我的订阅 when one is connected. No card verification: there is
- * no trial any more.
- */
-export function refusalOffer(code: HostedRefusal, usage: HostedUsage | null) {
-  const busy = code === 'usage_in_progress' || code === 'usage_concurrency_limit' || code === 'usage_cost_unavailable'
-  // A team with no points of its own: retrying never helps, even with a subscription connected. Its 计费 page buys points or turns on a member's shared credits.
-  const restricted = code === 'usage_budget_exhausted' || code === 'billing_authorization_revoked'
-  const billing = restricted || (!busy && usage?.personal === false && (code === 'verification_required' || code === 'free_allowance_used' || code === 'points_exhausted'))
-  // Out of Mikka 额度 is never a moment's outage, even with a subscription connected: 改用我的订阅 is offered beside 充值.
-  const transient = busy
-  return {
-    transient,
-    billing,
-    card: false,
-    connect: !transient && !restricted && usage?.subscribed === false,
-    // A personal workspace with a verified card that ran out: 充值 right there (decision 2026-11-02-1450).
-    topUp: !transient && Boolean(usage?.personal) && (code === 'verification_required' || code === 'free_allowance_used' || code === 'points_exhausted'),
-  }
-}
-
 /** Allowance and purchased points as one balance, rounded down so the screen never shows more than is left. */
 export function balancePoints(balance: HostedBalance): number {
   return Math.floor(Math.max(0, balance.free + (balance.plan ?? 0) + balance.purchased) / MICRO_USD_PER_POINT)
-}
-
-/**
- * Additive canonical single-CTA error contract for a hosted refusal.
- * Keeps `refusalOffer()` intact for existing callers while giving new UI
- * surfaces strictly one primary recovery CTA matching Codex / Claude Code.
- */
-export function hostedRefusalErrorContract(
-  code: HostedRefusal,
-  usage: HostedUsage | null = null,
-): MikkaErrorContract {
-  return toMikkaErrorContract(code, {
-    personal: usage?.personal,
-    admin: usage?.admin,
-    subscribed: usage?.subscribed,
-    workspaceId: usage?.workspaceId,
-  })
 }

@@ -18,9 +18,7 @@ export interface BundledLiveEvent {
   data?: string
 }
 
-export interface BundledViewerInput { botId: string; mode: 'view' | 'control'; takeover?: boolean; subagentId?: string }
-export interface BundledViewerEvent { id: string; type: 'open' | 'message' | 'close' | 'error'; data?: Uint8Array }
-export type BundledViewerResult = { status: number; body: { url: string; expiresAt: string } | { error: string } }
+export type LivePrepareResult = { id: string; expiresAt: number } | { status: 401 | 403 }
 
 /** A server the desktop can talk to (#1557). Public facts only, from its discovery read. */
 export interface BundledServer {
@@ -61,8 +59,6 @@ export interface BundledBridge {
   signIn(input: BundledSignIn): Promise<void>
   signInEmail(input: { email: string; password: string }): Promise<{ code?: string; status?: number } | null>
   signOut(): Promise<void>
-  accounts(): Promise<{ providerId: string }[]>
-  linkAccount(provider: 'google' | 'github'): Promise<void>
   onSessionChanged(listener: () => void): () => void
   /** Absent on desktops from before #1557. */
   server?: {
@@ -75,7 +71,7 @@ export interface BundledBridge {
     disconnect(url: string): Promise<BundledServerState>
   }
   live: {
-    prepare(workspaceId: string): Promise<{ id: string; expiresAt: number } | null>
+    prepare(workspaceId: string): Promise<LivePrepareResult | null>
     connect(id: string): Promise<void>
     send(id: string, data: string): Promise<void>
     close(id: string): Promise<void>
@@ -93,23 +89,14 @@ export interface BundledBridge {
     setEnabled(enabled: boolean): Promise<BundledTelemetryState>
     capture(event: string, properties: Record<string, unknown>): void
   }
-  viewer: {
-    prepare(input: BundledViewerInput): Promise<BundledViewerResult>
-    connect(id: string): Promise<void>
-    send(id: string, data: Uint8Array): Promise<void>
-    close(id: string): Promise<void>
-    onEvent(listener: (event: BundledViewerEvent) => void): () => void
-  }
 }
 
 export const BUNDLED_IPC = {
   session: 'bundled:session', signIn: 'bundled:sign-in', signInEmail: 'bundled:sign-in-email',
-  signOut: 'bundled:sign-out', accounts: 'bundled:accounts', linkAccount: 'bundled:link-account',
+  signOut: 'bundled:sign-out',
   sessionChanged: 'bundled:session-changed', livePrepare: 'bundled:live-prepare',
   liveConnect: 'bundled:live-connect', liveSend: 'bundled:live-send', liveClose: 'bundled:live-close',
   liveEvent: 'bundled:live-event',
-  viewerPrepare: 'bundled:viewer-prepare', viewerConnect: 'bundled:viewer-connect',
-  viewerSend: 'bundled:viewer-send', viewerClose: 'bundled:viewer-close', viewerEvent: 'bundled:viewer-event',
   serverState: 'bundled:server-state', serverProbe: 'bundled:server-probe', serverSelect: 'bundled:server-select',
   serverDisconnect: 'bundled:server-disconnect',
   /** Synchronous, once per page load: the preload's `app.serverUrl`. */

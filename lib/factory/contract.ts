@@ -66,6 +66,16 @@ export const bindingSchema = z
   })
   .strict();
 export type FactoryBinding = z.infer<typeof bindingSchema>;
+export function factoryBinding(task: Omit<FactoryBinding, "taskId"> & { id: string }): FactoryBinding {
+  return {
+    taskId: task.id,
+    issueId: task.issueId,
+    attemptId: task.attemptId,
+    revision: task.revision,
+    candidateId: task.candidateId,
+  };
+}
+
 /** Request fence. taskId identifies the owned task; every lifecycle change
  * increments revision. Legacy display fields are accepted but not authority. */
 export const revisionBindingSchema = z.object({
@@ -83,7 +93,7 @@ export const candidateSchema = z
   })
   .strict();
 /** Report/deliverable candidates never acquire repository publication authority. */
-export const factoryCandidateSchema = z.union([
+const factoryCandidateSchema = z.union([
   candidateSchema,
   candidateSchema.extend({ kind: z.literal('report') }),
   candidateSchema.extend({ kind: z.literal('deliverable'), sha: z.null() }),
@@ -105,6 +115,7 @@ export const evidenceSchema = z
   })
   .strict();
 export type FactoryEvidence = z.infer<typeof evidenceSchema>;
+export const factoryRetrySchema = z.object({ action: z.literal("retry"), reason }).strict();
 export const changeSchema = z.discriminatedUnion("action", [
   z
     .object({ action: z.literal("adopt_retry"), runId: canonicalUuid, reason })
@@ -143,13 +154,14 @@ export const changeSchema = z.discriminatedUnion("action", [
       reason,
     })
     .strict(),
-  z.object({ action: z.literal("retry"), reason }).strict(),
+  factoryRetrySchema,
   z.object({ action: z.literal("retry_publication"), publicationId: canonicalUuid, reason }).strict(),
   z.object({ action: z.literal("repair"), reason }).strict(),
   z.object({ action: z.literal("cancel"), reason, internal: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("revoke"), reason }).strict(),
 ]);
 export type FactoryChange = z.infer<typeof changeSchema>;
+export type FactoryFinish = Extract<FactoryChange, { action: "finish" }>;
 export class FactoryError extends CodedError {
   constructor(code: string, options?: CodedErrorOptions) {
     super(code, options);
@@ -175,6 +187,7 @@ export function factoryOutcomeAllowsGitHubWrite(outcome: FactoryOutcome): boolea
 }
 
 export function nextStage(stage: FactoryStage, flowVersion: 1 | 2 = 1, reviewed = false): FactoryStage | undefined {
+  if (stage === 'publish') return undefined;
   if (flowVersion === 2 && (stage === 'review' || (stage === 'execute' && reviewed))) return 'approval';
   return FACTORY_STAGES[FACTORY_STAGES.indexOf(stage) + 1];
 }

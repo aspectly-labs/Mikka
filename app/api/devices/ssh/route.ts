@@ -1,7 +1,6 @@
 import { defineRoute } from '@/lib/primitives/define-route'
 
-/** SSH belongs to the desktop main process. The browser uses daemon commands. */
 export const POST = defineRoute(
   { auth: 'public', origin: 'any', workspace: 'none' },
-  () => Response.json({ error: 'SSH installation requires the desktop app.' }, { status: 410 }),
+  () => Response.json({ error: 'Use the Mikka CLI on the device you want to add.' }, { status: 410 }),
 )

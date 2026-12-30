@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { measured } from '../../tests/helpers/read-metrics'
@@ -14,9 +13,13 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
   const browser = mock.module('@/lib/auth', { namedExports: { MOBILE_APP_ORIGIN: 'mikka://', auth: { api: { getSession: async () => null } } } })
   t.after(() => browser.restore())
   const fixture = new Pool({ connectionString: dbUrl })
-  await fixture.query(await readFile(new URL('../../drizzle/20261112030506_drive_blob_workspace_admission.sql', import.meta.url), 'utf8'))
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
+  let cleanupDrive: (() => Promise<void>) | undefined
+  t.after(async () => {
+    try { await cleanupDrive?.() }
+    finally { await Promise.all([fixture.end(), pool.end(), workspacePool.end()]) }
+  })
   const tokens = await import('../tokens/store')
   const { artifactStorage } = await import('../artifacts/storage')
   assert.equal(artifactStorage(), 'inline', 'this test must not use any external object storage')
@@ -58,17 +61,20 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
       outgoing.end(Buffer.from(await response.arrayBuffer()))
     } catch (error) { outgoing.writeHead(500); outgoing.end(); throw error }
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(async () => {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-    await Promise.all([fixture.end(), pool.end(), workspacePool.end()])
-  })
-  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   const owner = await seedUser(fixture, 'drive-http-owner'), peer = await seedUser(fixture, 'drive-http-peer')
   const personal = await seedPersonalWorkspace(fixture, owner)
   const team = await seedWorkspace(fixture, owner, [{ userId: owner, role: 'admin' }, { userId: peer, role: 'member' }])
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  cleanupDrive = async () => {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    const workspaces = [personal, team.id]
+    await fixture.query('DELETE FROM drive_volumes WHERE "workspaceId"=ANY($1)', [workspaces])
+    await fixture.query('DELETE FROM drive_blobs WHERE "workspaceId"=ANY($1) OR "ownerId"=ANY($2)', [workspaces, [owner, peer]])
+    await fixture.query('DELETE FROM workspace_storage_uploads WHERE "workspaceId"=ANY($1)', [workspaces])
+  }
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   const ownerToken = (await tokens.createLegacyPersonalAccessToken(owner, personal, { name: 'Drive HTTP personal' })).token
   const sharedToken = (await tokens.createLegacyPersonalAccessToken(owner, team.id, { name: 'Drive HTTP other tenant' })).token
   const peerToken = (await tokens.createLegacyPersonalAccessToken(peer, team.id, { name: 'Drive HTTP peer' })).token
@@ -132,7 +138,7 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
     }
     const { workspaceDeletionStatements } = await import('../workspace-rows')
     const { accountStorageKeys } = await import('../account/delete')
-    const { driveStorageKey } = await import('./blobs')
+    const { driveStorageKey } = await import('./blob-key')
     const tx = await fixture.connect()
     try {
       await tx.query('BEGIN')
@@ -210,14 +216,17 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
     const destinations = (await directory.json()).scopes as { driveScope: string; projectId: string }[]
     assert.ok(destinations.some(scope => scope.projectId === projectId))
     assert.ok(destinations.every(scope => scope.driveScope === 'project'))
-    const upload = async (id: string, location: typeof privateFiles, content: string) => {
-      const response = await call('/' + id + '/blobs', { ...location, method: 'POST', raw: content })
+    const bytes = `Explicitly shared project bytes ${projectId}`
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const upload = async (id: string, location: typeof privateFiles) => {
+      const response = await call('/' + id + '/blobs', { ...location, method: 'POST', raw: bytes })
       assert.equal(response.status, 201)
-      return await response.json() as { sha256: string; sizeBytes: number }
+      const blob = await response.json() as { sha256: string; sizeBytes: number }
+      assert.equal(blob.sha256, sha256)
+      return blob
     }
-    const bytes = 'Explicitly shared project bytes'
-    const privateBlob = await upload(privateVolume.id, privateFiles, bytes)
-    const foreignBlob = await upload(foreign.id, other, bytes)
+    const privateBlob = await upload(privateVolume.id, privateFiles)
+    const foreignBlob = await upload(foreign.id, other)
     const put = (digest: string, blob: typeof privateBlob) => ({
       expectedDigest: digest, mutationId: randomUUID(), changes: [{ op: 'put', mode: 0o644, path: 'notes.txt', ...blob }],
     })
@@ -225,7 +234,7 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
       call('/' + volume.id + '/entries', { ...location, method: 'PATCH', body: content })
     assert.equal((await write(shared, put(volume.headDigest, privateBlob))).status, 422)
     assert.equal((await write(shared, put(volume.headDigest, foreignBlob))).status, 422)
-    const ownBlob = await upload(volume.id, recipient, bytes)
+    const ownBlob = await upload(volume.id, recipient)
     const change = put(volume.headDigest, ownBlob)
     const applied = await write(recipient, change)
     assert.equal(applied.status, 200)
@@ -239,12 +248,15 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
       values('project',$1,'account',$2,ARRAY['canReadContent'])`, [projectId, peer])
     assert.equal((await call('/' + volume.id + '/files?path=notes.txt', recipient)).status, 200)
     assert.equal((await call('/' + volume.id + '/blobs', { ...recipient, method: 'POST', raw: 'denied' })).status, 404)
-    const blobOwners = await fixture.query('select "ownerId","projectId","workspaceId" from drive_blobs where sha256=$1',[ownBlob.sha256])
-    assert.equal(blobOwners.rows.length, 3)
-    assert.equal(blobOwners.rows.filter(row => row.projectId === projectId && row.workspaceId === team.id && row.ownerId !== owner && row.ownerId !== peer).length, 1)
-    const storageOwner = blobOwners.rows.find(row => row.projectId === projectId)!.ownerId
+    const storageOwner = `drive-project:${team.id}:${projectId}`
+    const blobOwners = await fixture.query('select "ownerId","projectId","workspaceId" from drive_blobs where sha256=$1', [sha256])
+    assert.deepEqual(new Set(blobOwners.rows), new Set([
+      { ownerId: owner, workspaceId: null, projectId: null },
+      { ownerId: storageOwner, workspaceId: team.id, projectId },
+      { ownerId: `drive-project:${team.id}:${otherProject}`, workspaceId: team.id, projectId: otherProject },
+    ]))
     // Use the real workspace sweep predicate and a synthetic bucket key. No bucket is contacted.
-    const { driveStorageKey } = await import('./blobs')
+    const { driveStorageKey } = await import('./blob-key')
     const key = driveStorageKey(storageOwner, ownBlob.sha256)
     const { workspaceDeletionStatements } = await import('../workspace-rows')
     const outcome = await fixture.connect()

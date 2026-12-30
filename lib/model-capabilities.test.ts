@@ -1,75 +1,61 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { effortFor, resolveModelCapabilities, speedFor } from './model-capabilities'
+import { resolveModelCapabilities } from './model-capabilities'
 
 test('a provider-listed catalogue decides the levels, lowest first, and keeps levels a run cannot carry apart', () => {
-  const codex = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', provider: 'codex',
+  const codex = resolveModelCapabilities({
     advertisedEfforts: ['max', 'low', 'medium', 'high', 'xhigh', 'ultra'], advertisedDefault: 'low', speedModes: ['fast'] })
   assert.deepEqual(codex.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
   assert.equal(codex.defaultEffort, 'low')
   assert.equal(codex.effortSource, 'provider')
   assert.deepEqual(codex.providerOnly, ['ultra'])
   assert.deepEqual(codex.speedModes, ['fast'])
-  // gpt-5.5 lists four levels: the picker shows four, not Mikka's five.
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'gpt-5.5', provider: 'codex', advertisedEfforts: ['low', 'medium', 'high', 'xhigh'] }).efforts,
-    ['low', 'medium', 'high', 'xhigh'])
 })
 
-test('a model the provider describes with no levels takes none, even when Mikka\'s list knows it', () => {
-  const none = resolveModelCapabilities({ modelId: 'claude-sonnet-5-5', provider: 'claude', advertisedEfforts: [] })
+test('an empty list is an explicit provider response', () => {
+  const none = resolveModelCapabilities({ advertisedEfforts: [] })
   assert.deepEqual(none.efforts, [])
   assert.equal(none.effortSource, 'provider')
-  // A Gateway model with no reasoning options: no level control.
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'meta/llama-4-maverick', advertisedEfforts: [] }).efforts, [])
 })
 
-test('without a provider catalogue the built-in list answers, by the CLI\'s own model name', () => {
-  const claude = resolveModelCapabilities({ modelId: 'anthropic/claude-opus-5.5' })
-  assert.equal(claude.effortSource, 'builtin')
-  assert.deepEqual(claude.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'gpt-5.5', provider: 'codex' }).efforts, ['low', 'medium', 'high', 'xhigh'])
-  const unknown = resolveModelCapabilities({ modelId: 'deepseek/deepseek-v4-pro' })
-  assert.deepEqual(unknown.efforts, [])
-  assert.equal(unknown.effortSource, 'none')
+test('an unreported list supplies no levels or default', () => {
+  for (const advertisedEfforts of [undefined, null]) {
+    const missing = resolveModelCapabilities({ advertisedEfforts, advertisedDefault: 'high' })
+    assert.deepEqual(missing.efforts, [])
+    assert.equal(missing.defaultEffort, undefined)
+    assert.equal(missing.effortSource, 'none')
+  }
 })
 
-test('a saved level or speed applies only when the model supports it', () => {
-  const caps = resolveModelCapabilities({ modelId: 'gpt-5.5', advertisedEfforts: ['low', 'medium'], speedModes: ['fast'] })
-  assert.equal(effortFor(caps, 'medium'), 'medium')
-  assert.equal(effortFor(caps, 'max'), null)
-  assert.equal(speedFor(caps, 'fast'), 'fast')
-  assert.equal(speedFor(caps, 'ultrafast'), null)
-})
-
-test('route grouping normalizes provider ids and keeps custom endpoints under their own label', async () => {
-  const { modelKeyOf } = await import('./model-capabilities')
-  const { groupModelOptions, orderedRouteGroups } = await import('./bot-model-menu-view')
-  assert.notEqual(modelKeyOf('team-a/chat', 'custom', 'Proxy'), modelKeyOf('team-b/chat', 'custom', 'Proxy'))
-  assert.notEqual(modelKeyOf('vendor/team-a/chat', 'mikka'), modelKeyOf('vendor/team-b/chat', 'mikka'))
-  const key = modelKeyOf('anthropic/claude-opus-4.6', 'mikka')
-  assert.equal(modelKeyOf('claude-opus-4-6', 'claude'), key)
-  assert.equal(modelKeyOf('anthropic/claude-opus-4.6', 'custom', 'Team inference'), 'team inference/anthropic/claude-opus-4.6')
-  const groups = (['hosted', 'shared', 'apiKey', 'subscription'] as const).map(kind => ({
+test('route grouping keeps exact model keys and separates unprojected routes', async () => {
+  const { groupModelOptions } = await import('./bot-model-menu-view')
+  const custom = ['a', 'b'].map(id => ({ id, modelId: 'team/chat', provider: 'custom' }))
+  assert.deepEqual(groupModelOptions([{ kind: 'apiKey', options: custom }]).map(model => model.key), ['a', 'b'])
+  const key = 'anthropic/claude-opus-4-6'
+  const groups = (['subscription', 'apiKey', 'shared', 'hosted'] as const).map(kind => ({
     kind, options: [{ id: kind, modelId: 'claude-opus-4-6', modelKey: key, provider: 'anthropic' }],
   }))
-  assert.deepEqual(orderedRouteGroups(groups).map(group => group.kind), ['subscription', 'apiKey', 'shared', 'hosted'])
   const [model] = groupModelOptions(groups)
-  assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'Opus 4.6', ['subscription', 'apiKey', 'shared', 'hosted']])
+  assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'claude-opus-4-6', ['subscription', 'apiKey', 'shared', 'hosted']])
+  const named = { kind: 'hosted' as const, options: [{ ...groups[3].options[0], name: 'Published name' }] }
+  assert.equal(groupModelOptions([...groups.slice(0, 3), named])[0].name, 'Published name')
 })
 
-test('only advertised modes are selectable; Daybreak combines with speed/Pro only when granted', async () => {
+test('Daybreak needs its own grant and combines with independently offered speed or Pro', async () => {
   const { NO_MODES, cyberAccessProgram, daybreakTierFor, daybreakTierFromProgram, modesFor, parseDaybreakAccess, supportedModes } = await import('./model-capabilities')
-  const withDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'], pro: true, daybreak: 'blue' })
+  const withDaybreak = resolveModelCapabilities({ speedModes: ['fast'], daybreak: 'blue' })
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, daybreak: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), true)
-  assert.equal(supportedModes(withDaybreak, { ...NO_MODES, pro: true, daybreak: true }), true)
+  const declared = resolveModelCapabilities({ speedModes: ['fast'], daybreak: 'blue', pro: true })
+  assert.equal(supportedModes(declared, { ...NO_MODES, pro: true, daybreak: true }), true)
+  assert.equal(modesFor(withDaybreak, { pro: true }).pro, false)
   for (const request of [{ ultrafast: true }, { pro: true, fast: true }, { pro: true, fast: true, daybreak: true }]) {
-    assert.equal(supportedModes(withDaybreak, { ...NO_MODES, ...request }), false)
+    assert.equal(supportedModes(declared, { ...NO_MODES, ...request }), false)
   }
   assert.deepEqual(modesFor(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), { fast: true, ultrafast: false, pro: false, daybreak: true })
 
-  const withoutDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'] })
+  const withoutDaybreak = resolveModelCapabilities({ speedModes: ['fast'] })
   assert.equal(supportedModes(withoutDaybreak, { ...NO_MODES, daybreak: true }), false)
   assert.deepEqual(modesFor(withoutDaybreak, { ...NO_MODES, fast: true, daybreak: true }), { fast: true, ultrafast: false, pro: false, daybreak: false })
 

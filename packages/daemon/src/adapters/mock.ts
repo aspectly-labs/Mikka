@@ -36,7 +36,6 @@ import { classifyWrite } from "../permissions"
 import type {
   AgentAdapter,
   AgentEvent,
-  AgentReport,
   AgentSession,
   ExitEvent,
   SessionOptions,
@@ -45,22 +44,22 @@ import type {
 
 // Defined only in the distributable; source tests retain their existing path.
 declare const __MIKKA_DAEMON_BUNDLE__: boolean | undefined
-export const DEFAULT_FIXTURES_DIR = resolve(
+const DEFAULT_FIXTURES_DIR = resolve(
   import.meta.dirname,
   typeof __MIKKA_DAEMON_BUNDLE__ !== 'undefined' && __MIKKA_DAEMON_BUNDLE__ ? './fixtures' : '../../fixtures'
 )
 
-export interface FixtureLine {
+interface FixtureLine {
   t: number
   chunk?: RunChunk
   write?: { path: string; content: string }
   exec?: { toolCallId: string; command: string }
-  submit?: AgentReport
+  submit?: unknown
   hang?: boolean
   exit?: Omit<ExitEvent, "type">
 }
 
-export function parseFixture(text: string, name = "fixture"): FixtureLine[] {
+function parseFixture(text: string, name = "fixture"): FixtureLine[] {
   return text
     .split("\n")
     .map((line) => line.trim())

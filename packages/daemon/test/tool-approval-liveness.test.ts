@@ -7,10 +7,9 @@ import { join, resolve } from "node:path"
 import { resolveAgentSettings } from "@mikka/protocol/agent-policy"
 import { afterEach, expect, it, vi } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { HttpServerLink } from "../src/server-link-http"
 import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
 
@@ -26,7 +25,7 @@ afterEach(async () => {
 
 /** `answer` is the tool-approval route's reply to each check. */
 async function boot(answer: (body: { policyRevision: string }) => Response | Promise<Response>, prompt = "HANG") {
-  const server = new MemoryServer(DEVICE, { leaseMs: 90_000 })
+  const server = new MemoryServer(DEVICE)
   server.addRepo(DEVICE, { repoId: "repo", name: "sandbox", path: await makeRepo() })
   const checks: string[] = []
   const http = new HttpServerLink("http://server.test", (async (url: URL | string, init?: RequestInit) => {
@@ -46,14 +45,14 @@ async function boot(answer: (body: { policyRevision: string }) => Response | Pro
   const daemon = await new Daemon({
     dataDir: tempDir(), flavor: "dev", link, credential: "cred",
     harnesses: [{ harness: "claude_code", installed: true, version: "fake" }],
-    agentSandbox: new NoSandbox(), harnessBinaries: { claude_code: CLAUDE },
+    harnessBinaries: { claude_code: CLAUDE },
   }).start()
   daemons.push(daemon)
   await daemon.syncWithServer()
   const runId = server.queueRun(DEVICE, { issueId: "issue-1", repoId: "repo", baseBranch: "main", harness: "claude_code", prompt, policy: resolveAgentSettings({}).policy })
   await daemon.syncWithServer()
   await waitFor(() => daemon.supervisor.get(runId).state === "running")
-  return { daemon, runId, checks, server, gate: gate! }
+  return { daemon, runId, checks, server, link, gate: gate! }
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -114,12 +113,22 @@ it("does not share an in-flight check across gates or run identities", async () 
   expect(await Promise.all(waiters)).toEqual([true, true, true])
 })
 
-it("ends a running run through an existing stop command without querying remote tool authority", async () => {
-  const { daemon, runId, checks, server } = await boot(() => { throw Error('No operation-time auth RPC is allowed') })
-  expect(daemon.supervisor.get(runId).state).toBe("running")
+it("drains a stop pushed during a pending read and revokes the running session without remote auth", async () => {
+  const { daemon, runId, checks, server, link, gate } = await boot(() => { throw Error('No operation-time auth RPC is allowed') })
+  const reading = deferred<void>(), release = deferred<void>()
+  vi.spyOn(link, 'fetchCommands').mockImplementationOnce(async () => {
+    reading.resolve()
+    await release.promise
+    return { commands: [] }
+  })
+  server.pushWork(DEVICE)
+  await reading.promise
   server.requestStop(runId)
+  release.resolve()
   await daemon.supervisor.idle()
   expect(daemon.supervisor.get(runId)).toMatchObject({ state: "cancelled", stopReason: "cancelled" })
+  expect(gate.revoked).toBe(true)
+  expect(await gate.checkLive()).toBe(false)
   expect(checks).toEqual([])
 }, 20_000)
 

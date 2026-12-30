@@ -6,7 +6,7 @@ import { recordAudit } from '@/lib/audit/record'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { stopRunsUsingApiKeys } from '@/lib/model-api-key-runs'
-import { memberSubscriptionsAllowed, stopRunsUsingSubscriptions } from '@/lib/personal-policy'
+import { workspaceMemberCredentialsAllowed, stopRunsUsingSubscriptions } from '@/lib/personal-policy'
 
 /**
  * 团队权限 › 订阅与 API Key: whether members' own subscriptions and API keys serve
@@ -19,7 +19,7 @@ export interface MemberSubscriptionPolicy { allowed: boolean; canEdit: boolean }
 /** Any member reads; `canEdit` for admins of a team workspace (a personal workspace has no switch). */
 export async function getMemberSubscriptionPolicy(actorId: string, workspaceId: string): Promise<MemberSubscriptionPolicy> {
   const { workspace, membership } = await workspaceDb.transaction(tx => requireWorkspace(tx, workspaceId, actorId))
-  return { allowed: await memberSubscriptionsAllowed(pool, workspaceId), canEdit: membership.role === 'admin' && workspace.kind === 'team' }
+  return { allowed: await workspaceMemberCredentialsAllowed(pool, workspaceId), canEdit: membership.role === 'admin' && workspace.kind === 'team' }
 }
 
 /** Admins of a team workspace only. The change and its audit row commit together. */

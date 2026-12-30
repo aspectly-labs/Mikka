@@ -1,12 +1,13 @@
 import { factoryNextStage } from './flow'
-import { factoryFlowVersion, factoryOutcome } from './contract'
+import { factoryBinding, factoryFlowVersion, factoryOutcome, type FactoryEvidence } from './contract'
 import type { PoolClient } from 'pg'
-import type { FactoryEvidence, FactoryBinding } from './contract'
 import { runCaptureEvidence } from './evidence'
 import { factoryEventId } from './event-id'
 import type { createFactoryStore, FactoryTask } from './store'
 
-const binding = (task: FactoryTask): FactoryBinding => ({ taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, revision: task.revision, candidateId: task.candidateId })
+export function executionEvidenceEnvironment(deviceId: string | null, isAnswer: boolean) {
+  return deviceId ? `device:${deviceId}` : isAnswer ? 'answer' : null
+}
 
 /** Consume the persisted successful execution through the canonical candidate and evidence gates. */
 export async function completeFactoryExecution(tx: PoolClient, store: Pick<ReturnType<typeof createFactoryStore>, 'apply'>, task: FactoryTask, run: Record<string, any>): Promise<FactoryTask> {
@@ -16,7 +17,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
   const sha = run.report?.publish?.commit ?? ((run.agentDefinition?.readOnly || !run.remoteUrl) ? run.report?.sourceCommit : undefined);
   const repository = run.remoteUrl ?? run.repoPath;
   const deliverable = !run.remoteUrl && typeof run.repoPath === 'string' && run.repoPath.startsWith('/home/user/.mikka/bot-workspaces/');
-  const environment = run.deviceId ? `device:${run.deviceId}` : isAnswer ? 'answer' : null;
+  const environment = executionEvidenceEnvironment(run.deviceId, isAnswer);
   if (
     !run.sessionId ||
     !run.report ||
@@ -28,7 +29,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
   ) {
     const blocked = await store.apply(
       userId,
-      binding(task),
+      factoryBinding(task),
       eventId,
       {
         action: "finish",
@@ -47,7 +48,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     if (task.stage === "execute" && !isAnswer) {
       const next = await store.apply(
         userId,
-        binding(current),
+        factoryBinding(current),
         factoryEventId("run-candidate", run.id),
         {
           action: "candidate",
@@ -76,7 +77,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     };
     const next = await store.apply(
       userId,
-      binding(current),
+      factoryBinding(current),
       eventId,
       {
         action: "finish",
@@ -93,7 +94,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     if (!stage) return next.task;
     const advanced = await store.apply(
       userId,
-      binding(next.task),
+      factoryBinding(next.task),
       factoryEventId("run-advance", run.id),
       {
         action: "advance",

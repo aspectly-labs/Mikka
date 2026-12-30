@@ -1,6 +1,8 @@
+import { isolateQuestionWakes } from '../../../tests/support/question-wake'
 import { seedFixtureWorkspace } from '../../../tests/helpers/task-workspace';
 import { addFactoryVisualEvidence } from '../../../tests/helpers/factory-visual-evidence';
 import { bindFixtureWorkspaceDatabase } from '../../../tests/helpers/workspace-database';
+import { checkProfileUnderRunLock } from '../../../tests/helpers/claim-profile';
 // Isolated PostgreSQL fixtures model immutable host receipts, not live model acceptance.
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -16,7 +18,8 @@ import { questionFingerprint } from './contract'
 import { questionExecutionContinuation } from './execution-continuation'
 import { checkFactoryRepairBudget } from '../check-recovery-evidence'
 import { appendFactoryCheckContinuationContext, producerCommandObservations } from '../checks'
-import { questionExecutionObservations, questionExecutionObservationPrompt } from '../question-execution-observations'
+import { completedQuestionExecution } from '../resumed-command-observations'
+import { questionExecutionObservations, questionExecutionObservationPrompt, type ExecutionObservationWatermark } from '../question-execution-observations'
 import { freezeWorkerDefinition } from '../../agent-kit/worker'
 import { digest } from '../evidence'
 
@@ -144,9 +147,9 @@ test('real PG: question receipts preserve one execution without opening a repair
 
     for (const kind of ['question_resume', 'question_recover'] as const) await t.test(`${kind}: the real cloud claim retains the original started Profile after edit without changing its digest`, async () => {
       const [{ AgentProfileStore, parseAgentProfile, agentProfileInstructions, assertProfileSelection, contentOnlyAgentProfile }, { resolveAgentProfileSkills },
-        { freezeWorkerDefinition }, { freezeExecutionIdentity }, { workspacePool }, { claimCloudRun }, { assertRunProfileClaim }] = await Promise.all([
+        { freezeWorkerDefinition }, { freezeExecutionIdentity }, { workspacePool }, { claimCloudRun }] = await Promise.all([
         import('../agent-profile'), import('../agent-profile-skills'), import('../../agent-kit/worker'), import('../../execution-identity'),
-        import('../../workspace-db'), import('../../computer/claim'), import('../profile-admission'),
+        import('../../workspace-db'), import('../../computer/claim'),
       ])
       const f = await fixture({ native: true, separateChat: true }), scope = { ownerId: 'owner', workspaceId: f.workspaceId }
       // The independent production Workspace pool reads this same isolated
@@ -225,7 +228,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connectionId])
       assert.equal(await claim(),null,'frozen role cannot override credential revocation')
       await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [f.connectionId])
-      await assertRunProfileClaim(pool,child.runId)
+      await checkProfileUnderRunLock(pool, child.runId)
       await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
       assert.equal(await claim(), null, 'a tombstoned unstarted run cannot acquire a cloud lease')
       await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])
@@ -264,129 +267,124 @@ test('real PG: question receipts preserve one execution without opening a repair
       const humanSession = randomUUID()
       await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,'owner',$1,now()+interval '1 hour',now(),now())`, [humanSession])
       const actor = { userId: 'owner', workspaceId: f.workspaceId }
-      const originals = { ...wake.questionWakeRuntime }
-      const enqueued: { runId: string; wake: import('./wake').QuestionWake; workflowRunId: string }[] = []
-      const statuses = new Map<string, string>()
-      wake.questionWakeRuntime.store = async () => f.store
-      wake.questionWakeRuntime.enqueue = async (_actor, runId, intent) => {
+      const enqueued: { runId: string; wake: import('./schema').QuestionWake; workflowRunId: string }[] = []
+      const { submit, statuses } = isolateQuestionWakes(t, () => f.store)
+      submit.mock.mockImplementation(async (_actor, runId, intent) => {
         const workflowRunId = `workflow-${enqueued.length}`
         enqueued.push({ runId, wake: intent, workflowRunId }); statuses.set(workflowRunId, 'pending')
         return workflowRunId
-      }
-      wake.questionWakeRuntime.status = async id => statuses.get(id) ?? 'failed'
+      })
       const snapshot = async () => (await pool.query(`SELECT to_jsonb(r) AS run,to_jsonb(q) AS question,to_jsonb(m) AS machine,
         to_jsonb(t) AS task,to_jsonb(a) AS attempt FROM agent_runs r JOIN factory_questions q ON q."continuationRunId"=r.id
         JOIN thread_machines m ON m."runId"=r.id JOIN factory_tasks t ON t.id=q."taskId" JOIN factory_attempts a ON a.id=t."attemptId" WHERE r.id=$1`, [child.runId])).rows[0]
       const before = await snapshot(), clock = new Date()
-      try {
-        const attempts = await Promise.all([wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, clock), wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, clock)])
-        assert.equal(attempts.filter(a => a.launched).length, 1)
-        assert.equal(enqueued.length, 1)
-        const first = enqueued[0]
-        assert.equal(await wake.claimQuestionWake(pool, { ...actor, workspaceId: randomUUID() }, child.runId, first.wake, first.workflowRunId), false)
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId), true)
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, 'duplicate-workflow'), false)
-        await wake.finishQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId, true)
-        assert.equal((await wake.questionWakeFailure(pool, 'owner', child.runId))?.generation, first.wake.generation)
-        await t.test('owner wake projection remains readable while a claim holds the child run', async () => {
-          const reader = new Pool({ connectionString: target.toString(), max: 1,
-            options: '-c statement_timeout=2000 -c lock_timeout=250' })
-          const claiming = await pool.connect()
-          try {
-            await claiming.query('BEGIN')
-            // The real claim acquires this run lock before asking the question store.
-            await claiming.query('SELECT * FROM agent_runs WHERE id=$1 FOR UPDATE', [child.runId])
-            assert.equal(await wake.questionWakeFailure(reader, 'other', child.runId), null)
-            assert.deepEqual(await wake.questionWakeFailure(reader, 'owner', child.runId), {
-              generation: first.wake.generation, error: 'Original session could not start',
-            }, 'a read-only projection does not contend with the claim transaction')
-          } finally {
-            await claiming.query('ROLLBACK')
-            claiming.release()
-            await reader.end()
-          }
-        })
+      const attempts = await Promise.all([wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, clock), wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, clock)])
+      assert.equal(attempts.filter(a => a.launched).length, 1)
+      assert.equal(enqueued.length, 1)
+      const first = enqueued[0]
+      assert.equal(await wake.claimQuestionWake(pool, { ...actor, workspaceId: randomUUID() }, child.runId, first.wake, first.workflowRunId), false)
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId), true)
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, 'duplicate-workflow'), false)
+      await wake.finishQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId, true)
+      assert.equal((await wake.questionWakeFailure(pool, 'owner', child.runId))?.generation, first.wake.generation)
+      await t.test('owner wake projection remains readable while a claim holds the child run', async () => {
+        const reader = new Pool({ connectionString: target.toString(), max: 1,
+          options: '-c statement_timeout=2000 -c lock_timeout=250' })
+        const claiming = await pool.connect()
+        try {
+          await claiming.query('BEGIN')
+          // The real claim acquires this run lock before asking the question store.
+          await claiming.query('SELECT * FROM agent_runs WHERE id=$1 FOR UPDATE', [child.runId])
+          assert.equal(await wake.questionWakeFailure(reader, 'other', child.runId), null)
+          assert.deepEqual(await wake.questionWakeFailure(reader, 'owner', child.runId), {
+            generation: first.wake.generation, error: 'Original session could not start',
+          }, 'a read-only projection does not contend with the claim transaction')
+        } finally {
+          await claiming.query('ROLLBACK')
+          claiming.release()
+          await reader.end()
+        }
+      })
 
-        assert.equal((await snapshot()).run.sessionId, null, 'a launch failure is not an actual native SID claim')
-        assert.equal((await snapshot()).run.status, 'queued')
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original workflow must be terminal before replacement')
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 10 * 60_000))).launched, false)
-        statuses.set(first.workflowRunId, 'failed')
-        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$1`, [child.runId])
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
-        await pool.query('UPDATE thread_machines SET "workerLeaseUntil"=NULL WHERE "runId"=$1', [child.runId])
-        const retries = await Promise.all([1, 2].map(() => wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation)))
-        assert.deepEqual(retries, [{ runId: child.runId, continued: false }, { runId: child.runId, continued: false }])
-        assert.equal(enqueued.length, 2)
-        const second = enqueued[1]
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId), false, 'the old winner cannot regain its machine')
-        await wake.finishQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId, true)
-        assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, 'late failure cannot block the successor')
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, second.wake, second.workflowRunId), true)
-        await wake.finishQuestionWake(pool, actor, child.runId, second.wake, second.workflowRunId, true)
-        statuses.set(second.workflowRunId, 'failed')
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 20 * 60_000))).launched, true)
-        const third = enqueued[2]
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, third.wake, third.workflowRunId), true)
-        await wake.finishQuestionWake(pool, actor, child.runId, third.wake, third.workflowRunId, true)
-        statuses.set(third.workflowRunId, 'failed')
-        for (const minutes of [30, 40, 60]) assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + minutes * 60_000))).launched, false)
-        assert.equal(enqueued.length, wake.QUESTION_WAKE_MAX_TRIES)
-        assert.deepEqual(await snapshot(), before, 'wake attempts cannot rewrite the answer, run, attempt, task, VM or session')
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: 'invalid' }, child.runId, third.wake.generation), { code: 'factoryHumanRequired' })
-        assert.equal(await wake.questionWakeFailure(pool, 'other', child.runId), null)
-        for (const [column, value] of [['stopRequestedAt', new Date()], ['startedAt', new Date()], ['sessionId', f.sessionId], ['status', 'failed']] as const) {
-          await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, value])
-          assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, column)
-          assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 60 * 60_000))).launched, false)
-          await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, column)
-          await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, column === 'status' ? 'queued' : null])
-        }
-        for (const [column, path, replacement, original] of [
-          ['agentDefinition', 'definitionDigest', 'wrong-digest', f.definition.definitionDigest],
-          ['questionContinuation', 'originSessionId', 'wrong-session', f.sessionId],
-          ['questionContinuation', 'requiredSandboxId', 'different-machine', sandboxId],
-        ] as const) {
-          await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], replacement])
-          await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, path)
-          await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], original])
-        }
-        const originalReceipt = (await pool.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId])).rows[0].result
-        await pool.query(`UPDATE factory_events SET result=jsonb_set(result,'{task,sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [child.task.id, child.eventId, randomUUID()])
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original receipt must bind this current request epoch')
-        await pool.query('UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId, originalReceipt])
-        await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [f.questionId])
-        assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null)
-        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
-        await pool.query(`UPDATE factory_questions SET "expiresAt"=NULL WHERE id=$1`, [f.questionId])
-        wake.questionWakeRuntime.enqueue = async (_actor, runId, intent) => {
-          enqueued.push({ runId, wake: intent, workflowRunId: 'response-lost' })
-          throw new Error('synthetic enqueue acknowledgement lost')
-        }
-        await wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation)
-        const unknown = enqueued.at(-1)!
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false, 'an unknown enqueue keeps its deadline')
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'a late callback can claim the same still-current generation')
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, 'duplicate-late-callback'), false)
-        assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), false)
-        // The worker can finish before the workflow persists successful wake.
-        // Its lifecycle must still park this exact run after Factory advances.
-        await pool.query(`UPDATE agent_runs SET status='succeeded',"sessionId"=$2,"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [child.runId, f.sessionId])
-        await pool.query(`UPDATE factory_tasks SET status='passed' WHERE id=$1`, [child.task.id])
-        await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=now() WHERE id=$1`, [child.task.attemptId])
-        assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'lost handoff responses re-enter maintenance after actual claim, even after completion')
-        assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, first.wake, first.workflowRunId), false)
-        await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, false)
-        assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true)
-        assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, first.wake, first.workflowRunId), false)
-        await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, true)
-        assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'late failure cannot rewrite already completed work')
-        await pool.query(`UPDATE factory_tasks SET status='cancelled' WHERE id=$1`, [child.task.id])
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false)
-      } finally { Object.assign(wake.questionWakeRuntime, originals) }
+      assert.equal((await snapshot()).run.sessionId, null, 'a launch failure is not an actual native SID claim')
+      assert.equal((await snapshot()).run.status, 'queued')
+      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original workflow must be terminal before replacement')
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 10 * 60_000))).launched, false)
+      statuses.set(first.workflowRunId, 'failed')
+      await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$1`, [child.runId])
+      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
+      await pool.query('UPDATE thread_machines SET "workerLeaseUntil"=NULL WHERE "runId"=$1', [child.runId])
+      const retries = await Promise.all([1, 2].map(() => wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, first.wake.generation)))
+      assert.deepEqual(retries, [{ runId: child.runId, continued: false }, { runId: child.runId, continued: false }])
+      assert.equal(enqueued.length, 2)
+      const second = enqueued[1]
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId), false, 'the old winner cannot regain its machine')
+      await wake.finishQuestionWake(pool, actor, child.runId, first.wake, first.workflowRunId, true)
+      assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, 'late failure cannot block the successor')
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, second.wake, second.workflowRunId), true)
+      await wake.finishQuestionWake(pool, actor, child.runId, second.wake, second.workflowRunId, true)
+      statuses.set(second.workflowRunId, 'failed')
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 20 * 60_000))).launched, true)
+      const third = enqueued[2]
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, third.wake, third.workflowRunId), true)
+      await wake.finishQuestionWake(pool, actor, child.runId, third.wake, third.workflowRunId, true)
+      statuses.set(third.workflowRunId, 'failed')
+      for (const minutes of [30, 40, 60]) assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + minutes * 60_000))).launched, false)
+      assert.equal(enqueued.length, 3, 'three automatic launch attempts exhaust the retry budget')
+      assert.deepEqual(await snapshot(), before, 'wake attempts cannot rewrite the answer, run, attempt, task, VM or session')
+      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: 'invalid' }, child.runId, third.wake.generation), { code: 'factoryHumanRequired' })
+      assert.equal(await wake.questionWakeFailure(pool, 'other', child.runId), null)
+      for (const [column, value] of [['stopRequestedAt', new Date()], ['startedAt', new Date()], ['sessionId', f.sessionId], ['status', 'failed']] as const) {
+        await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, value])
+        assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, column)
+        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId, new Date(clock.getTime() + 60 * 60_000))).launched, false)
+        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, column)
+        await pool.query(`UPDATE agent_runs SET "${column}"=$2 WHERE id=$1`, [child.runId, column === 'status' ? 'queued' : null])
+      }
+      for (const [column, path, replacement, original] of [
+        ['agentDefinition', 'definitionDigest', 'wrong-digest', f.definition.definitionDigest],
+        ['questionContinuation', 'originSessionId', 'wrong-session', f.sessionId],
+        ['questionContinuation', 'requiredSandboxId', 'different-machine', sandboxId],
+      ] as const) {
+        await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], replacement])
+        await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, path)
+        await pool.query(`UPDATE agent_runs SET "${column}"=jsonb_set("${column}",$2::text[],to_jsonb($3::text)) WHERE id=$1`, [child.runId, [path], original])
+      }
+      const originalReceipt = (await pool.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId])).rows[0].result
+      await pool.query(`UPDATE factory_events SET result=jsonb_set(result,'{task,sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [child.task.id, child.eventId, randomUUID()])
+      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' }, 'the original receipt must bind this current request epoch')
+      await pool.query('UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [child.task.id, child.eventId, originalReceipt])
+      await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [f.questionId])
+      assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null)
+      await assert.rejects(wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation), { code: 'factoryQuestionContinuationUnavailable' })
+      await pool.query(`UPDATE factory_questions SET "expiresAt"=NULL WHERE id=$1`, [f.questionId])
+      submit.mock.mockImplementation(async (_actor, runId, intent) => {
+        enqueued.push({ runId, wake: intent, workflowRunId: 'response-lost' })
+        throw new Error('synthetic enqueue acknowledgement lost')
+      })
+      await wake.retryQueuedQuestionWake(pool, { userId: 'owner', sessionId: humanSession }, child.runId, third.wake.generation)
+      const unknown = enqueued.at(-1)!
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false, 'an unknown enqueue keeps its deadline')
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'a late callback can claim the same still-current generation')
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, unknown.wake, 'duplicate-late-callback'), false)
+      assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), false)
+      // The worker can finish before the workflow persists successful wake.
+      // Its lifecycle must still park this exact run after Factory advances.
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"sessionId"=$2,"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [child.runId, f.sessionId])
+      await pool.query(`UPDATE factory_tasks SET status='passed' WHERE id=$1`, [child.task.id])
+      await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=now() WHERE id=$1`, [child.task.attemptId])
+      assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'lost handoff responses re-enter maintenance after actual claim, even after completion')
+      assert.equal(await wake.questionWakeClaimed(pool, actor, child.runId, first.wake, first.workflowRunId), false)
+      await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, false)
+      assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true)
+      assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, first.wake, first.workflowRunId), false)
+      await wake.finishQuestionWake(pool, actor, child.runId, unknown.wake, unknown.workflowRunId, true)
+      assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'late failure cannot rewrite already completed work')
+      await pool.query(`UPDATE factory_tasks SET status='cancelled' WHERE id=$1`, [child.task.id])
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false)
     })
 
-    await t.test('a soft-deleted queued question cannot submit or claim a wake generation', async () => {
+    await t.test('a soft-deleted queued question cannot submit or claim a wake generation', async t => {
       const wake = await import('./wake')
       const f = await fixture({ native: true, separateChat: true }), child = await f.createContinuation()
       const sandboxId = `original-${child.runId}`
@@ -394,47 +392,43 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
         SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,'paused',"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
       [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID()])
-      const originals = { ...wake.questionWakeRuntime }
-      let enqueued: import('./wake').QuestionWake | undefined
-      wake.questionWakeRuntime.store = async () => f.store
-      wake.questionWakeRuntime.enqueue = async (_actor, _runId, intent) => { enqueued = intent; return 'fixture-workflow' }
-      try {
-        const actor = { userId: 'owner', workspaceId: f.workspaceId }
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, false)
-        assert.equal(enqueued, undefined)
-        await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])
-        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, true)
-        assert.ok(enqueued)
-        await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
-        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, enqueued, 'fixture-workflow'), false)
-      } finally { Object.assign(wake.questionWakeRuntime, originals) }
+      let enqueued: import('./schema').QuestionWake | undefined
+      const { submit } = isolateQuestionWakes(t, () => f.store)
+      submit.mock.mockImplementation(async (_actor, _runId, intent) => { enqueued = intent; return 'fixture-workflow' })
+      const actor = { userId: 'owner', workspaceId: f.workspaceId }
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, false)
+      assert.equal(enqueued, undefined)
+      await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])
+      assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, true)
+      assert.ok(enqueued)
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
+      assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, enqueued, 'fixture-workflow'), false)
     })
 
-    await t.test('missing or ended original machines and expired scope remain in the normal watchdog failure path', async () => {
+    await t.test('missing or ended original machines and expired scope remain in the normal watchdog failure path', async t => {
       const wake = await import('./wake'), { sweepFactoryWatchdog } = await import('../watchdog')
-      const originals = { ...wake.questionWakeRuntime }
-      try {
-        for (const fault of ['missing', 'ended', 'expired'] as const) {
-          const f = await fixture({ native: true }), child = await f.createContinuation(), sandboxId = `lost-${child.runId}`
-          wake.questionWakeRuntime.store = async () => f.store
-          wake.questionWakeRuntime.enqueue = async () => assert.fail('invalid custody must never enqueue')
-          await pool.query(`UPDATE agent_runs SET "questionContinuation"="questionContinuation" || jsonb_build_object('requiredSandboxId',$2::text) WHERE id=$1`, [child.runId, sandboxId])
-          if (fault !== 'missing') await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
-            SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,$6,"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
-          [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID(), fault === 'ended' ? 'ended' : 'paused'])
-          if (fault === 'expired') await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [f.questionId])
-          assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).handled, false, fault)
-          const result = await sweepFactoryWatchdog(pool, {
-            runtime: () => ({ store: f.store, reconcile: { run: async () => assert.fail('no run completed') } }),
-            dispatch: async () => { assert.fail('no new execution') }, wake: async () => undefined,
-            recoverQuestion: (userId, runId, now) => wake.wakeQueuedQuestionContinuation(pool, userId, runId, now),
-          }, new Date(Date.now() + 60 * 60_000), Date.now() + 20_000, { userId: 'owner', runId: child.runId })
-          assert.equal(result.blocked, 1, fault)
-          assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [child.task.id])).rows[0].status, 'blocked', fault)
-          assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [child.runId])).rows[0].stopRequestedAt, fault)
-          assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, 'no fake recoverable wake receipt')
-        }
-      } finally { Object.assign(wake.questionWakeRuntime, originals) }
+      let current: ReturnType<typeof createFactoryStore>
+      const { submit } = isolateQuestionWakes(t, () => current)
+      for (const fault of ['missing', 'ended', 'expired'] as const) {
+        const f = await fixture({ native: true }), child = await f.createContinuation(), sandboxId = `lost-${child.runId}`
+        current = f.store
+        await pool.query(`UPDATE agent_runs SET "questionContinuation"="questionContinuation" || jsonb_build_object('requiredSandboxId',$2::text) WHERE id=$1`, [child.runId, sandboxId])
+        if (fault !== 'missing') await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
+          SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,$6,"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
+        [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID(), fault === 'ended' ? 'ended' : 'paused'])
+        if (fault === 'expired') await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [f.questionId])
+        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).handled, false, fault)
+        const result = await sweepFactoryWatchdog(pool, {
+          runtime: () => ({ store: f.store, reconcile: { run: async () => assert.fail('no run completed') } }),
+          dispatch: async () => { assert.fail('no new execution') }, wake: async () => undefined,
+          recoverQuestion: (userId, runId, now) => wake.wakeQueuedQuestionContinuation(pool, userId, runId, now),
+        }, new Date(Date.now() + 60 * 60_000), Date.now() + 20_000, { userId: 'owner', runId: child.runId })
+        assert.equal(result.blocked, 1, fault)
+        assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [child.task.id])).rows[0].status, 'blocked', fault)
+        assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [child.runId])).rows[0].stopRequestedAt, fault)
+        assert.equal(await wake.questionWakeFailure(pool, 'owner', child.runId), null, 'no fake recoverable wake receipt')
+        assert.equal(submit.mock.callCount(), 0)
+      }
     })
 
     await t.test('receipt, task, owner, answer, epoch, adjacency and cloud scope mutations fail closed', async () => {
@@ -562,7 +556,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         'attempts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.position) FROM factory_attempts a WHERE a."taskId"=$2),
         'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e."eventId") FROM factory_events e WHERE e."taskId"=$2)) AS value`, [[f.originRunId, child.runId], task.id])).rows[0].value
       const before = await snapshot()
-      const observations = JSON.parse(await producerCommandObservations(pool, task, candidate))
+      const observations = JSON.parse((await producerCommandObservations(pool, task, candidate)).text)
       assert.deepEqual(observations.records, [], 'the current segment has submit only')
       assert.equal(observations.inheritedRecordsOmitted, false)
       assert.equal(observations.inheritedRecords.length, 1)
@@ -574,7 +568,9 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(observations.inheritedRecords[0].candidateSha, head)
       assert.doesNotMatch(JSON.stringify(observations), /fixture-value/)
       assert.deepEqual(await snapshot(), before, 'reading evidence never rewrites an attempt, report, receipt or verdict')
-      const execution = await questionExecutionObservations(pool, task, candidate)
+      const observe = async (tx: Pick<PoolClient, 'query'>, watermark?: ExecutionObservationWatermark, maxLength?: number, version?: 1 | 2) =>
+        questionExecutionObservations(tx, await completedQuestionExecution(tx, task, candidate), watermark, maxLength, version)
+      const execution = await observe(pool)
       assert.ok(execution.data && 'question' in execution.data)
       assert.equal(execution.data.lifecycleComplete, true)
       assert.equal(execution.data.question.text, exactQuestion)
@@ -590,7 +586,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.deepEqual(execution.data.producerToolActivity.tools.map(tool => tool.toolName), ['ToolSearch', 'mcp__mikka__submit'])
       assert.doesNotMatch(JSON.stringify(execution), /untrusted summary|fixture-value/)
       assert.deepEqual(await snapshot(), before)
-      const legacy = await questionExecutionObservations(pool, task, candidate, undefined, undefined, 1)
+      const legacy = await observe(pool, undefined, undefined, 1)
       assert.ok(legacy.data && 'question' in legacy.data)
       const expectedLegacy = { ...execution.data, schemaVersion: 1, question: { ...execution.data.question, nativeQuestion: {
         ...execution.data.sourceToolActivity.tools.find(tool => tool.inputChunkId === askInputId),
@@ -600,7 +596,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(legacy.digest, digest(expectedLegacy))
       assert.notEqual(execution.digest, legacy.digest, 'the new projection must not reuse a v1 digest')
       for (const [version, recorded] of [[1, legacy], [2, execution]] as const) {
-        const replay = await questionExecutionObservations(pool, task, candidate, recorded.watermark ?? undefined, undefined, version)
+        const replay = await observe(pool, recorded.watermark ?? undefined, undefined, version)
         assert.deepEqual(replay, recorded, 'each version reproduces its own frozen data, watermark and digest')
       }
       const summaryCases: [string, unknown, string][] = [
@@ -617,14 +613,14 @@ test('real PG: question receipts preserve one execution without opening a repair
       for (const [label, summary, status] of summaryCases) await transaction(async tx => {
         if (summary === undefined) await tx.query("UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input}',(chunk->'input')-'summary') WHERE id=$1", [askInputId])
         else await tx.query("UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,summary}',$2::jsonb) WHERE id=$1", [askInputId, JSON.stringify(summary)])
-        const actual = await questionExecutionObservations(tx, task, candidate, execution.watermark ?? undefined)
+        const actual = await observe(tx, execution.watermark ?? undefined)
         assert.ok(actual.data && 'question' in actual.data, label)
         assert.equal(actual.data.question.nativeQuestion?.summaryStatus, status, label)
         assert.equal(actual.data.question.nativeQuestion?.summary, status === 'complete' ? summary : null, label)
         assert.equal(actual.data.lifecycleComplete, true, 'an optional summary cannot invalidate the independently verified question lifecycle: ' + label)
         assert.deepEqual(actual.data.lifecycleIncompleteReasons, [], label)
         assert.notEqual(actual.digest, execution.digest, 'v2 binds the summary observation: ' + label)
-        assert.equal((await questionExecutionObservations(tx, task, candidate, legacy.watermark ?? undefined, undefined, 1)).digest, legacy.digest,
+        assert.equal((await observe(tx, legacy.watermark ?? undefined, undefined, 1)).digest, legacy.digest,
           'v1 does not acquire summary fields after dispatch: ' + label)
         assert.doesNotMatch(JSON.stringify(actual), /synthetic-summary-secret|untrusted summary|Synthetic complete report|plausible recap/, label)
       }, true)
@@ -632,7 +628,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.match(summaryPrompt, /summaryStatus=complete/)
       assert.match(summaryPrompt, /summary is optional/)
       assert.match(summaryPrompt, /original criterion requires/)
-      const omitted = await questionExecutionObservations(pool, task, candidate, undefined, 0)
+      const omitted = await observe(pool, undefined, 0)
       assert.ok(omitted.data)
       assert.equal(omitted.data.lifecycleComplete, false)
       assert.deepEqual(omitted.data.lifecycleIncompleteReasons, ['execution_observations_omitted'])
@@ -660,7 +656,7 @@ test('real PG: question receipts preserve one execution without opening a repair
             [ids.input, f.originRunId, 4 + index * 2, JSON.stringify({ type: 'tool-input-available', toolName: tool.toolName, toolCallId: tool.toolCallId, input: tool.input }), at(40 + index * 10),
               ids.output, 5 + index * 2, JSON.stringify({ type: 'tool-output-available', toolCallId: tool.toolCallId, output: tool.output }), at(41 + index * 10)])
         }
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'sourceToolActivity' in actual.data)
         assert.equal(actual.data.sourceToolActivity.enumerationComplete, true, 'known state-changing tools remain explicitly enumerated')
         assert.equal(actual.data.lifecycleComplete, true)
@@ -673,7 +669,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.doesNotMatch(prompt, /synthetic-decision-reason|synthetic-file-content|PRIVATE-DETAIL\.md/)
         assert.ok(!prompt.includes(decisionResultId), 'a paired tool result is not promoted into verified decision evidence')
         await tx.query('DELETE FROM run_chunks WHERE id=$1', [pairIds[1].output])
-        const missing = await questionExecutionObservations(tx, task, candidate)
+        const missing = await observe(tx)
         assert.ok(missing.data && 'sourceToolActivity' in missing.data)
         assert.equal(missing.data.sourceToolActivity.enumerationComplete, false)
         assert.equal(missing.data.lifecycleComplete, false)
@@ -689,18 +685,18 @@ test('real PG: question receipts preserve one execution without opening a repair
           await tx.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,1,'{"type":"data-run-state","transient":true,"data":{"state":"preparing"}}',$3)`,
             [randomUUID(), runId, at(start)])
         }
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data)
         assert.equal(actual.data.lifecycleComplete, true)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, true)
         assert.equal(actual.data.producerToolActivity.start.seq, 2)
         await tx.query(`UPDATE run_chunks SET chunk=chunk-'transient' WHERE "runId"=$1 AND seq=1`, [child.runId])
-        const invalid = await questionExecutionObservations(tx, task, candidate)
+        const invalid = await observe(tx)
         assert.ok(invalid.data && 'producerToolActivity' in invalid.data)
         assert.equal(invalid.data.producerToolActivity.enumerationComplete, false)
         assert.ok(invalid.data.producerToolActivity.incompleteReasons.includes('message_boundary_incomplete'))
         await tx.query(`UPDATE run_chunks SET chunk='{"type":"tool-input-available","toolName":"Bash","toolCallId":"outside-message"}' WHERE "runId"=$1 AND seq=1`, [child.runId])
-        const outside = await questionExecutionObservations(tx, task, candidate)
+        const outside = await observe(tx)
         assert.ok(outside.data && 'producerToolActivity' in outside.data)
         assert.equal(outside.data.producerToolActivity.enumerationComplete, false)
         assert.ok(outside.data.producerToolActivity.incompleteReasons.includes('message_boundary_incomplete'))
@@ -709,11 +705,11 @@ test('real PG: question receipts preserve one execution without opening a repair
         await tx.query('UPDATE run_chunks SET seq=10 WHERE "runId"=$1 AND seq=7', [f.originRunId])
         for (const [seq, chunk] of [[7, { type: 'start' }], [8, { type: 'text-delta', delta: 'Waiting for the owner' }], [9, { type: 'finish' }]] as const)
           await tx.query('INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,$3,$4,$5)', [randomUUID(), f.originRunId, seq, JSON.stringify(chunk), at(109 + seq)])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'sourceToolActivity' in actual.data)
         assert.equal(actual.data.lifecycleComplete, true, 'multiple closed messages remain a complete native stream')
         await tx.query('DELETE FROM run_chunks WHERE "runId"=$1 AND seq=9', [f.originRunId])
-        const invalid = await questionExecutionObservations(tx, task, candidate)
+        const invalid = await observe(tx)
         assert.ok(invalid.data && 'sourceToolActivity' in invalid.data)
         assert.equal(invalid.data.sourceToolActivity.enumerationComplete, false, 'an unclosed later message cannot become complete')
       }, true)
@@ -725,7 +721,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         ['oversized native question output', `UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}',to_jsonb($2::text)) WHERE id=$1`, [askOutputId, 'x'.repeat(2100)], 'native_question_mismatch_or_incomplete'],
       ] as [string, string, unknown[], string][]) await transaction(async tx => {
         await tx.query(sql, args)
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'question' in actual.data, label)
         assert.equal(actual.data.lifecycleComplete, false, label)
         assert.ok(actual.data.lifecycleIncompleteReasons.includes(reason), label)
@@ -737,7 +733,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         ['stream without terminal state', 'DELETE FROM run_chunks WHERE id=$1', [producerTerminalId], 'stream_not_closed'],
       ] as [string, string, unknown[], string][]) await transaction(async tx => {
         await tx.query(sql, args)
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data, label)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, false, label)
         assert.ok(actual.data.producerToolActivity.incompleteReasons.includes(reason), label)
@@ -749,7 +745,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         await tx.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{question}',to_jsonb($2::text)) WHERE id=$1`, [sourceEventId, text])
         await tx.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,question}',to_jsonb($2::text)) WHERE id=$1`, [askInputId, text])
         await tx.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{type}','"secret=synthetic-chunk-secret"') WHERE id=$1`, [producerTerminalId])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'question' in actual.data)
         assert.equal(actual.data.lifecycleComplete, false, 'a redacted exact question cannot prove exact wording')
         assert.ok(actual.data.lifecycleIncompleteReasons.includes('question_or_answer_text_incomplete'))
@@ -763,7 +759,7 @@ test('real PG: question receipts preserve one execution without opening a repair
             THEN jsonb_build_object('type','tool-input-available','toolName','ToolSearch','toolCallId','bounded-'||(g/2)::text)
             ELSE jsonb_build_object('type','tool-output-available','toolCallId','bounded-'||(g/2)::text) END,$2::timestamptz
           FROM generate_series(0,65) g`, [child.runId, at(520)])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, false)
         assert.ok(actual.data.producerToolActivity.incompleteReasons.includes('tool_index_omitted'))
@@ -780,10 +776,10 @@ test('real PG: question receipts preserve one execution without opening a repair
       ]
       for (const [label, sql, args, omitted] of corrupted) await transaction(async tx => {
         await tx.query(sql, args)
-        const result = JSON.parse(await producerCommandObservations(tx, task, candidate))
+        const result = JSON.parse((await producerCommandObservations(tx, task, candidate)).text)
         assert.deepEqual(result.inheritedRecords, [], label)
         assert.equal(result.inheritedRecordsOmitted, omitted, label)
-        if (!omitted) assert.equal((await questionExecutionObservations(tx, task, candidate)).data, null, label)
+        if (!omitted) assert.equal((await observe(tx)).data, null, label)
       }, true)
 
       // The continuation message uses this same receipt-bound reader and the
@@ -822,7 +818,7 @@ test('real PG: question receipts preserve one execution without opening a repair
           'late output and terminal chunks cannot rewrite this attempt’s incomplete prefix')
         assert.equal((await dispatch('owner', input, tx)).replayed, true, 'dispatch replay retains its saved evidence descriptor')
         assert.deepEqual((await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [incomplete.task.attemptId])).rows[0].output.check.questionExecutionObservation, frozen)
-        const refreshed = await questionExecutionObservations(tx, incomplete.task, candidate)
+        const refreshed = await questionExecutionObservations(tx, await completedQuestionExecution(tx, incomplete.task, candidate))
         assert.ok(refreshed.data && 'producerToolActivity' in refreshed.data)
         assert.equal(refreshed.data.producerToolActivity.enumerationComplete, true, 'a new configuration can observe the now-closed stream')
         assert.notEqual(refreshed.digest, frozen.digest)

@@ -7,6 +7,7 @@ import test from 'node:test'
 import type { RunCompleteRequest } from '@mikka/protocol/run'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import { APP_BUILD } from '../lib/app-build'
+import { buildFactoryExecutionEnvelope } from '../lib/factory/execution-envelope'
 import { measured, readMetrics } from './helpers/read-metrics'
 import type { PublishedPullRequest } from '../lib/run-publication-result'
 import type { OwnerPullRequestOpener } from '../lib/run-publications'
@@ -51,6 +52,22 @@ test('run result publication commits one owner-scoped result through retries and
   const { prepareRunPublication, persistRunCompletion, publishRunResult } = await import('../lib/run-publications')
   const { PublicationError } = await import('../lib/run-publication-result')
   const { readIssueMetadata, withIssueMetadata } = await import('../lib/issue-metadata')
+  const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+  const { RouteRequest } = await import('../lib/server-runtime/server')
+  // Exercise the real request scope and drain its after queue without replacing any database writer.
+  function fromRequest<T>(path: string, work: () => Promise<T>) {
+    const scope = createRequestScope(new RouteRequest(`http://127.0.0.1/mikka/v1/${path}`))
+    return runRequestScope(scope, async () => {
+      try { return await work() }
+      finally { await scope.after.finish() }
+    })
+  }
+  const refuseClaim = async ({ userId, deviceId, runId, workspaceId }: Fixture, leaseExpiresAt?: string) => {
+    const { completeRejectedClaim } = await import('../lib/computer/claim-admission')
+    await fromRequest(`devices/${deviceId}/runs/${runId}/claim`, () => completeRejectedClaim({
+      caller: { userId, tokenId: randomUUID() }, runId, deviceId, run: { workspaceId, attempt: 1, claimRequeues: 0 }, leaseExpiresAt,
+    }, 'error', 'Synthetic claim refusal.'))
+  }
   const fixtures: Fixture[] = []
   let githubId = 800_000
 
@@ -277,7 +294,6 @@ test('run result publication commits one owner-scoped result through retries and
     await t.test('runtime failure details survive an independent connection and first-completion replay', async () => {
       const { Client } = await import('pg')
       const { visibleRuns } = await import('../lib/agent-runs')
-      const { newestTaskRuns } = await import('../lib/task-block-runs')
       const f = await fixture()
       const before = await visibleRuns(f.userId, { issueId: f.issueId })
       assert.equal(before[0]?.failureDetails, null, 'old rows have no invented diagnostic')
@@ -304,9 +320,7 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal(Object.hasOwn(brief.value[0].failureDetails!, 'causes'), false)
       assert.equal(brief.statements, full.statements, 'brief reads use the existing query budget')
       assert.ok(brief.resultBytes < full.resultBytes)
-      const blocks = await newestTaskRuns(f.userId, [f.issueId])
-      assert.equal(blocks[0]?.failureDetails?.code, 'run_api_key_invalid')
-      assert.doesNotMatch(JSON.stringify(blocks), /Provider fixture|APIError/)
+      assert.doesNotMatch(JSON.stringify(brief.value), /Provider fixture|APIError/)
       await Promise.all([
         persistRunCompletion(f.userId, f.runId, { stopReason: 'cancelled' }),
         persistRunCompletion(f.userId, f.runId, { stopReason: 'error', failureDetails: { ...failureDetails, code: 'run_quota_exceeded', category: 'quota' } }),
@@ -340,8 +354,6 @@ test('run result publication commits one owner-scoped result through retries and
     })
 
     await t.test('local completion wakes the same device after the slot is released', async t => {
-      const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
-      const { RouteRequest } = await import('../lib/server-runtime/server')
       const f = await fixture()
       const previousUrl = process.env.DEVICE_GATEWAY_URL, previousSecret = process.env.DEVICE_GATEWAY_PUSH_SECRET
       process.env.DEVICE_GATEWAY_URL = 'http://127.0.0.1:9'
@@ -355,11 +367,7 @@ test('run result publication commits one owner-scoped result through retries and
         return new Response(null, { status: 204 })
       })
       try {
-        const scope = createRequestScope(new RouteRequest('http://127.0.0.1/mikka/v1/runs/complete'))
-        await runRequestScope(scope, async () => {
-          assert.ok(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }))
-          await scope.after.finish()
-        })
+        assert.ok(await fromRequest('runs/complete', () => persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' })))
         assert.deepEqual(observed, ['failed'])
       } finally {
         if (previousUrl === undefined) delete process.env.DEVICE_GATEWAY_URL; else process.env.DEVICE_GATEWAY_URL = previousUrl
@@ -367,28 +375,38 @@ test('run result publication commits one owner-scoped result through retries and
       }
     })
 
+    await t.test('a delayed refusal cannot finish a replacement claim or requeue', async () => {
+      const f = await fixture(), lease = new Date(Date.now() + 120_000).toISOString()
+      await pool.query(`UPDATE agent_runs SET status='preparing',"leaseExpiresAt"=$2 WHERE id=$1`, [f.runId, lease])
+      await refuseClaim(f)
+      await refuseClaim({ ...f, workspaceId: randomUUID() }, lease)
+      await refuseClaim(f, new Date(Date.parse(lease) - 60_000).toISOString())
+      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [f.runId])).rows[0].status, 'preparing')
+      assert.deepEqual(await counts(f), { versions: 0, events: 0 })
+      await refuseClaim(f, lease)
+      assert.equal((await counts(f)).events, 1, 'the exact lease can still report its refusal')
+      const queued = await fixture()
+      await pool.query(`UPDATE agent_runs SET status='queued',"claimRequeues"=1 WHERE id=$1`, [queued.runId])
+      await refuseClaim(queued)
+      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [queued.runId])).rows[0].status, 'queued')
+      assert.deepEqual(await counts(queued), { versions: 0, events: 0 })
+    })
+
     await t.test('device completion and server terminal transitions persist diagnostics under their existing fences', async () => {
-      const { completeRunForDevice } = await import('../lib/run-completion')
       const { failRunForDaemonUpgrade } = await import('../lib/run-leases')
-      const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
-      const { RouteRequest } = await import('../lib/server-runtime/server')
-      // Like issue-scope-detachment.db.test.ts, run the real request scope and
-      // drain its after queue without replacing any database writer.
-      async function failFromRequest(...args: Parameters<typeof failRunForDaemonUpgrade>) {
-        const scope = createRequestScope(new RouteRequest(`http://127.0.0.1/mikka/v1/runs/${args[0]}/complete`))
-        return runRequestScope(scope, async () => {
-          try { return await failRunForDaemonUpgrade(...args) }
-          finally { await scope.after.finish() }
-        })
-      }
+      const failFromRequest = (...args: Parameters<typeof failRunForDaemonUpgrade>) =>
+        fromRequest(`runs/${args[0]}/complete`, () => failRunForDaemonUpgrade(...args))
       const f = await fixture()
       const stranger = await fixture()
-      assert.equal(await completeRunForDevice(stranger.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }), null)
-      assert.ok(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }))
+      assert.equal(await persistRunCompletion(stranger.userId, f.runId, { stopReason: 'timeout' }, f.deviceId), null)
+      assert.equal(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, stranger.deviceId), null)
+      assert.ok(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, f.deviceId))
       const first = (await pool.query('select "failureDetails" from agent_runs where id=$1', [f.runId])).rows[0].failureDetails
       assert.equal(first.code, 'run_timeout')
       assert.equal(first.runId, f.runId)
-      assert.equal(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'error' }), null)
+      const replay = await persistRunCompletion(f.userId, f.runId, { stopReason: 'error' }, f.deviceId)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
+      assert.equal((await counts(f)).events, 1)
       assert.deepEqual((await pool.query('select "failureDetails" from agent_runs where id=$1', [f.runId])).rows[0].failureDetails, first)
       const queued = await fixture()
       await pool.query("update agent_runs set status='queued' where id=$1", [queued.runId])
@@ -577,7 +595,30 @@ test('run result publication commits one owner-scoped result through retries and
       assert.deepEqual(saved, { status: 'succeeded', report })
       assert.equal((await event(f)).payload.summary, report.summary)
       assert.equal((await counts(f)).events, 1)
+      assert.equal((await task(f)).status, 'review', 'read-only alone does not identify an answer')
       assert.equal(await receipt(f), undefined)
+    })
+
+    await t.test('a submission keeps the status the person chose after dispatch', async () => {
+      const f = await fixture()
+      await pool.query(`WITH edited AS (UPDATE issues SET status='backlog',revision=revision+1 WHERE id=$1 RETURNING *)
+        INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+        SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'user',"userId" FROM edited`, [f.issueId])
+      assert.equal((await persistRunCompletion(f.userId, f.runId, completion(f)))?.review, null)
+      assert.equal((await task(f)).status, 'backlog')
+      assert.deepEqual(await counts(f), { versions: 1, events: 1 })
+    })
+
+    await t.test('a side answer publishes its report without moving the parent task', async () => {
+      const f = await fixture()
+      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', hasQuestion: true })
+      await pool.query(`UPDATE agent_runs SET "threadRelation"='side',"agentDefinition"=$2 WHERE id=$1`, [f.runId, { readOnly: true, factoryExecution }])
+      const report = { summary: 'The worker forwards the request.', filesChanged: [], verify: { status: 'not_run' as const }, openQuestions: [], nextStep: null }
+      const result = await persistRunCompletion(f.userId, f.runId, { stopReason: 'submitted', report })
+      assert.equal(result?.review, null)
+      assert.equal((await event(f)).payload.summary, report.summary)
+      assert.equal((await task(f)).status, 'todo')
+      assert.deepEqual(await counts(f), { versions: 0, events: 1 })
     })
 
     for (const outcome of ['ready', 'failed'] as const) await t.test(`completion waits for its recording to become ${outcome} before the Factory evidence gate`, async () => {
@@ -596,6 +637,7 @@ test('run result publication commits one owner-scoped result through retries and
       const originalStop = screenCaptures.stopRunRecordings
       let stops = 0, pending: ReturnType<typeof persistRunCompletion> | undefined
       screenCaptures.stopRunRecordings = async runIds => {
+        assert.ok(pending, 'a stale refusal must never stop the delivered recording')
         assert.deepEqual(runIds, [f.runId])
         stops++
         const recording = await captures.currentRecording(f.runId)
@@ -611,7 +653,8 @@ test('run result publication commits one owner-scoped result through retries and
       try {
         assert.equal(await persistRunCompletion(stranger.userId, f.runId, completion(f)), null)
         assert.equal(await persistRunCompletion(f.userId, f.runId, completion(f), stranger.deviceId), null)
-        assert.equal(stops, 0, 'wrong owner or device cannot stop the recording')
+        await refuseClaim(f, new Date(Date.now() + 60_000).toISOString())
+        assert.equal(stops, 0, 'wrong owner, wrong device and stale claim cannot stop the recording')
         pending = persistRunCompletion(f.userId, f.runId, completion(f), f.deviceId)
         await Promise.race([entered.promise, pending.then(() => { throw new Error('Completion escaped before recording finalization') })])
         assert.deepEqual((await pool.query('SELECT status,report,"finishedAt" FROM agent_runs WHERE id=$1', [f.runId])).rows[0],
@@ -859,12 +902,11 @@ test('run result publication commits one owner-scoped result through retries and
     })
 
     await t.test('a soft-deleted unfinished run stays unfinished so restore can bring the original attempt back', async () => {
-      const { completeRunForDevice } = await import('../lib/run-completion')
       const f = await fixture({ approved: true })
       await prepareRunPublication(assignment(f), f.remoteUrl)
       await pool.query('UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL WHERE id=$1', [f.runId, f.userId])
       assert.equal(await persistRunCompletion(f.userId, f.runId, completion(f)), null)
-      assert.equal(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }), null)
+      assert.equal(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, f.deviceId), null)
       const row = (await pool.query('SELECT status,report,"finishedAt","deletedAt" FROM agent_runs WHERE id=$1', [f.runId])).rows[0]
       assert.equal(row.status, 'running')
       assert.equal(row.report, null)
@@ -1040,8 +1082,7 @@ test('run result publication commits one owner-scoped result through retries and
       const input = { issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, model: 'fixture-model' }
       const eventId = randomUUID()
       const coordinator = await (await import('../lib/coordinator/coordinator-bot')).chatBotId(f.userId, null, f.workspaceId)
-      await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,"deliveredAt") values ($1,$2,$6,\'user_message\',$5,$3,$4,now())', [eventId, f.userId, f.issueId, JSON.stringify({ text: 'Synthetic owner task; no provider invocation', taskDestination: { kind: 'device', deviceId: f.deviceId } }), 'admission:' + eventId, coordinator])
-      const before = Number((await pool.query('select count(*) as n from agent_runs where "userId"=$1', [f.userId])).rows[0].n)
+      await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,"deliveredAt") values ($1,$2,$6,\'user_message\',$5,$3,$4,now())', [eventId, f.userId, f.issueId, JSON.stringify({ text: 'Synthetic owner task; no provider invocation', taskCommand: { run: { pin: true } }, taskDestination: { kind: 'device', deviceId: f.deviceId } }), 'admission:' + eventId, coordinator])
       const admitted = await Promise.all([queueRun(f.userId, input, coordinator, undefined, eventId), queueRun(f.userId, input, coordinator, undefined, eventId)])
       assert.equal(admitted[0].runId, admitted[1].runId, 'host replay cannot enqueue a second execution')
       const runId = admitted[0].runId
@@ -1051,7 +1092,8 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal(accepted.agentDefinition.repositoryAdmission.requestEventId, eventId)
       assert.equal(accepted.agentDefinition.repositoryAdmission.deviceId, f.deviceId)
       assert.equal(accepted.agentDefinition.repositoryAdmission.targetBranch, f.branch)
-      assert.equal(Number((await pool.query('select count(*) as n from agent_runs where "userId"=$1', [f.userId])).rows[0].n), before + 1)
+      const runs = await pool.query('select id, "conversationPinnedAt" is not null as pinned from agent_runs where "userId"=$1 order by id=$2', [f.userId, runId])
+      assert.deepEqual(runs.rows, [{ id: f.runId, pinned: false }, { id: runId, pinned: true }])
       assert.equal(Number((await pool.query('select count(*) as n from pending_actions where "userId"=$1', [f.userId])).rows[0].n), 0, 'no approval card')
       assert.equal(Number((await pool.query('select count(*) as n from github_repository_installations where "userId"=$1', [f.userId])).rows[0].n), 0, 'no push grant is checked or recorded')
       await sendOwnedRunMessage(db, f.userId, { runId, text: 'Accepted' })

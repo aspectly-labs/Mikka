@@ -5,16 +5,20 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lifecycleHash, MODELS, nativeEvidence, nativeSnapshotCommand,
+import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lifecycleHash, nativeEvidence, nativeSnapshotCommand,
   readOptions, reviewDeliveryValidation, runLifecycleCase, runThreadLifecycle, safeError } from './thread-lifecycle.mjs'
 import { watchRun } from './cloud-startup.mjs'
+import { actionNames } from '../check-desktop-output-schemas.mjs'
 
 // These cases select a fixture team by its admin's digest (the staging path); the default
 // temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
 process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
 
+const MODELS = { claude_code: 'fixture-fir', codex: 'fixture-oak' }
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const SOURCE = 'a'.repeat(40), DIGEST = 'b'.repeat(64), SOURCE_FILE = { path: 'lib/cloud-computer/thread-lifecycle.ts', sha256: DIGEST, excerpt: 'export function decision() {}' }
+const SOURCE = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../../', import.meta.url), encoding: 'utf8' }).trim()
+const DIGEST = 'b'.repeat(64), sourcePath = 'lib/cloud-computer/thread-lifecycle-decision.ts'
+const sourceText = readFileSync(new URL('../../' + sourcePath, import.meta.url), 'utf8')
 const OWNER = 'PRIVATE_SMOKE_USER', ADMIN = 'PRIVATE_TEAM_ADMIN', workspaceId = id(2), personalWorkspace = id(3), botId = id(4)
 const epoch = Date.parse('2026-11-07T12:00:00Z'), now = () => epoch
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -78,19 +82,21 @@ test('entry requires main workflow, exact source, runner temp, and the existing 
     { EXPECTED_SOURCE_SHA: 'latest' }, { RUNNER_TEMP: '.' }, { SMOKE_OWNER_EMAIL: 'different-owner@example.invalid' }]) {
     assert.throws(() => readOptions({ ...env, ...change }), /(?:lifecycle|startup)_/)
   }
-  assert.deepEqual(MODELS, { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
 })
 
-test('Owner RPC action literals belong to the real registry and argument-schema closed sets', () => {
-  const actionNames = path => new Set([...readFileSync(new URL(path, import.meta.url), 'utf8')
-    .matchAll(/^  '([^']+)':/gm)].map(match => match[1]))
-  const registry = actionNames('../../lib/desktop-rpc/registry.ts')
-  const schemas = actionNames('../../lib/desktop-rpc/schemas.ts')
+test('a different checkout cannot authorize the first account request', async () => {
+  const f = mainClient()
+  const report = await runThreadLifecycle({ ...readOptions(env), sourceCommit: '0'.repeat(40) }, { env, createClient: () => f.client })
+  assert.equal(report.error, 'lifecycle_checkout_source_mismatch')
+  assert.ok(!f.calls.some(call => call.path))
+})
+
+test('Owner RPC action literals belong to the closed RPC input schemas', () => {
+  const schemas = new Set(actionNames(readFileSync(new URL('../../lib/desktop-rpc/schemas.ts', import.meta.url), 'utf8')))
   const source = readFileSync(new URL('./thread-lifecycle.mjs', import.meta.url), 'utf8')
   const used = new Set([...source.matchAll(/\.rpc\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]))
-  assert.ok(used.size > 0 && registry.size > 0 && schemas.size > 0)
+  assert.ok(used.size > 0 && schemas.size > 0)
   for (const action of used) {
-    assert.ok(registry.has(action), `${action} is absent from the real RPC registry`)
     assert.ok(schemas.has(action), `${action} is absent from the real RPC argument schemas`)
   }
 })
@@ -262,12 +268,12 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
         harness, model, credentialOwnerId: OWNER, source: { kind: 'subscription', connectionId: id(50 + index) } })) }
       if (action === 'workspace-secrets.getE2BKeyCapability') return { canEdit: true, configured, byoEnabled: true, lastErrorCode: null, lastErrorAt: null }
       if (action === 'execution-settings.getBotModelMenu') return { groups: Object.entries(MODELS).map(([harness, modelId], index) => ({
-        kind: 'subscription', provider: harness === 'codex' ? 'codex' : 'claude', options: [{ id: id(70 + index), modelId, provider: harness === 'codex' ? 'codex' : 'claude' }] })) }
+        kind: 'subscription', provider: harness === 'codex' ? 'codex' : 'claude', options: [{ id: id(70 + index), modelId, route: { source: 'subscription', connectionId: id(50 + index) }, provider: harness === 'codex' ? 'codex' : 'claude' }] })) }
       if (action === 'execution-settings.chooseBotModel') {
         const codex = args[1] === id(71)
         assert.ok(botNames.has(args[0]), 'only a Bot created by this case may receive a preference')
         return { current: { kind: 'subscription', chosen: true, id: args[1], available: true,
-          provider: codex ? 'codex' : 'claude', modelId: codex ? MODELS.codex : MODELS.claude_code } }
+          route: { source: 'subscription', connectionId: id(codex ? 51 : 50) }, provider: codex ? 'codex' : 'claude', modelId: codex ? MODELS.codex : MODELS.claude_code } }
       }
       if (action === 'bots.createBot') { const bot = id(nextBot++); botNames.set(bot, args[0].name); return { id: bot } }
       if (action === 'workspace.switchWorkspace') { selected = args[0]; return { workspaceId: selected } }
@@ -280,7 +286,7 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
 
 test('missing Owner cloud key records both fixed subscription preconditions without allocating Bot/Profile/VM', async () => {
   const f = mainClient({ configured: false })
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     runCase: async () => assert.fail('cloud case must not run'), WebSocketImpl: class {} })
   assert.equal(report.status, 'blocked')
   assert.equal(report.ownerCloud.configured, false)
@@ -302,7 +308,7 @@ test('preflight HTTP failures retain their closed phase on the report and both u
       if (name === action) throw new Error(code, { cause: new Error('PRIVATE_RESPONSE_BODY https://private.invalid') })
       return original(name, args)
     }
-    const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+    const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
       WebSocketImpl: class {}, runCase: async () => assert.fail('must not allocate') })
     assert.deepEqual(report.failure, { phase, code })
     assert.equal(report.error, code)
@@ -314,15 +320,18 @@ test('preflight HTTP failures retain their closed phase on the report and both u
 })
 
 test('a failed first leg still runs the second fixed model; the account and profiles are cleaned', async () => {
-  const f = mainClient(), legs = []
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const f = mainClient(), legs = [], sources = []
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => {
-      legs.push(input.harness)
+      legs.push(input.harness); sources.push(input.source)
       assert.equal(input.profile.model.model, MODELS[input.harness]); assert.equal(input.profile.model.source.kind, 'subscription')
       assert.equal(input.scope.ownerId, OWNER); assert.equal(input.scope.adminId, ADMIN)
       return { harness: input.harness, status: legs.length === 1 ? 'failed' : 'partial', cleanup: { status: 'passed', errors: [] } }
     } })
   assert.deepEqual(legs, ['claude_code', 'codex'])
+  assert.deepEqual(report.source, { path: sourcePath, sha256: sha(sourceText) })
+  assert.match(sources[0].excerpt, /^export function threadMachineLifecycleDecision\(/)
+  assert.ok(sourceText.endsWith(sources[0].excerpt))
   assert.equal(report.status, 'failed')
   assert.equal(f.profiles.length, 2)
   assert.equal(f.calls.filter(call => call.method === 'DELETE').length, 2)
@@ -335,7 +344,7 @@ test('global source drift blocks new cases but never blocks profile archive, wor
   const f = mainClient(), originalJson = f.client.json
   let changed = false, cases = 0
   f.client.json = (path, init) => path === '/api/version' && changed ? { build: 'e'.repeat(40) } : originalJson(path, init)
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => {
       cases++; changed = true
       return { harness: input.harness, status: 'partial', cleanup: { status: 'passed', errors: [] } }
@@ -349,7 +358,7 @@ test('global source drift blocks new cases but never blocks profile archive, wor
 
 test('cleanup failure is explicit and makes the overall result fail', async () => {
   const f = mainClient({ errorOnArchive: true })
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => ({ harness: input.harness, status: 'partial', cleanup: { status: 'passed', errors: [] } }) })
   assert.equal(report.status, 'failed'); assert.equal(report.cleanup.status, 'failed')
   assert.ok(report.cleanup.errors.every(error => error.code === 'lifecycle_failed'))
@@ -358,7 +367,7 @@ test('cleanup failure is explicit and makes the overall result fail', async () =
 
 test('a failed case entry preserves its owned Bot and marks absent cleanup receipt as failed', async () => {
   const f = mainClient()
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async () => { throw new Error('PRIVATE_ENTRY_ERROR') } })
   assert.ok(report.cases[0].bot.id && report.cases[0].profileId && report.cases[0].cleanup.status === 'failed'
     && report.cases[0].cleanup.errors[0].code === 'lifecycle_cleanup_receipt_missing')
@@ -381,7 +390,7 @@ test('a lost dispatch response and empty discovery leave cleanup unconfirmed and
     if (action === 'agents.pollIssueThreads') return { threads: [] }
     return originalRpc(action, args)
   }
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {} })
   assert.equal(dispatches, 1)
   assert.equal(report.cases[0].dispatchAttempted, true)
@@ -399,7 +408,7 @@ test('a lost dispatch response and empty discovery leave cleanup unconfirmed and
 
 test('lost Profile create response is recovered by its exact request ID and archived before the other leg', async () => {
   const f = mainClient({ loseFirstProfileResponse: true }), legs = []
-  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now, readSource: async () => SOURCE_FILE,
+  const report = await runThreadLifecycle(readOptions(env), { env, createClient: () => f.client, now,
     WebSocketImpl: class {}, runCase: async input => {
       legs.push(input.harness)
       assert.ok(f.calls.some(call => call.path === `/api/factory/agent-profiles/${f.profiles[0].id}` && call.method === 'DELETE'))
@@ -615,7 +624,7 @@ function lifecycleClient({ providerBlocked = false, changedSession = false, drif
 }
 
 async function runFixture(f) {
-  return runLifecycleCase({ client: f.client, botId, profile, scope, harness: 'claude_code', sourceCommit: SOURCE, source: SOURCE_FILE,
+  return runLifecycleCase({ client: f.client, botId, profile, scope, harness: 'claude_code', sourceCommit: SOURCE, source: { path: sourcePath, sha256: sha(sourceText), excerpt: sourceText },
     caseId: f.fixed.caseId, markerValue: f.fixed.markerValue, now, pin: f.pin, wait: f.wait, observeProvider: f.observeProvider, signal: f.signal })
 }
 
@@ -729,7 +738,7 @@ test('abort during an awaited pin prevents a new dispatch or answer while cleanu
     return value
   }
   const report = await runThreadLifecycle(readOptions(env), { env, signal: controller.signal, createClient: () => f.client,
-    now, readSource: async () => SOURCE_FILE, WebSocketImpl: class {}, runCase: async () => assert.fail('must not allocate') })
+    now, WebSocketImpl: class {}, runCase: async () => assert.fail('must not allocate') })
   assert.ok(!f.calls.some(call => call.action === 'bots.createBot'))
   assert.equal(report.cases[0].error, 'lifecycle_interrupted')
   assert.equal(report.cleanup.workspaceRestored, true)

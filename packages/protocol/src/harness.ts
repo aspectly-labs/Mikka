@@ -12,17 +12,6 @@ export const SUBSCRIPTION_PREFLIGHT_FAILURES = ["env_not_clean", "cli_missing", 
 export const subscriptionPreflightSchema = z.enum(SUBSCRIPTION_PREFLIGHT_FAILURES)
 export type SubscriptionPreflightFailure = z.infer<typeof subscriptionPreflightSchema>
 
-/**
- * Which harness runs a model (Alex, 2026-10-31): GPT/OpenAI models run on
- * Codex; every other model (Mikka 默认, API-key and custom-provider models
- * included) runs on Claude Code. A per-model override from settings wins.
- */
-export function harnessForModel(model: string, overrides: Readonly<Record<string, Harness>> = {}): Harness {
-  const chosen = overrides[model]
-  if (chosen) return chosen
-  return /^(?:openai\/)?(?:gpt-|o\d|codex)/i.test(model.trim()) ? "codex" : "claude_code"
-}
-
 /** One harness CLI as detected on a device. */
 export const harnessInfoSchema = z.object({
   harness: harnessSchema,
@@ -82,15 +71,3 @@ export const harnessInfoSchema = z.object({
   version: z.string().nullable(),
 })
 export type HarnessInfo = z.infer<typeof harnessInfoSchema>
-
-/**
- * Whether a harness's own report lists a model: a reported id (a CLI model
- * slot) or a slot's resolved model. Null when it reported no models at all (a
- * daemon from before the model probe, or a probe that got no answer). The one
- * rule for "this machine can run this model" (Alex, 2026-11-03: no guessing),
- * used by dispatch on the server and by the cloud daemon before a run starts.
- */
-export function harnessReportsModel(info: Pick<HarnessInfo, "models" | "modelSlots">, model: string): boolean | null {
-  const ids = [...(info.models ?? []), ...(info.modelSlots ?? []).flatMap((slot) => [slot.slot, slot.model])]
-  return ids.length ? ids.includes(model) : null
-}

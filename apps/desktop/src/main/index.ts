@@ -16,33 +16,25 @@ import { connectForUpdate, updateLocalDaemon } from './daemon-update'
 import { deviceEnrollment } from './local-setup'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
-import { startReturnListener, type ReturnListener } from './return-listener'
-import { catchClaudeCallback } from './subscription-callback'
 import { NotificationCenter } from './notification-center'
 import { appExternalUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision } from './security'
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
 import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
-import { agentHistoryImportResult, desktopTrayState } from '@mikka/protocol/bridge'
+import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
-import { PREVIEW_SCHEME } from '@mikka/protocol/preview'
-import { bundledProtocol } from './bundled-protocol'
+import { bundledProtocol, registerBundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
-import { BundledViewer } from './bundled-viewer'
 import { registerBundledBridge } from './bundled-bridge'
 import { SessionVault } from './session-vault'
 import { ServerDirectory } from './server-directory'
 import { BundledServers } from './bundled-servers'
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
-import { openRepoEditor, openRepoTerminal, repoEditors, revealRepo } from './repo-tools'
-import { agentLogins } from './agent-logins'
-import { agentHistory, readAgentHistory } from './agent-history'
-import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
@@ -65,37 +57,7 @@ const PAGE_ORIGIN = BUNDLED ? RENDERER_ORIGIN : APP_ORIGIN
 // cache across launches, as the hosted http(s) renderer already does.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
-  { scheme: 'mikka-preview', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false } },
 ])
-
-
-/** Reads and uploads a chosen local transcript in main. The renderer receives only the import result. */
-async function importAgentHistory(sourceId: unknown) {
-  const read = await readAgentHistory(sourceId)
-  if (read.status !== 'ok') return { status: read.status }
-  if (!bundledAuth) return { status: 'unavailable' as const }
-  const zh = app.getLocale().toLowerCase().startsWith('zh')
-  const provider = read.transcript.provider === 'claude_code' ? 'Claude Code' : 'Codex'
-  const choice = await messageBox({
-    type: 'question',
-    message: zh ? '导入这段智能体历史？' : 'Import this agent history?',
-    detail: zh ? `${provider} 记录会复制到当前 Mikka 工作区；原文件不会被修改。` : `The ${provider} transcript will be copied into the current Mikka workspace; the original files are not changed.`,
-    buttons: zh ? ['取消', '导入'] : ['Cancel', 'Import'],
-    defaultId: 1,
-    cancelId: 0,
-    noLink: true,
-  })
-  if (choice.response !== 1) return { status: 'cancelled' as const }
-  await bundledAuth.whenRestored()
-  const response = await bundledAuth.request('/api/agent-history/import', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(read.transcript),
-  }).catch(() => null)
-  if (!response?.ok) return { status: 'failed' as const }
-  const parsed = agentHistoryImportResult.safeParse(await response.json().catch(() => null))
-  return parsed.success && parsed.data.status === 'ok' ? parsed.data : { status: 'failed' as const }
-}
 
 app.setName(FLAVOR === 'dev' ? 'Mikka Dev' : 'Mikka')
 // Dev and production never share keychain ciphertext or Chromium state.
@@ -117,8 +79,6 @@ let authTimer: NodeJS.Timeout | null = null
 let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
-let bundledViewer: BundledViewer | null = null
-const previewStore = new PreviewStore()
 /** The server the open page was loaded for; its preload reads `app.serverUrl` once. */
 let shownServer: string | null = null
 let gateWindow: BrowserWindow | null = null
@@ -178,36 +138,6 @@ async function prepareAuth(rawState: unknown): Promise<string> {
   return listener.callback
 }
 
-let returnListener: ReturnListener | null = null
-let returnTimer: NodeJS.Timeout | null = null
-function closeReturnListener(): void {
-  returnListener?.close(); returnListener = null
-  if (returnTimer) { clearTimeout(returnTimer); returnTimer = null }
-}
-
-/**
- * A link the page finishes in the system browser (Plugins → GitHub): a
- * one-shot 127.0.0.1 listener for its return. When it comes, the window comes
- * forward and the page is told the result, then finishes the link itself.
- */
-async function prepareReturn(rawState: string): Promise<string> {
-  closeReturnListener()
-  const listener = await startReturnListener({
-    state: rawState,
-    onReturn: result => {
-      returnListener = null
-      if (returnTimer) { clearTimeout(returnTimer); returnTimer = null }
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      bringToFront()
-      const contents = mainWindow.webContents
-      if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(IPC.appReturned, { state: rawState, result })
-    },
-  })
-  returnListener = listener
-  returnTimer = setTimeout(closeReturnListener, 10 * 60_000)
-  return listener.returnTo
-}
-
 function deliverClick(href: string): void {
   if (gate) { bringToFront(); return }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -235,8 +165,8 @@ const notifications = new NotificationCenter(
       notification.on('click', onClick)
       // The OS answers each one: shown, or refused (macOS and Windows), which is how main learns that
       // notifications for Mikka are switched off in System Settings (Capy's "Notifications … are off" banner).
-      notification.on('show', () => outcome?.shown())
-      notification.on('failed', (_event, error) => outcome?.failed(String(error)))
+      notification.on('show', outcome.shown)
+      notification.on('failed', (_event, error) => outcome.failed(String(error)))
       notification.show()
     },
     setBadge: count => {
@@ -267,17 +197,14 @@ function registerSession(): void {
     callback(permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
   })
   appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
-  appSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    try {
-      if (!BUNDLED && new URL(details.url).origin === APP_ORIGIN) {
-        details.requestHeaders['x-mikka-client'] = 'desktop'
-        details.requestHeaders['x-mikka-client-version'] = APP_VERSION
-        Object.assign(details.requestHeaders, HOSTED_API_HEADERS)
-      }
-    } catch {
-      // A malformed request URL is left untouched; the request still goes out.
+  if (BUNDLED) return
+  appSession.webRequest.onBeforeSendHeaders(({ url, requestHeaders }, callback) => {
+    if (URL.parse(url)?.origin === APP_ORIGIN) {
+      requestHeaders['x-mikka-client'] = 'desktop'
+      requestHeaders['x-mikka-client-version'] = APP_VERSION
+      Object.assign(requestHeaders, HOSTED_API_HEADERS)
     }
-    callback({ requestHeaders: details.requestHeaders })
+    callback({ requestHeaders })
   })
 }
 
@@ -318,7 +245,6 @@ function closeBundledScope(): void {
   pendingClick = null
   resetTray()
   bundledLive?.closeAll()
-  bundledViewer?.closeAll()
   for (const preview of artifactWindows) preview.destroy()
 }
 
@@ -770,10 +696,6 @@ async function start(): Promise<void> {
       const contents = webContents.fromId(owner)
       if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(BUNDLED_IPC.liveEvent, event)
     })
-    bundledViewer = new BundledViewer(bundledAuth, (owner, event) => {
-      const contents = webContents.fromId(owner)
-      if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(BUNDLED_IPC.viewerEvent, event)
-    })
     const auth = bundledAuth
     telemetry = new DesktopTelemetry({
       key: typeof __MIKKA_POSTHOG_KEY__ === 'string' ? __MIKKA_POSTHOG_KEY__ : '',
@@ -793,14 +715,13 @@ async function start(): Promise<void> {
     })
     app.on('render-process-gone', (_event, _contents, details) => reporter.processGone('renderer', details.reason))
     app.on('child-process-gone', (_event, details) => reporter.processGone(['GPU', 'Utility', 'Zygote', 'Sandbox helper', 'Pepper Plugin'].includes(details.type) ? details.type.toLowerCase().replace(' ', '-') : 'unknown', details.reason))
-    registerBundledBridge(bundledAuth, bundledLive, bundledViewer, new BundledServers(bundledAuth, directory, {
+    registerBundledBridge(bundledAuth, bundledLive, new BundledServers(bundledAuth, directory, {
       fetch: (url, init) => backend.fetch(url, init),
       appVersion: APP_VERSION,
       enforceMinimum: app.isPackaged && FLAVOR === 'prod',
     }), telemetry)
-    session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
+    registerBundledProtocol(session.fromPartition(PARTITION), bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
-  session.fromPartition(PARTITION).protocol.handle(PREVIEW_SCHEME, previewProtocol(previewStore))
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
     getLogin: () => app.getLoginItemSettings().openAtLogin,
@@ -819,7 +740,7 @@ async function start(): Promise<void> {
       ? bundledAuth.request(path, init)
       : session.fromPartition(PARTITION).fetch(APP_URL.replace(/\/$/, '') + path, init), APP_ORIGIN),
     openExternal: async url => {
-      await bundledAuth?.whenRestored()
+      await bundledAuth?.restore()
       const server = currentServer()
       const target = appExternalUrl(url, server)
       if (!target) throw new Error('openExternal accepts only app-origin HTTP(S) URLs')
@@ -827,18 +748,8 @@ async function start(): Promise<void> {
       await shell.openExternal(target)
     },
     prepareAuth: BUNDLED ? async () => { throw new Error('Use main-owned bundled sign-in / 请使用桌面登录') } : prepareAuth,
-    prepareReturn,
-    claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
-    repoEditors,
-    openRepoEditor,
-    revealRepo,
-    openRepoTerminal,
-    agentLogins,
-    agentHistory,
-    importAgentHistory,
-    previewHtml: html => previewStore.add(html),
     quota: localQuota,
     notifications,
     openNotificationSettings,
@@ -859,9 +770,9 @@ async function start(): Promise<void> {
   appSettings.apply()
   runActivity = watchLocalRunActivity(active => appSettings?.setActive(active))
   if (app.isPackaged && FLAVOR !== 'dev') {
-    // This app may just have updated: the daemon on this computer updates too, when idle (daemon-update.ts).
+    // Refresh activity even if the local daemon is absent or too old to accept the update request.
     void updateLocalDaemon(FLAVOR, { connect: connectForUpdate({ name: 'mikka-desktop', version: APP_VERSION }) })
-      .then(() => runActivity?.refresh())
+      .then(runActivity.refresh, runActivity.refresh)
     setTimeout(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_DELAY_MS)
     setInterval(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_INTERVAL_MS)
   }
@@ -886,7 +797,6 @@ if (!app.requestSingleInstanceLock()) {
   })
   app.on('before-quit', closeAuthServer)
   app.on('before-quit', () => { tray?.destroy(); tray = null })
-  app.on('before-quit', closeReturnListener)
   app.on('before-quit', () => runActivity?.close())
   app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
   app.on('window-all-closed', () => {

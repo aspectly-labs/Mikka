@@ -9,10 +9,9 @@ import { daemonTestMode, normalizeRepository, remoteKey, repositoryBindingMatche
 import { Daemon } from '../src/main'
 import { runCli } from '../src/cli'
 import { RepositoryCache } from '../src/repositories'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { WorktreeManager } from '../src/worktrees'
-import { worktreeGitWritePaths } from '../src/agents/publish'
-import { runPolicy } from '../src/permissions'
+import { assertRunWorktree } from '../src/agents/publish'
 import { RunContext } from '../src/agents/run-context'
 import { makeRepo, tempDir, waitFor } from './helpers'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -255,28 +254,23 @@ describe('daemon-owned clone cache', () => {
     } finally { await release() }
     expect(await cache.prepare(remote)).toBe(path)
   })
-  it('gives a run its own git metadata and object store, protecting indirection files', async () => {
+  it('admits only a safe run id and a worktree belonging to the selected standard clone', async () => {
     const source = await makeRepo()
     const root = tempDir()
     const cache = new RepositoryCache(join(root, 'repos'))
     const path = await cache.prepare(pathToFileURL(source).href)
     const worktree = await new WorktreeManager(join(root, 'worktrees')).create('git-test', path, await cache.baseRef(pathToFileURL(source).href))
-    const gitWritePaths = await worktreeGitWritePaths(path, worktree, 'git-test')
-    const context = new RunContext({ harness: 'codex', worktree, gitWritePaths, privateDir: root, runDir: join(root, 'run') })
-    // The repository root, as a run declares a repository writable;
-    // `.git/config` and `.git/hooks` stay declared read-only. No file inside `.git` is listed
-    // (each would be its own mount point, and git renames locks over refs).
-    expect(gitWritePaths).toEqual([path])
-    expect(context.policy().allowWrite).toContain(path)
-    expect(context.policy().allowWrite.filter(p => p.startsWith(join(path, '.git')))).toEqual([])
-    expect(context.policy().denyWrite).toEqual(expect.arrayContaining([join(path, '.git', 'config'), join(path, '.git', 'hooks')]))
-    expect(context.policy().denyWrite).toContain(join(context.gitDir, 'commondir'))
-    expect(context.policy().allowWrite).not.toContain(source)
-    const readonly = new RunContext({ harness: 'codex', worktree, gitWritePaths, privateDir: root, runDir: join(root, 'readonly'), policy: { ...runPolicy(undefined), readOnly: true } })
-    // A read-only check writes nothing of the repository, its git dir included.
-    expect(readonly.policy().allowWrite.filter(p => context.gitDir.startsWith(p))).toEqual([])
-    expect(readonly.policy().denyWrite).toContain(path)
-    expect(context.gitDir.startsWith(`${path}/`)).toBe(true)
+    await assertRunWorktree(path, worktree, 'git-test')
+    const context = new RunContext({ harness: 'codex', worktree, privateDir: root, runDir: join(root, 'run') })
+    expect(context.gitDir.startsWith(`${path}/.git/worktrees/`)).toBe(true)
+    await expect(assertRunWorktree(path, worktree, '../unsafe')).rejects.toThrow('Refusing run id')
+    await expect(assertRunWorktree(path, source, 'git-test')).rejects.toThrow('is not a worktree of')
+
+    const bare = join(root, 'bare.git')
+    const other = join(root, 'other')
+    git(root, 'clone', '--bare', source, bare)
+    git(bare, 'worktree', 'add', '--detach', other, 'HEAD')
+    await expect(assertRunWorktree(bare, other, 'git-test')).rejects.toThrow('is not a standard clone')
   })
   describe('an empty remote (no commit, no branch)', () => {
     const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -342,7 +336,7 @@ describe('daemon-owned clone cache', () => {
     await daemon.supervisor.idle()
     await waitFor(() => daemon.status().pendingUploads === 0)
     expect(server.repos.size).toBe(0)
-    expect(server.devices.get('device-no-repos')?.credential).toBe('isolated-test-token')
+    expect(server.registration?.credential).toBe('isolated-test-token')
     expect(daemon.supervisor.get(runId).state).toBe('succeeded')
     expect(server.runs.get(runId)?.completion?.report.publish?.commit).toMatch(/^[a-f0-9]{40}$/)
     expect(git(source, 'worktree', 'list').split('\n')).toHaveLength(1)
@@ -402,7 +396,7 @@ describe('daemon-owned clone cache', () => {
     writeFileSync(join(first.worktree!, 'draft.txt'), 'uncommitted')
     const continuation = { ...work, continuesRunId: first.runId, resumeSessionId: first.sessionId!, followUp: 'Continue' }
     const next = await finish(server.queueRun(deviceId, continuation))
-    expect(next).toMatchObject({ state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
+    expect(next).toMatchObject({ issueId: null, threadId, state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
     expect(readFileSync(join(next.worktree!, 'draft.txt'), 'utf8')).toBe('uncommitted')
     const other = crypto.randomUUID()
     const refused = await finish(server.queueRun(deviceId, { ...continuation, threadId: other }))
@@ -410,7 +404,6 @@ describe('daemon-owned clone cache', () => {
     const isolated = await finish(server.queueRun(deviceId, { ...work, threadId: other }))
     expect(git(isolated.worktree!, 'rev-parse', '--git-common-dir')).not.toBe(git(first.worktree!, 'rev-parse', '--git-common-dir'))
     expect(existsSync(join(isolated.worktree!, 'draft.txt'))).toBe(false)
-    expect(server.issueStatus.size).toBe(0)
-    expect(server.issueOwner.size).toBe(0)
+    expect(isolated).toMatchObject({ issueId: null, threadId: other })
   }, 45000)
 })

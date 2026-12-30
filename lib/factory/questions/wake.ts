@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -7,24 +8,17 @@ import { FactoryError } from '../contract'
 import { factoryEventId } from '../event-id'
 import { factoryChanged } from '../../live/factory'
 import { questionExecutionContinuation } from './execution-continuation'
-import type { FactoryTask, createFactoryStore } from '../store'
+import type { FactoryTask } from '../store'
+import type { QuestionWake } from './schema'
 
 type Actor = { userId: string; workspaceId: string }
-export type QuestionWake = { eventId: string; generation: string }
 type Receipt = QuestionWake & { tries: number; state: 'pending' | 'started' | 'blocked'; nextAt: string; workflowRunId?: string; submittedWorkflowId?: string; previousGeneration?: string }
-export const QUESTION_WAKE_MAX_TRIES = 3
+const QUESTION_WAKE_MAX_TRIES = 3
 const WAKE_WINDOW = 2 * 60_000
 const FAILURE = 'Original session could not start'
 
-/** The existing Factory event log holds only this child's launch receipt. It
- * is not a second run queue and never changes the answer, run or attempt. */
-export const questionWakeRuntime = {
-  store: async (botId: string | null): Promise<ReturnType<typeof createFactoryStore>> => (await import('../runtime')).factoryRuntimeForBot(botId).store,
-  enqueue: async (actor: Actor, runId: string, wake: QuestionWake) => {
-    const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
-    return (await start(factoryCloudStageHandoff, [actor, null, runId, false, wake])).runId
-  },
-  status: async (workflowRunId: string): Promise<string> => (await import('workflow/api')).getRun(workflowRunId).status,
+async function questionStore(botId: string | null) {
+  return (await import('../runtime')).factoryRuntimeForBot(botId).store
 }
 
 async function identity(pool: Pool, userId: string, runId: string) {
@@ -70,11 +64,8 @@ async function receipt(tx: Pick<Pool, 'query'> | PoolClient, task: FactoryTask, 
   return (await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventIdFor(task, runId)])).rows[0] as { request: Record<string, unknown>; result: Receipt } | undefined
 }
 async function transaction<T>(pool: Pool, userId: string, target: { taskId: string; botId: string | null }, work: (tx: PoolClient) => Promise<T>) {
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  })
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, () =>
+    withPoolTransaction(pool, work))
 }
 
 /** At most three unattended generations. A lost enqueue acknowledgement may
@@ -83,7 +74,7 @@ async function transaction<T>(pool: Pool, userId: string, target: { taskId: stri
 export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string, runId: string, now = new Date(), manual?: { sessionId: string; generation: string }) {
   const found = await identity(pool, userId, runId)
   if (!found) return { handled: false, launched: false, recognized: false }
-  const store = await questionWakeRuntime.store(found.botId)
+  const store = await questionStore(found.botId)
   let observedTask: FactoryTask
   try { observedTask = await transaction(pool, userId, found, tx => store.readTask(tx, userId, found.taskId)) }
   catch (error) {
@@ -96,7 +87,7 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
   // that it ended; retain this generation and retry the observation later.
   let terminal = !workflowId
   if (workflowId) {
-    try { terminal = ['completed', 'failed', 'cancelled'].includes(await questionWakeRuntime.status(workflowId)) }
+    try { terminal = ['completed', 'failed', 'cancelled'].includes(await (await import('workflow/api')).getRun(workflowId).status) }
     catch { terminal = false }
   }
   const launch = await transaction(pool, userId, found, async tx => {
@@ -135,7 +126,8 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
   })
   if (!launch) return { handled: launch !== false, launched: false, recognized: true }
   try {
-    const submittedWorkflowId = await questionWakeRuntime.enqueue(launch.actor, runId, launch.wake)
+    const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
+    const { runId: submittedWorkflowId } = await start(factoryCloudStageHandoff, [launch.actor, null, runId, false, launch.wake])
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
   } catch {
@@ -150,7 +142,7 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
 export async function claimQuestionWake(pool: Pool, actor: Actor, runId: string, wake: QuestionWake, workflowRunId: string) {
   const found = await identity(pool, actor.userId, runId)
   if (!found) return false
-  const store = await questionWakeRuntime.store(found.botId)
+  const store = await questionStore(found.botId)
   return transaction(pool, actor.userId, found, async tx => {
     const task = await store.lockTask(tx, actor.userId, found.taskId)
     const row = await scope(tx, task, runId, false)
@@ -213,7 +205,7 @@ export async function questionWakeOwnsWorkflow(pool: Pool, actor: Actor, runId: 
 export async function questionWakeFailure(pool: Pool, userId: string, runId: string): Promise<{ generation: string; error: string } | null> {
   const found = await identity(pool, userId, runId)
   if (!found) return null
-  const store = await questionWakeRuntime.store(found.botId)
+  const store = await questionStore(found.botId)
   return transaction(pool, userId, found, async tx => {
     // This projection reads committed state; mutation paths retain their row locks.
     const task = await store.readTask(tx, userId, found.taskId), row = await scope(tx, task, runId, true, false)
@@ -231,7 +223,7 @@ export async function retryQueuedQuestionWake(pool: Pool, actor: { userId: strin
   if (!result.launched) {
     const found = await identity(pool, actor.userId, runId)
     if (!found) throw new FactoryError('factoryQuestionContinuationUnavailable')
-    const store = await questionWakeRuntime.store(found.botId)
+    const store = await questionStore(found.botId)
     const task = await transaction(pool, actor.userId, found, tx => store.readTask(tx, actor.userId, found.taskId)), saved = await receipt(pool, task, runId)
     // Concurrent clicks observing one failed generation acknowledge its one
     // already reserved successor; they never reserve a second successor.

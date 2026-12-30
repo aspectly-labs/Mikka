@@ -26,7 +26,7 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) { que
 
 test('five issue-list snapshots: v2 proves the writer and repeated delivery are already covered', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pollIssues } = await import('../app/actions/issues')
-  const { heldRevision } = await import('../lib/live/revisions')
+  const { liveRevisionKey } = await import('../lib/live/revisions')
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
@@ -77,7 +77,7 @@ test('five issue-list snapshots: v2 proves the writer and repeated delivery are 
       const reads = snapshots.map(() => 0)
       for (const delivery of [1, 2]) {
         const uncovered = snapshots.flatMap((snapshot, index) => {
-          const held = heldRevision(snapshot, key.kind, key.id)
+          const held = snapshot.live?.revisions?.[liveRevisionKey(key.kind, key.id.toLowerCase())]
           return key.rev && held && held >= key.rev ? [] : [index]
         })
         assert.deepEqual(uncovered, version === 1 ? [0, 1, 2, 3, 4] : delivery === 1 ? [1, 2, 3, 4] : [])
@@ -174,8 +174,8 @@ test('prepared owner-list revisions share one PostgreSQL read without duplicate 
   await workspacePool.query(`insert into mikka_workspace_members("workspaceId","userId",name,email,role) values($1,$2,$2,$3,'admin')`, [homeId, owner, `${owner}@example.invalid`])
   await workspacePool.query(`insert into mikka_workspaces(id,"userId",name,kind) values($1,$2,'Shared','team')`, [teamId, owner])
   await workspacePool.query(`insert into mikka_workspace_members("workspaceId","userId",name,email,role) values($1,$2,$2,$3,'admin')`, [teamId, owner, `${owner}@example.invalid`])
-  const kinds = ['task_run_list', 'thread_list', 'bot_chat_list'] as const
-  const plan = ['task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'coordinator.pollBotChatSummaries', 'issues.syncIssueList'] as const
+  const kinds = ['task_run_list', 'thread_list'] as const
+  const plan = ['task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'issues.syncIssueList'] as const
   await bumpLiveRevisions(pool, [...kinds.map(kind => ({ kind, id: homeId })), { kind: 'issue_list', id: homeId }, { kind: 'issue_list', id: teamId }])
   const measure = async (selected: string, planned: boolean) => {
     const statements: { refs: number; rows: number; rowJsonBytes: number }[] = []
@@ -206,7 +206,7 @@ test('prepared owner-list revisions share one PostgreSQL read without duplicate 
     assert.equal(before.homeQueries, 1); assert.equal(after.homeQueries, 1)
     assert.equal(before.statements.length, 2)
     assert.equal(after.statements.length, selected === homeId ? 1 : 2)
-    const expected = selected === homeId ? 4 : 5
+    const expected = selected === homeId ? 3 : 4
     for (const sample of [before, after]) {
       assert.equal(sample.statements.reduce((sum, row) => sum + row.refs, 0), expected)
       assert.equal(sample.statements.reduce((sum, row) => sum + row.rows, 0), expected)
@@ -221,7 +221,6 @@ test('authorized selected-workspace revision plan co-reads exactly the requested
   const { pool } = await import('../lib/db')
   const context = await import('../lib/desktop-rpc/read-batch-context')
   const { bumpLiveRevisions } = await import('../lib/live/revisions')
-  const readWorkspace = context.readBatchWorkspaceRevisions ?? ((database: Parameters<typeof context.readBatchRevisions>[0], refs: Parameters<typeof context.readBatchRevisions>[1]) => context.readBatchRevisions(database, refs))
   const teamId = randomUUID(), ownerId = `workspace-revision-${randomUUID()}`
   const kinds = ['thread_list', 'task_run_list', 'issue_list'] as const
   const plan = ['task-runs.syncThreadList', 'task-runs.pollTaskRuns', 'issues.syncIssueList'] as const
@@ -233,10 +232,10 @@ test('authorized selected-workspace revision plan co-reads exactly the requested
         const result = await pool.query(sql, values)
         statements.push({ refs: values[0].length, rows: result.rows.length, rowJsonBytes: Buffer.byteLength(JSON.stringify(result.rows)) })
         return result
-      } } as unknown as Parameters<typeof context.readBatchRevisions>[0]
+      } } as unknown as Parameters<typeof context.readBatchWorkspaceRevisions>[0]
       const values = await context.withReadBatchContext(async () => {
         const reads = []
-        for (const kind of kinds) reads.push(await readWorkspace(database, [{ kind, id: teamId }], { ownerId, workspaceId: teamId }))
+        for (const kind of kinds) reads.push(await context.readBatchWorkspaceRevisions(database, [{ kind, id: teamId }], { ownerId, workspaceId: teamId }))
         return reads
       }, planned ? plan : [])
       return { statements, values }

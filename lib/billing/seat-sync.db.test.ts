@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, updateMemberAs } from '../../tests/support/workspace-admin-db'
 
 type StripeRequestRecord = { method: string; path: string; body: URLSearchParams | null }
 
@@ -63,10 +63,9 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
   t.after(() => Promise.allSettled([pool.end(), workspacePool.end()]))
 
   const { applyStripeEvent, planCheckoutUrl } = await import('./service')
-  const { activeSeatCountForBillingAccount, syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace, syncPerSeatSubscriptionQuantity } = await import('./seat-sync')
+  const { activeSeatCountForBillingAccount, syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace, drainSeatSyncOutboxForAccount } = await import('./seat-sync')
   const { createOrganization, attachOrganizationWorkspace, addOrganizationMember, removeOrganizationMember } = await import('@/lib/governance/organizations')
   const { setOrganizationBillingAccount } = await import('./organization-account')
-  const { removeMember } = await import('@/lib/workspace-admin/members')
 
   const makeMockStripe = (options: {
     subscriptions?: Map<string, { id: string; customer: string; status: string; workspaceId: string; priceId: string; itemId: string; quantity: number }>
@@ -277,7 +276,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.deepEqual(entRow, { billingPlan: 'enterprise', seats: 2, stripePriceId: PRICE_ENT })
 
     // per_workspace Pro plan is untouched by seat sync even with 2 active members.
-    const proSync = await syncPerSeatSubscriptionQuantity(proWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    const proSync = await drainSeatSyncOutboxForAccount(proWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
     assert.deepEqual(proSync, { synced: false, reason: 'not_per_seat' })
     assert.equal(stripe.requests.filter(r => r.method === 'POST' && r.path.startsWith('subscription_items/')).length, 0)
   })
@@ -386,7 +385,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
 
     // Unchanged repeat sync is a zero-POST no-op.
     const postCountBefore = stripe.requests.filter(r => r.method === 'POST' && r.path === `subscription_items/${orgItemId}`).length
-    const noop = await syncPerSeatSubscriptionQuantity(billingWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    const noop = await drainSeatSyncOutboxForAccount(billingWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
     assert.deepEqual(noop, { synced: false, reason: 'unchanged', seats: 5 })
     assert.equal(stripe.requests.filter(r => r.method === 'POST' && r.path === `subscription_items/${orgItemId}`).length, postCountBefore)
 
@@ -437,9 +436,9 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       { env: TEST_ENV, fetchImpl: stripe.fetchImpl },
     )
 
-    // Calling syncPerSeatSubscriptionQuantity inside a workspaceDb transaction fails closed immediately.
+    // Calling drainSeatSyncOutboxForAccount inside a workspaceDb transaction fails closed immediately.
     await assert.rejects(
-      () => workspaceDb.transaction(() => syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })),
+      () => workspaceDb.transaction(() => drainSeatSyncOutboxForAccount(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })),
       /billing_seat_sync_inside_transaction/,
     )
 
@@ -451,8 +450,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal(itemReq?.body?.get('proration_behavior'), 'create_prorations')
   })
 
-  // 5) Workspace removeMember commits cleanly even when Stripe is returning 503.
-  await t.test('Stripe outage during per_seat sync never breaks workspace member removal', async () => {
+  await t.test('a Stripe outage leaves seat sync pending after a committed suspension', async () => {
     const ownerId = await seedUser(fixture, 'ws-seat-outage-owner')
     const memberId = await seedUser(fixture, 'ws-seat-outage-member')
     const ws = await seedWorkspace(fixture, ownerId, [
@@ -472,9 +470,8 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       { env: TEST_ENV, fetchImpl: stripe.fetchImpl },
     )
 
-    // Remove member succeeds (with runtimeEnv unconfigured in default test env, and wrapper tolerates 503 explicitly).
-    const removed = await removeMember(ownerId, ws.id, memberId)
-    assert.equal(removed.removed, true)
+    const result = await updateMemberAs(ownerId, { workspaceId: ws.id, userId: memberId, role: 'member', status: 'suspended' })
+    assert.equal(result.ok, true)
     await assert.doesNotReject(() => syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }))
     assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
 

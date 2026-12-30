@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ThreadGroup } from '../thread-groups'
 
 /**
  * An Agent Profile's own mark (Alex, 2026-11-10): a small dotted glyph that says
@@ -17,70 +16,10 @@ export const PROFILE_COLORS = ['blue', 'teal', 'emerald', 'violet', 'pink'] as c
 export type ProfileColor = (typeof PROFILE_COLORS)[number]
 export type ProfileMarkValue = { icon: ProfileGlyph; color: ProfileColor }
 
-/**
- * The four visual states of a ProfileMark (Figma "Chat+右栏" section 21, #2932):
- * `working` animates in the Profile's own colour, `idle` is still in the same colour,
- * `needs-you` switches to warning (always paired with text), `failed` to destructive (always paired with text).
- */
-export const PROFILE_MARK_STATES = ['working', 'idle', 'needs-you', 'failed'] as const
-export type ProfileMarkState = (typeof PROFILE_MARK_STATES)[number]
-
-/** A run's status labels (运行中 / 等你 / 完成 / 失败 / 排队): the sub-agent card's, and the source of its ProfileMark state. */
-export const RUN_MARK_STATUSES = ['working', 'needs-you', 'done', 'failed', 'queued'] as const
-export type RunMarkStatus = (typeof RUN_MARK_STATUSES)[number]
-
-const QUEUED_STATUSES = new Set(['queued', 'preparing'])
-const WORKING_STATUSES = new Set(['working', 'running', 'finishing'])
-const NEEDS_YOU_STATUSES = new Set(['waiting-on-you', 'waiting_on_you', 'waiting_input', 'waiting', 'needs-you', 'needs_you', 'paused'])
-const FAILED_STATUSES = new Set(['failed', 'error', 'blocked'])
-const IDLE_STATUSES = new Set(['idle'])
-
-/**
- * One run's status label from its own fields: queued, working, needs you (waiting on an answer, paused, or ended on a
- * question), failed, or done once it has ended. The one mapping behind both the label and the mark (Figma 1356:5208).
- */
-export function runMarkStatusOf(run: { status?: string | null; outcome?: string | null; stopReason?: string | null }): RunMarkStatus {
-  const status = run.status?.trim().toLowerCase() ?? ''
-  const outcome = run.outcome?.trim().toLowerCase() ?? ''
-  if (QUEUED_STATUSES.has(status)) return 'queued'
-  if (WORKING_STATUSES.has(status)) return 'working'
-  if (NEEDS_YOU_STATUSES.has(status) || outcome === 'needs_input' || run.stopReason === 'asked_human') return 'needs-you'
-  if (FAILED_STATUSES.has(status) || outcome === 'failed' || outcome === 'blocked') return 'failed'
-  return 'done'
-}
-
-/** The ProfileMark state a status label draws (section 21): queued and done rest, still, in the Profile's own colour. */
-export function profileMarkStateOfStatus(status: RunMarkStatus): ProfileMarkState {
-  return status === 'working' ? 'working' : status === 'needs-you' ? 'needs-you' : status === 'failed' ? 'failed' : 'idle'
-}
-
-/** Shared status-to-ProfileMarkState mapping for sidebar rows, thread headers, task cards and sub-agent cards. */
-export function profileMarkStateOf(input: {
-  status?: string | null
-  outcome?: string | null
-  stopReason?: string | null
-  waiting?: boolean
-  group?: ThreadGroup | null
-}): ProfileMarkState {
-  if (input.waiting) return 'needs-you'
-  if (input.group) {
-    if (input.group === 'running') return 'working'
-    if (input.group === 'waiting') return 'needs-you'
-    if (input.group === 'blocked') return 'failed'
-    return 'idle'
-  }
-  if (IDLE_STATUSES.has(input.status?.trim().toLowerCase() ?? '')) return 'idle'
-  return profileMarkStateOfStatus(runMarkStatusOf(input))
-}
-
-/** `needs-you` and `failed` must always appear with adjacent state text, never colour alone (Figma 1346:5024). */
-export const profileMarkStateRequiresText = (state: ProfileMarkState): boolean =>
-  state === 'needs-you' || state === 'failed'
-
 /** The built-in Default profile's fixed mark. */
 export const DEFAULT_PROFILE_MARK: ProfileMarkValue = { icon: 'square', color: 'blue' }
 
-export const profileGlyphSchema = z.enum(PROFILE_GLYPHS)
+const profileGlyphSchema = z.enum(PROFILE_GLYPHS)
 const profileColorSchema = z.enum(PROFILE_COLORS)
 /** What a save may send: a closed id, or null to fall back to the derived default. */
 export const profileMarkInputSchema = z.strictObject({ icon: profileGlyphSchema.nullable().optional(), color: profileColorSchema.nullable().optional() })
@@ -90,7 +29,7 @@ const isGlyph = (value: unknown): value is ProfileGlyph => typeof value === 'str
 const isColor = (value: unknown): value is ProfileColor => typeof value === 'string' && (PROFILE_COLORS as readonly string[]).includes(value)
 /** Colours before 2026-11-20, still in frozen runs and admitted by the column during a deploy: each keeps a colour of its own. */
 const LEGACY_COLORS: Readonly<Record<string, ProfileColor>> = { ink: 'blue', graphite: 'violet' }
-export const storedProfileColor = (value: unknown): ProfileColor | undefined =>
+const storedProfileColor = (value: unknown): ProfileColor | undefined =>
   isColor(value) ? value : typeof value === 'string' ? LEGACY_COLORS[value] : undefined
 
 /** Responsibility words, English and Chinese; on a tie of position the earlier entry wins. */

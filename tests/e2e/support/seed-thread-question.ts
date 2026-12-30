@@ -17,7 +17,7 @@ if (!['localhost', '127.0.0.1'].includes(target.hostname) || !target.pathname.en
 const pool = new Pool({ connectionString: target.toString(), max: 1 })
 const authorize = async (u: string, i: string, tx: PoolClient) => (await tx.query('SELECT id FROM issues WHERE id=$1 AND "userId"=$2', [i, u])).rowCount === 1
 const store = createFactoryStore(pool, authorize, null, factoryTestLifecycle)
-const questions = createFactoryQuestions(pool, authorize, store, async () => { throw new Error('seed cannot dispatch') })
+const questions = createFactoryQuestions(pool, store, async () => { throw new Error('seed cannot dispatch') })
 async function main() {
   try {
     const { dispatchFactoryRun } = await import('../../../lib/factory/server')

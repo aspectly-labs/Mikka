@@ -10,11 +10,10 @@ const client = { query: async (query: string) => { trace.push(query); return { r
 const run = { id: 'run', userId: 'owner', botId: 'bot' }
 const originalReport = { ...emptyRunReport(), execution: {} } as ReturnType<typeof emptyRunReport>
 const sanitized = { ...emptyRunReport(), summary: 'Validated evidence' }
-let mountError: Error | null = null, monitorError: Error | null = null, questionError: Error | null = null
+let mountError: Error | null = null, questionError: Error | null = null
 const authorizeEvaluation = async () => true
 const validateExecution = async () => {}
 const mount = mock.fn(async (..._args: unknown[]) => { trace.push('mount'); if (mountError) throw mountError; return sanitized })
-const monitor = mock.fn(async () => { trace.push('monitor'); if (monitorError) throw monitorError })
 const question = (prefix = '') => ({
   settle: mock.fn(async () => { trace.push(prefix + 'settle'); if (questionError) throw questionError }),
   record: mock.fn(async () => { trace.push(prefix + 'record') }),
@@ -28,11 +27,10 @@ const reconcileReviews = mock.fn(async (_database: unknown, _target: { runIds: s
 const sweepWatchdog = mock.fn(async (..._args: unknown[]) => {})
 const activityChanged = mock.fn((_executor: object, _runId: string) => {})
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
-stub('./self-improvement/registry.ts', { lockSkillScope: async () => {} })
 stub('./self-improvement/skill-mounts.ts', { recordCompletionSkillMount: mount })
 stub('./self-improvement/server.ts', { skillEvaluations: { authorizeEvaluation, validateExecution } })
 stub('./issue-access.ts', { issueForUser: async () => ({ id: 'issue' }) })
-stub('./factory/server.ts', { factoryMonitor: { probeRun: monitor }, factoryQuestions: questions })
+stub('./factory/server.ts', { factoryQuestions: questions })
 stub('./factory/runtime.ts', { factoryRuntimeForBot: runtime })
 stub('./factory/watchdog.ts', { sweepFactoryWatchdog: sweepWatchdog })
 stub('./factory/activity-live.ts', { taskActivityChanged: activityChanged })
@@ -43,8 +41,8 @@ let effects: typeof import('./run-completion-effects')
 const environment = { routing: process.env.MIKKA_FACTORY_ROUTING_ENABLED, lifecycle: process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED }
 before(async () => { effects = await import('./run-completion-effects') })
 beforeEach(() => {
-  trace.length = 0; mountError = null; monitorError = null; questionError = null
-  for (const fn of [mount, monitor, questions.settle, questions.record, scopedQuestions.settle, scopedQuestions.record, runtime, reconcileRun, dbPool.query, sweepWatchdog, reconcileReviews, activityChanged]) fn.mock.resetCalls()
+  trace.length = 0; mountError = null; questionError = null
+  for (const fn of [mount, questions.settle, questions.record, scopedQuestions.settle, scopedQuestions.record, runtime, reconcileRun, dbPool.query, sweepWatchdog, reconcileReviews, activityChanged]) fn.mock.resetCalls()
   process.env.MIKKA_FACTORY_ROUTING_ENABLED='0'; process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED='0'
 })
 after(() => {
@@ -52,34 +50,24 @@ after(() => {
   if (environment.lifecycle === undefined) delete process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED; else process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = environment.lifecycle
 })
 
-test('skill validation and monitor receive the same transaction and the validated report', async () => {
-  assert.equal(await effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }, true), sanitized)
+test('skill validation returns the validated report within the completion transaction', async () => {
+  assert.equal(await effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }), sanitized)
   const args = mount.mock.calls[0].arguments
   assert.deepEqual(args.slice(0, 5), [client, 'owner', 'run', 'submitted', originalReport])
   assert.equal(args[6], authorizeEvaluation)
   assert.equal(args[7], validateExecution)
-  assert.deepEqual(monitor.mock.calls[0].arguments, ['owner', 'run', client, sanitized])
-  assert.deepEqual(trace, ['mount', 'SAVEPOINT completion_monitor_probe', 'monitor', 'RELEASE SAVEPOINT completion_monitor_probe'])
-})
-
-test('invalid evidence stops before a monitor effect and unexpected probe errors propagate', async () => {
-  mountError = new ImprovementError('sourceMismatch')
-  await assert.rejects(effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }, true), /sourceMismatch/)
   assert.deepEqual(trace, ['mount'])
-  mountError = null; trace.length = 0; monitorError = new Error('database failure')
-  await assert.rejects(effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }, true), /database failure/)
-  assert.deepEqual(trace.slice(-2), ['ROLLBACK TO SAVEPOINT completion_monitor_probe', 'RELEASE SAVEPOINT completion_monitor_probe'])
 })
 
-test('an expected optional Factory rejection rolls back only its savepoint', async () => {
-  monitorError = new FactoryError('factoryMonitorProbeUnavailable')
-  assert.equal(await effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }, true), sanitized)
-  assert.deepEqual(trace.slice(-2), ['ROLLBACK TO SAVEPOINT completion_monitor_probe', 'RELEASE SAVEPOINT completion_monitor_probe'])
+test('invalid skill evidence aborts completion', async () => {
+  mountError = new ImprovementError('sourceMismatch')
+  await assert.rejects(effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report: originalReport }), /sourceMismatch/)
+  assert.deepEqual(trace, ['mount'])
 })
 
 test('ordinary unbound completions do not invoke Factory effects', async () => {
   const report = emptyRunReport()
-  assert.equal(await effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report }, false), report)
+  assert.equal(await effects.prepareRunCompletionEffects(client, run, { stopReason: 'submitted', report }), report)
   await effects.settleRunCompletionEffects(client, run, 'blocked', false)
   assert.deepEqual(trace, [])
   assert.equal(activityChanged.mock.callCount(), 0)

@@ -6,7 +6,8 @@ import { localModelAnswer, localDecision } from './model.mjs'
 export { localModelAnswer, localDecision } from './model.mjs'
 import { MVP_SERVICES } from '../../tests/mvp/isolated-env.mjs'
 
-/** The placeholder for RESEND_API_KEY when the developer set none. Not a credential. */
+export const LOCAL_GITHUB_ACCOUNT_ID = '4242'
+/** The local outbox placeholder. */
 export const LOCAL_RESEND_KEY = 'mikka-local-outbox'
 /** The placeholder LiteLLM service and key; never a live model credential. */
 export const LOCAL_LITELLM_KEY = FAKE_LITELLM_KEY
@@ -27,19 +28,10 @@ async function readJson(request) {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
 }
 
-/**
- * Every local workspace without one gets the card verification and allowance a
- * real workspace gets from Stripe, so Mikka 默认 runs. Returns how many.
- */
-export async function grantLocalCredits(appPool, workspacePool = appPool) {
-  const { rows } = await workspacePool.query('SELECT id FROM mikka_workspaces')
-  if (!rows.length) return 0
-  const ids = rows.map(row => row.id)
-  const granted = await appPool.query(
-    `INSERT INTO hosted_verifications ("workspaceId") SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING RETURNING "workspaceId"`, [ids])
-  await appPool.query(
-    `INSERT INTO hosted_allowances ("workspaceId", remaining) SELECT unnest($1::uuid[]), $2 ON CONFLICT DO NOTHING`, [ids, LOCAL_ALLOWANCE_MICRO_USD])
-  return granted.rowCount
+/** Grant a fixture workspace its initial allowance without topping up prior use. */
+export async function grantLocalCredits(db, workspaceId) {
+  await db.query('INSERT INTO hosted_verifications ("workspaceId") VALUES ($1) ON CONFLICT DO NOTHING', [workspaceId])
+  await db.query('INSERT INTO hosted_allowances ("workspaceId", remaining) VALUES ($1,$2) ON CONFLICT DO NOTHING', [workspaceId, LOCAL_ALLOWANCE_MICRO_USD])
 }
 
 const escape = value => String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)

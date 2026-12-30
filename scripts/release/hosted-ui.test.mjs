@@ -156,7 +156,7 @@ test('official jobs keep private code out of public artifacts and pin desktop to
 })
 
 test('native release admission requires a coherent official identity before credentials or paid work', async () => {
-  for (const [file, job] of [['desktop-release', 'preflight'], ['mobile-next-ios', 'ios'], ['mobile-next-update', 'update'], ['e2b-official-runtime', 'check'], ['e2b-runtime-release', 'recheck'], ['e2b-runtime-release', 'cleanup'], ['e2b-template', 'build'], ['publish-daemon', 'publish']]) {
+  for (const [file, job] of [['desktop-release', 'preflight'], ['e2b-official-runtime', 'check'], ['e2b-runtime-release', 'recheck'], ['e2b-runtime-release', 'cleanup'], ['e2b-template', 'build'], ['publish-daemon', 'publish']]) {
     const workflow = yaml.load(await readFile(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), 'utf8'))
     const allowed = new Function('github', 'needs', 'always', 'inputs', 'contains', 'fromJSON', `return ${workflow.jobs[job].if ?? "true"}`)
     for (const repository of ['alexj11324/Mikka', 'aspectly-labs/Mikka', 'foreign/Mikka']) {
@@ -168,29 +168,6 @@ test('native release admission requires a coherent official identity before cred
           const expected = repository_id === '1427517699' && ((repository === 'alexj11324/Mikka' && repository_owner_id === '183887963') || (repository === 'aspectly-labs/Mikka' && repository_owner_id === '359279274'))
           assert.equal(allowed(github, { recheck: { result: 'success', outputs: {} } }, () => true, { phase: 'promote' },
             (list, item) => list.includes(item), JSON.parse), expected, `${file}:${job}:${JSON.stringify(github)}`)
-        }
-      }
-    }
-  }
-})
-test('native private UI selection rejects unknown owners before reading credentials', async () => {
-  for (const [file, job] of [['mobile-next-ios', 'ios'], ['mobile-next-update', 'update']]) {
-    const workflow = yaml.load(await readFile(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), 'utf8'))
-    const steps = workflow.jobs[job].steps
-    const check = steps.find(step => step.name === 'Validate the selected private UI owner before credential access')
-    assert.ok(check, `${file}: private owner validation is required`)
-    assert.ok(steps.indexOf(check) < steps.findIndex(step => step.uses?.startsWith('Infisical/')), file)
-    const checkout = steps.find(step => step.with?.path === '.hosted-ui')
-    const select = new Function('vars', 'format', `return ${checkout.with.repository.slice(3, -3)}`)
-    assert.equal(workflow.env.MIKKA_HOSTED_UI_GITHUB_OWNER, '${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}')
-    for (const owner of ['', 'alexj11324', 'aspectly-labs', 'foreign']) {
-      for (const uiOwner of ['', 'alexj11324', 'aspectly-labs', 'foreign']) {
-        const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-        const run = () => execFileSync('bash', ['-e', '-c', check.run], { cwd: new URL('../../', import.meta.url), env: { ...process.env, ...env }, stdio: 'pipe' })
-        if ((uiOwner || owner) === 'foreign') assert.throws(run, /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-        else {
-          run()
-          assert.equal(select(env, (_, value) => `${value}/mikka-hosted-ui`), `${uiOwner || owner || 'alexj11324'}/mikka-hosted-ui`)
         }
       }
     }

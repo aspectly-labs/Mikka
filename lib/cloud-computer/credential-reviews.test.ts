@@ -38,8 +38,12 @@ let execute: typeof import('./credential-reviews').executeCredentialOperation
 let services: Awaited<ReturnType<typeof startExternalServices>>
 let sandboxId = ''
 const realFetch = globalThis.fetch
-const savedE2BEnv = { edition: process.env.MIKKA_EDITION, apiUrl: process.env.E2B_API_URL, sandboxUrl: process.env.E2B_SANDBOX_URL, httpVersion: process.env.E2B_HTTP_VERSION }
+const environment = ['MIKKA_EDITION', 'E2B_API_URL', 'E2B_SANDBOX_URL', 'E2B_HTTP_VERSION', 'HTTPS_PROXY', 'https_proxy']
+const savedEnv = environment.map(key => [key, process.env[key]] as const)
 before(async () => {
+  // The SDK receives an explicit proxy even for this loopback service.
+  delete process.env.HTTPS_PROXY
+  delete process.env.https_proxy
   process.env.MIKKA_EDITION = 'community'
   services = await startExternalServices()
   process.env.E2B_API_URL = services.e2bOptions.apiUrl
@@ -65,7 +69,6 @@ before(async () => {
   mock.module('@/lib/secrets/e2b-runtime', { namedExports: {
     environmentSnapshotScope: () => 'team:test',
     sandboxKeyOwner: async () => userId,
-    e2bApiKey: async () => LOCAL_E2B_KEY,
     computerTemplate: () => 'desktop',
     withE2BErrors: async (_owner: string, _creating: boolean, run: () => Promise<unknown>) => run(),
   } })
@@ -77,7 +80,7 @@ before(async () => {
 })
 after(async () => {
   globalThis.fetch = realFetch
-  for (const [key, value] of [['MIKKA_EDITION', savedE2BEnv.edition], ['E2B_API_URL', savedE2BEnv.apiUrl], ['E2B_SANDBOX_URL', savedE2BEnv.sandboxUrl], ['E2B_HTTP_VERSION', savedE2BEnv.httpVersion]] as const) {
+  for (const [key, value] of savedEnv) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }

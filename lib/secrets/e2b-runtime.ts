@@ -23,12 +23,6 @@ export function environmentSnapshotScope(env: Env = runtimeEnv()): string {
   return key ? 'key:' + createHash('sha256').update(key).digest('hex') : 'unconfigured'
 }
 
-/** Credential lookup for callers without an existing provider resource. */
-export async function e2bApiKey(ownerId: string, _platformMissing: string, env: Env = runtimeEnv()): Promise<string> {
-  if (!byoE2BKeyEnabled(env) || env.E2B_API_KEY?.trim()) return environmentSnapshotApiKey(env)
-  return (await import('./e2b')).getUserE2BApiKey(ownerId, env)
-}
-
 /**
  * Who owns a sandbox, from its own record (a bot's cloud computer or a thread machine), so a
  * person opening it never lends their key to someone else's sandbox. Null when it is not ours.

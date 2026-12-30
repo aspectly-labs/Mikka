@@ -98,6 +98,31 @@ export function rpcResult(data) {
   try { return { result: decode(data.result) } } catch { return { failure: 'response_invalid' } }
 }
 
+const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+
+/** Thread commands address the persisted Thread. A run identifies only the
+ * observed attempt, and the owner may already have started another one. */
+export function ownedThreadId(detail, issueId, observedRunId) {
+  const thread = detail?.thread
+  return thread?.ownedByCurrentUser === true && uuid(thread.threadId)
+    && (issueId === null || uuid(issueId)) && thread.issueId === issueId
+    && uuid(observedRunId) && thread.latestRunId === observedRunId ? thread.threadId : null
+}
+
+/** Use the same authenticated action envelope as the browser. The account
+ * owns cookies, origin checking and timeouts. Never report a response body. */
+export async function accountRpc(account, action, args, signal) {
+  const response = await account.request('/api/rpc', {
+    method: 'POST', signal,
+    headers: { ...RPC_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify(rpcBody(action, args)),
+  })
+  if (!response.ok) throw new Error(`RPC ${action}: HTTP ${response.status}`)
+  const decoded = rpcResult(await response.json())
+  if (decoded.failure || decoded.result?.error) throw new Error(`RPC ${action} refused`)
+  return decoded.result
+}
+
 /** The public version document names the Web release's source (`build`) and,
  * where the API is a separate binding, that binding's source (`apiBuild`). The
  * binding can be updated in place without a new Web release

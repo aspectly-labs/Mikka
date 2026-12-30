@@ -7,9 +7,8 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Sandbox } from 'e2b'
-import { anonymousStartupHint, firstAnonymousTask } from '../computer/anonymous-startup-hint'
 import { runChanged } from '../live/panels'
-import { connectForCommitEffects } from '../db/commit-effects'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
 import { captureTraceContext } from '@/lib/tracing/context'
@@ -18,14 +17,13 @@ import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
 import { ComputerError } from '@/lib/computer/store'
 import { computerPermission } from '@/lib/computer/permission'
-import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
 import { type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
-import { readWorkerTail, saveWorkerTail, workerCommand, type RuntimeRefreshPhase } from './thread-worker-logs'
-import { registrationCommand, quoteShell, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
+import { readWorkerTail, saveWorkerTail, type RuntimeRefreshPhase } from './thread-worker-logs'
+import { registrationCommand, type threadWorkerPublication, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import type { WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import type { cloudStartupPhases } from '@/lib/computer/startup-tracing'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
@@ -75,14 +73,15 @@ export type ProvisionContext = {
   workerBroker?: WorkerBootstrapBroker
   portableTransfer: { archive: Awaited<ReturnType<typeof loadTaskWorkspaceArchive>> }
   run?: any; machine?: ThreadMachineRecord; sandbox?: Sandbox
-  anonymousFreshMachine?: boolean; expectedSha?: string; sourceSha?: string
-  officialKind?: CloudTemplateKind | null; origin?: URL; handoff?: string; directory?: string; publish?: string
+  expectedSha?: string; sourceSha?: string
+  officialKind?: CloudTemplateKind | null; origin?: URL
   registrationWaiting?: boolean; onRegistrationOutput?: (chunk: string) => void
 }
 
 export async function abortStoppedQueuedRun(st: ProvisionContext, operationId: string | undefined): Promise<never> {
   const retain = st.standalone && await isTransferredStandaloneMachine(st.client, st.actor, st.runId)
   const stale = await endStopRequestedRun(st.client, st.actor, st.runId, undefined, retain)
+  await st.client.query('COMMIT')
   st.retainedStopAcknowledged = retain
   await afterRunEnded(st.actor.userId, st.runId)
   if (stale) {
@@ -107,17 +106,14 @@ export async function lockPolicyAndQuestions(st: ProvisionContext, opts: { recov
  * No person can watch or take over a thread desktop (decision 1050): the lease is never controlled. */
 export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string, leaseId: string, sandbox: Sandbox, runtime: typeof threadDesktop, budget?: RuntimeBudget) {
   await runtime.startDesktop(sandbox, 1, true, budget)
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
+  await writeTransaction(pool, async client => {
     await client.query("SET LOCAL lock_timeout = '5s'")
     await lockPolicy(client, actor.workspaceId)
     const machine = (await client.query('SELECT "botId",epoch FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\'', [runId, leaseId])).rows[0]
     if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
     const policy = (await client.query('SELECT permission,version FROM workspace_computer_policies WHERE "workspaceId"=$1', [actor.workspaceId])).rows[0]
     await runtime.syncDesktopLease(sandbox, { botId: machine.botId, ownerId: actor.userId, display: 1, epoch: machine.epoch, controlledBy: null, controlUntil: 0, computerAllowed: computerPermission(policy?.permission) === 'allow', policyVersion: Number(policy?.version ?? 0) }, budget)
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  })
 }
 
 /** Maintenance uses the existing answer/recovery receipt for every stage. Lock
@@ -344,7 +340,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
     WHERE "runId"=$1 AND stage IN ('review','verify') AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
-  return { alreadyRunning: false as const, current, definition, handoffStartedAt: issuedCredential.now as Date }
+  return { alreadyRunning: false as const, current, handoffStartedAt: issuedCredential.now as Date }
 }
 
 async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: string, tokenSha256: string, handoffStartedAt: Date) {
@@ -352,8 +348,7 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
   ctx.registrationWaiting = true
   ctx.refreshPhase = ctx.timings.next('worker_register')
   const deadline = Math.min(Date.now() + 30_000, ctx.refreshDeadline ?? Infinity)
-  // boundary-fallback: PostgreSQL LISTEN channel is optional; fall back to 500ms polling loop until registration deadline
-  const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [deviceId]).catch(() => null)
+  const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [deviceId])
   let ready = false
   try {
     do {
@@ -371,8 +366,10 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
   if (!ready) throw new Error('Thread worker did not register')
 }
 
-export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
-  const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
+export async function publishAndRegisterThreadWorker(
+  ctx: ProvisionContext, { handoff, directory, prepare, ...commands }: ReturnType<typeof threadWorkerPublication>,
+): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
+  const { pool, client, actor, runId, leaseId, machine, sandbox } = ctx
   const deviceId = machine!.deviceId ?? randomUUID()
   const repoId = machine!.repoId ?? randomUUID()
   const credential = `orv_${randomBytes(32).toString('base64url')}`
@@ -380,21 +377,18 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
   ctx.refreshPhase = ctx.timings.next('credential_bootstrap')
   const committed = await commitCredentialBootstrap(ctx, deviceId, repoId, tokenSha256)
   if (committed.alreadyRunning) return { runId, state: 'running' }
-  const { current, definition, handoffStartedAt } = committed
+  const { current, handoffStartedAt } = committed
   ctx.refreshPhase = ctx.timings.next('publish_bootstrap')
   const protectionBypass = vercelPreviewProtectionBypass(ctx.origin!.toString())
   const bootstrap = JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: ctx.origin!.toString(),
     traceContext: captureTraceContext({ runId }), tracing: daemonTraceSettings(),
     ...(protectionBypass ? { protectionBypass } : {}) })
   const initialRun = ctx.refreshRuntime ? '' : JSON.stringify({ version: 1, runId, bootstrapSha256: sha256Hex(bootstrap) })
-  const hint = anonymousStartupHint({
-    freshTask: firstAnonymousTask({ created: Boolean(ctx.anonymousFreshMachine), refresh: ctx.refreshRuntime, retained: Boolean(ctx.retainedSandboxId), question: ctx.exactQuestionMachine }, current),
-    runId, bootstrap, kind: current.kind, repository: run.repoPath, definition, userId: actor.userId, botId: current.botId,
-  })
   const uploads = [
-    { path: ctx.handoff!, data: bootstrap }, { path: `${ctx.handoff!}.run`, data: initialRun },
-    { path: `${ctx.handoff!}.claude`, data: definition?.harness === 'claude_code' ? hint : '' },
-    { path: `${ctx.handoff!}.codex`, data: definition?.harness === 'codex' ? hint : '' },
+    { path: handoff, data: bootstrap }, { path: `${handoff}.run`, data: initialRun },
+    // Released brokers validate four manifest entries. Empty sidecars are
+    // their existing representation for a run with no pre-claim hints.
+    { path: `${handoff}.claude`, data: '' }, { path: `${handoff}.codex`, data: '' },
   ]
   if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
   await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
@@ -414,13 +408,10 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
     const publication = ctx.workerBroker?.active
       ? await ctx.workerBroker.result
-      : await sandbox!.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory!} && ${registrationCommand({
-      directory: ctx.directory!, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256,
-      publish: ctx.publish!, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
-      wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
-      start: `runuser -u user -- sh -c ${quoteShell(workerCommand(CLOUD_WORKER_COMMAND))}`,
-      timeoutMs: ctx.refreshBudget ? ctx.refreshBudget(30_000) : 30_000,
-    })}`, { user: 'root', ...runtimeCommandOptions(40_000, ctx.refreshBudget), onStdout: ctx.onRegistrationOutput })
+      : await sandbox!.commands.run(`${prepare} && ${registrationCommand({
+        directory, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256, ...commands,
+        timeoutMs: ctx.refreshBudget ? ctx.refreshBudget(30_000) : 30_000,
+      })}`, { user: 'root', ...runtimeCommandOptions(40_000, ctx.refreshBudget), onStdout: ctx.onRegistrationOutput })
     const messages = publication.stdout.split('\n')
     if (messages.includes(REGISTRATION_LEGACY)) await waitForLegacyWorkerRegistration(ctx, deviceId, tokenSha256, handoffStartedAt)
     else if (!messages.includes(REGISTRATION_COMPLETE)) throw new Error('Thread worker did not register')
@@ -429,7 +420,7 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
     if (!ctx.registrationWaiting) throw error
     const mask = await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })
     // boundary-fallback: saving diagnostic worker log tail must not mask the worker registration timeout error
-    await saveWorkerTail(pool, runId, await readWorkerTail(async () => sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
+    await saveWorkerTail(pool, runId, await readWorkerTail(sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
     throw new Error('Thread worker did not register', { cause: error })
   }
   await ctx.workerBroker?.close()

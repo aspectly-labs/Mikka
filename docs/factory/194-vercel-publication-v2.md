@@ -1,6 +1,6 @@
 # Vercel publication receipt V2
 
-Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service registers Skill activation. Historical Vercel publication receipts remain readable, and the configured V2 monitor verifies them with GET requests. The old write protocol is exercised only by a loopback test fixture.
+Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service [activates Skills](494-approve-and-publish.md). The [Factory ledger](1276-flow-v2.md#historical-monitor-attempts) retains historical Vercel publication receipts.
 
 This document records the historical publication format and its authorization conditions.
 
@@ -70,13 +70,14 @@ Revoked/expired grants, signed-out humans, replaced candidates, stale revisions
 and stopped tasks cannot complete reconciliation. Such an external effect may
 still exist; intervention must inspect it rather than minting a success receipt.
 
-## Receipt and monitor handoff
+## Historical receipt and monitor handoff
 
-`readFactoryPublicationReceiptV2(tx, ownerId, taskId, candidateId)` returns the
+The retired monitor reader returned the
 existing envelope with `version: 2`, the exact action/target/targetEnvironment,
-candidate and publication/approval IDs. It requires a succeeded ledger entry,
-passed publish attempt and consistent current candidate/approval provenance.
-The caller must first authorize and lock the Factory transaction.
+candidate and publication/approval IDs. The caller first authorized and locked
+the Factory transaction. The reader required a successful publication for the
+owner's current candidate, an unrevoked approval and a task that was neither
+cancelled nor revoked.
 
 `verifiedTarget` retains operationId, repository, SHA, reference and observedAt,
 and adds this provider identity:
@@ -96,17 +97,13 @@ provider: {
 `reference` is the immutable HTTPS `*.vercel.app` deployment URL. Moving Git
 aliases and shared production domains cannot identify the candidate. A provider
 READY receipt proves deployment identity, not application health or user acceptance.
-#195 must explicitly adopt V2 and add a production probe tied to this deployment,
-SHA and environment; the legacy V1 reader rejects production. Preview or local
-artifact observations cannot satisfy a production check. This change deliberately
-does not modify #195's validator.
-For real-user production acceptance, #195 must additionally establish that the
-current production domain/alias routes to this deployment; probing only its
-immutable deployment URL does not establish the shared production domain's state.
+[Monitor V2](195-vercel-monitor-v2.md) bound production observations to this
+deployment, SHA and environment. It checked the production alias before and
+after the health probe.
 
 ## Historical protocol verification
 
-The loopback HTTP fixture in `tests/helpers/factory-vercel-publication.ts` exercises the old receipt format, reservation and recovery against disposable test data. It accepts an explicit loopback origin. The application uses the deployment switches and its existing credential for historical read-only observation as documented in [Factory monitor V2](195-vercel-monitor-v2.md). The application’s current build, promotion and rollback owners are documented in the [build source of truth](../operations/build-source-of-truth.md).
+The historical ledger cases in `lib/factory/approval.db.test.ts` seed a deployment receipt directly and verify readback after the deployment writer was retired. The application’s current build, promotion and rollback owners are documented in the [build source of truth](../operations/build-source-of-truth.md).
 
 API references: [create deployment](https://vercel.com/docs/rest-api/deployments/create-a-new-deployment),
 [get deployment](https://vercel.com/docs/rest-api/deployments/get-a-deployment-by-id-or-url),

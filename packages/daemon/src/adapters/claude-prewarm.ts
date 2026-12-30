@@ -69,14 +69,14 @@ export interface ClaudePrewarmBinding {
   readonly policyHash: string | null
 }
 
-/** Input remains private and empty through prewarm, claim, and validation. */
-class ClaimedPromptQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = []
+/** The SDK reads the same user frames for ordinary and claimed sessions. */
+export class ClaudePrompts implements AsyncIterable<SDKUserMessage> {
+  private readonly items: SDKUserMessage[] = []
   private wake: (() => void) | undefined
   private closed = false
   constructor(private readonly sessionId: string) {}
   push(text: string, opts?: { clientComposed?: true }) {
-    if (this.closed) throw Error('Claude prepared session is closed')
+    if (this.closed) throw Error('The Claude session already ended')
     const uuid = randomUUID()
     this.items.push({ type: 'user', uuid, session_id: this.sessionId, parent_tool_use_id: null,
       ...(opts?.clientComposed ? { client_composed: true } : {}),
@@ -84,11 +84,14 @@ class ClaimedPromptQueue implements AsyncIterable<SDKUserMessage> {
     this.wake?.(); this.wake = undefined
     return uuid
   }
-  close() { this.closed = true; this.items = []; this.wake?.(); this.wake = undefined }
+  close() { this.closed = true; this.wake?.(); this.wake = undefined }
+  // A lost claim must discard unread input, even if the SDK is still listening.
+  discard() { this.items.length = 0; this.close() }
   async *[Symbol.asyncIterator]() {
-    while (!this.closed) {
+    for (;;) {
       const item = this.items.shift()
       if (item) yield item
+      else if (this.closed) return
       else await new Promise<void>(resolve => { this.wake = resolve })
     }
   }
@@ -116,10 +119,10 @@ interface PreparedOptions {
 export function prepareClaudeSession(options: PreparedOptions) {
   const binding = Object.freeze({ ...options.binding })
   const lifetime = new AbortController()
-  const prompts = new ClaimedPromptQueue(binding.sessionId)
+  const prompts = new ClaudePrompts(binding.sessionId)
   let state: State = 'preparing', consumed = false, exited = false
   let spare: SpareProcess | undefined, closing: Promise<void> | undefined
-  let verification: Promise<void> | undefined
+  let claimedQuery: Query | undefined, verification: Promise<void> | undefined
   const assertOpen = () => {
     lifetime.signal.throwIfAborted()
     if (state === 'closed' || exited) throw Error('Claude prepared session is closed')
@@ -131,17 +134,17 @@ export function prepareClaudeSession(options: PreparedOptions) {
     spare = value
     // A parked close rejects claimed even if consume was never called.
     void value.claimed.catch(() => undefined)
-    void value.exited.then(() => { exited = true; prompts.close(); abort() })
+    void value.exited.then(() => { exited = true; prompts.discard(); abort() })
     return value
   })
   const cancel = (): Promise<void> => {
     if (closing) return closing
     state = 'closed'
-    prompts.close()
+    prompts.discard()
     // Publish before abort: SDK/lease callbacks may re-enter cancellation.
     closing = Promise.resolve().then(async () => {
       await starting.catch(() => undefined)
-      try { spare?.close() }
+      try { (claimedQuery ?? spare)?.close() }
       finally {
         try { await options.stop() }
         finally {
@@ -197,6 +200,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
         assertOpen()
         if (claimed.sessionId !== binding.sessionId || claimed.cwd !== binding.cwd)
           throw Error('Claude claimed session binding changed')
+        claimedQuery = query
         verification = Promise.resolve().then(() => input.verify(query, lifetime.signal))
         await verification
         assertOpen()

@@ -15,7 +15,7 @@
  */
 import type { z } from 'zod'
 import { deploymentStage } from '../deployment-stage.mjs'
-import { getPublicPosthogHost, getPublicPosthogKey, runtimeEnv, type EnvMap } from '@/lib/env'
+import { runtimeEnv, type EnvMap } from '@/lib/env'
 import {
   createPostHogRuntimeConfigAdapter,
   parseRuntimeConfigJson,
@@ -33,28 +33,24 @@ import {
 export * from './schema'
 export * from './adapters'
 
-export const RUNTIME_CONFIG_REFRESH_MS = 60_000
+const RUNTIME_CONFIG_REFRESH_MS = 60_000
 
 const OVERRIDES = Symbol.for('mikka.runtimeConfigOverrides')
 
 type OverridesMap = Map<RuntimeConfigKey, unknown>
 
 interface RuntimeConfigState {
-  payloads: Record<string, unknown>
+  payloads: Record<string, unknown> | null
   at: number | null
-  loaded: boolean
   pending: Promise<boolean> | null
   adapter: RuntimeConfigAdapter | null
-  epoch: number
 }
 
 const state: RuntimeConfigState = {
-  payloads: {},
+  payloads: null,
   at: null,
-  loaded: false,
   pending: null,
   adapter: null,
-  epoch: 0,
 }
 
 /**
@@ -85,7 +81,7 @@ function isProductionOrDeploymentEnv(env: EnvMap): boolean {
   }
 }
 
-export interface EvaluateRuntimeConfigOptions {
+interface EvaluateRuntimeConfigOptions {
   now?: number
   environment?: RuntimeConfigEnvironment | null
   env?: EnvMap
@@ -181,54 +177,34 @@ export function clearRuntimeConfigOverrides(env: EnvMap = runtimeEnv()): void {
   testOverrides()?.clear()
 }
 
-export interface RefreshRuntimeConfigOptions {
-  adapter?: RuntimeConfigAdapter | null
-  env?: EnvMap
-  token?: string
-  apiHost?: string
-  fetcher?: typeof fetch
-  timeoutMs?: number
-  now?: number
-}
+/** Lazy reads and async callers share the same request and retry window. */
+function refreshIfDue(env: EnvMap, now: number, environment = resolveRuntimeEnvironmentName(env)): boolean | Promise<boolean> {
+  if (state.pending) return state.pending
+  if (!Number.isFinite(now)) return false
+  if (environment === null || (state.at !== null && Math.abs(now - state.at) < RUNTIME_CONFIG_REFRESH_MS)) {
+    return state.payloads !== null
+  }
 
-function resolveAdapter(options: RefreshRuntimeConfigOptions, env: EnvMap): RuntimeConfigAdapter | null {
-  if (options.adapter !== undefined) return options.adapter
-  const customPostHog = options.token !== undefined || options.apiHost !== undefined || options.fetcher !== undefined
-  if (!customPostHog && state.adapter) return state.adapter
-  const token = (options.token ?? getPublicPosthogKey(env)).trim()
-  if (!token || (!customPostHog && typeof fetch !== 'function')) return null
-  return createPostHogRuntimeConfigAdapter({
-    token,
-    apiHost: options.apiHost ?? getPublicPosthogHost(env),
-    fetcher: options.fetcher,
-    timeoutMs: options.timeoutMs,
-  })
-}
-
-function isWarm(now: number): boolean {
-  return state.at !== null && Math.abs(now - state.at) < RUNTIME_CONFIG_REFRESH_MS
-}
-
-function startSingleFlightRefresh(options: RefreshRuntimeConfigOptions, now: number): Promise<boolean> | null {
-  const env = options.env ?? runtimeEnv()
-  if (resolveRuntimeEnvironmentName(env) === null) return null
-  const adapter = resolveAdapter(options, env)
-  if (!adapter) return null
-  const refreshEpoch = state.epoch
+  const adapter = state.adapter ?? createPostHogRuntimeConfigAdapter(env)
+  if (!adapter) return state.payloads !== null
+  const flags = Object.values(RUNTIME_CONFIG_DEFINITIONS).map(definition => definition.flag)
   state.at = state.at === null ? now : Math.max(state.at, now)
-  const work = refreshRuntimeConfig({ ...options, adapter, env, now })
+
+  // Register before invoking the adapter. A reset detaches this request from
+  // both the cache and any subsequent load, even if the response arrives late.
+  const work: Promise<boolean> = Promise.resolve()
+    .then(() => adapter.fetchPayloads({ flags, environment }))
+    .then(payloads => {
+      if (!payloads || state.pending !== work) return false
+      state.payloads = { ...payloads }
+      return true
+    })
     .catch(() => false)
     .finally(() => {
-      if (state.epoch === refreshEpoch && state.pending === work) state.pending = null
+      if (state.pending === work) state.pending = null
     })
   state.pending = work
   return work
-}
-
-function scheduleRefresh(now: number, env: EnvMap): void {
-  if (!Number.isFinite(now)) return
-  if (state.pending || isWarm(now)) return
-  startSingleFlightRefresh({ env }, now)
 }
 
 export interface GetRuntimeConfigOptions {
@@ -249,11 +225,9 @@ export function getRuntimeConfig<K extends RuntimeConfigKey>(
   const defaultEnv = runtimeEnv()
   const env = options.env ?? defaultEnv
   const now = options.now ?? Date.now()
-  if (options.env === undefined || options.env === defaultEnv) {
-    scheduleRefresh(now, defaultEnv)
-  }
-
   const environment = resolveRuntimeEnvironmentName(env)
+  if (env === defaultEnv) void refreshIfDue(env, now, environment)
+
   const allowOverrides = !isProductionOrDeploymentEnv(defaultEnv)
     && (env === defaultEnv || !isProductionOrDeploymentEnv(env))
   if (allowOverrides) {
@@ -263,59 +237,13 @@ export function getRuntimeConfig<K extends RuntimeConfigKey>(
     }
   }
 
-  const raw = Object.hasOwn(state.payloads, definition.flag) ? state.payloads[definition.flag] : undefined
+  const raw = state.payloads && Object.hasOwn(state.payloads, definition.flag) ? state.payloads[definition.flag] : undefined
   return evaluateRuntimeConfigPayload(key, raw, { now, environment })
 }
 
-/**
- * Ensures remote runtime config has completed an initial load (or fresh refresh
- * within `RUNTIME_CONFIG_REFRESH_MS`) for async server entrypoints such as
- * billing catalog and Checkout on a cold container. Joins any in-flight refresh
- * (single-flight), returns immediately when warm or unconfigured, and throttles
- * outage retries for `RUNTIME_CONFIG_REFRESH_MS`.
- */
-export async function ensureRuntimeConfigLoaded(
-  options: RefreshRuntimeConfigOptions = {},
-): Promise<boolean> {
-  if (state.pending) return state.pending
-  const now = options.now ?? Date.now()
-  if (!Number.isFinite(now)) return false
-  if (isWarm(now)) return state.loaded
-  return startSingleFlightRefresh(options, now) ?? state.loaded
-}
-
-/**
- * Fetches fresh payloads from the active adapter and updates the in-memory
- * cache. When the adapter returns `null` or fails, previously cached values
- * are preserved intact.
- */
-export async function refreshRuntimeConfig(options: RefreshRuntimeConfigOptions = {}): Promise<boolean> {
-  const env = options.env ?? runtimeEnv()
-  const adapter = resolveAdapter(options, env)
-  if (!adapter) return false
-
-  const refreshEpoch = state.epoch
-  const flags = Object.values(RUNTIME_CONFIG_DEFINITIONS).map(definition => definition.flag)
-  const environment = resolveRuntimeEnvironmentName(env)
-  if (environment === null) return false
-
-  let payloads: Record<string, unknown> | null
-  try {
-    payloads = await adapter.fetchPayloads({
-      flags,
-      environment,
-      timeoutMs: options.timeoutMs,
-    })
-  } catch {
-    return false
-  }
-
-  if (!payloads || state.epoch !== refreshEpoch) return false
-  const fetchedAt = options.now ?? Date.now()
-  state.payloads = { ...payloads }
-  state.at = state.at === null ? fetchedAt : Math.max(state.at, fetchedAt)
-  state.loaded = true
-  return true
+/** Async entrypoints can await a cold load or join a refresh started by a synchronous read. */
+export async function ensureRuntimeConfigLoaded(options: GetRuntimeConfigOptions = {}): Promise<boolean> {
+  return refreshIfDue(options.env ?? runtimeEnv(), options.now ?? Date.now())
 }
 
 /** Installs or clears a custom runtime-config adapter (e.g. KV/DB or composite). */
@@ -325,10 +253,8 @@ export function setRuntimeConfigAdapter(adapter: RuntimeConfigAdapter | null): v
 
 /** Resets cached remote payloads, refresh throttling, and custom adapter state. */
 export function resetRuntimeConfig(): void {
-  state.epoch += 1
-  state.payloads = {}
+  state.payloads = null
   state.at = null
-  state.loaded = false
   state.pending = null
   state.adapter = null
 }

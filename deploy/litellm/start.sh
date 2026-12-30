@@ -19,4 +19,11 @@ if [ -n "${MIKKA_LITELLM_PRIVATE_CA_FILE:-}" ]; then
   export REQUESTS_CA_BUNDLE="$trust_bundle"
 fi
 
-exec litellm --config /app/config.yaml --port 4000 --host 0.0.0.0
+config=/app/config.yaml
+if [ -n "${MIKKA_LITELLM_MODELS:-}" ]; then
+  # LiteLLM appends the fixed routes and keeps their private gateway settings.
+  config=$(mktemp --suffix=.yaml)
+  printf 'model_list: %s\ninclude: [/app/config.yaml]\n' "$MIKKA_LITELLM_MODELS" > "$config"
+fi
+
+exec litellm --config "$config" --port 4000 --host 0.0.0.0

@@ -1,7 +1,12 @@
 // Shared fixture for the workspace settings DB suites: a throwaway local
 // Postgres (both database targets on one URL) and seed helpers.
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { and, eq, sql } from 'drizzle-orm'
+import { workspaceMembers } from '../../lib/db/workspace-schema'
+import { agentRuns } from '../../lib/db/schema'
 import { registeredTask } from '../helpers/registered-task'
 
 export const dbUrl = process.env.E2E_DATABASE_URL
@@ -27,6 +32,22 @@ export async function seedWorkspace(pool: Pool, ownerId: string, members: Array<
     await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$3,$4,$5,$6)', [id, member.userId, member.userId, `${member.userId}@example.invalid`, member.role, member.status ?? 'active'])
   }
   return { id, name, slug }
+}
+
+export async function updateMemberAs(actorId: string, input: Parameters<typeof import('../../app/actions/workspace').updateWorkspaceMember>[0]) {
+  const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
+  const { actAs } = await import('../../lib/acting-user')
+  const { updateWorkspaceMember } = await import('../../app/actions/workspace')
+  const scope = createRequestScope(new Request('https://mikka.test/api/desktop/rpc'))
+  try { return await runRequestScope(scope, () => actAs(actorId, () => updateWorkspaceMember(input))) }
+  finally { await scope.after.finish() }
+}
+
+/** Historical row absence is distinct from suspension. Never run product side effects here. */
+export async function seedAbsentMembership(pool: Pool, workspaceId: string, userId: string) {
+  const deleted = await drizzle(pool).delete(workspaceMembers)
+    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+  assert.equal(deleted.rowCount, 1)
 }
 
 export async function seedBot(pool: Pool, workspaceId: string, ownerId: string, name = `Bot ${randomUUID().slice(0, 6)}`) {
@@ -58,12 +79,23 @@ export async function seedAgent(pool: Pool, userId: string, harness = 'codex') {
   return id
 }
 
-export async function seedRun(pool: Pool, input: { userId: string; agentId: string; workspaceId?: string; botId?: string | null; issueId?: string | null; status?: string; startedAt?: Date | null; finishedAt?: Date | null }) {
-  const id = randomUUID()
+type RunFixture = Omit<typeof agentRuns.$inferInsert, 'id' | 'status' | 'workspaceId'> & { id?: string; status?: string; workspaceId?: string }
+
+export async function seedRun(pool: Pool, input: RunFixture) {
+  const id = input.id ?? randomUUID()
   const workspaceId = input.workspaceId ?? (!input.botId && !input.issueId ? await seedPersonalWorkspace(pool, input.userId) : null)
-  await pool.query('insert into agent_runs (id,"userId","agentId","workspaceId","botId","issueId",status,"startedAt","finishedAt") values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-    [id, input.userId, input.agentId, workspaceId, input.botId ?? null, input.issueId ?? null, input.status ?? 'succeeded', input.startedAt ?? null, input.finishedAt ?? null])
+  await drizzle(pool).insert(agentRuns).values({ ...input, id, workspaceId, status: sql`${input.status ?? 'succeeded'}` })
   return id
+}
+
+/** Normal work uses the same persisted identity as dispatch. */
+export async function seedWorkRun(pool: Pool, input: RunFixture & { workspaceId: string }) {
+  const { admitWorkThread } = await import('../../lib/threads/store')
+  const threadId = input.threadId ?? await admitWorkThread(drizzle(pool), {
+    workspaceId: input.workspaceId, ownerId: input.userId, issueId: input.issueId ?? null,
+    botId: input.botId ?? null, environmentId: null,
+  })
+  return seedRun(pool, { ...input, threadId })
 }
 
 /** Fixtures explicitly default to a personal tenant; production never backfills by creator. */

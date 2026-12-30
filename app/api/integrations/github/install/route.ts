@@ -2,8 +2,7 @@ import { githubAppInstallUrlFromSlug } from '@/lib/github/install-url'
 import { readGitHubAppConfig } from '@/lib/github/app-config'
 import { beginCloudGitHubInstallation } from '@/lib/github/cloud'
 import { CloudServiceError, cloudErrorStatus } from '@/lib/cloud-services/errors'
-import { hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
-import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError } from '@/lib/primitives/define-route'
+import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 const INSTALL_HEADERS = {
@@ -15,45 +14,39 @@ const GITHUB_INSTALL_PATH_RE = /^\/apps\/[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?\/i
 const SAFE_STATE_RE = /^[A-Za-z0-9._-]{1,256}$/
 
 function isTrustedGitHubInstallUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    if (
-      parsed.protocol !== 'https:'
-      || parsed.origin !== 'https://github.com'
-      || !GITHUB_INSTALL_PATH_RE.test(parsed.pathname)
-      || parsed.username
-      || parsed.password
-      || parsed.hash
-    ) {
-      return false
-    }
-    const keys = [...parsed.searchParams.keys()]
-    if (keys.length === 0) return true
-    if (keys.length === 1 && keys[0] === 'state') {
-      const state = parsed.searchParams.get('state') ?? ''
-      return parsed.searchParams.getAll('state').length === 1 && SAFE_STATE_RE.test(state)
-    }
-    return false
-  } catch {
+  const parsed = URL.parse(raw)
+  if (
+    !parsed
+    || parsed.protocol !== 'https:'
+    || parsed.origin !== 'https://github.com'
+    || !GITHUB_INSTALL_PATH_RE.test(parsed.pathname)
+    || parsed.username
+    || parsed.password
+    || parsed.hash
+  ) {
     return false
   }
+  const keys = [...parsed.searchParams.keys()]
+  if (keys.length === 0) return true
+  if (keys.length === 1 && keys[0] === 'state') {
+    const state = parsed.searchParams.get('state') ?? ''
+    return parsed.searchParams.getAll('state').length === 1 && SAFE_STATE_RE.test(state)
+  }
+  return false
 }
 
 export const GET = defineRoute(
   {
     route: '/api/integrations/github/install',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: (reason, { requestId }) => reason === 'unauthenticated'
+      ? routeJson({ error: 'authRequired' }, 401)
+      : routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId, headers: INSTALL_HEADERS }),
     origin: 'any',
     workspace: 'none',
     freshSession: true,
   },
   async ({ request, session, requestId }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-      return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), {
-        requestId,
-        headers: INSTALL_HEADERS,
-      })
-    }
     const unexpectedKey = new URL(request.url).searchParams.keys().next().value
     if (unexpectedKey !== undefined) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {

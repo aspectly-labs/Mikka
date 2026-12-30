@@ -5,15 +5,12 @@ import { makeSnapshot } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import { executionInstructions } from '../agent-kit/execution-instructions'
 import { withCoordinatorPresentation } from './native-prompt'
-import { cachedContextLines, instructionsWithPersonal, instructionsWithWorkspace, promptWithCachedContext, type StoredMessage } from './context'
+import { cachedContextLines, instructionsWithPersonal, instructionsWithWorkspace, promptWithCachedContext } from './context'
 import { SCHEDULE_INSTRUCTIONS } from '../schedules/instructions'
-import { ActionFailureError } from '../action-error'
 
 const owner = 'synthetic-prompt-owner', bot = '10000000-0000-4000-8000-000000000001'
 const snapshot = makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT_AGENT_DEFINITION, 'Synthetic frozen host policy', { harness: 'ai_sdk', model: 'synthetic' })
-const conversation: { summary: string | null; memory: string; messages: StoredMessage[] } = {
-  summary: null, memory: 'Synthetic saved memory', messages: [{ position: 1, message: { role: 'user', content: 'Synthetic request' } }],
-}
+const memory = 'Synthetic saved memory'
 type Reader = 'execution' | 'personal' | 'github' | 'memory'
 function deferred() {
   let resolve!: () => void
@@ -25,7 +22,7 @@ let gates: Partial<Record<Reader, ReturnType<typeof deferred>>> = {}, firstStart
 let personal = 'Synthetic personal instruction', github = 'Synthetic authorized repositories'
 let facts = { models: 'Synthetic allowed models', live: 'Synthetic current availability' }
 let denied: Error | null = null
-let workspaceText = '', workspaceDenied: Error | null = null
+let workspaceText: string | undefined = '', workspaceDenied: Error | null = null
 const enter = async (reader: Reader, args: unknown[]) => {
   calls.push({ reader, args }); firstStarted.resolve()
   await gates[reader]?.promise
@@ -33,14 +30,15 @@ const enter = async (reader: Reader, args: unknown[]) => {
 const forbidden = () => { throw new Error('No database, provider or tool effects in prompt concurrency fixture') }
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 
-stub('./store.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }), saveSummary: forbidden })
-stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }) })
+const readHistory = mock.fn(forbidden)
+stub('../eve/history.ts', { priorHistory: readHistory })
+stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ memory, personalInstructions: personal, memoryEnabled: true }) })
 stub('../profile/memory.ts', { memoryForBotPrompt: async (...args: unknown[]) => { await enter('memory', args); return '' } })
-stub('./bot-instructions.ts', { botInstructions: forbidden })
-stub('./workspace-instructions.ts', { readWorkspaceInstructionsForBot: async (userId: string, botId: string) => {
+stub('./workspace-instructions.ts', { readScopedPromptInstructionsForBot: async (userId: string, botId: string) => {
   assert.equal(userId, owner); assert.equal(botId, bot)
   if (workspaceDenied) throw workspaceDenied
-  return workspaceText
+  if (workspaceText === undefined) return undefined
+  return { workspaceInstructions: workspaceText, environmentId: null, environmentInstructions: '', botInstructions: '' }
 } })
 stub('./personal-instructions.ts', { withPersonalInstructionText: async (...args: unknown[]) => {
   await enter('personal', args)
@@ -63,12 +61,8 @@ stub('../github/user-access.ts', { readAuthorizedIssue: forbidden })
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../issue-access.ts', { issueForUser: forbidden, requireUser: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
-stub('../attention/store.ts', { recordDecision: forbidden, settleTurn: forbidden })
+stub('../attention/store.ts', { recordDecision: forbidden })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })
-stub('./environment-instructions.ts', {
-  instructionsWithEnvironment: (_instructions: string) => _instructions,
-  readScopedPromptInstructionsForBot: async () => ({ environmentId: null, environmentInstructions: '', botInstructions: '' }),
-})
 
 let composeEveInstructions: typeof import('./product-instructions')['composeEveInstructions']
 before(async () => {
@@ -84,8 +78,8 @@ beforeEach(() => {
 })
 
 function expectedPrompt() {
-  const rules = instructionsWithPersonal(instructionsWithWorkspace(withCoordinatorPresentation(executionInstructions(snapshot)), workspaceText), personal)
-  return promptWithCachedContext(rules, cachedContextLines(github, facts.models), conversation.memory, '\n' + SCHEDULE_INSTRUCTIONS + '\n' + facts.live).instructions
+  const rules = instructionsWithPersonal(instructionsWithWorkspace(withCoordinatorPresentation(executionInstructions(snapshot)), workspaceText ?? ''), personal)
+  return promptWithCachedContext(rules, cachedContextLines(github, facts.models), memory, '\n' + SCHEDULE_INSTRUCTIONS + '\n' + facts.live).instructions
 }
 
 test('all independent prompt reads start before any completes, keeping bytes, scope and one call each', async () => {
@@ -130,7 +124,7 @@ test('Eve instructions keep frozen discovery grants and leave history to eve', a
   const instructions = await composeEveInstructions(owner, bot, selected)
   assert.deepEqual(calls.find(call => call.reader === 'github')?.args, [owner, { hosted: true, readOnly: false, effectiveTools: [] }, undefined, undefined, bot])
   assert.equal(typeof instructions, 'string')
-  assert.doesNotMatch(instructions, /Synthetic request/)
+  assert.equal(readHistory.mock.callCount(), 0)
 })
 
 test('workspace instructions are reread each turn before personal instructions without changing platform policy', async () => {
@@ -156,10 +150,9 @@ test('workspace admission refusal fails prompt composition without partial conte
 })
 
 test('legacy pre-bot previews retain personal context without any workspace instructions', async () => {
-  workspaceText = 'Workspace text that must not reach a pre-bot preview'
-  workspaceDenied = new ActionFailureError('botNotFound')
+  workspaceText = undefined
   const preview = await composeEveInstructions(owner, bot, snapshot)
   assert.match(preview, /Synthetic frozen host policy/)
   assert.match(preview, /Synthetic personal instruction/)
-  assert.doesNotMatch(preview, /Workspace text that must not reach|<workspace_instructions>/)
+  assert.doesNotMatch(preview, /<workspace_instructions>|<environment_instructions>|<bot_instructions>/)
 })

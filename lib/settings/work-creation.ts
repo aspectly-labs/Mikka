@@ -43,11 +43,3 @@ export async function initializeWorkVisibility(executor: Executor, actor: WorkCr
   }
   return visibility
 }
-
-/** Turning sharing off must not bypass a policy that refused private creation.
- * Already-private content keeps its existing ACL and grants unchanged. */
-export async function assertWorkVisibilityChange(executor: Executor, actor: WorkCreationActor,
-  kind: string, previous: string, next: string) {
-  if ((kind === 'bot' || kind === 'thread') && previous === 'shared' && next === 'private')
-    workCreationVisibility(await readWorkCreationPolicy(executor, actor), 'private')
-}

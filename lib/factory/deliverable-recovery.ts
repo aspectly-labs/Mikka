@@ -1,7 +1,10 @@
 import type { PoolClient } from 'pg'
 import { createHash } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { RUN_CHECKPOINT_MAX_BYTES } from '@mikka/protocol'
+import { agentRuns, bots, runCheckpoints } from '../db/schema'
 import { completedRecoveryEvidence, recoveryQuestionIdentityDigest } from './deliverable-snapshot'
 import { questionFingerprint } from './questions/contract'
 import { factoryRunBotMatches } from './run-scope'
@@ -68,7 +71,7 @@ export interface RetainedDeliverableSnapshot {
 
 /** The observer restores the exact VM to paused before returning. Its lease
  * stays owned until the final task CAS transaction, or release on any failure. */
-export interface ObservedRetainedDeliverable {
+interface ObservedRetainedDeliverable {
   snapshot: RetainedDeliverableSnapshot
   leaseId: string
   release(): Promise<void>
@@ -82,26 +85,22 @@ const MAX_RETAINED_DIFF_BYTES = 16 * 1024 * 1024
 const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const iso = (value: string | Date) => new Date(value).toISOString()
 
-/** Read-only eligibility shared by GET, preflight and the final locked CAS.
- * The caller owns task/access locks when needed. No provider I/O or writes. */
-export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuery, task: DeliverableRecoveryTask, leaseId?: string) {
-  if (task.stage !== 'review' || task.status !== 'waiting' || !task.candidateId) return null
-  const { rows } = await tx.query(`SELECT to_jsonb(producer) AS producer,to_jsonb(c) AS candidate,to_jsonb(review) AS review,to_jsonb(q) AS question,
+const recoverySql = new PgDialect().sqlToQuery(sql`SELECT to_jsonb(producer) AS producer,to_jsonb(c) AS candidate,to_jsonb(review) AS review,to_jsonb(q) AS question,
       b."workspaceId",repo."repoPath",repo."remoteUrl",m."sandboxId",m."operationId" AS "machineOperationId",m."snapshotId" AS "machineSnapshotId",
       cp."baseCommit" AS "checkpointBase",cp.files AS "checkpointFiles",cp."takenAt" AS "checkpointTakenAt",cp."updatedAt" AS "checkpointUpdatedAt",cp.patch
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
     JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-    JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
-    JOIN agent_runs review ON review.id=a."runId" AND review."userId"=t."userId" AND review."issueId"=t."issueId"
+    JOIN ${agentRuns} producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
+    JOIN ${agentRuns} review ON review.id=a."runId" AND review."userId"=t."userId" AND review."issueId"=t."issueId"
     JOIN factory_questions q ON q."originRunId"=review.id AND q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
     JOIN computer_run_bindings b ON b."runId"=producer.id AND b."ownerId"=t."userId"
     JOIN computer_run_bindings check_binding ON check_binding."runId"=review.id AND check_binding."ownerId"=b."ownerId" AND check_binding."workspaceId"=b."workspaceId" AND check_binding."botId"=b."botId"
-    JOIN bots bot ON bot.id=b."botId" AND bot."ownerId"=b."ownerId" AND bot."workspaceId"=b."workspaceId" AND bot."archivedAt" IS NULL
+    JOIN ${bots} bot ON bot.id=b."botId" AND bot."ownerId"=b."ownerId" AND bot."workspaceId"=b."workspaceId" AND bot."archivedAt" IS NULL
     JOIN devices d ON d.id=producer."deviceId" AND d."ownerId"=t."userId" AND d.enabled=true AND d.kind='cloud'
     JOIN device_repos repo ON repo.id=producer."deviceRepoId" AND repo."userId"=t."userId" AND repo."deviceId"=d.id
     JOIN thread_machines m ON m."runId"=review.id AND m."ownerId"=t."userId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=t."issueId"
       AND m."deviceId"=d.id AND m."repoId"=repo.id
-    JOIN run_checkpoints cp ON cp."runId"=producer.id AND cp."userId"=t."userId"
+    JOIN ${runCheckpoints} cp ON cp."runId"=producer.id AND cp."userId"=t."userId"
     WHERE t.id=$1 AND t."userId"=$2 AND t."issueId"=$3 AND t."attemptId"=$4 AND t."candidateId"=$5 AND t.revision=$6 AND t."sourceEventId"=$7
       AND t.stage='review' AND t.status='waiting' AND a.stage='review' AND a.status='waiting' AND a."candidateId"=c.id
       AND COALESCE(a.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text
@@ -124,9 +123,9 @@ export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuer
       AND m.state='paused' AND m."sandboxId" IS NOT NULL
       AND (m."templateKind" IN ('desktop','codex','claude') OR (m."templateKind" IS NULL AND m."snapshotId" IN ('desktop','codex','claude')))
       AND (producer."questionContinuation"->>'requiredSandboxId' IS NULL OR producer."questionContinuation"->>'requiredSandboxId'=m."sandboxId")
-      AND (($9::uuid IS NULL AND ((m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL) OR m."workerLeaseUntil"<=now())) OR
-        ($9::uuid IS NOT NULL AND m."workerLeaseId"=$9 AND m."workerLeaseUntil">now()))
-      AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.status NOT IN ('succeeded','completed','failed','stopped','cancelled'))
+      AND (($9::uuid IS NULL AND ((m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL) OR m."workerLeaseUntil"<=clock_timestamp())) OR
+        ($9::uuid IS NOT NULL AND m."workerLeaseId"=$9 AND m."workerLeaseUntil">clock_timestamp()))
+      AND NOT EXISTS(SELECT 1 FROM ${agentRuns} active WHERE active."deviceId"=d.id AND active.status NOT IN ('succeeded','completed','failed','stopped','cancelled'))
       AND NOT EXISTS(SELECT 1 FROM thread_machines other WHERE other."sandboxId"=m."sandboxId" AND other."runId"<>m."runId" AND other.state<>'ended')
       AND NOT EXISTS(SELECT 1 FROM factory_attempts done WHERE done."taskId"=t.id AND
         (done.stage IN ('approval','publish','monitor') OR (done."candidateId"=c.id AND done.stage IN ('review','verify') AND done.status='passed')))
@@ -138,7 +137,13 @@ export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuer
       AND NOT EXISTS(SELECT 1 FROM operation_ledger operation JOIN factory_attempts prior ON prior."taskId"=t.id
         AND (prior."runId"=operation."runId" OR prior."runId"::text=operation.binding->>'executionRunId') WHERE operation."ownerId"=t."userId" AND operation.status IN ('executing','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM run_publications publication JOIN factory_attempts prior ON prior."runId"=publication."runId"
-        WHERE prior."taskId"=t.id AND publication."userId"=t."userId" AND publication.status='processing')`,
+        WHERE prior."taskId"=t.id AND publication."userId"=t."userId" AND publication.status='processing')`).sql
+
+/** Read-only eligibility shared by GET, preflight and the final locked CAS.
+ * The caller owns task/access locks when needed. No provider I/O or writes. */
+export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuery, task: DeliverableRecoveryTask, leaseId?: string) {
+  if (task.stage !== 'review' || task.status !== 'waiting' || !task.candidateId) return null
+  const { rows } = await tx.query(recoverySql,
   [task.id, task.userId, task.issueId, task.attemptId, task.candidateId, task.revision, task.sourceEventId, RUN_CHECKPOINT_MAX_BYTES, leaseId ?? null])
   if (rows.length !== 1) return null
   const row = rows[0], producer = row.producer, candidate = row.candidate, review = row.review, question = row.question

@@ -6,12 +6,12 @@ import { test } from 'node:test'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createServer as httpsServer } from 'node:https'
-import { createServer } from 'node:http'
 import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { admitWorkThread } from '../lib/threads/store.ts'
 import { streamText, isStepCount, tool, toUIMessageStream } from 'ai'
 import { z } from 'zod'
 import { SubscriptionRepository } from '../lib/subscription-repository.ts'
@@ -19,8 +19,6 @@ import { SubscriptionService } from '../lib/subscription-service.ts'
 import { subscriptionHTTP, subscriptionCallback, subscriptionList, subscriptionUsage } from '../lib/subscription-http.ts'
 import { subscriptionNativeHTTP } from '../lib/subscription-native-http.ts'
 import { SubscriptionWorkerClient } from '../lib/subscription-worker-client'
-import { resolveAgentSubscription } from '../lib/agent-subscription.ts'
-import { resolveAgentModel } from '../lib/agent-model.ts'
 import { startSubscriptionChatProcess } from './support/subscription-chat-process.mjs'
 import { authorizeSubscriptionUse } from '../lib/subscription-runtime.ts'
 import { authorizedAccessName } from '../lib/subscription-access-snapshot.ts'
@@ -30,7 +28,6 @@ import { runNativeCliThroughGateway } from './support/native-cli-cpa.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace.ts'
 
 const workspaceId = '20000000-0000-4000-8000-000000000001'
-const root = resolve(import.meta.dirname, '..')
 const chatOnly = process.env.MIKKA_BYOS_CHAT_ONLY === '1'
 const scenario = chatOnly
   ? 'scripted subscription chat crosses LiteLLM and private CPA with unique usage and owner isolation'
@@ -191,9 +188,9 @@ test(scenario, { timeout: 90_000 }, async t => {
         }, snapshot)
     }
     return new SubscriptionWorkerClient({ binary, env: { SSL_CERT_FILE: certificate, MIKKA_BYOS_FIXTURE_UPSTREAM_ORIGIN: origin } }, { scope, databaseUrl, infisicalOrigin: origin, project: 'fixture-project', environment: 'test', path: '/byos-cpa', workloadToken: 'fixture-workload-token',accessPath:'/byos-cpa',accessToken:'fixture-workload-token' })
-  }, { ready: () => true, nativeIsolation: 'verified_runtime', oauth: { codex: true, claude: true } }, undefined, chatOnly ? authorizeSubscriptionUse : async (_owner, workspace) => assert.equal(workspace, workspaceId), undefined, undefined, undefined, chat.fixtureTransport)
+  }, { ready: () => true, nativeIsolation: 'verified_runtime', oauth: { codex: true, claude: true } }, undefined, chatOnly ? authorizeSubscriptionUse : async (_owner, workspace) => assert.equal(workspace, workspaceId), undefined, undefined, chat.fixtureTransport)
   const directService = new SubscriptionService(repository, service.worker, service.capabilities,
-    service.quota, service.workspace, service.admitModel, service.member)
+    service.quota, service.workspace, service.admitModel)
   const dependencies = {
     session: async request => {
       const value = request.headers.get('cookie')?.match(/fixture=([a-z-]+)/)?.[1]
@@ -251,8 +248,6 @@ test(scenario, { timeout: 90_000 }, async t => {
     assert.equal((await pool.query('SELECT id FROM hosted_usage WHERE id=$1', [wrongUser.callId])).rowCount, 0)
     assert.equal((await pool.query('SELECT id FROM hosted_usage WHERE id=$1', [callId])).rowCount, 1)
   }
-  let browserServer
-  let browser
   try {
     // Task-free native admission uses the persisted tenant and its active
     // member, while readCliRunPolicy initializes the real Coordinator policy.
@@ -277,10 +272,7 @@ test(scenario, { timeout: 90_000 }, async t => {
         [connectionId, 'mikka-byos-' + randomUUID(), '0'.repeat(64), name, createHash('sha256').update(value).digest('hex'), quota])
         const bindingId = await repository.bind(ownerId, workspaceId, consumerId, connectionId, 1, provider + '_cpa', 'fixture-model')
         const use = { ownerId, workspaceId, consumerId, bindingId, execution: 'model' }
-        const model = await resolveAgentModel({ type: 'subscription', bindingId }, {
-          defaultModel: () => { throw new Error('paid fallback invoked') },
-          subscriptionModel: id => resolveAgentSubscription(ownerId, consumerId, id, service, authorizeSubscriptionUse),
-        })
+        const model = await service.model(use)
         await assertChat(model, use)
         if (provider === 'codex') {
           assert.equal(await streamText({ model, prompt: 'HELLO_NO_USAGE', maxRetries: 0 }).text, 'subscription fixture')
@@ -296,6 +288,7 @@ test(scenario, { timeout: 90_000 }, async t => {
       return
     }
     assert.equal((await http(new Request('http://localhost/api/subscriptions', { method: 'POST' }))).status, 401)
+    assert.equal((await subscriptionCallback(new Request(`http://localhost/api/subscriptions/callback?code=fixture-grant&state=${'x'.repeat(43)}`), dependencies)).status, 410)
     assert.equal((await http(new Request('http://localhost/api/subscriptions', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } }))).status, 403)
     assert.equal((await post({ action: 'connect', workspaceId, provider: 'codex', accessToken: 'never-import' })).status, 409)
     for (const provider of ['codex', 'claude']) {
@@ -347,9 +340,7 @@ test(scenario, { timeout: 90_000 }, async t => {
       const use = { ownerId: 'alice', workspaceId, consumerId, bindingId: bound.body.bindingId, execution: 'model' }
       const initialSecretCreates = secretMethods.filter(method => method === 'POST').length
       for (let task = 0; task < 2; task++) {
-        const remembered = await repository.defaultModelBinding('alice', consumerId)
-        assert.equal(remembered, bound.body.bindingId)
-        const model = await resolveAgentModel({ type: 'subscription', bindingId: remembered }, { defaultModel: () => { throw new Error('paid fallback invoked') }, subscriptionModel: bindingId => resolveAgentSubscription('alice', consumerId, bindingId, service, dependencies.workspace) })
+        const model = await service.model(use)
         await assertChat(model, use)
       }
       const beforeDirect = { callbacks: chat.captured.length, providerCalls }
@@ -396,8 +387,11 @@ test(scenario, { timeout: 90_000 }, async t => {
       const nativePost=(runId,body,token='fixture-device',targetDevice=deviceId)=>nativeHTTP(new Request('http://localhost/v1/native',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)}),{params:Promise.resolve({deviceId:targetDevice,runId})})
       const noLoginCreates=secretMethods.filter(method=>method==='POST').length
       for(let task=0;task<2;task++){
+        const threadId = await admitWorkThread(drizzle(pool), {
+          ownerId: 'alice', workspaceId, issueId: null, botId: null, environmentId: null,
+        })
         const runId=randomUUID()
-        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",status,"leaseExpiresAt") values($1,\'alice\',$2,$3,$4,\'running\',now()+interval \'1 minute\')',[runId,agentId,deviceId,workspaceId])
+        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",thread_id,status,"leaseExpiresAt") values($1,\'alice\',$2,$3,$4,$5,\'running\',now()+interval \'1 minute\')',[runId,agentId,deviceId,workspaceId,threadId])
         await pool.query('insert into byos_native_runs("runId","bindingId") values($1,$2)',[runId,agentBinding.body.bindingId])
         const contextResponse=await nativePost(runId,{action:'context'})
         assert.equal(contextResponse.status,200)
@@ -415,8 +409,8 @@ test(scenario, { timeout: 90_000 }, async t => {
           const response = await handleModelGateway(request, provider === 'claude' ? 'anthropic' : 'openai', provider === 'claude' ? 'messages' : 'responses', deps)
           assert.equal(response.status, 200)
           assert.match(await response.text(), /subscription fixture/)
-          const { rows } = await pool.query('SELECT state, "billingSource", "generationId", "inputTokens", "outputTokens" FROM hosted_usage WHERE "usageRunId"=$1', [runId])
-          assert.deepEqual(rows, [{ state: 'settled', billingSource: 'subscription', generationId: null, inputTokens: '1', outputTokens: '1' }])
+          const { rows } = await pool.query('SELECT state, "billingSource", "usageThreadId", "generationId", "inputTokens", "outputTokens" FROM hosted_usage WHERE "usageRunId"=$1', [runId])
+          assert.deepEqual(rows, [{ state: 'settled', billingSource: 'subscription', usageThreadId: threadId, generationId: null, inputTokens: '1', outputTokens: '1' }])
         }
         if (task === 0 && (provider === 'claude' ? process.env.MIKKA_NATIVE_CLAUDE_BIN : process.env.MIKKA_NATIVE_CODEX_BIN)) {
           officialNativeCli = true
@@ -443,6 +437,7 @@ test(scenario, { timeout: 90_000 }, async t => {
         assert.equal((await nativePost(runId,{action:'context'})).status,409)
         assert.equal(providerCalls,before)
         await pool.query('delete from agent_runs where id=$1',[runId])
+        await pool.query('delete from threads where id=$1', [threadId])
       }
       assert.equal(secretMethods.filter(method=>method==='POST').length,noLoginCreates,'hosted tasks must reuse the original OAuth connection')
       await pool.query('delete from agents where id=$1',[agentId]);await pool.query('delete from devices where id=$1',[deviceId])
@@ -506,110 +501,9 @@ test(scenario, { timeout: 90_000 }, async t => {
     const gone = await pool.query('select state,"removedAt" from byos_connections where id=$1', [abandoned.body.connectionId])
     assert.equal(gone.rows[0].state, 'disconnected'); assert.ok(gone.rows[0].removedAt)
     if (chat.realLiteLLM) t.diagnostic('Scripted chat crossed pinned LiteLLM, the signed CPA callback and real PostgreSQL')
-    if (process.env.MIKKA_BYOS_BACKEND_ONLY === '1') { console.log('Backend-only acceptance complete; browser acceptance intentionally not run'); return }
-    await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('browser-owner','Browser fixture','browser-owner@byos-fixture.invalid',true,now(),now())`)
-    await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,'browser-owner','Browser fixture','browser-owner@byos-fixture.invalid','admin','active')`, [workspaceId])
-    const hostedUiDir = resolve(root, process.env.MIKKA_UI_OVERLAY_DIR?.trim() || '.hosted-ui')
-    const hostedUiConfig = resolve(hostedUiDir, 'tsconfig.json')
-    const subscriptionSettingsImport = [
-      ['shared/subscription-settings.tsx', '@hosted/shared/subscription-settings'],
-      ['features/settings/subscription-settings.tsx', '@hosted/features/settings/subscription-settings'],
-      ['web/components/settings/subscription-settings.tsx', '@hosted/web/components/settings/subscription-settings'],
-    ].find(([rel]) => existsSync(resolve(hostedUiDir, rel)))?.[1] ?? '@hosted/web/components/settings/subscription-settings'
-    // Actual Settings component in Chromium, synthetic session/provider only.
-    const require = createRequire(import.meta.url)
-    const esbuild = require(require.resolve('esbuild', { paths: [require.resolve('tsx')] }))
-    const bundle = join(directory, 'browser.js')
-    await esbuild.build({ stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{NextIntlClientProvider}from'@/lib/intl/i18n-client';import{SubscriptionSettings}from'${subscriptionSettingsImport}';import messages from '@/messages/en.json';createRoot(document.getElementById('root')).render(<NextIntlClientProvider locale="en" messages={messages}><SubscriptionSettings workspaceId="${workspaceId}"/></NextIntlClientProvider>);`, resolveDir: root, loader: 'tsx' }, outfile: bundle, bundle: true, platform: 'browser', format: 'iife', tsconfig: hostedUiConfig, define: { 'process.env.NODE_ENV': '"production"', 'process.env.MIKKA_BASE_PATH': '""' }, plugins: [{
-      name: 'settings-browser-fixture',
-      setup(build) {
-        // The public root and the separately installed hosted overlay must
-        // share the React runtime, as in the official renderer build.
-        build.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, args => ({ path: require.resolve(args.path) }))
-        build.onResolve({ filter: /^@\/app\/actions\/model-order$/ }, () => ({ path: 'model-order-action', namespace: 'fixture' }))
-        build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export async function refreshSubscriptionModels() { return { error: "fixture-only" } }', loader: 'js' }))
-      }
-    }], logLevel: 'silent' })
-    browserServer = createServer(async (incoming, outgoing) => {
-      try {
-        const url = `http://127.0.0.1:${browserServer.address().port}${incoming.url}`
-        let response
-        if (incoming.url === '/browser.js') response = new Response(await readFile(bundle), { headers: { 'content-type': 'text/javascript' } })
-        else if (incoming.url.startsWith('/api/workspace')) response = Response.json({ workspace: { id: workspaceId, name: 'Fixture workspace' } })
-        else if (incoming.url.startsWith('/api/subscriptions')) {
-          const chunks = []; for await (const chunk of incoming) chunks.push(chunk)
-          const req = new Request(url, { method: incoming.method, headers: incoming.headers, ...(incoming.method === 'POST' ? { body: Buffer.concat(chunks) } : {}) })
-          response = incoming.url.startsWith('/api/subscriptions/callback') ? await subscriptionCallback(req, dependencies) : incoming.method === 'POST' ? await http(req) : incoming.url.startsWith('/api/subscriptions/usage') ? await subscriptionUsage(req, dependencies) : await subscriptionList(req, dependencies)
-        } else response = new Response('<!doctype html><html><body><main id="root"></main><script src="/browser.js"></script></body></html>', { headers: { 'content-type': 'text/html' } })
-        outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.end(Buffer.from(await response.arrayBuffer()))
-      } catch { outgoing.writeHead(500).end() }
-    })
-    await new Promise(resolve => browserServer.listen(0, '127.0.0.1', resolve))
-    const browserOrigin = `http://127.0.0.1:${browserServer.address().port}`
-    const { chromium } = await import('@playwright/test')
-    browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] })
-    const context = await browser.newContext()
-    await context.addCookies([{ name: 'fixture', value: 'browser-owner', url: browserOrigin }])
-    let authorizations = 0
-    let claudeCode
-    await context.route('https://auth.openai.com/**', async route => {
-      authorizations++; assert.equal(route.request().url(), 'https://auth.openai.com/codex/device')
-      await route.fulfill({ body: '<html><body>Official device page fixture: enter ABCD-EFGH</body></html>' })
-    })
-    await context.route('https://claude.ai/**', async route => {
-      authorizations++
-      const query = new URL(route.request().url()).searchParams
-      assert.equal(query.get('redirect_uri'), 'https://platform.claude.com/oauth/code/callback')
-      claudeCode = `fixture-grant#${query.get('state')}`
-      await route.fulfill({ body: '<html><body>Official authorization fixture; registered loopback callback would appear in address bar.</body></html>' })
-    })
-    const page = await context.newPage()
-    const errors = []; page.on('pageerror', error => errors.push(error.message))
-    await page.goto(browserOrigin)
-    assert.equal((await subscriptionCallback(new Request(`${browserOrigin}/api/subscriptions/callback?code=fixture-grant&state=${'x'.repeat(43)}`), dependencies)).status, 410)
-    async function openProvider(provider, address) {
-      try {
-        const button = page.getByRole('button', { name: 'Connect', exact: true })
-        const row = page.locator('div').filter({ has: page.getByText(provider, { exact: true }) }).filter({ has: button }).last()
-        const connect = row.getByRole('button', { name: 'Connect', exact: true })
-        await connect.waitFor({ timeout: 5000 })
-        const [popup] = await Promise.all([context.waitForEvent('page'), connect.click({ timeout: 5000 })])
-        await popup.waitForURL(address)
-        await popup.close()
-      } catch (error) {
-        t.diagnostic(JSON.stringify({ errors, settings: (await page.locator('main').innerText()).slice(0, 1500) }))
-        throw error
-      }
-    }
-    const connected = page.getByRole('switch', { name: /^Use /, checked: true })
-    async function disconnectProvider() {
-      await connected.waitFor({ state: 'attached' })
-      const row = page.locator('[id^="subscription-"]').filter({ has: connected })
-      await row.getByRole('button', { name: /^More for / }).click()
-      await page.getByRole('menuitem', { name: 'Disconnect', exact: true }).click()
-      await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect', exact: true }).press('Enter')
-      await connected.waitFor({ state: 'detached' })
-    }
-    await openProvider('ChatGPT / Codex', 'https://auth.openai.com/codex/device')
-    await page.getByText('ABCD-EFGH', { exact: true }).waitFor()
-    await disconnectProvider()
-    await openProvider('Claude', 'https://claude.ai/**')
-    assert.ok(claudeCode)
-    await page.getByLabel('Authorization code', { exact: true }).fill(claudeCode)
-    await page.getByRole('button', { name: 'Complete connection' }).click()
-    await connected.waitFor({ state: 'attached' })
-    const browserRows = await pool.query(`SELECT provider,state FROM byos_connections WHERE "ownerId"='browser-owner' ORDER BY provider`)
-    assert.deepEqual(browserRows.rows, [{ provider: 'claude', state: 'connected' }, { provider: 'codex', state: 'disconnected' }])
-    assert.equal(authorizations, 2); assert.deepEqual(errors, [])
-    await page.screenshot({ path: '/tmp/mikka-byos-oauth-review-browser.png', fullPage: true })
-    await disconnectProvider()
-    console.log('BYOS browser acceptance: Settings -> Codex device polling and Claude web code handoff -> owner-bound persistence -> disconnect; synthetic providers only')
-
   } finally {
-    if (browser) await browser.close()
-    if (browserServer) await new Promise(resolve => browserServer.close(resolve))
     await new Promise(resolve => infisical.close(resolve))
-    await Promise.all([pool.end(), (await import('../lib/db/index.ts')).pool.end(), (await import('../lib/workspace-db.ts')).workspacePool.end()])
+    await Promise.all([pool.end(), import('../lib/db/index.ts').then(db => db.pool.end()), import('../lib/workspace-db.ts').then(db => db.workspacePool.end())])
     await rm(directory, { recursive: true, force: true })
   }
 })

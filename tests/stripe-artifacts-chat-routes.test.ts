@@ -67,20 +67,9 @@ type MockFileRow = {
   removedAt: Date | null
 }
 
-const VALID_IMAGE = {
-  src: 'https://upload.wikimedia.org/wikipedia/commons/fixture.jpg',
-  width: 500,
-  height: 300,
-  title: 'Fixture',
-  source: 'https://commons.wikimedia.org/wiki/File:Fixture.jpg',
-  author: 'Fixture Author',
-  license: 'CC0',
-}
-
 const state = {
   user: null as Record<PropertyKey, unknown> | null,
   tokenWorkspaceId: undefined as string | undefined,
-  writeAllowed: true,
   workspaceContextId: WS_A,
   workspaceContextThrows: null as Error | null,
   outsideToken: false,
@@ -118,10 +107,6 @@ const state = {
   transcribeText: 'Ship the Stripe contract',
   transcribeThrows: null as Error | null,
   transcribeCalls: [] as Array<{ userId: string; workspaceId: string; bytes: Uint8Array }>,
-
-  cachedImage: VALID_IMAGE as unknown,
-  imageThrows: null as Error | null,
-  imageCalls: [] as Array<{ query: string; signal?: AbortSignal }>,
 }
 
 function buildSession() {
@@ -136,16 +121,8 @@ function buildSession() {
 mock.module('@/lib/api-auth', {
   namedExports: {
     getApiSession: async () => buildSession(),
-    auth: { api: { getSession: async () => buildSession() } },
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string } | null, workspaceId: string) =>
       !session?.tokenWorkspaceId || session.tokenWorkspaceId.toLowerCase() === workspaceId.toLowerCase(),
-  },
-})
-
-mock.module('@/lib/mobile-api', {
-  namedExports: {
-    mobileUser: async () => state.user,
-    writeAllowed: () => state.writeAllowed,
   },
 })
 
@@ -279,16 +256,6 @@ mock.module('@/lib/chat-attachments/transcribe', {
   },
 })
 
-mock.module('@/lib/agent-images-server', {
-  namedExports: {
-    findCachedAgentImage: async (query: string, signal?: AbortSignal) => {
-      state.imageCalls.push({ query, signal })
-      if (state.imageThrows) throw state.imageThrows
-      return state.cachedImage
-    },
-  },
-})
-
 let versionsPOST: typeof import('../app/api/artifacts/[artifactId]/versions/route')['POST']
 let openArtifactConfigGET: typeof import('../app/api/artifacts/open-artifact/config/route')['GET']
 let openArtifactWakePOST: typeof import('../app/api/artifacts/open-artifact/wake/route')['POST']
@@ -296,7 +263,6 @@ let attachmentsPOST: typeof import('../app/api/chat/attachments/route')['POST']
 let attachmentByIdGET: typeof import('../app/api/chat/attachments/[id]/route')['GET']
 let attachmentByIdDELETE: typeof import('../app/api/chat/attachments/[id]/route')['DELETE']
 let dictationPOST: typeof import('../app/api/chat/dictation/route')['POST']
-let agentImagesGET: typeof import('../app/api/agent/images/route')['GET']
 
 before(async () => {
   ;({ POST: versionsPOST } = await import('../app/api/artifacts/[artifactId]/versions/route'))
@@ -307,7 +273,6 @@ before(async () => {
     '../app/api/chat/attachments/[id]/route'
   ))
   ;({ POST: dictationPOST } = await import('../app/api/chat/dictation/route'))
-  ;({ GET: agentImagesGET } = await import('../app/api/agent/images/route'))
 })
 
 after(() => {
@@ -363,7 +328,6 @@ beforeEach(() => {
   process.env.OPEN_ARTIFACT_BRIDGE_SECRET = BRIDGE_SECRET
   process.env.OPEN_ARTIFACT_HOST_ORIGIN = HOST_ORIGIN
   setUser()
-  state.writeAllowed = true
   state.workspaceContextId = WS_A
   state.workspaceContextThrows = null
   state.outsideToken = false
@@ -433,10 +397,6 @@ beforeEach(() => {
   state.transcribeText = 'Ship the Stripe contract'
   state.transcribeThrows = null
   state.transcribeCalls = []
-
-  state.cachedImage = VALID_IMAGE
-  state.imageThrows = null
-  state.imageCalls = []
 })
 
 // ---------------------------------------------------------------------------
@@ -772,7 +732,6 @@ test('chat/attachments preserves binary streaming + JSON control flow while enfo
   setUser()
 
   // Cross-origin -> 403 preserving string error + additive errorContract
-  state.writeAllowed = false
   const cross = await attachmentsPOST(
     new Request(baseUrl, {
       method: 'POST',
@@ -784,7 +743,6 @@ test('chat/attachments preserves binary streaming + JSON control flow while enfo
   const crossBody = await cross.json()
   assert.equal(crossBody.error, 'originNotAllowed')
   assert.equal(isMikkaErrorContract(crossBody.errorContract), true)
-  state.writeAllowed = true
 
   // JSON init with transport=direct + X-Request-Id; non-idempotent POST must NOT falsely echo Idempotency-Key
   const initRes = await attachmentsPOST(
@@ -1161,10 +1119,8 @@ test('chat/attachments/[id] preserves binary download & security headers while e
   assert.equal(delQuery.status, 400)
   assert.equal((await delQuery.json()).error.param, 'force')
 
-  state.writeAllowed = false
   const delCross = await delReq(FILE_ID, '', { origin: 'https://evil.example' })
   assert.equal(delCross.status, 403)
-  state.writeAllowed = true
 })
 
 // ---------------------------------------------------------------------------
@@ -1207,9 +1163,7 @@ test('chat/dictation enforces audio MIME allowlist, single-pass 10 MiB tooLarge 
   }
 
   // Cross-origin rejected fail-closed
-  state.writeAllowed = false
   assert.equal((await send(audioBytes, 'audio/webm', { origin: 'https://evil.example' })).status, 403)
-  state.writeAllowed = true
 
   // Null / empty body / malformed content-length rejected 400
   assert.equal((await send(null, 'audio/webm')).status, 400)
@@ -1281,74 +1235,4 @@ test('chat/dictation enforces audio MIME allowlist, single-pass 10 MiB tooLarge 
   assert.equal(patBlocked.status, 404)
   assert.equal(patBlocked.headers.get('x-content-type-options'), 'nosniff')
   assert.equal((await patBlocked.json()).error, 'notFound')
-})
-
-// ---------------------------------------------------------------------------
-// 7. GET /api/agent/images
-// ---------------------------------------------------------------------------
-
-test('agent/images enforces auth, origin, strict query validation, Wikimedia response sanitization, and safe 502s', async () => {
-  const send = (query = '?q=Golden%20Gate', headers: Record<string, string> = {}) =>
-    agentImagesGET(new Request(`https://mikka.test/api/agent/images${query}`, { method: 'GET', headers }))
-
-  // Cross-site blocked 403 before auth
-  state.user = null
-  const cross = await send('?q=Golden%20Gate', { 'sec-fetch-site': 'cross-site' })
-  assert.equal(cross.status, 403)
-  assertStripeHeaders(cross)
-
-  // Anonymous blocked 401
-  const unauth = await send('?q=Golden%20Gate')
-  assert.equal(unauth.status, 401)
-  assertStripeHeaders(unauth)
-  setUser()
-
-  // Strict query validation: missing q, duplicate q, extra query param, URL injection
-  for (const [q, expectedParam] of [
-    ['', 'q'],
-    ['?q=one&q=two', 'q'],
-    ['?q=Golden%20Gate&extra=1', 'extra'],
-    ['?q=https://internal.local/secret', 'q'],
-    ['?q=a', 'q'],
-  ] as const) {
-    const res = await send(q)
-    assert.equal(res.status, 400, `expected 400 for ${q}`)
-    const err = await res.json()
-    assert.equal(isMikkaErrorContract(err.error), true)
-    assert.equal(err.error.code, 'VALIDATION_ERROR')
-    assert.equal(err.error.param, expectedParam)
-  }
-  assert.equal(state.imageCalls.length, 0)
-
-  // Valid query returns sanitized Wikimedia result and Stripe headers
-  const ok = await send('?q=%20Golden%20Gate%20', { [REQUEST_ID_HEADER]: 'req_img_1' })
-  assert.equal(ok.status, 200)
-  assertStripeHeaders(ok, 'req_img_1')
-  assert.equal(ok.headers.get('cache-control'), 'private, no-store')
-  assert.equal(ok.headers.get('x-content-type-options'), 'nosniff')
-  assert.deepEqual(await ok.json(), { image: VALID_IMAGE })
-  assert.equal(state.imageCalls[0].query, 'Golden Gate')
-
-  // Poisoned cached image URL (foreign host or explicit port) fails closed to { image: null }
-  for (const badSrc of [
-    'http://169.254.169.254/latest/meta-data',
-    'https://upload.wikimedia.org:8443/wikipedia/commons/fixture.jpg',
-  ]) {
-    state.cachedImage = { ...VALID_IMAGE, src: badSrc }
-    const poisoned = await send('?q=Golden%20Gate')
-    assert.equal(poisoned.status, 200)
-    assert.deepEqual(await poisoned.json(), { image: null })
-  }
-
-  // Upstream failure returns 502 UPSTREAM_UNAVAILABLE with zero upstream error leakage
-  state.imageThrows = new Error('Wikimedia secret proxy http://10.0.0.1:8080 refused')
-  const fail = await send('?q=Golden%20Gate', { [REQUEST_ID_HEADER]: 'req_img_502' })
-  assert.equal(fail.status, 502)
-  assertStripeHeaders(fail, 'req_img_502')
-  const failText = await fail.text()
-  assert.doesNotMatch(failText, /10\.0\.0\.1|Wikimedia secret/)
-  const failBody = JSON.parse(failText)
-  assert.equal(isMikkaErrorContract(failBody.error), true)
-  assert.equal(failBody.error.code, 'UPSTREAM_UNAVAILABLE')
-  assert.equal(failBody.error.requestId, 'req_img_502')
 })

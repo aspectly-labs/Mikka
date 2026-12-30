@@ -1,8 +1,9 @@
 # Connect a computer and approve daemon login
 
-- **Status:** implemented connection and packaging contracts. The Figma frames listed here retain their recorded review status.
+- **Status:** implemented connection and packaging contracts.
 - **GitHub:** #357, MVP item 4.
-- **Figma:** existing accepted style guide `98:2`; [device dialog and code confirmation review](https://www.figma.com/design/zPe5LKycb2XuT1ivCLRw07?node-id=347-4758), frames `347:4761`, `347:4798`, `347:4835`, `347:4873`, `347:4890`, `347:4907`, `347:4916`, `349:4879`, `349:4894`, `349:4909`, `349:4916` are registered in `docs/decisions/pending.yaml` as `daemon-connection-review-frames`.
+- See [Sign-in and devices](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma) for pairing and code confirmation.
+  Track visual approval separately under `daemon-connection-review-frames` in the [decision register](../decisions/pending.yaml).
 - **Owner thread:** `codex/mvp-device-auth`.
 
 ## What the user does
@@ -30,9 +31,9 @@ dialog is no longer the Settings entry point.
 
 ## Layout and states
 
-Reuse the existing dialog, buttons, code block, input and authentication page
-components with the accepted Mikka neutral tokens and R-32 typography. The
-dialog has three ordered commands, each copyable; no subtitle or SSH form.
+Reuse the shared dialog, buttons, code block, input, authentication page and
+semantic tokens in Mikka-frontend. The dialog shows three copyable commands
+in order. Omit the subtitle and SSH form.
 Use the current origin and base path in nonproduction and self-hosted commands.
 The production default can omit `--server`.
 
@@ -67,9 +68,11 @@ The isolated pack test exercises the compiled CLI outside the workspace with
 only its declared external dependencies, including manual `--token` login.
 
 The configured public package is `@aspectlylabs/mikka`.
-`.github/workflows/publish-daemon.yml` publishes on relevant `main` pushes and
-supports manual dispatch, using npm trusted publishing and provenance. It
-requires checks for the exact source commit and verifies the sealed package
+`.github/workflows/publish-daemon.yml` runs only on explicit promoter
+dispatches from `main`. First publish `next`, then supply that successful run
+ID to promote unchanged package inputs to `latest`. Both channels use npm
+trusted publishing and provenance. The workflow requires checks for the
+exact source commit and verifies the sealed package
 again after its installed-package test. Release results belong to that run's
 evidence. `MIKKA_DAEMON_PACKAGE_NAME` selects the release package name, and
 the web build reads the same variable for the matching web name (the old

@@ -1,7 +1,7 @@
 import { captureRunFailure } from '@mikka/protocol/run-failure'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { coordinatorChatState, coordinatorTurnStoppable } from './chat-state'
+import { coordinatorChatState } from './chat-state'
 import { MAX_WAKE_ATTEMPTS } from './wake-recovery'
 
 const now = new Date('2026-10-31T12:00:00Z')
@@ -53,7 +53,6 @@ test('background and handoff inbox rows stay quiet, and completed turns retain e
 
 test('once the turn holding the lease has stored its reply, the chat is no longer working', () => {
   const turn = { leaseHolder: 'wrun_turn', leaseUntil: future, lastError: null }
-  // After the reply is stored the workflow still finishes the execution, decides a phone push and releases the lease.
   assert.deepEqual(coordinatorChatState(turn, [], now, { role: 'assistant', streamId: 'wrun_turn:0' }), { working: false, error: null })
   assert.deepEqual(coordinatorChatState(turn, [], now, { role: 'assistant', streamId: 'wrun_turn:2' }), { working: false, error: null }, 'any round of this turn')
   // Still answering: the last stored message is the person's, or a reply from an earlier turn.
@@ -104,13 +103,4 @@ test('a structured failure belongs only to its failed input and remains hidden w
   assert.equal(coordinatorChatState(session, [event], now).failureDetails, undefined)
   assert.equal(coordinatorChatState({ ...session, leaseHolder: 'wrun_new', leaseUntil: future }, [], now).failureDetails, undefined)
   assert.equal(coordinatorChatState({ ...session, lastError: null }, [], now).failureDetails, undefined)
-})
-
-test('the sidebar spins for exactly what the chat can stop, accepted input waiting for its turn included', () => {
-  const lease = { leaseHolder: 'session', leaseUntil: future, lastError: null }
-  for (const [session, waiting] of [[undefined, [event]], [lease, []], [undefined, []], [{ ...lease, leaseUntil: expired }, []],
-    [undefined, [{ ...event, wakeAttempts: 1, wakeLeaseUntil: expired }]]] as const) {
-    assert.equal(coordinatorTurnStoppable(session, waiting, now), coordinatorChatState(session, waiting, now).working)
-  }
-  assert.equal(coordinatorTurnStoppable(undefined, [event], now), true)
 })

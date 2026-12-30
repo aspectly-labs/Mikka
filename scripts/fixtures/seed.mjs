@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { hashPassword, symmetricEncrypt } from 'better-auth/crypto'
+import { grantLocalCredits } from '../dev-local/services.mjs'
 import { fixtureDatabase } from './guard.mjs'
 import { fixtureScenario, FIXTURE_TIME } from './scenarios.mjs'
 
@@ -68,7 +69,7 @@ export async function seedFixture(database, scene, env = process.env) {
     const workspace = (await tx.query('SELECT "userId",kind FROM mikka_workspaces WHERE id=$1', [workspaceId])).rows[0]
     if (workspace?.userId !== userId || workspace.kind !== 'personal') throw new Error('FIXTURE_WORKSPACE_CONFLICT')
     await tx.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status,"createdAt") VALUES ($1,$2,'Fixture Alex',$3,'admin','active',$4) ON CONFLICT DO NOTHING`, [workspaceId, userId, fixture.email, FIXTURE_TIME])
-    await tx.query(`INSERT INTO setup_checklist_dismissals ("userId","workspaceId","dismissedAt") VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [userId, workspaceId, FIXTURE_TIME])
+    await grantLocalCredits(tx, workspaceId)
     await tx.query(`INSERT INTO github_connections ("userId","githubAccountId","githubLogin","accessToken","createdAt","updatedAt") VALUES ($1,'4242','mikka-e2e',$2,$3,$3)
       ON CONFLICT ("userId") DO UPDATE SET "accessToken"=EXCLUDED."accessToken"`, [userId, githubToken, FIXTURE_TIME])
     for (const [index, state] of states.entries()) await tx.query(`INSERT INTO workspace_issue_states (id,workspace_id,icon,color,category,type,is_default,position,created_at,updated_at)

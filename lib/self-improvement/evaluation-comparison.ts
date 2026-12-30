@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { isDecisionReceiptModel } from '../coordinator/decision'
 import { digest, ImprovementError } from './contract'
 import { EFFECT_SCORER, type SkillEffectAssessment } from './semantic-assessment'
-import type { RegisteredAssessment, RegisteredSkillEvaluator } from './registered-evaluation'
+import type { RegisteredAssessment } from './registered-evaluation'
+import type { ComparisonEvidence } from './comparison-collector'
 
 /** Only mechanical identities and evidence digests. No model or object I/O
  * belongs in the transaction that reads/revalidates this snapshot. */
@@ -21,7 +22,7 @@ const sha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 
 /** Reject historical CPU/keyword results rather than relabeling them as a
  * model invocation. The immutable historical row remains untouched. */
-export function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
+function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
   if(!value||typeof value!=='object')return false
   const r=value as ModelEvaluationResult,s=r.semantic,e=s?.execution
   return r.kind==='registered-skill-model-v1'&&r.independentVerification===false&&r.productionEligible===false&&
@@ -48,42 +49,30 @@ export function currentModelEvaluation(stored:StoredEvaluation,snapshot:Evaluati
     throw new ImprovementError('sourceMismatch')
   return result
 }
-function boundAssessment(assessment:RegisteredAssessment,snapshot:EvaluationComparisonSnapshot) {
-  return digest(assessment.registeredBinding)===digest({evaluationId:snapshot.evaluationId,instanceId:snapshot.instanceId,
-    proposalId:snapshot.proposalId,issueId:snapshot.scope.issueId,candidateVersionId:snapshot.candidateVersionId,sourceCommit:snapshot.scope.sourceCommit})&&
-    assessment.benchmarkDigest===snapshot.instanceDigest&&assessment.artifactBaselineSha256===snapshot.baselineSha256&&
-    assessment.artifactCandidateSha256===snapshot.candidateSha256
-}
-export interface ComparisonState {snapshot:EvaluationComparisonSnapshot;stored:StoredEvaluation|null}
-export interface ComparisonDependencies {
-  // Each callback owns a short transaction and releases it before returning.
-  read:()=>Promise<ComparisonState>
-  commit:(before:EvaluationComparisonSnapshot,result:ModelEvaluationResult)=>Promise<ModelEvaluationResult>
-  assess?:RegisteredSkillEvaluator
-}
-/** Pending is a transient read result. Never occupy the append-only result
- * slot with unknown evidence, or call a model while activation holds locks. */
-export async function compareRegisteredEvaluation(userId:string,dependencies:ComparisonDependencies):Promise<ModelEvaluationResult> {
-  const {snapshot,stored}=await dependencies.read()
-  if(stored)return currentModelEvaluation(stored,snapshot)
-  const pending:RegisteredAssessment={kind:'semantic_skill_comparison',benchmark:null,benchmarkDigest:snapshot.instanceDigest,
-    baselineDigest:'',candidateDigest:'',status:'pending',outcome:'unknown',reason:'decision_model_unavailable',
-    noRegression:null,improved:null,execution:null,evidenceDigest:null,scorer:EFFECT_SCORER,independentVerification:false,productionEligible:false}
-  let semantic:RegisteredAssessment=pending
-  try { semantic=await dependencies.assess?.(userId,{id:snapshot.proposalId,issueId:snapshot.scope.issueId,evaluationId:snapshot.evaluationId})??pending }
-  catch { semantic={...pending,reason:'comparison_unavailable'} }
-  const record:ModelEvaluationResult={kind:'registered-skill-model-v1',evaluationId:snapshot.evaluationId,instanceId:snapshot.instanceId,
-    proposalId:snapshot.proposalId,candidateVersionId:snapshot.candidateVersionId,scope:snapshot.scope,evidenceDigest:snapshot.evidenceDigest,
-    comparisonSnapshotDigest:digest(snapshot),passed:semantic.improved===true&&semantic.noRegression===true,
-    semantic,independentVerification:false,productionEligible:false}
-  if(!boundAssessment(semantic,snapshot)||!isModelEvaluationResult(record)) {
-    // Revalidate permissions/current lineage even for transient pending output.
-    const after=await dependencies.read()
-    if(digest(after.snapshot)!==digest(snapshot))throw new ImprovementError('sourceMismatch')
-    if(after.stored)return currentModelEvaluation(after.stored,after.snapshot)
-    return {...record,passed:false,semantic:boundAssessment(semantic,snapshot)&&semantic.status==='pending'
-      ? {...semantic,improved:null,noRegression:null}
-      : {...pending,reason:semantic.status==='pending'?semantic.reason:'assessment_binding_mismatch'}}
+/** A pending response is never a judgment and cannot occupy the immutable result slot. */
+export function evaluationResult(snapshot: EvaluationComparisonSnapshot, evidence: ComparisonEvidence,
+  assessment: RegisteredAssessment | undefined, unavailable: string): ModelEvaluationResult {
+  const { evaluationId, instanceId, proposalId, candidateVersionId, scope, evidenceDigest } = snapshot
+  const pending: SkillEffectAssessment = {
+    kind: 'semantic_skill_comparison', benchmark: null, benchmarkDigest: snapshot.instanceDigest,
+    baselineDigest: '', candidateDigest: '', status: 'pending', outcome: 'unknown',
+    reason: unavailable, noRegression: null, improved: null, execution: null, evidenceDigest: null,
+    scorer: EFFECT_SCORER, independentVerification: false, productionEligible: false,
   }
-  return dependencies.commit(snapshot,record)
+  const record: ModelEvaluationResult = {
+    kind: 'registered-skill-model-v1', evaluationId, instanceId, proposalId, candidateVersionId, scope, evidenceDigest,
+    comparisonSnapshotDigest: digest(snapshot), passed: assessment?.improved === true && assessment.noRegression === true,
+    semantic: assessment ?? pending, independentVerification: false, productionEligible: false,
+  }
+  if (!assessment) return record
+  if (digest(assessment.registeredBinding) === digest({ evaluationId, instanceId, proposalId, candidateVersionId,
+    issueId: scope.issueId, sourceCommit: scope.sourceCommit }) &&
+    assessment.benchmarkDigest === snapshot.instanceDigest && assessment.evidenceDigest === evidence.evidenceDigest &&
+    assessment.baselineDigest === evidence.documentDigests.baseline && assessment.candidateDigest === evidence.documentDigests.candidate &&
+    assessment.artifactBaselineSha256 === snapshot.baselineSha256 && assessment.artifactCandidateSha256 === snapshot.candidateSha256) {
+    if (assessment.status === 'pending')
+      return { ...record, passed: false, semantic: { ...assessment, improved: null, noRegression: null } }
+    if (isModelEvaluationResult(record)) return record
+  }
+  return { ...record, passed: false, semantic: { ...pending, reason: 'assessment_binding_mismatch' } }
 }

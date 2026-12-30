@@ -79,14 +79,57 @@ Anti-bloat and hard-boundary hygiene follow Mikka's [escalation ladder](../engin
 
 1. **Layer 1 — Structure (Parse, Don't Validate):** Narrow discriminated unions at module boundaries so illegal internal states fail at compile time (`pnpm typecheck`).
 2. **Layer 2 — Mechanical CI Ratchets (shrink-only):**
-   - **`pnpm check:anti-bloat`** *(TypeScript AST ratchet scanning production files under `lib/` and `app/` via `scripts/anti-bloat-policy.mjs`; `packages/` follows the exact same discipline under `pnpm test:knip` and Layer 4 review)*: enforces five shrink-only invariants against a checked-in baseline and tracks `summary.totalProductionLines` / `summary.filesScanned` (protected against removal and forgery on baseline edits, emitting live production LOC deltas in CLI and `--json` output on every run):
+   - **`pnpm check:anti-bloat`** uses the TypeScript AST to enforce five shrink-only invariants. For `lib/` and `app/`, `scripts/anti-bloat-policy.mjs` verifies the checked-in baseline and its file and line totals. For `packages/daemon/src/`, `packages/protocol/src/`, and `apps/desktop/src/`, it measures the same metrics from the Git comparison commit. The CLI and JSON output cover all five roots. `--write-baseline` only updates `lib/` and `app/`, so runtime changes cannot add exemptions. PRs and merge groups need a trusted base. Local changes without a remote are compared with `HEAD`. Use `--base <ref>` to check a committed branch against its fork point.
      1. **File length cap:** `<= 450` lines for all new production files (existing monolith hotspots locked shrink-only in `fileLines`).
      2. **Function length & nesting cap:** `<= 120` lines per function/method and max control-flow nesting depth `<= 5` (existing hotspots locked shrink-only in `functionLines` / `functionNesting`).
      3. **Zero new silent catches:** bans empty `catch {}` and `catch { return null | undefined | [] | false }` without an explicit `// boundary-fallback: <real reason>` comment immediately above or inside the `catch` block (existing occurrences locked shrink-only in `silentCatches`).
-     4. **Zero new `// boundary-fallback:` comment-padding:** per-file counts of `// boundary-fallback:` annotations across `lib/` and `app/` are locked shrink-only in `boundaryFallbacks`, blocking silent-catch gaming via speculative annotations.
+     4. **Zero new `// boundary-fallback:` comment-padding:** per-file counts of `// boundary-fallback:` annotations across all five roots are locked shrink-only in `boundaryFallbacks`, blocking silent-catch gaming via speculative annotations.
      5. **Zero new discarded `Promise.allSettled(...)`:** bans statement-level or `void`-wrapped `Promise.allSettled(...)` calls whose settled results are never inspected or returned (existing occurrences locked shrink-only in `discardedAllSettled`).
    - **`pnpm test:knip`** (`scripts/check-knip.mjs`): enforces both standard `knip` and `knip --production` shrink-only baselines to reject unused files, dead exports, unused types, and unwired orphan helpers.
    - **Companion frontend gate (`Mikka-frontend/`):** `pnpm anti-bloat` (`Mikka-frontend/scripts/anti-bloat.mjs`) enforces the matching 450-line / 120-line / nesting-5 / silent-catch invariants across `Mikka-frontend/packages/` and `Mikka-frontend/apps/`.
    - **Complementary hard-boundary gates:** `pnpm check:route-guard`, `pnpm check:stripe-api-contract`, `pnpm check:sql-safety`, `pnpm check:architecture-boundaries`, `pnpm test:anti-hardcoding`, `pnpm lint:semantic`, and `scripts/error-cause-policy.mjs`.
 3. **Layer 3 — Tier 1 Living Standard:** This document (`docs/architecture/anti-bloat-and-boundaries.md`), indexed from [`docs/engineering/HANDBOOK.md`](../engineering/HANDBOOK.md), [`docs/README.md`](../README.md), and [`AGENTS.md`](../../AGENTS.md).
 4. **Layer 4 — Subtraction-First Blind Review Protocol ("删减反证"):** Independent reviewers in [`.claude/skills/deep-review/SKILL.md`](../../.claude/skills/deep-review/SKILL.md) (and [`.claude/skills/code-review/SKILL.md`](../../.claude/skills/code-review/SKILL.md)) audit every new `if`/guard/`catch`/`fallback`/`retry`/`compat` branch across any PR, flagging untestable speculative defense, silent error swallowing, comment-padding, discarded `Promise.allSettled`, LOC-inflating file slicing, dead shims, or monolith bloat as **P1** while preserving genuine hard boundaries.
+
+---
+
+## 7. Architecture Subtraction Playbook
+
+Apply Standing Rules #8–#9 in [`AGENTS.md`](../../AGENTS.md): separate research, implementation, and blind review across subagents, and start every subtraction pass **top-down from product necessity and data ownership**.
+
+### 7.1 Top-Down Target Selection & Pre-Dispatch Gate
+
+1. **Delegate discovery to read-only research subagents:** Audit whole business subsystems (daemon, desktop, protocol, archived mobile, Actions/RPC, Factory, billing, cloud execution) top-down to answer one question first: *is this entire capability or layer still needed by a real caller?*
+2. **Prefer whole-block retirement or clean replacement:** Delete unused route families, dead modules, obsolete adapters, and tests for the retired behavior together. Rewrite a hard-to-maintain module around its required behavior, move its real callers to the new implementation, and remove the obsolete path. Preserve supported contracts and hard boundaries; do not preserve the old internal structure just to make the rewrite smaller.
+3. **Never substitute syntax tinkering for architecture judgment:** Do not pick targets by sorting active files by line count or `catch` count, or by wrapping active handlers in callbacks/helpers that re-indent hundreds of lines to save a few dozen lines.
+4. **Pre-dispatch deletion test:** Identify which obsolete implementations, joins, guards, or compat branches can actually disappear, which callers change, and what proof will show the replacement works. Reject high-churn changes that leave the old complexity in place or transfer it to callers. For #4626, the churn estimate and net line count are reporting tools, not reasons to reject a complete small retirement or approve an incomplete rewrite.
+
+### 7.2 Pre-Flight: Zero-Overlap Scoping
+
+1. Fetch the **full paginated** changed-file set across all open PRs (`gh api --paginate repos/<owner>/<repo>/pulls/<n>/files --jq '.[].filename'`) before selecting a module. Pick untouched verticals with zero overlap on module files.
+2. Leave shared shrink-only baseline JSONs (`scripts/anti-bloat-baseline.json`, `scripts/knip-baseline.json`, `scripts/knip-production-baseline.json`, `scripts/semantic-lint/tenant-sql-baseline.json`) untouched unless a gate requires an update, so parallel PRs never collide in the merge queue.
+3. Isolate parallel write subagents in separate git worktrees created from latest `origin/main`, keeping each worktree's `node_modules/@mikka/*` symlinks pointed at its own workspace packages (never another worktree) so `pnpm typecheck` checks the right tree.
+
+### 7.3 Caller Proof & False-Positive Guardrails
+
+Use `pnpm test:knip` (`knip --production`) and cross-repo `rg` across `Mikka` and `Mikka-frontend` to **verify** a top-down retirement candidate before deleting any file:
+
+1. **Mandatory false-positive checks:**
+   - **Frontend & bundled desktop callers:** Check `Mikka-frontend/` and `apps/desktop/src/main/bundled-web.ts`.
+   - **Released-daemon wire compatibility:** Check `packages/daemon/test/fixtures/released-*` before retiring any `/v1/` route or payload field.
+   - **Operator CLI, workers & acceptance scripts:** Check `scripts/cli/`, `scripts/acceptance/`, `apps/api/`, and `cloudflare/`.
+   - **Namespace & dynamic imports:** Verify `knip` unused-export hits are not consumed via `import * as ...` or dynamic `import(...)`.
+   - **L5 canonical primitives:** Keep symbols listed in `CANONICAL_PRIMITIVE_SYMBOLS` (`scripts/oxlint-plugin-mikka.mjs`) exported with a `@public` JSDoc tag rather than unexporting them.
+2. **Retire companion registries in the same slice:**
+   - Prune deleted source paths from `config/self-hosted-requirements.json` while preserving UTF-8 punctuation (for example, `ensure_ascii=False` in Python), and verify with `node --test scripts/self-hosted-source.test.mjs`.
+   - Regenerate `apps/api/generated/routes.json` and `apps/api/generated/routes.ts` via `node apps/api/scripts/generate-routes.mjs` and confirm `--check` passes.
+   - When deleting an entry from `apps/desktop/test/db-query-unattributed-sources.cjs`, update the asserted source counts in `apps/desktop/test/db-metrics.test.mjs` and run `node --test apps/desktop/test/db-metrics.test.mjs`.
+   - Delete dead tests that only assert the retired helper, and convert integration tests to assert `404` on retired routes while preserving real lifecycle assertions.
+3. **Preserve hard boundaries:** Keep every auth, session, tenant/workspace isolation, billing/quota, SQL/JSONB, external-IO/webhook, and released-client boundary intact ([Subsystem Boundary Map](#4-subsystem-boundary-map), [Trigger-Evidence Rule](#3-trigger-evidence-rule)).
+
+### 7.4 Verification, Blind Review & Merge Gate
+
+1. **Prove real subtraction:** Run `pnpm check:anti-bloat` and inspect `git diff --numstat origin/main...HEAD` separately for production source and total changes. For #4626, verify which obsolete production paths were removed and that their complexity disappeared or was reduced behind the replacement interface; report both net changes without requiring either to be negative as a Ready gate. Necessary regression tests may grow the total diff. A favorable line count cannot compensate for failing a real quality gate, moving complexity to callers, or leaving the obsolete implementation active.
+2. **Run local verification gates:** Run `pnpm typecheck`, `pnpm check:anti-bloat`, `pnpm test:knip`, `pnpm lint:code`, `pnpm lint:semantic`, `pnpm check:route-guard`, `pnpm check:architecture-boundaries`, `node apps/api/scripts/generate-routes.mjs --check`, `node --test scripts/self-hosted-source.test.mjs`, and targeted unit tests for the touched module.
+3. **Independent diff-only blind review:** Before pushing or opening a PR, hand only `git diff origin/main...HEAD` plus touched boundary files to a read-only reviewer subagent and resolve all blocking findings.
+4. **Land via Mergify:** Open one focused PR per module, verify CI is green on the latest head, and enqueue strictly via `@Mergifyio queue`.

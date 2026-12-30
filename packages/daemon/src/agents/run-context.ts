@@ -1,10 +1,9 @@
 import { policySnapshotHash } from '@mikka/protocol/node-policy-snapshot'
 import { PERSONAL_MESSAGE_INSTRUCTIONS } from '@mikka/protocol/personal-agent-message'
 import { prepareGitHubEnvironment, type RunGitHub } from './github-runtime'
-import { runAppsHost, type RunApps, type RunMcp } from './run-apps'
-// What every real harness adapter needs about one run: its declared policy
-// (what it writes and reaches; runs use no sandbox, decision 2026-11-01-2335),
-// the Mikka MCP server (hand-in tools) and the handoff file it writes, and
+import type { RunMcpOptions } from './run-apps'
+// Each adapter uses the run's verified policy, the Mikka MCP server
+// (hand-in tools), the handoff file it writes, and
 // the instructions that tell the agent how a run ends.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -17,12 +16,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 import type { Harness, RunKind } from "@mikka/protocol"
-import { runQuestion, runRepositorySelection, runVisualEvidence, type RunQuestion } from "@mikka/protocol/run"
-import { planHandoff, planSplitProblem } from "@mikka/protocol/plan"
 import {
   MAX_PROFILE_SKILL_INSTRUCTIONS_LENGTH,
   MAX_PROFILE_SKILLS_PER_RUN,
@@ -44,40 +40,15 @@ import { verifyAssignedSkills, verifyMountedSkill } from '@mikka/protocol/node-s
 import type { AgentReport, ExitEvent } from "../adapters/types"
 import { assertSafeId } from "../ids"
 import type { Logger } from "../log"
-import { daemonPaths } from "../paths"
 import {
   policyInstructions,
   runPolicy,
   type RunPolicy,
 } from "../permissions"
 import { CAPTURES_DIR } from "../captures"
+import { allowsRepositorySelection, decodeAgentReport } from "./handoff"
 import { ownDir } from "./harness-home"
-import type { SandboxPolicy } from "./sandbox"
 import { localGitOrigin } from './local-git-origin'
-
-/**
- * Model API and login domains per harness: always reachable from that
- * harness's sandbox (ADR 0009), whatever the repo's list says.
- */
-export const HARNESS_DOMAINS: Record<Exclude<Harness, "mock">, string[]> = {
-  claude_code: [
-    "anthropic.com",
-    "*.anthropic.com",
-    "claude.ai",
-    "*.claude.ai",
-    "claude.com",
-    "*.claude.com",
-  ],
-  codex: ["openai.com", "*.openai.com", "chatgpt.com", "*.chatgpt.com"],
-  cursor: [
-    "cursor.sh",
-    "*.cursor.sh",
-    "cursor.com",
-    "*.cursor.com",
-    "cursorapi.com",
-    "*.cursorapi.com",
-  ],
-}
 
 export const MCP_SERVER_SCRIPT = resolve(import.meta.dirname, "mikka-mcp.mjs")
 
@@ -110,13 +81,10 @@ export interface McpServerSpec {
 /** Trusted daemon callback, evaluated separately for each local run. */
 export type ComputerSpecProvider = (runId: string, policy?: RunPolicy) => McpServerSpec | undefined
 
-export interface RunContextOptions {
+export interface RunContextOptions extends RunMcpOptions {
   github?: RunGitHub
   /** Local daemon-owned native gh config, never supplied by an assignment. */
   githubEnvironment?: Record<string, string>
-  /** The run's app entries; their Mikka server host joins the sandbox's reachable hosts. */
-  apps?: RunApps
-  mcp?: RunMcp
   /** Acceptance-only loopback receiver supplied by the host, never a task variable. */
   mcpHttpObservationUrl?: string
   githubRuntime?: { nodeBinary: string; ghBinary: string }
@@ -133,10 +101,6 @@ export interface RunContextOptions {
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   worktree: string
-  /** Extra domains for this run (the repo's allow-list). */
-  networkAllow?: readonly string[]
-  /** Where this machine's harness reaches its API, beyond the vendor's own hosts. */
-  harnessDomains?: readonly string[]
   /** The workspace's agent policy (ADR 0028); defaults when absent. */
   policy?: RunPolicy
   /** Host-verified final policy binding, checked before any run files exist. */
@@ -148,90 +112,15 @@ export interface RunContextOptions {
   profileSkills?: readonly ProfileRunSkill[]
   /** Repository Skill names the Profile declared; pinned from this checkout. */
   repositorySkills?: readonly string[]
-  /** Extra writable paths (the harness's own session store). */
-  extraWrite?: readonly string[]
-  /** Per-worktree git metadata, object store and this run's branch ref. */
-  gitWritePaths?: readonly string[]
   /**
    * The run's own dir in the daemon's state dir (handoff file, temp files,
-   * the harness's per-run home). Writable from the sandbox; nothing the
-   * daemon later executes lives there.
+   * the harness's per-run home).
    */
   runDir: string
-  /** The daemon's data dir; its secrets are unreadable (`daemonSecrets`). */
+  /** The daemon's data dir must still resolve at CLI launch. */
   privateDir: string
   /** Node binary for the MCP server; defaults to the daemon's own. */
   nodeBinary?: string
-}
-
-/** Recorded by `mikka-mcp.mjs`. */
-interface HandoffFile {
-  repositorySelection?: unknown
-  verificationCommand?: AgentReport['verificationCommand']
-  kind: "submit" | "ask" | "blocked"
-  summary?: string
-  nextStep?: string | null
-  openQuestions?: string[]
-  question?: RunQuestion
-  blockedOn?: string
-  awaitingCi?: unknown
-  /** A planning hand-in; see `planFromHandoff`. */
-  plan?: unknown
-  /** Per acceptance criterion, with the evidence the agent saw. */
-  criteria?: unknown
-  visualEvidence?: AgentReport["visualEvidence"]
-  reviewVerdict?: AgentReport["reviewVerdict"]
-  previewDatabaseBranch?: unknown
-}
-
-/**
- * Credential stores no agent may read, whatever its harness: with reads
- * open, a file copied into the worktree would leave with the push.
- * (Keychain items are read through securityd, not these files.)
- */
-export function credentialDenyRead(
-  /** Its own login stays readable; null (verify) hides every harness login. */
-  harness: Exclude<Harness, "mock"> | null,
-  home = homedir(),
-): string[] {
-  return [
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".netrc",
-    ".docker/config.json",
-    ".kube",
-    ".config/gcloud",
-    ".config/gh",
-    ".npmrc",
-    ".git-credentials",
-    ".pypirc",
-    ".cargo/credentials.toml",
-    ".gem/credentials",
-    // Other harnesses' logins; each harness still reads its own.
-    ...(harness === "codex" ? [] : [".codex/auth.json"]),
-    ...(harness === "claude_code" ? [] : [".claude/.credentials.json"]),
-  ].map((path) => join(home, path))
-}
-
-/**
- * The daemon's own files no agent may read: the RPC secret, the device
- * credential, the run journal (run tokens), queued uploads, logs.
- *
- * The whole data dir cannot be denied with this run's dirs allowed back:
- * Cursor stats the parents of its data dir and gives up when it cannot.
- */
-export function daemonSecrets(dataDir: string): string[] {
-  const paths = daemonPaths(realpathSync(dataDir))
-  return [
-    paths.secret,
-    paths.device,
-    paths.journal,
-    paths.outbox,
-    paths.logs,
-    paths.devRepos,
-    join(paths.adapterState, "pids"),
-  ]
 }
 
 /** Where one run's daemon-side files live under an adapter's state dir. */
@@ -240,7 +129,6 @@ export function runPaths(stateDir: string, runId: string) {
   return {
     /** The daemon's data dir (`stateDir` is `<dataDir>/adapters`). */
     privateDir: resolve(stateDir, ".."),
-    /** Writable from the sandbox. */
     runDir: join(stateDir, "runs", id),
     /** Daemon only. */
     pidFile: join(stateDir, "pids", `${id}.pgid`),
@@ -345,7 +233,7 @@ type ProfileSkillManifestEntry = {
 }
 
 export function runMcpProfile(options: RunContextOptions) {
-  const repositorySelection = !options.factoryCheck && ['implement', 'fix'].includes(options.kind ?? '')
+  const repositorySelection = allowsRepositorySelection(options)
   const readOnlyInspection = !options.factoryCheck && ['implement', 'fix', 'plan'].includes(options.kind ?? '') && runPolicy(options.policy).readOnly === true
   return {
     captures: true, repositorySelection,
@@ -499,47 +387,12 @@ export class RunContext {
     return this.options.harness
   }
 
-  policy(): SandboxPolicy {
-    // A read-only check (ADR 0046) may read the worktree but not change it:
-    // the run dir stays writable so its handoff still lands, and the
-    // worktree moves from `allowWrite` to `denyWrite`.
-    const readOnly = runPolicy(this.options.policy).readOnly === true
-    const fixtureOrigin = this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers ? localGitOrigin() : undefined
-    return {
-      allowWrite: [
-        ...(readOnly ? [] : [this.worktree, ...(this.options.gitWritePaths ?? [])]),
-        this.runDir,
-        ...(this.options.extraWrite ?? []),
-        ...(fixtureOrigin ? [fixtureOrigin] : []),
-      ],
-      // The daemon runs git here after the agent: the `.git` file (which
-      // says where the repo is) stays read-only. Only the daemon-validated
-      // per-worktree administration and object/ref paths are writable.
-      denyWrite: [
-        // The fixture's refs/objects are writable for push; its configuration
-        // and hooks must remain host-owned because fixture verification runs Git.
-        ...(fixtureOrigin ? [join(fixtureOrigin, 'config'), join(fixtureOrigin, 'hooks')] : []),
-        join(this.worktree, ".git"),
-        join(this.gitDir, "commondir"),
-        join(this.gitDir, "gitdir"),
-        join(this.gitDir, "config.worktree"),
-        // A repository's config and hooks in the shared clone, outside the
-        // working directory, are declared read-only here too.
-        ...(this.options.gitWritePaths?.length ? [join(this.gitDir, "..", "..", "config"), join(this.gitDir, "..", "..", "hooks")] : []),
-        ...(readOnly ? [this.worktree, ...(this.options.gitWritePaths ?? [])] : []),
-      ],
-      denyRead: [
-        ...credentialDenyRead(this.options.harness),
-        ...daemonSecrets(this.options.privateDir),
-      ],
-      allowDomains: [
-        ...HARNESS_DOMAINS[this.options.harness],
-        ...(this.options.harnessDomains ?? []),
-        ...(runAppsHost(this.options.apps) ? [runAppsHost(this.options.apps)!] : []),
-        ...(this.options.mcp ? [new URL(this.options.mcp.url).host] : []),
-        // Network access is open for every run (ADR 2026-11-27-1615).
-        "*",
-      ],
+  /** Codex and Cursor may also be launched directly by an embedded host. */
+  assertLaunchInputs() {
+    if (this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers) localGitOrigin()
+    realpathSync(this.options.privateDir)
+    for (const endpoint of [this.options.apps?.apps[0], this.options.mcp]) {
+      if (endpoint && !URL.canParse(endpoint.url)) throw new TypeError('Invalid URL')
     }
   }
 
@@ -603,94 +456,34 @@ export class RunContext {
   }
 
   /** The agent's hand-in as the session's exit, or null if it made none. */
-  readHandoff(log?: Logger): ExitEvent | null {
+  readHandoff(log?: Logger): (ExitEvent & { report: AgentReport }) | null {
     const stat = lstatSync(this.handoffFile, { throwIfNoEntry: false })
     if (!stat) return null
-    let file: HandoffFile
+    let file: unknown
     try {
       if (!stat.isFile()) throw new Error("not a regular file")
-      file = JSON.parse(readFileSync(this.handoffFile, "utf8")) as HandoffFile
+      file = JSON.parse(readFileSync(this.handoffFile, "utf8"))
     } catch (error) {
-      log?.warn({ err: error }, "unreadable handoff file; ignoring it")
+      // JSON syntax errors can quote the handoff text.
+      log?.warn({ name: error instanceof Error ? error.name : "Error" }, "unreadable handoff file; ignoring it")
       return null
     }
-    // Only a `plan` run hands in a spec; another kind that attaches one is
-    // dropped rather than passed up as if the daemon had asked for it.
-    const plan =
-      this.options.kind === "plan" ? planFromHandoff(file.plan, log) : null
-    const visualEvidence = runVisualEvidence.safeParse(file.visualEvidence)
-    const question = runQuestion.safeParse(file.question)
-    const repositorySelection = !this.options.factoryCheck && ['implement', 'fix'].includes(this.options.kind ?? '')
-      ? runRepositorySelection.safeParse(file.repositorySelection) : null
-    const report: AgentReport = {
-      ...(file.kind === 'blocked' && repositorySelection?.success ? { repositorySelection: repositorySelection.data } : {}),
-      ...(question.success ? { question: question.data } : {}),
-      summary: file.summary ?? "",
-      openQuestions: file.openQuestions ?? [],
-      nextStep: file.nextStep ?? null,
-      ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
-      ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
-      ...(plan ? { plan } : {}),
-      ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
-      ...(Array.isArray(file.criteria) ? { criteria: file.criteria } : {}),
-      ...(visualEvidence.success ? { visualEvidence: visualEvidence.data } : {}),
-      ...(file.reviewVerdict ? { reviewVerdict: file.reviewVerdict } : {}),
-      ...(file.verificationCommand ? { verificationCommand: file.verificationCommand } : {}),
-      ...(runQuestion.safeParse(file.question).success
-        ? { question: runQuestion.parse(file.question) }
-        : {}),
+    if (!file || typeof file !== "object" || !("kind" in file)) return null
+    const { kind } = file
+    if (kind !== "submit" && kind !== "ask" && kind !== "blocked") return null
+    const stopReason = kind === "blocked" ? "blocked" : kind === "ask" ? "asked_human" : "submitted"
+    const report = {
+      summary: "", openQuestions: [], nextStep: null,
+      ...decodeAgentReport(file, this.options, stopReason, log),
     }
-    if (file.kind === "submit")
+    if (stopReason === "blocked")
       return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "submitted",
+        type: "exit", outcome: "failed", stopReason,
+        error: `Blocked on ${report.blockedOn ?? "an external condition"}`,
         report,
       }
-    if (file.kind === "ask")
-      return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "asked_human",
-        report,
-      }
-    if (file.kind === "blocked")
-      return {
-        type: "exit",
-        outcome: "failed",
-        stopReason: "blocked",
-        error: `Blocked on ${file.blockedOn ?? "an external condition"}`,
-        report,
-      }
-    return null
+    return { type: "exit", outcome: "succeeded", stopReason, report }
   }
-}
-
-/**
- * The planning hand-in, checked here as well as on the server: a spec or a
- * split that does not match the shared shapes is dropped rather than sent on.
- * A dropped hand-in means the run ends with no spec, which the person waiting
- * on it sees — better than storing a plan nobody can build.
- */
-function planFromHandoff(
-  raw: unknown,
-  log?: Logger,
-): AgentReport["plan"] | null {
-  if (!raw) return null
-  const parsed = planHandoff.safeParse(raw)
-  if (!parsed.success) {
-    log?.warn("planning hand-in did not match the spec and split shapes")
-    return null
-  }
-  const problem = planSplitProblem(parsed.data.split)
-  if (problem) {
-    log?.warn(
-      { problem },
-      "planning hand-in proposes a split that cannot be built",
-    )
-    return null
-  }
-  return parsed.data
 }
 
 /**

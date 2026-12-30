@@ -3,16 +3,19 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { gatewayCatalog } from '../tests/support/gateway-catalog'
+import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
+import { assertE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { changeEnabledModels, readEnabledModels, hostedModelEnabled } from './enabled-models'
 import { executionModelOptions, executionBinding } from './execution-model-options'
 import { setBotApiKeyChoice, usableApiKeys } from './model-api-keys'
 
 const url = process.env.E2E_DATABASE_URL
-if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Enabled models require isolated PostgreSQL')
-test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async () => {
-  const target = new URL(url!)
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
-  assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)
+if (url || process.env.REQUIRE_DB === '1') assertE2eTarget(url)
+test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async t => {
+  const cloud = 'anthropic/claude-opus-4.6', local = SELF_HOSTED_DEFAULT_CATALOG_ID
+  const offers = [cloud, local]
+  const gateway = gatewayCatalog(t, offers)
   const schema = 'enabled_' + randomUUID().replaceAll('-', '')
   const admin = new Pool({ connectionString: url, max: 1 })
   await admin.query(`CREATE SCHEMA "${schema}"`)
@@ -34,9 +37,19 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     await pool.query(await readFile(new URL('../drizzle/20261108120101_enabled_models.sql', import.meta.url), 'utf8'))
     let view = await readEnabledModels(pool, scope)
     assert.equal(view.sources.find(item => item.id === source)?.enabledCount, 2, 'legacy old releases stay available')
-    assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family }) => ({ id, family })), [
-      { id: 'claude-opus-4-5', family: 'Opus' }, { id: 'claude-opus-4-6', family: 'Opus' },
-    ], 'raw model IDs and the existing family classification reach the settings API')
+    assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family, known }) => [id, family, known]), [
+      ['claude-opus-4-5', null, true], ['claude-opus-4-6', null, true],
+    ])
+    const hostedIds = (page: typeof view) => page.sources.find(source => source.id === 'hosted')!.models.map(model => model.id)
+    assert.deepEqual(hostedIds(view), [cloud])
+    process.env.MIKKA_EDITION = 'community'
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [local])
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [{ id: local, owned_by: 'mikka', type: 'language', tags: ['tool-use'] }] }))
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [], 'an unpriced operator alias cannot be picked')
+    offers.length = 0
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [])
+    offers.push(cloud, local)
+    process.env.MIKKA_EDITION = 'cloud'
     assert.equal(await hostedModelEnabled(pool, scope.ownerId), true)
     await assert.rejects(changeEnabledModels(pool, { ...scope, ownerId: 'other' }, source, { kind: 'all', enabled: false }), /executionModelUnknown/)
     // Decision 2026-11-27-1740: the workspace's own key is listed and changed by its admins only.
@@ -57,14 +70,7 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.equal((await executionModelOptions(pool, scope)).length, 1)
     await pool.query(`UPDATE model_api_keys SET models='["old","new"]' WHERE id=$1`, [key])
     view = await readEnabledModels(pool, scope)
-    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: false }, { id: 'new', family: null, enabled: false, fresh: true, known: false }])
-    // Recognition (#2938): a listed model is known when Mikka's LiteLLM catalogue has it; one it lacks is added by its id.
-    const listing = randomUUID()
-    await pool.query(`INSERT INTO model_api_keys (id,"ownerId",models) VALUES ($1,'owner','["claude-opus-5-5","claude-embed-1"]')`, [listing])
-    assert.deepEqual((await readEnabledModels(pool, scope)).sources.find(item => item.id === listing)?.models.map(({ id, known }) => [id, known]),
-      [['claude-opus-5-5', true], ['claude-embed-1', false]])
-    assert.ok((await readEnabledModels(pool, scope)).sources.find(item => item.id === 'hosted')!.models.every(model => model.known), 'Mikka 额度 lists only catalogue models')
-    await pool.query('DELETE FROM model_api_keys WHERE id=$1', [listing])
+    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: true }, { id: 'new', family: null, enabled: false, fresh: true, known: true }])
     const refreshedAt = view.sources.find(item => item.id === key)!.refreshedAt
     assert.ok(refreshedAt && Number.isFinite(Date.parse(refreshedAt)))
     await pool.query(`UPDATE model_api_keys SET models=models,"modelsError"='unavailable',"updatedAt"=now()+interval '1 hour' WHERE id=$1`, [key])
@@ -86,7 +92,8 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.deepEqual(result.models.find(item => item.id === 'newer'), { id: 'newer', family: null, enabled: false, fresh: true, known: false })
     await pool.query(`ALTER TABLE model_api_keys ADD COLUMN provider text DEFAULT 'deepseek', ADD COLUMN name text,
       ADD COLUMN "baseUrl" text, ADD COLUMN protocol text DEFAULT 'anthropic', ADD COLUMN last4 text DEFAULT 'test',
-      ADD COLUMN "responsesApi" boolean DEFAULT true, ADD COLUMN features jsonb`)
+      ADD COLUMN "responsesApi" boolean DEFAULT true, ADD COLUMN features jsonb,
+      ADD COLUMN "customHeaders" jsonb, ADD COLUMN daybreak jsonb`)
     // The team switch is on: the owner's own key serves here (decision 2026-11-27-1740).
     await pool.query('INSERT INTO workspace_personal_policies VALUES ($1,true)', [workspaceId])
     // Use the canonical sharing schema for the real usable-key read below.

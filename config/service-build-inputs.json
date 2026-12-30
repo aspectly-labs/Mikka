@@ -33,6 +33,7 @@
       "lib/env/runtime.mjs",
       ".github/workflows/cloudflare-api-image.yml",
       ".github/actions/cloudflare-registry-credentials/**",
+      ".github/actions/cloudflare-source/**",
       ".github/actions/zero-install-protocol/**"
     ],
     "application": [
@@ -77,6 +78,7 @@
       "i18n/**",
       "postcss.config.mjs",
       "scripts/build-installation.mjs",
+      "scripts/check-desktop-output-schemas.mjs",
       "instrumentation-client.ts",
       "apps/desktop/src/startup.ts",
       "scripts/release/hosted-ui.mjs",
@@ -134,7 +136,6 @@
         "cloudflare/credential-identity/transport.mjs",
         "tests/mvp/isolated-env.mjs",
         "scripts/dev-local/guard.mjs",
-        "scripts/test-model-policy.mjs",
         "scripts/ops/cloudflare-capacity.mjs",
         "scripts/ops/runtime-outcomes.mjs"
       ],
@@ -177,10 +178,7 @@
         "scripts/package-cf-eve-host.mjs",
         "scripts/build-cloudflare-world.mjs",
         "scripts/compile-cloudflare-eve-host.sh",
-        "scripts/build-cloudflare-eve-image.sh",
-        "cloudflare/api/ingress/services.mjs",
-        "cloudflare/litellm/request.mjs",
-        "cloudflare/api/ingress/request.mjs"
+        "scripts/build-cloudflare-eve-image.sh"
       ],
       "entrypoints": [
         "apps/eve/agent/**",
@@ -244,6 +242,7 @@
       "paths": [
         "packages/eve-cloudflare-world/**",
         "scripts/build-cloudflare-world.mjs",
+        "packages/protocol/src/node-native-delivery-receipt.mjs",
         "packages/protocol/src/node-session-control-delivery.mjs",
         "packages/protocol/src/deployment-id.mjs"
       ],
@@ -260,6 +259,7 @@
       "paths": [
         "deploy/litellm/**",
         "cloudflare/litellm/**",
+        "packages/protocol/src/hosted-call-id.mjs",
         "packages/protocol/src/model-gateway-generation-id.mjs",
         "packages/protocol/src/model-gateway-protocol-fields.mjs",
         "packages/protocol/src/model-gateway-routes.mjs",

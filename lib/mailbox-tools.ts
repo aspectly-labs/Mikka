@@ -1,13 +1,8 @@
-export { MAILBOX_INSTRUCTIONS, personalMailboxInstructions } from './personal-mailbox-instructions'
 import { tool, type ToolSet } from 'ai'
-import { z } from 'zod'
+import { mailboxInputs } from '@mikka/protocol/mailbox'
+import type { MailboxToolRequest } from './personal-mailbox-action'
 export { mailboxSend, mailboxAck } from '@mikka/protocol/mailbox'
-import { mailboxSend, mailboxAck, mailboxInputs } from '@mikka/protocol/mailbox'
-
-export type MailboxToolRequest =
-  | ({ action: 'send' } & z.infer<typeof mailboxSend>)
-  | ({ action: 'ack' } & z.infer<typeof mailboxAck>)
-  | { action: 'recipients' | 'inbox' | 'sent' }
+export type { MailboxToolRequest }
 
 /** Shared definitions for AI SDK and the existing native relay. The host
  * selects identity and capability; neither belongs in the model schema. */

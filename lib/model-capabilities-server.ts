@@ -1,18 +1,35 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { catalogIdFor, type CatalogModel } from './model-catalog'
+import { isCloudEdition } from './edition'
+import { wireTier, type CatalogModel } from './model-catalog'
+import { apiKeyChatProvider } from './model-gateway/provider-config'
+import type { UsableApiKey } from './model-api-keys'
 import { providerSupportsOpenAIModes } from './model-catalog-metadata'
-import { daybreakTierFor, modelKeyOf, PRO_MODELS, resolveModelCapabilities, type DaybreakAccess, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
-import { resolveSpeedModesFromEvidence, type ModelSpeedMode } from './model-routing'
+import { daybreakTierFor, resolveModelCapabilities, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
+import type { ModelSpeedMode } from './model-routing'
 
-/** One model on one route, as the menu and the run name it. */
-export type CapabilityTarget =
-  | { source: 'credits'; modelId: string }
-  | { source: 'subscription'; connectionId: string; provider: string; modelId: string }
-  | { source: 'byok'; provider: string; modelId: string; responsesApi?: boolean; advertisedSpeedModes?: readonly ModelSpeedMode[]; daybreak?: DaybreakAccess | null }
+function jsonBoolMap(value: unknown): Record<string, boolean> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v === 'boolean') out[k] = v
+  }
+  return Object.keys(out).length ? out : null
+}
+
+function subscriptionSpeedModes(
+  provider: string,
+  model: string,
+  cap: ConnectionCatalogue | undefined,
+): readonly ModelSpeedMode[] {
+  if (!cap) return []
+  const modes: ModelSpeedMode[] = []
+  if ((provider === 'codex' ? cap.priority : cap.fast)?.[model]) modes.push('fast')
+  if (cap.ultrafast?.[model]) modes.push('ultrafast')
+  return modes
+}
 
 interface ConnectionCatalogue {
-  current: boolean
   priority: Record<string, boolean> | null
   ultrafast: Record<string, boolean> | null
   fast: Record<string, boolean> | null
@@ -22,9 +39,26 @@ interface ConnectionCatalogue {
   daybreak: Record<string, string[]> | null
 }
 
-/** Pro on this route: Mikka 额度 or an OpenAI key, a model in PRO_MODELS. No subscription seat offers it (Capy). */
-const proOn = (route: 'credits' | 'byok', provider: string, modelId: string) =>
-  (route === 'credits' || providerSupportsOpenAIModes(provider)) && PRO_MODELS.has(modelKeyOf(modelId, provider))
+export function creditsCapabilities(model: CatalogModel): ModelCapabilities {
+  return resolveModelCapabilities({
+    advertisedEfforts: model.reasoning, contextWindow: model.contextWindow,
+    speedModes: model.speedModes, pro: model.pro && !isCloudEdition(), // Cloud has no Pro token rate.
+  })
+}
+
+export function apiKeyCapabilities(
+  key: Pick<UsableApiKey, 'provider' | 'protocol' | 'responsesApi' | 'daybreak' | 'modelInfo' | 'modelSpeedModes'>,
+  modelId: string, provider = apiKeyChatProvider(key),
+): ModelCapabilities {
+  const info = key.modelInfo?.[modelId]
+  const openai = providerSupportsOpenAIModes(key.provider)
+  return resolveModelCapabilities({
+    advertisedEfforts: info?.reasoning, contextWindow: info?.contextWindow,
+    speedModes: key.modelSpeedModes?.[modelId]?.filter(tier => wireTier(provider, tier)),
+    pro: openai && key.responsesApi && info?.pro === true,
+    daybreak: openai ? daybreakTierFor(key.daybreak, modelId) : undefined,
+  })
+}
 
 /** A seat's tier for a model: what its catalogue offers, Blue before Red, as Codex picks (`ModelAccessPrograms::daybreak`). */
 const seatTier = (tiers: readonly string[] | undefined): DaybreakTier | undefined =>
@@ -43,77 +77,61 @@ const strings = (value: unknown): Record<string, string> | null => {
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 }
 
-/**
- * Reads, once, what the capabilities of a set of models depend on: the named subscriptions' own catalogues (no
- * credential, only the stored projection) and the live Gateway catalogue; then answers per model, synchronously.
- * A catalogue from an older connection revision is not evidence (lib/subscription-service-tier.ts).
- */
-export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connectionIds: readonly string[], gateway?: ReadonlyMap<string, CatalogModel>) {
-  const { liveCatalogIndex, gatewayEntryFor, jsonBoolMap } = await import('./model-order')
-  const ids = [...new Set(connectionIds)]
-  const [catalog, rows] = await Promise.all([
-    gateway ? Promise.resolve(gateway) : liveCatalogIndex(false),
-    ids.length ? query.query<{ id: string; epoch: string; revision: string | null; prioritySupport: unknown; ultrafastSupport: unknown; fastSupport: unknown; effortSupport: unknown; defaultEffort: unknown; daybreakSupport: unknown }>(
-      `SELECT id::text AS id, epoch::text AS epoch, "modelCatalog"->>'revision' AS revision,
-         "modelCatalog"->'prioritySupport' AS "prioritySupport", "modelCatalog"->'ultrafastSupport' AS "ultrafastSupport",
-         "modelCatalog"->'fastSupport' AS "fastSupport", "modelCatalog"->'effortSupport' AS "effortSupport",
-         "modelCatalog"->'defaultEffort' AS "defaultEffort", "modelCatalog"->'daybreakSupport' AS "daybreakSupport"
-       FROM byos_connections WHERE id::text = ANY($1)`, [ids]).then(result => result.rows) : Promise.resolve([]),
-  ])
-  const connections = new Map<string, ConnectionCatalogue>(rows.map(row => {
-    const current = row.revision !== null && row.revision === row.epoch
-    return [row.id, {
-      current, priority: jsonBoolMap(row.prioritySupport), ultrafast: jsonBoolMap(row.ultrafastSupport), fast: jsonBoolMap(row.fastSupport),
-      efforts: current ? stringLists(row.effortSupport) : null, defaults: current ? strings(row.defaultEffort) : null,
-      daybreak: current ? stringLists(row.daybreakSupport) : null,
-    }]
-  }))
-  const gatewayEntry = (modelId: string) => catalog.get(modelId) ?? (catalogIdFor(modelId) ? catalog.get(catalogIdFor(modelId)!) : undefined)
+const capabilityColumns = `epoch::text AS epoch, "modelCatalog"->>'revision' AS revision,
+  "modelCatalog"->'prioritySupport' AS "prioritySupport", "modelCatalog"->'ultrafastSupport' AS "ultrafastSupport",
+  "modelCatalog"->'fastSupport' AS "fastSupport", "modelCatalog"->'effortSupport' AS "effortSupport",
+  "modelCatalog"->'defaultEffort' AS "defaultEffort", "modelCatalog"->'daybreakSupport' AS "daybreakSupport"`
 
-  return function capabilities(target: CapabilityTarget): ModelCapabilities {
-    if (target.source === 'credits') {
-      const entry = gatewayEntry(target.modelId)
-      return resolveModelCapabilities({
-        modelId: target.modelId, advertisedEfforts: entry?.reasoning, contextWindow: entry?.contextWindow,
-        speedModes: resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
-        // Daybreak on Mikka 额度 would be Mikka's own grant; the Gateway catalogue names none, so none is offered.
-        pro: proOn('credits', 'mikka', target.modelId),
-      })
-    }
-    if (target.source === 'byok') {
-      const entry = gatewayEntryFor(catalog, target.modelId, target.provider)
-      return resolveModelCapabilities({
-        modelId: target.modelId, provider: target.provider, advertisedEfforts: entry?.reasoning,
-        contextWindow: (entry ?? gatewayEntry(target.modelId))?.contextWindow,
-        speedModes: resolveSpeedModesFromEvidence(target.advertisedSpeedModes !== undefined
-          ? { advertised: target.advertisedSpeedModes }
-          : { catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
-        pro: target.responsesApi === true && proOn('byok', target.provider, target.modelId),
-        // The key's own Daybreak access (refreshApiKeyDaybreak), Capy's per-credential `DaybreakAccess`.
-        daybreak: providerSupportsOpenAIModes(target.provider) ? daybreakTierFor(target.daybreak, target.modelId) : undefined,
-      })
-    }
-    const connection = connections.get(target.connectionId)
-    const model = target.modelId
-    const routed = gatewayEntryFor(catalog, model, target.provider)
-    // The same evidence order Settings › Models uses (lib/model-order.ts orderCandidates).
-    const speedModes = target.provider === 'codex'
-      ? resolveSpeedModesFromEvidence(connection?.current ? { prioritySupported: connection.priority?.[model], ultrafastSupported: connection.ultrafast?.[model] } : {})
-      : resolveSpeedModesFromEvidence({
-          fastSupported: connection?.current ? connection.fast?.[model] : undefined,
-          ultrafastSupported: connection?.current ? connection.ultrafast?.[model] : undefined,
-          catalogSpeedModes: routed?.speedModes,
-          catalogTags: routed?.tags,
-        })
+interface CatalogueRow {
+  id: string
+  epoch?: string
+  revision?: string | null
+  prioritySupport?: unknown
+  ultrafastSupport?: unknown
+  fastSupport?: unknown
+  effortSupport?: unknown
+  defaultEffort?: unknown
+  daybreakSupport?: unknown
+}
+
+export async function subscriptionCapabilityReader(query: Pick<Pool, 'query'>, connectionIds: readonly string[]) {
+  const ids = [...new Set(connectionIds)]
+  const rows = ids.length ? (await query.query<CatalogueRow>(
+    `SELECT id::text AS id, ${capabilityColumns} FROM byos_connections WHERE id::text = ANY($1)`, [ids])).rows : []
+  return capabilityReader(rows)
+}
+
+/** Only the full display needs capabilities alongside each account's provider order. */
+export async function subscriptionOrderMetadata(query: Pick<Pool, 'query'>, ownerId: string, ids: readonly string[], includeCapabilities = false) {
+  const rows = ids.length ? (await query.query<CatalogueRow & { models: unknown }>(
+    `SELECT id::text AS id,"modelCatalog"->'models' AS models${includeCapabilities ? `, ${capabilityColumns}` : ''}
+       FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=$2`, [ids, ownerId])).rows : []
+  return {
+    listed: new Map(rows.map(row => [row.id, Array.isArray(row.models) ? row.models.map(String) : []])),
+    capabilities: includeCapabilities ? capabilityReader(rows) : undefined,
+  }
+}
+
+function capabilityReader(rows: CatalogueRow[]) {
+  const connections = new Map<string, ConnectionCatalogue>()
+  for (const row of rows) {
+    // An older revision cannot describe the currently connected account.
+    if (!row.revision || row.revision !== row.epoch) continue
+    connections.set(row.id, {
+      priority: jsonBoolMap(row.prioritySupport), ultrafast: jsonBoolMap(row.ultrafastSupport), fast: jsonBoolMap(row.fastSupport),
+      efforts: stringLists(row.effortSupport), defaults: strings(row.defaultEffort), daybreak: stringLists(row.daybreakSupport),
+    })
+  }
+
+  return function capabilities(connectionId: string, provider: string, model: string): ModelCapabilities {
+    const connection = connections.get(connectionId)
     return resolveModelCapabilities({
-      modelId: model, provider: target.provider, speedModes,
-      // The subscription's own catalogue names no context window; the Gateway's entry for the same model does.
-      contextWindow: (routed ?? gatewayEntry(model))?.contextWindow,
+      speedModes: subscriptionSpeedModes(provider, model, connection),
       advertisedEfforts: connection?.efforts && Object.hasOwn(connection.efforts, model) ? connection.efforts[model] : undefined,
       advertisedDefault: connection?.defaults?.[model],
       // A seat never offers Pro; Codex's account catalogue says which Daybreak tiers it offers the model.
       pro: false,
-      daybreak: target.provider === 'codex' ? seatTier(connection?.daybreak?.[model]) : undefined,
+      daybreak: provider === 'codex' ? seatTier(connection?.daybreak?.[model]) : undefined,
     })
   }
 }

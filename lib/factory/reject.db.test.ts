@@ -5,7 +5,6 @@ import { factory194Fixture } from "../../tests/helpers/factory194";
 import { factory194Target } from "../../tests/helpers/factory194-target";
 import { FactoryError } from "./approval-contract";
 import { handleFactoryApproval } from "./approval-http";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const ci = process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true";
@@ -21,25 +20,19 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
 test("human reject sends the candidate back to execute", { skip: !db, timeout: 120000 }, async (t) => {
   const f = await factory194Fixture(db!);
   try {
-    const { actor, pool } = f;
-    const service = f.service([f.adapter]);
+    const { actor, pool, service } = f;
     await pool.query('INSERT INTO "user" (id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING', [actor.userId, "Alex"]);
 
     await t.test("reject revokes open grants, repairs to execute and is idempotent", async () => {
-      // Once a grant moved the task past approval, reject is no longer allowed.
-      const granted = await f.prepare();
-      const human = { ...granted.approval } as Record<string, unknown>;
-      const approved = await service.approve(actor, human);
-      await rejects(
-        () => service.reject(actor, { binding: approved.binding, eventId: randomUUID(), candidateId: granted.approval.binding.candidateId! }),
-        "factoryTransition",
-      );
       const x = await f.prepare();
       const binding = x.approval.binding;
-      // An open (not yet consumed) grant on the candidate must be revoked by reject.
+      // Revoke an unconsumed grant that predates atomic skill activation.
       await pool.query(
-        `INSERT INTO factory_approvals SELECT gen_random_uuid(),$1,$2,$4,"userId","principalId","humanSessionId","decisionCredentialId","decisionScope","decisionEvidence",gen_random_uuid(),request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision",$4,"publishRevision","expiresAt",NULL,"createdAt" FROM factory_approvals WHERE id=$3`,
-        [binding.taskId, binding.candidateId, approved.approvalId, binding.attemptId],
+        `INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId",
+          "eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+         VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,'deploy_preview',$10,'[]',$11,$3,$11,$12)`,
+        [binding.taskId, binding.candidateId, binding.attemptId, actor.userId, `session:${actor.sessionId}`, actor.sessionId,
+          x.approval.eventId, x.approval, x.candidate, x.approval.target, binding.revision, x.approval.expiresAt],
       );
       const req = {
         binding,
@@ -131,8 +124,8 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
     await t.test("reject uses the check-recovery repair cap; past it the task ends failed", async () => {
       const x = await f.prepare();
       const binding = x.approval.binding;
-      const max = orchestratorSettings({}).maxFixAttempts;
-      for (let i = 0; i <= max; i++)
+      // The fixture already includes the initial execution.
+      for (let i = 0; i < 3; i++)
         await pool.query(`INSERT INTO factory_attempts (id,"taskId","candidateId",stage,position,status,evidence,output) VALUES ($1,$2,NULL,'execute',$3,'failed','[]','{}')`, [randomUUID(), binding.taskId, 100 + i]);
       const out = await service.reject(actor, { binding, eventId: randomUUID(), candidateId: binding.candidateId! });
       assert.equal((out as { repairBudgetExhausted?: boolean }).repairBudgetExhausted, true);

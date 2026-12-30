@@ -6,7 +6,7 @@ import { bumpLiveRevisions, withLiveRevisions, type LiveRevisions } from './revi
 import { liveGatewayConfig, type LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
-type Target = { scope: LiveScope; events: LiveInvalidation[] }
+export type Target = { scope: LiveScope; events: LiveInvalidation[] }
 
 export const liveIdKey = (ids: readonly string[]) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, 'en')).join(',')
 

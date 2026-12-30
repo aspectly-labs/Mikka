@@ -38,13 +38,11 @@ import {
   resolveEligibleCheckoutOffer,
   verifyCandidateOffer,
 } from './catalog-offers'
-import { pointsToCreditCents } from './hosted-usage'
+import { pointsToCreditCents } from './points'
 import { resourcePrice } from './resource-plan'
 import { configuredResourcePriceIds, pointsCheckoutConfig, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
 
 export {
-  BILLING_CATALOG_PRICE_CACHE_TTL_MS,
-  checkWorkspaceOfferEligibility,
   MIN_OFFER_CHECKOUT_WINDOW_MS,
   prepareCheckoutOfferCandidate,
   resolveEligibleCheckoutOffer,

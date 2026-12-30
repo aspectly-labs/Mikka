@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv } from '@/lib/env/server'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
@@ -6,10 +7,8 @@ import { CloudServiceError } from '@/lib/cloud-services/errors'
  * A request can never choose the receiving host, path, or credentials. */
 export function officialGitHubRelayEndpoint(env: Readonly<Record<string, string | undefined>> = runtimeEnv()): string | null {
   if (!isCloudEdition(env) || !env.MIKKA_CLOUD_BACKEND_URL) return null
-  let target: URL
-  try { target = new URL(env.MIKKA_CLOUD_BACKEND_URL) }
-  catch (cause) { throw new CloudServiceError('cloud_invalid_request', 'configuration', cause) }
-  if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash
+  const target = URL.parse(env.MIKKA_CLOUD_BACKEND_URL)
+  if (!target || target.protocol !== 'https:' || target.username || target.password || target.search || target.hash
     || target.pathname !== '/' || target.origin !== env.MIKKA_CLOUD_BACKEND_URL) throw new CloudServiceError('cloud_invalid_request', 'configuration')
   return `${target.origin}/mikka/cloud/v1/github/webhook`
 }
@@ -28,6 +27,11 @@ export async function relayOfficialGitHubWebhook(delivery: { event: string | nul
     response = await (options.send ?? fetch)(endpoint, { method: 'POST', body, redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8_000),
       headers: { 'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': deliveryId, 'x-hub-signature-256': signature } })
   } catch (cause) { throw new CloudServiceError('cloud_unavailable', 'network', cause) }
-  await response.body?.cancel()
+  if (response.status === 202 && response.body && response.headers.get('transfer-encoding')?.toLowerCase() === 'chunked') {
+    // The status acknowledges delivery. Let the empty final chunk arrive for connection reuse.
+    void boundedBytes(response.body, 0).catch(() => console.warn('Accepted GitHub relay response stream failed'))
+  } else {
+    await response.body?.cancel()
+  }
   if (!response.ok) throw new CloudServiceError('cloud_unavailable', 'response')
 }

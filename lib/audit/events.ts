@@ -4,8 +4,8 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
-import { AUDIT_CATEGORIES, type AuditCategory } from './categories'
-export { AUDIT_CATEGORIES, type AuditCategory }
+import type { AuditCategory } from './categories'
+export type { AuditCategory }
 
 const AUDIT_ACTOR_TYPES = ['user', 'bot', 'token', 'system'] as const
 export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number]
@@ -22,7 +22,7 @@ export const AUDIT_ACTIONS = {
   'member.role_changed': 'member',
   'bot.taken_over': 'member',
   'bot.transferred': 'member',
-  // An admin deleting another member's task comment (app/actions/task-comments.ts).
+  // Historical deletions of another member's task comment by a workspace admin.
   'task.comment_deleted': 'member',
   // 权限
   'team.access_changed': 'permission',
@@ -79,7 +79,7 @@ export const AUDIT_ACTIONS = {
   'billing.credit_share_changed': 'billing',
 } as const satisfies Record<string, AuditCategory>
 
-export type AuditAction = keyof typeof AUDIT_ACTIONS
+type AuditAction = keyof typeof AUDIT_ACTIONS
 
 // Per-action metadata allowlist. Every key an action may store is listed here
 // (and nothing else is accepted), so UI ICU templates can use them as named

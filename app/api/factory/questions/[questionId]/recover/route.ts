@@ -2,7 +2,7 @@ import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { humanSessionHeaders } from '@/lib/desktop-rpc/handler';
 import { RouteResponse } from '@/lib/server-runtime/server';
 import { z } from 'zod';
-import { auth } from '@/lib/api-auth';
+import { getApiSession } from '@/lib/api-auth';
 import { pool } from '@/lib/db';
 import { FactoryError } from '@/lib/factory/contract';
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from '@/lib/factory/runtime';
@@ -13,11 +13,9 @@ async function unguardedPOST(request: Request, questionId: string) {
   if(!factoryLifecycleEnabled()) return RouteResponse.json({error:'factoryLifecycleUnavailable'},{status:404});
   const sessionHeaders=request.headers.has('authorization')?humanSessionHeaders(request):request.headers;
   if(!sessionHeaders) return RouteResponse.json({error:'authRequired'},{status:401});
-  const session=await auth.api.getSession({headers:sessionHeaders,query:{disableCookieCache:true}});
+  const session=await getApiSession({headers:sessionHeaders,query:{disableCookieCache:true}});
   if(!session?.user || !session.session?.id) return RouteResponse.json({error:'authRequired'},{status:401});
-  try {
-    if(new URL(request.headers.get('origin') ?? '').origin!==new URL(request.url).origin) throw new Error('origin');
-  } catch { return RouteResponse.json({error:'originRejected'},{status:403}); }
+  if (URL.parse(request.headers.get('origin') ?? '')?.origin !== new URL(request.url).origin) return RouteResponse.json({ error: 'originRejected' }, { status: 403 });
   const id=z.uuid().safeParse(questionId);
   const body=questionRecoverySchema.safeParse(await request.json().catch(()=>null));
   if(!id.success || !body.success || body.data.reference.questionId!==id.data.toLowerCase()) return RouteResponse.json({error:'factoryInvalid'},{status:422});

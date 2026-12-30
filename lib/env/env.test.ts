@@ -1,105 +1,39 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { DEFAULT_POSTHOG_API_HOST } from '../public-env.mjs'
 import {
   DEFAULT_LOCAL_APP_ORIGIN,
-  DEFAULT_LOCAL_DEV_ORIGIN,
   DEFAULT_LOCAL_EVE_ORIGIN,
   INTERNAL_PRODUCT_ORIGIN,
   isLoopbackHost,
-  isLoopbackHttpOrigin,
   loopbackUrl,
   resolveEveProxyOrigin,
   resolveEveServerEndpoint,
   resolveInternalProductOrigin,
-  resolveLocalAppOrigin,
-  resolveLocalDevOrigin,
   syntheticLocalRequest,
 } from './hosts'
 import {
-  DEFAULT_POSTHOG_API_HOST,
+  getNodeEnv,
   getPublicBasePath,
   getPublicPosthogHost,
   getPublicPosthogKey,
-  getPublicTurnstileSiteKey,
   getPublicUiOverlaySha,
   getTestBuildSha,
   isProductionEnv,
-  readPublicEnv,
+  publicEnv,
 } from './public'
-import {
-  envBool,
-  envExact,
-  envInt,
-  envList,
-  envNumber,
-  envRequired,
-  envSnapshot,
-  envString,
-  envUrl,
-  parseServerEnv,
-  readEnv,
-} from './server'
+import { envExact, envString, readEnv } from './server'
 
-test('server env helpers validate shapes and accept injected Env maps without mutating process.env', () => {
-  const env = {
-    NODE_ENV: 'production',
-    MIKKA_EDITION: ' cloud ',
-    MIKKA_DEPLOYMENT_STAGE: 'production',
-    MIKKA_APP_ORIGIN: 'https://app.example.com',
-    FLAG_ON: 'true',
-    FLAG_OFF: '0',
-    PORT_NUM: '8080',
-    RATIO: '0.25',
-    ITEMS: ' alpha, beta , , gamma ',
-    BLANK: '   ',
-  }
-  const parsed = parseServerEnv(env)
-  assert.equal(parsed.NODE_ENV, 'production')
-  assert.equal(parsed.MIKKA_EDITION, 'cloud')
-  assert.equal(parsed.MIKKA_DEPLOYMENT_STAGE, 'production')
-  assert.equal(parsed.MIKKA_APP_ORIGIN, 'https://app.example.com')
-
+test('server readers distinguish raw, trimmed, absent and exact settings', () => {
+  const env = Object.freeze({ BLANK: '   ', EMPTY: '', ENABLED: '1', PADDED: ' 1 ' })
   assert.equal(readEnv('BLANK', env), '   ')
+  assert.equal(readEnv('EMPTY', env), '')
+  assert.equal(readEnv('UNSET', env), undefined)
   assert.equal(envString('BLANK', env), undefined)
-  assert.equal(envString('MIKKA_APP_ORIGIN', env), 'https://app.example.com')
-  assert.equal(envRequired('MIKKA_APP_ORIGIN', env), 'https://app.example.com')
-  assert.throws(() => envRequired('MISSING_SECRET_NAME', env), /MISSING_SECRET_NAME/)
-  assert.equal(envExact('FLAG_OFF', '0', env), true)
-  assert.equal(envBool('FLAG_ON', false, env), true)
-  assert.equal(envBool('FLAG_OFF', true, env), false)
-  assert.equal(envBool('MISSING', true, env), true)
-  assert.equal(envInt('PORT_NUM', 3000, { min: 1, max: 65535 }, env), 8080)
-  assert.equal(envInt('PORT_NUM', 3000, { max: 1024 }, env), 3000)
-  assert.equal(envNumber('RATIO', 0.5, { min: 0, max: 1 }, env), 0.25)
-  assert.deepEqual(envList('ITEMS', env), ['alpha', 'beta', 'gamma'])
-  assert.equal(envUrl('MIKKA_APP_ORIGIN', env), 'https://app.example.com')
-  assert.equal(envUrl('MISSING_URL', env), undefined)
-
-  // N1: envUrl wraps Zod parse failures with variable name, preserves cause, and never leaks secret URL values
-  for (const [varName, badValue] of [
-    ['SECRET_UPSTREAM_URL', 'ftp://user:super_secret_token@example.com'],
-    ['SECRET_WEBHOOK_URL', 'not-a-url-super_secret_token'],
-  ] as const) {
-    assert.throws(
-      () => envUrl(varName, { [varName]: badValue }),
-      (err: unknown) => {
-        assert.ok(err instanceof Error)
-        assert.equal(err.message, `Invalid URL in environment variable: ${varName}`)
-        assert.ok(err.cause instanceof Error)
-        assert.equal(err.message.includes('super_secret_token'), false)
-        assert.equal(String(err.cause).includes('super_secret_token'), false)
-        return true
-      },
-    )
-  }
-
-  // N1: MIKKA_EDITION is case-sensitive (matching lib/edition.ts)
-  assert.equal(parseServerEnv({ MIKKA_EDITION: ' community ' }).MIKKA_EDITION, 'community')
-  assert.throws(() => parseServerEnv({ MIKKA_EDITION: 'CLOUD' }))
-  assert.throws(() => parseServerEnv({ MIKKA_EDITION: 'Community' }))
-  assert.throws(() => parseServerEnv({ MIKKA_EDITION: 'invalid' }))
-  assert.equal(envSnapshot({ EXTRA: '1' }, env).EXTRA, '1')
-  assert.equal('EXTRA' in env, false)
+  assert.equal(envString('PADDED', env), '1')
+  assert.equal(envExact('ENABLED', undefined, env), true)
+  assert.equal(envExact('PADDED', '1', env), false)
+  assert.equal(envExact('EMPTY', '', env), true)
 })
 
 test('public env boundary validates public settings and preserves legacy NEXT_PUBLIC fallback', () => {
@@ -110,13 +44,8 @@ test('public env boundary validates public settings and preserves legacy NEXT_PU
     POSTHOG_HOST: 'https://eu.i.posthog.com/',
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: 'turnstile_legacy',
   }
-  const parsed = readPublicEnv(env)
-  assert.equal(parsed.NODE_ENV, 'production')
-  assert.equal(parsed.MIKKA_BASE_PATH, '/mikka')
-  assert.equal(parsed.MIKKA_PUBLIC_POSTHOG_KEY, 'phc_new')
-  assert.equal(parsed.POSTHOG_HOST, 'https://eu.i.posthog.com')
-  assert.equal(parsed.MIKKA_PUBLIC_TURNSTILE_SITE_KEY, 'turnstile_legacy')
-  assert.equal(parsed.MIKKA_DAEMON_PACKAGE_NAME, '@aspectlylabs/mikka')
+  assert.equal(getNodeEnv(env), 'production')
+  assert.equal(publicEnv('MIKKA_DAEMON_PACKAGE_NAME', env, '@aspectlylabs/mikka'), '@aspectlylabs/mikka')
   assert.equal(getPublicBasePath(env), '/mikka')
   assert.equal(getPublicPosthogKey(env), 'phc_new')
   assert.equal(getPublicPosthogHost(env), 'https://eu.i.posthog.com')
@@ -131,7 +60,7 @@ test('public env boundary validates public settings and preserves legacy NEXT_PU
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'ftp://eu.i.posthog.com' }), DEFAULT_POSTHOG_API_HOST)
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'javascript:alert(1)' }), DEFAULT_POSTHOG_API_HOST)
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'not a valid url' }), DEFAULT_POSTHOG_API_HOST)
-  assert.equal(getPublicTurnstileSiteKey(env), 'turnstile_legacy')
+  assert.equal(publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env), 'turnstile_legacy')
   assert.equal(getPublicUiOverlaySha({ MIKKA_UI_OVERLAY_SHA: 'abc1234' }), 'abc1234')
   assert.equal(getPublicUiOverlaySha({}), '')
   assert.equal(getTestBuildSha({ MIKKA_TEST_BUILD_SHA: 'def5678' }), 'def5678')
@@ -184,14 +113,10 @@ test('hosts boundary validates loopback checks and resolves local/internal origi
   }
   assert.equal(isLoopbackHost('example.com'), false)
 
-  assert.equal(isLoopbackHttpOrigin('http://127.0.0.1:3000'), true)
-  assert.equal(isLoopbackHttpOrigin('http://localhost:3000'), true)
-  assert.equal(isLoopbackHttpOrigin('https://127.0.0.1:3000'), false)
-  assert.equal(isLoopbackHttpOrigin('http://example.com:3000'), false)
-
-  assert.equal(resolveLocalAppOrigin({}), DEFAULT_LOCAL_APP_ORIGIN)
-  assert.equal(resolveLocalAppOrigin({ MIKKA_APP_ORIGIN: 'https://mikka.example.com/path' }), 'https://mikka.example.com')
-  assert.equal(resolveLocalDevOrigin({}), DEFAULT_LOCAL_DEV_ORIGIN)
+  const origins = { MIKKA_APP_ORIGIN: ' https://app.example.com ', BETTER_AUTH_URL: ' https://auth.example.com ' }
+  assert.equal(resolveInternalProductOrigin(false, origins), 'https://app.example.com')
+  assert.equal(resolveInternalProductOrigin(false, { ...origins, MIKKA_APP_ORIGIN: ' ' }), 'https://auth.example.com')
+  assert.equal(resolveInternalProductOrigin(true, origins), INTERNAL_PRODUCT_ORIGIN)
   assert.equal(resolveInternalProductOrigin(true, {}), INTERNAL_PRODUCT_ORIGIN)
   assert.equal(resolveInternalProductOrigin(false, {}), DEFAULT_LOCAL_APP_ORIGIN)
   assert.equal(resolveEveProxyOrigin({}), DEFAULT_LOCAL_EVE_ORIGIN)

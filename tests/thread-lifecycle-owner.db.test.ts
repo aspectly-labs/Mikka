@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { tokenWorkspace } from '../lib/tokens/principal'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread lifecycle: delete, restore, tags, automation seed, fork context', { skip: !dbUrl }, async t => {
   const origin = 'http://127.0.0.1:3199'
@@ -30,54 +31,61 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   const elsewhere = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agent = await seedAgent(pool, owner)
   const issueId = await seedIssue(pool, owner, workspace.id)
-  const thread = async (status = 'succeeded') => {
-    const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, status: 'succeeded' })
-    const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, status })
-    await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
-    return { root, next }
+  const { createThread } = await import('../lib/threads/store')
+  const { drizzle } = await import('drizzle-orm/node-postgres')
+  const work = async (issueId: string) => {
+    const { id: threadId } = await createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId })
+    return { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, threadId }
   }
-  const actor = (runId: string, ownerId = owner, workspaceId = workspace.id) => ({ ownerId, workspaceId, runId })
+  const thread = async (status = 'succeeded') => {
+    const input = await work(issueId)
+    const root = await seedRun(pool, input)
+    const next = await seedRun(pool, { ...input, status })
+    await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
+    return { root, next, threadId: input.threadId }
+  }
+  const actor = (runId: string, ownerId = owner, workspaceId = workspace.id) => [{ id: ownerId, [tokenWorkspace]: workspaceId }, runId] as const
   const deletedAt = async (ids: string[]) => (await pool.query('SELECT id::text,"deletedAt" FROM agent_runs WHERE id=ANY($1::uuid[])', [ids])).rows
 
   await t.test('the owner deletes every run of the thread; a teammate, an outsider, another workspace and a foreign run cannot', async () => {
-    const { root, next } = await thread()
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, teammate)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, outsider)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, owner, elsewhere.id)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(randomUUID())), null)
+    const { root, next, threadId } = await thread()
+    assert.equal(await lifecycle.removeThread(...actor(next, teammate)), null)
+    assert.equal(await lifecycle.removeThread(...actor(next, outsider)), null)
+    assert.equal(await lifecycle.removeThread(...actor(next, owner, elsewhere.id)), null)
+    assert.equal(await lifecycle.removeThread(...actor(randomUUID())), null)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-    const deleted = await lifecycle.deleteThread(pool, actor(next))
+    const deleted = await lifecycle.removeThread(...actor(next))
     assert.ok(deleted && deleted !== 'working')
-    assert.equal(deleted.threadId, root)
+    assert.equal(deleted.threadId, threadId)
     assert.equal(deleted.restorableUntil!.getTime() - deleted.deletedAt!.getTime(), lifecycle.THREAD_RESTORE_DAYS * 86_400_000)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
     // Deleting again keeps the first date.
-    const again = await lifecycle.deleteThread(pool, actor(root))
+    const again = await lifecycle.removeThread(...actor(root))
     assert.ok(again && again !== 'working')
     assert.equal(again.deletedAt!.getTime(), deleted.deletedAt!.getTime())
   })
 
   await t.test('a working thread is not deleted', async () => {
     const { root, next } = await thread('running')
-    assert.equal(await lifecycle.deleteThread(pool, actor(root)), 'working')
+    assert.equal(await lifecycle.removeThread(...actor(root)), 'working')
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
   })
 
   await t.test('only the owner restores, and only within 30 days', async () => {
-    const { root, next } = await thread()
-    await lifecycle.deleteThread(pool, actor(root))
-    assert.equal(await lifecycle.restoreThread(pool, actor(root, teammate)), null)
-    assert.equal(await lifecycle.restoreThread(pool, actor(root, owner, elsewhere.id)), null)
-    assert.deepEqual(await lifecycle.restoreThread(pool, actor(next)), { threadId: root, deletedAt: null, restorableUntil: null })
+    const { root, next, threadId } = await thread()
+    await lifecycle.removeThread(...actor(root))
+    assert.equal(await lifecycle.undoRemoveThread(...actor(root, teammate)), null)
+    assert.equal(await lifecycle.undoRemoveThread(...actor(root, owner, elsewhere.id)), null)
+    assert.deepEqual(await lifecycle.undoRemoveThread(...actor(next)), { threadId, deletedAt: null, restorableUntil: null })
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-    await lifecycle.deleteThread(pool, actor(root))
+    await lifecycle.removeThread(...actor(root))
     await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=ANY($1::uuid[])`, [[root, next]])
-    assert.equal(await lifecycle.restoreThread(pool, actor(root)), null)
+    assert.equal(await lifecycle.undoRemoveThread(...actor(root)), null)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
   })
 
   await t.test('HTTP lifecycle includes cloud question continuations and preserves legacy responses', async t => {
-    const { DELETE } = await import('../app/api/threads/[runId]/route')
+    const { DELETE, PATCH } = await import('../app/api/threads/[runId]/route')
     const { POST } = await import('../app/api/threads/[runId]/restore/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
     const { auth } = await import('../lib/auth')
@@ -86,23 +94,105 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const teammateSession = await authContext.internalAdapter.createSession(teammate)
     assert.ok(ownerSession?.token && teammateSession?.token)
     const ownerToken = ownerSession.token
-    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId: string = workspace.id) => {
-      const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
-        method, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
-      })
+    const send = async (request: Request, handler: () => Promise<Response>) => {
       const scope = createRequestScope(request)
-      const handler = method === 'POST' ? POST : DELETE
-      try { return await runRequestScope(scope, () => handler(request, { params: Promise.resolve({ runId }) })) }
+      try { return await runRequestScope(scope, handler) }
       finally { await scope.after.finish() }
     }
+    const call = (method: 'POST' | 'DELETE' | 'PATCH', runId: string, token = ownerToken, workspaceId: string = workspace.id, body?: string) => {
+      const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
+        method, body, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
+      })
+      return send(request, () => ({ POST, PATCH, DELETE })[method](request, { params: Promise.resolve({ runId }) }))
+    }
+    const headers = { origin, authorization: `Bearer ${ownerToken}`, 'x-mikka-workspace-id': workspace.id, 'content-type': 'application/json' }
+    const { POST: dispatch } = await import('../app/api/desktop/rpc/route')
+    const { DESKTOP_RPC_VERSION: version, decode } = await import('../lib/desktop-rpc/wire')
+    const rpc = async (name: string, ...args: unknown[]) => {
+      const request = new Request(`${origin}/mikka/api/desktop/rpc`, {
+        method: 'POST', headers, body: JSON.stringify({ action: name.includes('.') ? name : 'task-runs.' + name, args, version }),
+      })
+      const response = await send(request, () => dispatch(request))
+      const body = await response.json()
+      assert.equal(response.status, 200, `${name}: ${body.error?.code}`)
+      return decode(body.result)
+    }
+    await t.test('Desktop RPC honors the removal receipt, undo, row-wise restore and metadata contracts', async () => {
+      const { root, next, threadId } = await thread()
+      const receipt = randomUUID()
+      await pool.query('UPDATE agent_runs SET "dispatchKey"=$2,"dispatchFingerprint"=$2 WHERE id=$1', [root, receipt])
+      const removed = await rpc('removeThread', next) as import('../lib/thread-lifecycle-owner').ThreadDeletion
+      assert.equal(removed.threadId, threadId)
+      assert.ok(removed.deletedAt instanceof Date && removed.restorableUntil instanceof Date)
+      assert.deepEqual(await rpc('removeThread', threadId), removed)
+      assert.deepEqual((await pool.query('SELECT "dispatchKey","dispatchFingerprint","deletedBy" FROM agent_runs WHERE id=$1', [root])).rows[0],
+        { dispatchKey: receipt, dispatchFingerprint: receipt, deletedBy: owner })
+      assert.deepEqual(await rpc('restoreThread', threadId), { restored: true })
+      assert.deepEqual(await rpc('restoreThread', next), { error: 'restoreExpired' })
+      assert.deepEqual(await rpc('restoreThread', randomUUID()), { error: 'runNotFound' })
+      const live = { threadId, deletedAt: null, restorableUntil: null }
+      assert.deepEqual(await rpc('undoRemoveThread', next), live)
+      await rpc('removeThread', root)
+      await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=$1`, [next])
+      assert.deepEqual(await rpc('undoRemoveThread', root), live)
+      assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
+      assert.deepEqual(await rpc('threadTags', next, [' x ', 'X', 'a   b']), { threadId, tags: ['x', 'a b'] })
+      assert.deepEqual(await rpc('updateThread', root, {}), { error: 'validationGeneric' })
+      assert.deepEqual(await rpc('updateThread', threadId, { taskId: randomUUID() }), { error: 'taskNotFound' })
+      assert.deepEqual(await rpc('updateThread', next, { folder: ' Café ', tags: [' x ', 'X', '', 'a   b'] }), { updated: true })
+      assert.deepEqual(await rpc('threadTags', threadId), { threadId, tags: ['x', 'X', 'a   b'] })
+      assert.deepEqual(await rpc('threadFolder', next), { threadId, folder: 'Café' })
+      const other = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: elsewhere.id })
+      await pool.query("UPDATE agent_runs SET folder='Elsewhere' WHERE id=$1", [other])
+      assert.deepEqual(await rpc('threadAutomationSeed', next), await lifecycle.threadAutomationSeed(...actor(root)))
+      assert.deepEqual(await rpc('listThreadFolders'), { folders: ['Café'] })
+      assert.deepEqual(await rpc('threadFolder', next, ''), { threadId, folder: null })
+      assert.equal((await call('PATCH', next, ownerToken, workspace.id, JSON.stringify({ tags: [' '] }))).status, 400)
+      const { sharedThread } = await import('../lib/thread-lifecycle')
+      const { url } = await rpc('shareThread', next) as { url: string }
+      const token = url.slice('/threads/shared/'.length)
+      assert.equal((await sharedThread(token))?.id, root)
+      await pool.query('INSERT INTO run_thread_shares(id,"runId","tokenHash","createdBy") VALUES($1,$2,$3,$4)',
+        [randomUUID(), root, randomUUID(), teammate])
+      assert.deepEqual(await rpc('revokeThreadShare', threadId), { revoked: 1 })
+      assert.equal(await sharedThread(token), null)
+      assert.deepEqual(await rpc('revokeThreadShare', root), { revoked: 0 })
+      assert.equal((await pool.query('SELECT "revokedAt" FROM run_thread_shares WHERE "runId"=$1 AND "createdBy"=$2', [root, teammate])).rows[0].revokedAt, null)
+    })
+
+    await t.test('fork and side routes replay exact requests, with conflicts scoped to the selected turn', async () => {
+      const { POST: fork } = await import('../app/api/threads/[runId]/fork/route')
+      const { POST: side } = await import('../app/api/threads/[runId]/side-threads/route')
+      const { root, next } = await thread()
+      const messageId = randomUUID()
+      await pool.query(`INSERT INTO run_messages(id,"runId","userId",text) VALUES ($1,$2,$3,'Anchor')`, [messageId, next, owner])
+      const spawn = (runId: string, path: 'fork' | 'side-threads', body: object) => {
+        const request = new Request(`${origin}/mikka/api/threads/${runId}/${path}`, {
+          method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'idempotency-key': path + root },
+        })
+        return send(request, () => (path === 'fork' ? fork : side)(request, { params: Promise.resolve({ runId }) }))
+      }
+      for (const path of ['fork', 'side-threads'] as const) {
+        const body = path === 'fork' ? { mode: 'full' } : { messageId }
+        const first = await spawn(root, path, body)
+        assert.equal(first.status, 201)
+        assert.equal((await (await spawn(root, path, body)).json()).run.id, (await first.json()).run.id)
+        const conflict = await spawn(root, path, path === 'fork' ? { mode: 'summary' } : { messageId: null })
+        assert.equal(conflict.status, 409)
+        assert.deepEqual(await conflict.json(), { error: 'idempotencyKeyConflict' })
+        assert.equal((await spawn(next, path, body)).status, 409)
+      }
+      assert.equal((await spawn(root, 'fork', { idempotencyKey: 'different' })).status, 400)
+    })
+
     const restore = (runId: string, token?: string, workspaceId?: string) => call('POST', runId, token, workspaceId)
-    const { root, next } = await thread()
+    const { root, next, threadId } = await thread()
     await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"questionContinuation"=$2 WHERE id=$1', [next, {
       questionId: randomUUID(), originRunId: root, originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true,
     }])
-    const deleted = await lifecycle.deleteThread(pool, actor(root))
+    const deleted = await lifecycle.removeThread(...actor(root))
     assert.ok(deleted && deleted !== 'working')
-    assert.equal(deleted.threadId, root)
+    assert.equal(deleted.threadId, threadId)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
     assert.equal((await restore(root, teammateSession.token)).status, 404)
     assert.equal((await restore(root, ownerToken, elsewhere.id)).status, 404)
@@ -114,7 +204,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const repeated = await restore(root)
     assert.equal(repeated.status, 200)
     assert.deepEqual(await repeated.json(), { restored: false })
-    await lifecycle.deleteThread(pool, actor(root))
+    await lifecycle.removeThread(...actor(root))
     await pool.query('UPDATE agent_runs SET "deletedAt"=now()-interval \'31 days\' WHERE id=ANY($1::uuid[])', [[root, next]])
     const expired = await restore(root)
     assert.equal(expired.status, 200)
@@ -127,6 +217,8 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const remainingTombstones = new Map((await deletedAt([root, next])).map(row => [row.id, row.deletedAt]))
     assert.ok(remainingTombstones.get(root))
     assert.equal(remainingTombstones.get(next), null)
+    for (const patch of [{}, { tags: ['new'], folder: 'move' }])
+      assert.equal((await call('PATCH', next, ownerToken, workspace.id, JSON.stringify(patch))).status, 404)
 
     const unbound = randomUUID()
     await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deletedAt") VALUES ($1,$2,$3,\'succeeded\',now())', [unbound, owner, agent])
@@ -147,25 +239,76 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
           SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted
             AND classid=parts.hi AND objid=CASE WHEN low>=2147483648 THEN (low-4294967296)::int ELSE low::int END
         )`, [JSON.stringify(['task-thread', owner, lockedIssueId])])).rowCount),
-      'DELETE did not wait for the thread dispatch fence')
-    const holdThreadLocks = async (lockedIssueId: string) => {
+      'The lifecycle write skipped the dispatch fence')
+    const whileBlocked = async <T>(task: string, write: () => Promise<T>, change: (client: import('pg').PoolClient) => Promise<unknown>) => {
       const client = await pool.connect()
-      await client.query('BEGIN')
-      for (const kind of ['task-thread', 'dispatch-issue'])
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, lockedIssueId])])
-      let held = true
-      return async () => {
-        if (!held) return
-        held = false
+      try {
+        await client.query('BEGIN')
+        for (const kind of ['task-thread', 'dispatch-issue'])
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, task])])
+        const pending = write()
+        await waitForAdvisoryWaiter(task)
+        await change(client)
+        await client.query('COMMIT')
+        return pending
+      } catch (error) {
         await client.query('ROLLBACK')
-        client.release()
-      }
+        throw error
+      } finally { client.release() }
     }
+
+    await t.test('the issued machine command resolves the real task and refuses stale moves after a retarget', async () => {
+      const input = await work(issueId)
+      const { threadId } = input
+      const run = await seedRun(pool, { ...input, status: 'queued' })
+      const from = randomUUID(), to = randomUUID(), repo = randomUUID()
+      await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'from'),($2,$3,'to')`, [from, to, owner])
+      await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,'test','https://github.com/acme/test.git')`, [repo, from, owner])
+      await pool.query('UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3 WHERE id=$1', [run, from, repo])
+      const move = (task: string | null, deviceId: string) => rpc('agents.moveThreadToTarget', task, threadId, { deviceId })
+      assert.equal(await move(issueId, 'cloud'), null)
+      assert.equal(await move(null, to), true)
+      const other = await seedIssue(pool, owner, workspace.id)
+      const result = await whileBlocked(issueId, () => move(null, from), async client => {
+        await client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [run, other])
+        await client.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [threadId, other])
+      })
+      assert.equal(result, null)
+      assert.equal(await move(issueId, from), null)
+      assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [run])).rows[0].deviceId, to)
+      assert.equal(await move(other, from), true)
+    })
+
+    await t.test('a revoked parent grant hides content and blocks pending writes, but the creator can still revoke a link', async () => {
+      const task = await seedIssue(pool, teammate, workspace.id)
+      const input = await work(task)
+      const run = await seedRun(pool, input)
+      await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [task])
+      await pool.query(`INSERT INTO resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+        VALUES ('task',$1,'account',$2,'{canReadContent}')`, [task, owner])
+      assert.deepEqual(await rpc('threadFolder', run, 'Private'), { threadId: input.threadId, folder: 'Private' })
+      assert.deepEqual(await rpc('updateThread', run, { taskId: null }), { error: 'taskNotFound' })
+      assert.ok((await rpc('shareThread', run) as { url: string }).url)
+      const pending = await whileBlocked(task, () => rpc('shareThread', run), client =>
+        client.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='task' AND "resourceId"=$1 AND "subjectId"=$2`, [task, owner]))
+      assert.deepEqual(pending, { error: 'runNotFound' })
+      for (const name of ['shareThread', 'threadTags', 'threadFolder', 'threadAutomationSeed', 'removeThread', 'restoreThread', 'undoRemoveThread'])
+        assert.deepEqual(await rpc(name, run), { error: 'runNotFound' }, name)
+      assert.deepEqual(await rpc('listThreadFolders'), { folders: [] })
+      assert.equal(await rpc('agents.moveThreadToTarget', null, run, { deviceId: 'cloud' }), null)
+      assert.equal((await call('PATCH', run, ownerToken, workspace.id, '{"folder":"Changed"}')).status, 404)
+      assert.equal((await call('DELETE', run)).status, 404)
+      assert.equal((await restore(run)).status, 404)
+      const { threadToAutomation, spawnThread } = await import('../lib/thread-lifecycle')
+      assert.equal(await threadToAutomation(...actor(run), {}), null)
+      assert.equal(await spawnThread(...actor(run), { relation: 'fork' }), null)
+      assert.deepEqual(await rpc('revokeThreadShare', run), { revoked: 1 })
+    })
 
     await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async () => {
       const { latestTaskRun } = await import('../lib/thread-dispatch')
       const task = await seedIssue(pool, owner, workspace.id)
-      const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task }
+      const input = await work(task)
       const parent = await seedRun(pool, input)
       const questionAttempt = await seedRun(pool, { ...input, status: 'running' })
       await pool.query('UPDATE agent_runs SET "questionContinuation"=$2,"dispatchKey"=$3,"dispatchFingerprint"=$4 WHERE id=$1',
@@ -188,34 +331,52 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
 
     await t.test('DELETE waits for the dispatch fence before selecting the chain', async () => {
       const task = await seedIssue(pool, owner, workspace.id)
-      const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task }
+      const input = await work(task)
       const parent = await seedRun(pool, input)
-      const release = await holdThreadLocks(task)
-      const inFlight = await seedRun(pool, input)
+      const inFlight = await seedRun(pool, { ...input, threadId: null })
+      const removed = await whileBlocked(task, () => call('DELETE', parent), client =>
+        client.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3 WHERE id=$1', [inFlight, parent, input.threadId]))
+      assert.equal(removed.status, 200)
+      assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
+        'the chain snapshot must start after the in-flight continuation commits')
+    })
+
+    await t.test('Desktop removal sees work admitted while waiting for the task lock', async () => {
+      const { root, next } = await thread()
+      const removal = await whileBlocked(issueId, () => rpc('removeThread', root), client =>
+        client.query(`UPDATE agent_runs SET status='queued' WHERE id=$1`, [next]))
+      assert.deepEqual(removal, { error: 'threadWorking' })
+      assert.ok((await deletedAt([root, next])).every(row => !row.deletedAt))
+    })
+
+    await t.test('standalone removal waits on the Thread and keeps original admission through REST recovery', async () => {
+      const key = 'standalone:' + randomUUID()
+      const run = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, dispatchKey: key, dispatchFingerprint: key })
+      const client = await pool.connect()
       try {
-        const removing = call('DELETE', parent)
-        await waitForAdvisoryWaiter(task)
-        await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [inFlight, parent])
-        await release()
-        const removed = await removing
-        assert.equal(removed.status, 200)
-        assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
-          'the chain snapshot must start after the in-flight continuation commits')
-      } finally { await release() }
+        await client.query('BEGIN')
+        const { rows: [locked] } = await client.query(`SELECT pg_backend_pid() AS pid FROM threads
+          WHERE id=(SELECT thread_id FROM agent_runs WHERE id=$1) FOR UPDATE`, [run])
+        const removal = rpc('removeThread', run)
+        await waitFor(async () => !!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))', [locked.pid])).rowCount,
+          'Standalone removal skipped the continuation lock')
+        await client.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [run])
+        await client.query('COMMIT')
+        assert.deepEqual(await removal, { error: 'threadWorking' })
+      } finally { await client.query('ROLLBACK'); client.release() }
+      assert.equal((await call('DELETE', run)).status, 200)
+      assert.deepEqual(await rpc('restoreThread', run), { restored: true })
+      assert.deepEqual((await pool.query('SELECT status,"dispatchKey","dispatchFingerprint" FROM agent_runs WHERE id=$1', [run])).rows[0],
+        { status: 'running', dispatchKey: key, dispatchFingerprint: key })
     })
 
     await t.test('DELETE does not follow a concurrently retargeted thread', async () => {
       const { root, next } = await thread()
       const movedTo = await seedIssue(pool, owner, workspace.id)
-      const release = await holdThreadLocks(issueId)
-      try {
-        const removing = call('DELETE', root)
-        await waitForAdvisoryWaiter(issueId)
-        await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
-        await release()
-        assert.equal((await removing).status, 404)
-        assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-      } finally { await release() }
+      const removed = await whileBlocked(issueId, () => call('DELETE', root), client =>
+        client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo]))
+      assert.equal(removed.status, 404)
+      assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
     })
   })
 
@@ -224,37 +385,39 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const { root } = await thread()
     const listed = async () => (await conversationDirectory(pool, owner, workspace.id, {})).items.some((item: { id: string }) => item.id === root)
     assert.equal(await listed(), true)
-    await lifecycle.deleteThread(pool, actor(root))
+    await lifecycle.removeThread(...actor(root))
     assert.equal(await listed(), false)
-    await lifecycle.restoreThread(pool, actor(root))
+    await lifecycle.undoRemoveThread(...actor(root))
     assert.equal(await listed(), true)
   })
 
   await t.test('tags are normalized, live on the root, and only the owner reads or writes them', async () => {
     assert.deepEqual(lifecycle.normalizeThreadTags([' bug ', 'Bug', 'ui  polish', '']), ['bug', 'ui polish'])
-    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(lifecycle.THREAD_TAG_LENGTH + 1)]), null)
-    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: lifecycle.THREAD_TAG_MAX + 1 }, (_, i) => `t${i}`)), null)
+    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(61)]), null)
+    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: 21 }, (_, i) => `t${i}`)), null)
     assert.equal(lifecycle.normalizeThreadTags('bug'), null)
     assert.equal(lifecycle.normalizeThreadTags([1]), null)
-    const { root, next } = await thread()
-    assert.equal(await lifecycle.threadTags(pool, actor(next, teammate), ['x']), null)
-    assert.equal(await lifecycle.threadTags(pool, actor(next, owner, elsewhere.id), ['x']), null)
-    assert.equal(await lifecycle.threadTags(pool, actor(randomUUID()), ['x']), null)
-    assert.deepEqual(await lifecycle.threadTags(pool, actor(next)), { threadId: root, tags: [] })
-    assert.deepEqual(await lifecycle.threadTags(pool, actor(next), ['bug', 'ui']), { threadId: root, tags: ['bug', 'ui'] })
+    const { root, next, threadId } = await thread()
+    assert.equal(await lifecycle.threadMetadata(...actor(next, teammate), { tags: ['x'] }), null)
+    assert.equal(await lifecycle.threadMetadata(...actor(next, owner, elsewhere.id), { tags: ['x'] }), null)
+    assert.equal(await lifecycle.threadMetadata(...actor(randomUUID()), { tags: ['x'] }), null)
+    assert.deepEqual(await lifecycle.threadMetadata(...actor(next), {}), { thread_id: threadId, tags: null, folder: null })
+    assert.deepEqual((await lifecycle.threadMetadata(...actor(next), { tags: ['bug', 'ui'] }))?.tags, ['bug', 'ui'])
     const { rows } = await pool.query('SELECT id::text,tags FROM agent_runs WHERE id=ANY($1::uuid[])', [[root, next]])
     assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, row.tags])), { [root]: ['bug', 'ui'], [next]: null })
-    assert.equal(await lifecycle.threadTags(pool, actor(root, teammate)), null)
+    assert.equal(await lifecycle.threadMetadata(...actor(root, teammate), {}), null)
   })
 
   await t.test('an automation seed sends every run to the thread; a thread with no task has none', async () => {
     const { root, next } = await thread()
     await pool.query(`UPDATE agent_runs SET title='Nightly triage',"titleSource"='manual',prompt='brief: Sort the new bug reports.',"promptTaskStart"=7,"promptTaskLength"=25 WHERE id=$1`, [root])
-    assert.deepEqual(await lifecycle.threadAutomationSeed(pool, actor(next)), { singleThreadId: root, title: 'Nightly triage', prompt: 'Sort the new bug reports.' })
-    assert.equal(await lifecycle.threadAutomationSeed(pool, actor(next, teammate)), null)
-    assert.equal(await lifecycle.threadAutomationSeed(pool, actor(next, owner, elsewhere.id)), null)
-    const loose = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
-    assert.equal(await lifecycle.threadAutomationSeed(pool, actor(loose)), 'noTask')
+    assert.deepEqual(await lifecycle.threadAutomationSeed(...actor(next)), { singleThreadId: root, title: 'Nightly triage', prompt: 'Sort the new bug reports.' })
+    assert.equal(await lifecycle.threadAutomationSeed(...actor(next, teammate)), null)
+    assert.equal(await lifecycle.threadAutomationSeed(...actor(next, owner, elsewhere.id)), null)
+    const loose = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+    assert.equal(await lifecycle.threadAutomationSeed(...actor(loose)), 'noTask')
+    await lifecycle.removeThread(...actor(loose))
+    assert.equal(await lifecycle.threadAutomationSeed(...actor(loose)), null)
   })
 
   await t.test('a fork carries the thread up to the chosen message, and only the owner\'s chain', async () => {
@@ -298,7 +461,7 @@ test('bulk deletion is atomic, audited, scoped by owner and workspace, and safe 
   const ws = await seedWorkspace(pool, user, [{ userId: user, role: 'admin' }, { userId: other, role: 'member' }])
   const elsewhere = await seedWorkspace(pool, user, [{ userId: user, role: 'admin' }])
   const agent = await seedAgent(pool, user), otherAgent = await seedAgent(pool, other)
-  const run = async (owner: string, workspaceId: string, status: string) => seedRun(pool, {
+  const run = async (owner: string, workspaceId: string, status: string) => seedWorkRun(pool, {
     userId: owner, agentId: owner === user ? agent : otherAgent, workspaceId, issueId: await seedIssue(pool, owner, workspaceId), status,
   })
   const completed = await run(user, ws.id, 'succeeded'), running = await run(user, ws.id, 'running')

@@ -15,7 +15,7 @@ stub('../composio-actions.ts',{createComposioAITools:()=>({}),createGoogleAITool
 test('registered model tool binds host owner, bot, execution and native call scope',async()=>{
  const { coordinatorTools }=await import('../../workflows/coordinator/tools')
  const owner='owner',botId=randomUUID(),id=randomUUID(),scope={holder:'holder',turnId:'turn',callId:'native-call'}
- const execution={id,status:'running' as const,snapshot:makeSnapshot(randomUUID(),1,{...DEFAULT_AGENT_DEFINITION,tools:['append_notion_paragraph']},'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})}
+ const execution={id,status:'running' as const,snapshot:makeSnapshot(randomUUID(),1,{...DEFAULT_AGENT_DEFINITION,tools:['append_notion_paragraph']},'host',{harness:'ai_sdk',model:'mikka-planning'})}
  assert.equal(coordinatorTools(owner,botId,scope,{execution}).append_notion_paragraph,undefined)
  const tools=coordinatorTools(owner,botId,scope,{execution,writeEnabled:true})
  const execute=tools.append_notion_paragraph.execute as unknown as (input:unknown,options:{toolCallId:string;messages:[]})=>Promise<unknown>
@@ -26,8 +26,9 @@ test('registered model tool binds host owner, bot, execution and native call sco
  assert.equal(dispatch.mock.callCount(),1)
 })
 
-test('the default text-only route is not given effectful model tools',async()=>{
+test('a model without a write planning allocation receives no write tools',async t=>{
+ t.mock.property(process, 'env', { ...process.env, MIKKA_WRITE_PLANNING_MODEL: undefined })
  const { coordinatorTools }=await import('../../workflows/coordinator/tools')
- const execution={id:randomUUID(),status:'running' as const,snapshot:makeSnapshot(randomUUID(),1,{...DEFAULT_AGENT_DEFINITION,tools:['append_notion_paragraph']},'host',{harness:'ai_sdk',model:'nvidia/nemotron-3.5-lightning-free'})}
- assert.equal(coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true, execution,writeEnabled:true}).append_notion_paragraph,undefined)
+ const execution={id:randomUUID(),status:'running' as const,snapshot:makeSnapshot(randomUUID(),1,{...DEFAULT_AGENT_DEFINITION,tools:['append_notion_paragraph']},'host',{harness:'ai_sdk',model:'fixture/ordinary'})}
+ assert.equal(coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution,writeEnabled:true}).append_notion_paragraph,undefined)
 })

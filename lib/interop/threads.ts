@@ -1,20 +1,20 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, or } from 'drizzle-orm'
+import { and, eq, or, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns } from '@/lib/db/schema'
+import { agentRuns, issues, threads } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChainCheckpoint, type RunChain } from '@/lib/threads/read'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
-import { isThreadRootSql, threadHistorySql } from '@/lib/threads/history-sql'
-import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
+import { latestThreadRunsSql } from '@/lib/threads/history-sql'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
-import { admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
+import { aclParams, aclPredicate, admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
 
 /** The sender's own subject and, for a run or Bot, the member account behind it. */
 function continuationSubjects(principal: InteropPrincipal): ContinuationSubject[] {
@@ -63,45 +63,25 @@ export interface ThreadSummary {
   environmentId?: string | null
 }
 
+const threadListSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE
+  ${sql.raw(latestThreadRunsSql('r."workspaceId"=$1 AND ($2::uuid IS NULL OR r."issueId"=$2)'))}
+  SELECT root.id AS "rootRunId",latest.id AS "runId",root."issueId",latest.status,
+    coalesce(t.title,i.title) AS title,t.id AS "threadId",t.bot_id AS "botId",t.environment_id AS "environmentId",
+    root."userId" IS NOT DISTINCT FROM $3::text AS "ownedByOwner",latest."createdAt" AS "updatedAt"
+  FROM latest JOIN ${agentRuns} root ON root.id=latest.root
+  JOIN ${threads} t ON t.id=latest.thread_id AND t.workspace_id=$1
+  LEFT JOIN ${issues} i ON i.id=root."issueId"
+  WHERE root."deletedAt" IS NULL AND root.kind<>'group_review' AND ${sql.raw(aclPredicate(3, '$1', 'thread', 'root.id', 'canReadContent'))}
+  ORDER BY latest."createdAt" DESC,root.id DESC LIMIT $6`).sql
+
 /** Threads in the principal's tenant it may read: newest first, one row per thread (its latest run). */
 export async function listThreads(principal: InteropPrincipal, input: { issueId?: string; limit?: number } = {}): Promise<ThreadSummary[]> {
   await admitPrincipal(principal)
   if (input.issueId !== undefined && !uuid.safeParse(input.issueId).success) throw new InteropError('interop_invalid_request')
   const limit = Math.max(1, Math.min(input.limit ?? 20, 50))
-  const owner = principal.kind === 'service' ? null : principal.kind === 'account' ? principal.userId : principal.ownerId
-  const subject = principal.kind === 'account' ? null : { kind: principal.kind, id: principal.kind === 'bot' ? principal.botId : principal.kind === 'run' ? principal.runId : principal.serviceId }
-  // A root run is one that continues nothing; its thread ACL decides the whole chain.
-  const { rows } = await pool.query<{ rootRunId: string; runId: string; boundRunId: string | null; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
-    `SELECT root.id AS "rootRunId", latest.id AS "runId", latest."boundRunId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
-     FROM agent_runs root
-     LEFT JOIN issues i ON i.id=root."issueId"
-     CROSS JOIN LATERAL (
-       ${threadHistorySql}
-       SELECT id,status,"createdAt",
-         (SELECT min(id::text)::uuid FROM history WHERE thread_id IS NOT NULL) AS "boundRunId"
-       FROM history WHERE (SELECT count(DISTINCT thread_id) FROM history)<=1
-       ORDER BY "createdAt" DESC, id DESC LIMIT 1
-     ) latest
-     WHERE root."workspaceId"=$1 AND ${isThreadRootSql('root')} AND root.kind<>'group_review'
-       AND ($2::uuid IS NULL OR root."issueId"=$2)
-       AND (($3::text IS NOT NULL AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent'))
-         OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
-     ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $6`,
-    [principal.workspaceId, input.issueId ?? null, owner, subject?.id ?? null, subject?.kind ?? 'account', limit])
-  const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.flatMap(row => row.boundRunId ? [row.boundRunId] : []))
-  return rows.map(row => {
-    const meta = row.boundRunId ? metadataByRun.get(row.boundRunId) : null
-    return {
-      runId: row.runId,
-      rootRunId: row.rootRunId,
-      issueId: row.issueId,
-      status: row.status,
-      title: meta?.title ?? row.title,
-      ownedByOwner: row.ownerId === owner,
-      updatedAt: row.updatedAt.toISOString(),
-      ...(meta ? { threadId: meta.threadId, botId: meta.botId, environmentId: meta.environmentId } : {}),
-    }
-  })
+  const { rows } = await pool.query<Omit<ThreadSummary, 'updatedAt'> & { updatedAt: Date }>(
+    threadListSql, [principal.workspaceId, input.issueId ?? null, ...aclParams(principal), limit])
+  return rows.map(row => ({ ...row, updatedAt: row.updatedAt.toISOString() }))
 }
 
 export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }

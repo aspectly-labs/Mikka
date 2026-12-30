@@ -2,7 +2,7 @@ import 'server-only'
 import { notifySubagentEvents } from '@/lib/computer/event-log'
 import type { LiveScope } from '@/lib/live/scope'
 import { getVercelOidcToken } from '@vercel/oidc'
-import { auth } from '@/lib/api-auth'
+import type { ApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { resolveSubagentBrowserTarget, resolveThreadBrowserTarget } from '@/lib/cloud-computer/subagent-browser'
@@ -17,15 +17,15 @@ import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 export const credentialStore = new CredentialStore(pool, credentialKms('app'))
-export async function credentialActor(request: Request) {
+
+/** Resolve membership after credential-specific request checks so vault refusals stay private. */
+export async function credentialActor(session: ApiSession, requestedWorkspaceId: string | null) {
   if (!credentialVaultEnabled()) throw new CredentialError()
-  const session = await auth.api.getSession({ headers: request.headers })
-  if (!session?.user) throw new CredentialError('credential_auth_required', 401)
-  const context = await loadWorkspaceContext(undefined, session.user)
+  const { workspace } = await loadWorkspaceContext(requestedWorkspaceId ?? undefined, session.user)
   const auditActor = session.tokenWorkspaceId
     ? { type: 'token' as const, id: session.session.id.replace(/^pat:/, ''), name: 'Personal access token' }
     : { type: 'user' as const, id: session.user.id, name: session.user.name || session.user.id }
-  return { userId: session.user.id, workspaceId: context.workspace.id, auditActor }
+  return { userId: session.user.id, workspaceId: workspace.id, auditActor }
 }
 
 export async function login(caller: BrowserCaller, site: string, submittedUsername?: string, options?: { forcePassword?: boolean }) {
@@ -100,7 +100,7 @@ export async function executeCredentialLease(lease: string, origin: string, scop
     return { status: result.status as 'submitted' | 'session_applied' | 'guarded', origin }
   } catch (error) {
     if (error instanceof CredentialError && error.code === 'credential_outcome_unknown') throw error
-    if (dispatched && !responseReceived) throw Object.assign(new CredentialError('credential_outcome_unknown', 409), { cause: error })
-    throw Object.assign(new CredentialError(), { cause: error })
+    if (dispatched && !responseReceived) throw new CredentialError('credential_outcome_unknown', 409, { cause: error })
+    throw new CredentialError(undefined, undefined, { cause: error })
   }
 }

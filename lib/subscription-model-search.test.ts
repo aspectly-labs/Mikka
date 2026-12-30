@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
+import { fixtureSubscriptionAccount } from '../tests/fixtures/subscription-chat'
 import { readGatewayReceipt } from './model-gateway/usage'
 
 const source = 'https://example.com/source'
@@ -49,17 +49,14 @@ mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: {
 } })
 mock.module(new URL('./search/rate-limit.ts', import.meta.url).href, { namedExports: { admitWebRequest: async () => true } })
 mock.module(new URL('./subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime() { throw new Error('Use the bound service fixture') } } })
-mock.module(new URL('./threads/read.ts', import.meta.url).href, { namedExports: { readRunChain() { throw new Error('Bot calls have no native run') } } })
+mock.module(new URL('./thread-lifecycle-owner.ts', import.meta.url).href, { namedExports: { readExecutionThreadId() { throw new Error('Bot calls have no native run') } } })
 
 for (const protocol of ['anthropic', 'openai'] as const) test(`CPA Bot keeps ${protocol} search and subscription usage`, async () => {
   const { SubscriptionService } = await import('./subscription-service')
   const route = protocol === 'anthropic' ? 'claude_cpa' : 'codex_cpa'
-  const { use, access } = subscriptionFixture(route)
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const row = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId,
-    provider: protocol === 'anthropic' ? 'claude' : 'codex', state: 'connected', epoch: '1', quota: access.connection!.quota,
-    modelCatalog: { revision: '1', models: ['fixture-model'], webSearchSupport: { 'fixture-model': true } } }
-  const repo = { binding: async () => ({ ...access.binding!, modelId: 'fixture-model' }), connection: async () => row, scope: () => row }
+  const { use, row, repository } = fixtureSubscriptionAccount(route)
+  const webSearchSupport = { 'fixture-model': true }
+  row.modelCatalog = { revision: '1', models: ['fixture-model'], webSearchSupport }
   const body = fixture(protocol)
   let wireCalls = 0
   const worker = { forUse: () => worker, modelSearchRequest: async (revision: number, request: { path: string; body: Record<string, unknown>; headers: Record<string, string> }) => {
@@ -74,7 +71,7 @@ for (const protocol of ['anthropic', 'openai'] as const) test(`CPA Bot keeps ${p
     wireCalls++
     return { body: new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(encoder.encode(body)); controller.close() } }) }
   } }
-  const service = new SubscriptionService(repo as never, () => worker as never,
+  const service = new SubscriptionService(repository, () => worker as never,
     { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {})
   assert.equal(await service.modelSearchBackend(use), protocol)
   const model = await service.model(use)
@@ -99,7 +96,7 @@ for (const protocol of ['anthropic', 'openai'] as const) test(`CPA Bot keeps ${p
   assert.match(ledger[before].sql, /'subscription','unknown'/)
   assert.deepEqual(ledger[before + 1].params.slice(0, 5), ['settled', protocol === 'anthropic' ? 'msg-fixture' : 'resp-1', null, 5, 2])
   assert.equal(readGatewayReceipt(protocol, body).cost, null)
-  row.modelCatalog.webSearchSupport['fixture-model'] = false
+  webSearchSupport['fixture-model'] = false
   await assert.rejects(async () => model.doStream(options), /subscription_generation_failed|binding_mismatch/)
   assert.equal(wireCalls, 1)
 })

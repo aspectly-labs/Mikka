@@ -5,7 +5,10 @@ import type { LanguageModel } from 'ai'
 import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
-import { managedSearchRoute, nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
+import { creditsModel, managedSearchBackend } from '../credits-models'
+import { nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
+import { creditModeError } from '@/lib/model-gateway/upstream'
+import type { ModelRoutingEffort, ModelSpeedMode } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
 import { canUseMikkaPaid, hostedUsage as defaultHostedUsage } from './runtime'
@@ -15,7 +18,7 @@ import { observedModel, recordAiRoute, recordAiUsage, type AiMetadata } from '@/
 import { modelTokenUsage, stepIdentity } from '@/lib/model-call-timing'
 import { hostedCallId } from '@mikka/protocol/hosted-call-id'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
-import { HOSTED_CALL_TIMEOUT_MS, PaidResourceError } from './policy'
+import { HOSTED_CALL_TIMEOUT_MS, PaidResourceError, UnsentModelRoleError } from './policy'
 import { runtimeEnv } from '@/lib/env/server'
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 
@@ -46,20 +49,21 @@ function gatewayErrorGenerationId(error: unknown) {
 type StreamResult = Awaited<ReturnType<Model['doStream']>>
 type ProviderReceipt = Pick<Awaited<ReturnType<Model['doGenerate']>>, 'usage' | 'providerMetadata'>
 
-function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
+async function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
   const cost = liteLLMCost(result.providerMetadata)
   recordAiUsage(result.usage)
   recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
   const tokens = modelTokenUsage(result.usage)
-  const settlement = store.settle(
+  const state = await store.settle(
     id,
     cost,
     result.usage.inputTokens.total ?? 0,
     result.usage.outputTokens.total ?? 0,
     liteLLMGenerationId(result.providerMetadata) ?? generationId,
-    { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
+    result.usage.inputTokens.total === undefined || result.usage.outputTokens.total === undefined
+      ? null : { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
   )
-  return { cost, settlement }
+  return store.metered === false || (state !== 'unknown' && (cost !== null || state === 'queued'))
 }
 
 async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: string, result: StreamResult): Promise<StreamResult> {
@@ -101,12 +105,9 @@ async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: st
             }
           }
           if (chunk.type === 'finish') {
-            const { cost, settlement } = settleReceipt(hostedUsage, id, chunk, generationId)
-            await settlement
             finished = true
+            if (!await settleReceipt(hostedUsage, id, chunk, generationId)) throw new PaidResourceError('usage_cost_unavailable')
             if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            if (hostedUsage.metered !== false && cost === null)
-              throw new PaidResourceError('usage_cost_unavailable')
           }
           if (!consumerCancelled) controller.enqueue(chunk)
         } catch (error) {
@@ -131,8 +132,11 @@ export async function hostedModel(
   provider?: Model,
   ownerId?: string,
   metadataOrBilling: AiMetadata | HostedModelBilling = {},
-  pro = false,
+  serviceTier?: ModelSpeedMode,
+  effort?: ModelRoutingEffort,
+  pro?: true,
 ): Promise<Model> {
+  if (pro && (effort || serviceTier)) throw new Error('model_pro_unavailable')
   const billingAdapter = 'usage' in metadataOrBilling ? metadataOrBilling as HostedModelBilling : undefined
   const metadata: AiMetadata = billingAdapter ? {} : metadataOrBilling as AiMetadata
   const hostedUsage = billingAdapter?.usage ?? defaultHostedUsage
@@ -143,9 +147,9 @@ export async function hostedModel(
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
   if (provider) throw new ModelAdmissionError('modelRouteDenied')
-  const model = createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}) })
-  const forCall = async (id: string) => createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}), callId: hostedCallId(id, await stepIdentity()) })
-  const reserve = async (id: string, args: CallArgs) => {
+  const options = { user: workspaceId, pro }
+  const model = createLiteLLMModel(modelId, options)
+  async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
     await admitHostedModel(scope, modelId, { signal: args.abortSignal, auditAllowed: false })
     // An input-size boundary, not a prepaid or estimated-cost balance check.
     const promptBytes = Buffer.byteLength(
@@ -154,23 +158,30 @@ export async function hostedModel(
     if (promptBytes > 16 * 1024 * 1024)
       throw new PaidResourceError('usage_cost_unavailable')
     const search = nativeWebSearchBackendForTools(args.tools)
+    // Named LiteLLM roles have their own receipts. Each catalogue spend needs a fresh, priced allocation.
+    const allocated = modelId.includes('/')
+    const offer = allocated ? await creditsModel(modelId) : undefined
+    const unavailable = creditModeError(offer, serviceTier, pro)
+    if (unavailable) throw new Error(unavailable)
     if (search) {
-      if (!scope.ownerId || search !== managedSearchRoute(modelId)?.backend) throw new Error('model_native_web_search_unavailable')
+      if (!scope.ownerId || !offer || search !== await managedSearchBackend(modelId, offer)) throw new Error('model_native_web_search_unavailable')
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
-    }
-    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv()), billingPrincipal)
-  }
-  async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
-    await reserve(id, args)
+    } else if (allocated && !offer) throw new PaidResourceError('usage_cost_unavailable')
+    // Native search meters one inclusive receipt (docs/architecture/metronome-usage.md).
+    const meter = search ? 'native_search' : pro ? 'pro' : serviceTier
+    const reservation = await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, meter), billingPrincipal)
     let requestStarted = false
     try {
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
       await admitHostedModel(scope, modelId, { signal: args.abortSignal })
-      const selected = await forCall(id)
+      const selected = createLiteLLMModel(modelId, { ...options, creditVendor: offer?.vendor, serviceTier,
+        roleSelector: reservation?.roleSelector, callId: hostedCallId(id, await stepIdentity()) })
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
       const prepared = {
-        ...args, headers: undefined, providerOptions: undefined,
+        ...args, headers: undefined, reasoning: effort,
+        // The managed Responses alias carries no SDK model metadata.
+        providerOptions: effort && search === 'openai' ? { openai: { forceReasoning: true, reasoningSummary: null } } : undefined,
         maxOutputTokens: Math.min(args.maxOutputTokens ?? 4096, 4096),
         abortSignal: AbortSignal.any([
           AbortSignal.timeout(HOSTED_CALL_TIMEOUT_MS),
@@ -181,26 +192,23 @@ export async function hostedModel(
       requestStarted = true
       return await send(selected, prepared)
     } catch (error) {
+      if (error instanceof UnsentModelRoleError) requestStarted = false
       await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
       throw error
     }
   }
   const doGenerate: Model['doGenerate'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    return execute(id, args, async (selected, prepared) => {
+    const { result, settled } = await execute(id, args, async (selected, prepared) => {
       const result = await selected.doGenerate(prepared)
-      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
-      await settlement
-      if (hostedUsage.metered !== false) await checkAbuseAlerts()
-      if (hostedUsage.metered !== false && cost === null)
-        throw new PaidResourceError('usage_cost_unavailable')
-      return result
+      return { result, settled: await settleReceipt(hostedUsage, id, result) }
     })
+    if (!settled) throw new PaidResourceError('usage_cost_unavailable')
+    if (hostedUsage.metered !== false) await checkAbuseAlerts()
+    return result
   }
   const doStream: Model['doStream'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    const search = nativeWebSearchBackendForTools(args.tools)
-    if (search && managedSearchRoute(modelId)?.backend !== search) throw new Error('model_native_web_search_unavailable')
     return execute(id, args, async (selected, prepared) =>
       wrapHostedStream(hostedUsage, id, await selected.doStream(prepared)))
   }
@@ -211,5 +219,5 @@ export async function hostedModel(
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
-  }), { ...metadata, modelId, userId: scope.ownerId, route: 'litellm' })
+  }), { ...metadata, effort, modelId, userId: scope.ownerId, route: 'litellm' })
 }

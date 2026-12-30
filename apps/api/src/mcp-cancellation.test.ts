@@ -15,7 +15,7 @@ function fixture() {
   const lifetimes: Promise<unknown>[] = []
   let reads = 0, closes = 0
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance, after)
+    const server = requestOwnedMcpTools(instance, work => after(() => work))
     server.registerTool('read_coordinator_messages', { inputSchema: z.object({}) }, async (_input, context) => {
       const value = await waitForReply(async final => {
         reads++; firstRead.resolve()
@@ -98,7 +98,7 @@ test('an already-running MCP write remains in waitUntil until its existing callb
   const lifetimes: Promise<unknown>[] = []
   let writeFinished = false
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance, after)
+    const server = requestOwnedMcpTools(instance, work => after(() => work))
     server.registerTool('fixture_write', { inputSchema: z.object({}) }, async () => {
       entered.resolve()
       await finishWrite.promise
@@ -135,7 +135,7 @@ for (const valid of [false, true]) test(`actual MCP ${valid ? 'original callback
   let started = 0, retained = 0
   const lifetimes: Promise<unknown>[] = []
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance, pending => { retained++; after(pending) })
+    const server = requestOwnedMcpTools(instance, work => { retained++; after(() => work) })
     server.registerTool('fixture_write', { inputSchema: z.object({ accepted: z.literal(true) }) }, async () => {
       started++
       throw new Error('fixture-original-error')
@@ -163,7 +163,7 @@ test('cancellation during SDK validation starts no callback after the request li
   const abort = new AbortController()
   let started = 0, retained = 0
   const handler = createMcpHandler(instance => {
-    const server = requestOwnedMcpTools(instance, pending => { retained++; after(pending) })
+    const server = requestOwnedMcpTools(instance, work => { retained++; after(() => work) })
     server.registerTool('fixture_write', { inputSchema: z.object({}).refine(async () => {
       validating.resolve(); await validated.promise; return true
     }) }, async () => {

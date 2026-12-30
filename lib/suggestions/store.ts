@@ -1,9 +1,9 @@
 import 'server-only'
-import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { causeFields, CodedError } from '@mikka/protocol/coded-error'
 import { scoreNotification } from '@/lib/attention/score'
-import { judgmentContext, recordNotice } from '@/lib/attention/store'
+import { decisionsCall, judgmentContext, recordNotice } from '@/lib/attention/store'
 import { briefingEvent } from '@/lib/coordinator-events'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { db } from '@/lib/db'
@@ -11,17 +11,31 @@ import { extractFacts } from '@/lib/profile/extract'
 import { briefings, suggestions, userPreferences, users, userTimeZones } from '@/lib/db/schema'
 import { displayTitle, type ActionTitleInput } from './action-title'
 import { writeActionTitles } from './action-title-server'
-import { BRIEFING_HOUR, BRIEFING_WINDOW_MS, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, type BriefingItem, localClock, localDate, localInstant, safeTimeZone } from './briefing'
+import { briefingContent, briefingSchedule, safeTimeZone } from './briefing'
 import type { ExternalNotification } from './notification'
-import { keepEnabledSources } from './source-settings'
 
 /** How far back the list reaches; older suggestions drop off. */
 const LIST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 const LIST_LIMIT = 100
+const BRIEFING_WINDOW_MS = 24 * 60 * 60 * 1000
+
+// Honor historical opt-outs on connect and before scoring, storage or fact extraction.
+// GitHub and Linear have independent connections and always pass this filter.
+const composioSources = new Set(['gmail', 'googlecalendar', 'notion', 'slack'])
+
+export async function keepEnabledSources<T extends { userId: string; source: string }>(items: readonly T[]): Promise<T[]> {
+  const people = new Set<string>()
+  for (const { userId, source } of items) if (composioSources.has(source)) people.add(userId)
+  if (!people.size) return [...items]
+  const rows = await db.select({ userId: userPreferences.userId, sources: userPreferences.suggestionSources })
+    .from(userPreferences).where(inArray(userPreferences.userId, [...people]))
+  const settings = new Map(rows.map(row => [row.userId, row.sources]))
+  return items.filter(({ userId, source }) => !composioSources.has(source) || settings.get(userId)?.[source] !== false)
+}
 
 /**
- * Rates each new notification once with the attention model (R-20) and
- * stores it; repeats are skipped before any model call. Every level the
+ * Skips stored notifications before any model call and rates each new
+ * notification with the attention model (R-20). Every level the
  * Decisions API gives but low shows in 建议; what it says to hand over goes on
  * its matter, which the person's Coordinator is handed (lib/attention/store.ts).
  * Each stored item is then
@@ -30,19 +44,28 @@ const LIST_LIMIT = 100
  * Notifications from a Composio app the person turned off as a source are dropped first.
  */
 export async function ingestNotifications(incoming: readonly ExternalNotification[], { route = true } = {}) {
-  // One batch shares its admission/billing reads (decisionBatchCache): a webhook
-  // delivery judges every notification it carries against the same workspace.
+  const notifications = await keepEnabledSources(incoming)
+  if (!notifications.length) return
+  // Match stored positions only. Duplicate new items still compete at the unique insert.
+  const { rows: matches } = await db.execute<{ idx: number }>(sql`
+    SELECT (n.ord - 1)::int AS idx
+    FROM unnest(
+      ${sql.param(notifications.map(n => n.userId))}::text[],
+      ${sql.param(notifications.map(n => n.source))}::text[],
+      ${sql.param(notifications.map(n => n.externalId))}::text[]
+    ) WITH ORDINALITY AS n("userId", source, "externalId", ord)
+    JOIN ${suggestions} USING ("userId", source, "externalId")
+  `)
+  const seen = new Set(matches.map(row => row.idx))
+
+  // A webhook can span recipients. Admission and billing reads are cached by workspace.
   const { decisionBatchCache } = await import('@/lib/abuse/context')
   return decisionBatchCache.run(new Map(), async () => {
   const woken = new Set<string>()
   const actionItems = new Map<string, ActionTitleInput[]>()
   let unresolved = false
-  // Apps the person turned off as a source in Settings are not read at all.
-  const notifications = await keepEnabledSources(incoming)
-  await Promise.all(notifications.map(async notification => {
-    const [seen] = await db.select({ id: suggestions.id }).from(suggestions)
-      .where(and(eq(suggestions.userId, notification.userId), eq(suggestions.source, notification.source), eq(suggestions.externalId, notification.externalId))).limit(1)
-    if (seen) return
+  await Promise.all(notifications.map(async (notification, index) => {
+    if (seen.has(index)) return
     const now = new Date()
     const { same, matters, ids } = await judgmentContext(notification.userId, notification.matterKey, now)
     const score = await scoreNotification(notification, matters, same, now)
@@ -69,10 +92,11 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
       if (rows[0]) needsWake = await recordNotice(notification, id, score, continuesId, tx)
       return rows
     }) : await insert(db)
-    if (stored && level !== 'low') actionItems.set(notification.userId, [...actionItems.get(notification.userId) ?? [], { id, source: notification.source, action: notification.action, title: notification.title, actor: notification.actor, excerpt: notification.excerpt }])
-    if (stored && needsWake) woken.add(notification.userId)
+    if (!stored) return
+    if (level !== 'low') actionItems.set(notification.userId, [...actionItems.get(notification.userId) ?? [], { id, source: notification.source, action: notification.action, title: notification.title, actor: notification.actor, excerpt: notification.excerpt }])
+    if (needsWake) woken.add(notification.userId)
     // R-73: what the item says about the person, low ones included (receipts are usually low).
-    if (stored) await extractFacts(notification, id)
+    await extractFacts(notification, id)
   }))
   // One batched call per person writes the shown items as actions (R-45).
   await Promise.all([...actionItems].map(([userId, items]) => writeActionTitles(userId, items)))
@@ -87,11 +111,17 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
   })
 }
 
-const visible = (userId: string, since: Date) => and(eq(suggestions.userId, userId), eq(suggestions.shown, true), isNull(suggestions.dismissedAt), sql`not exists (select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=${suggestions.id})`, gte(suggestions.createdAt, since))
+const visible = (userId: string) => and(
+  eq(suggestions.userId, userId), eq(suggestions.shown, true), isNull(suggestions.dismissedAt),
+  sql`not exists (select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=${suggestions.id})`,
+)
 
 /** What the person sees: shown, not dismissed, from the last week, newest first. */
 export async function listSuggestions(userId: string) {
-  return db.select().from(suggestions).where(visible(userId, new Date(Date.now() - LIST_WINDOW_MS))).orderBy(desc(suggestions.occurredAt)).limit(LIST_LIMIT)
+  const { id, source, action, title, actionTitle, actor, url, required, occurredAt } = suggestions
+  return db.select({ id, source, action, title, actionTitle, actor, url, required, occurredAt }).from(suggestions)
+    .where(and(visible(userId), gte(suggestions.createdAt, new Date(Date.now() - LIST_WINDOW_MS))))
+    .orderBy(desc(occurredAt)).limit(LIST_LIMIT)
 }
 
 /** Atomically claim a visible suggestion for sending inside the caller's transaction. */
@@ -108,97 +138,59 @@ export async function readClaimedSuggestion(userId: string, id: string, executor
   return row ?? null
 }
 
-/** Takes a suggestion off the person's list. False when it is not theirs. */
-export async function dismissSuggestion(userId: string, id: string, executor: Pick<typeof db, 'update'> = db) {
-  const rows = await executor.update(suggestions).set({ dismissedAt: new Date() }).where(and(eq(suggestions.id, id), eq(suggestions.userId, userId), isNull(suggestions.dismissedAt))).returning({ id: suggestions.id })
-  return rows.length > 0
+type Schedule = NonNullable<ReturnType<typeof briefingSchedule>>
+type Recipient = { userId: string; name: string; schedule: Schedule }
+
+// Check before judging and again on conflict in case a concurrent writer won.
+const replacement = (schedule: Schedule) => schedule.kind === 'daily'
+  ? and(eq(briefings.kind, 'first'), lt(briefings.createdAt, schedule.dueAt))
+  : undefined
+
+/** All three entry points use the same opt-outs and local-day eligibility.
+ * Missing preferences default to on. A connection always replaces today's row. */
+async function briefingRecipients(schedule: Schedule, scope: SQL, limit: number): Promise<Recipient[]> {
+  const replace = replacement(schedule)
+  const rows = await db.select({ userId: users.id, name: users.name }).from(users)
+    .leftJoin(userPreferences, eq(userPreferences.userId, users.id))
+    .leftJoin(briefings, and(eq(briefings.userId, users.id), eq(briefings.localDate, schedule.localDate)))
+    .where(and(scope, sql`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`,
+      replace && or(isNull(briefings.userId), replace)))
+    .limit(limit)
+  return rows.map(row => ({ ...row, schedule }))
 }
 
-async function briefingRow(userId: string, timeZone: string, kind: 'first' | 'daily', now: Date) {
-  const items = await db.select().from(suggestions).where(visible(userId, new Date(now.getTime() - BRIEFING_WINDOW_MS)))
-  return { userId, localDate: localDate(timeZone, now), kind, timeZone, ...briefingContent(items, await pickHighlights(userId, items)) }
+async function writeBriefing({ userId, name, schedule }: Recipient): Promise<'skipped' | 'empty' | 'written'> {
+  const { now, timeZone, localDate, kind } = schedule
+  const { id, source, action, required, level, occurredAt, title, actionTitle } = suggestions
+  const recent = await db.select({ id, source, action, required, level, occurredAt, title, actionTitle }).from(suggestions)
+    .where(and(visible(userId), gte(suggestions.createdAt, new Date(now.getTime() - BRIEFING_WINDOW_MS))))
+  const content = await briefingContent(recent, (input, questions) => decisionsCall(userId, 'briefing-highlights', input, questions))
+  // Resolving a personal Bot may acquire another connection. Do it before BEGIN.
+  const bot = content.total ? await (await import('@/lib/coordinator/coordinator-bot')).coordinatorBot(userId, null) : null
+  const fields = { kind, timeZone, ...content }
+  const createdAt = kind === 'daily' ? now : undefined
+  // A failed event must leave the day eligible for the next cron or refresh.
+  return db.transaction(async tx => {
+    const [row] = await tx.insert(briefings).values({ userId, localDate, ...fields, createdAt })
+      .onConflictDoUpdate({
+        target: [briefings.userId, briefings.localDate],
+        set: { ...fields, createdAt: createdAt ?? new Date() },
+        setWhere: replacement(schedule),
+      }).returning()
+    if (!row) return 'skipped'
+    if (!bot) return 'empty'
+    const items = await briefingHighlights(tx, userId, row.highlights)
+    await recordCoordinatorEvent(tx, briefingEvent(row, items, name.trim() || null, bot.botId))
+    return 'written'
+  })
 }
 
-/** The items the briefing names, picked by the Decisions API; none when it gives no answer (the counts still go out). */
-async function pickHighlights(userId: string, items: readonly BriefingItem[]): Promise<string[]> {
-  const candidates = briefingCandidates(items)
-  if (!candidates.length) return []
-  const [{ decide }, { hostedBillingScope }, { executionWorkspace }] = await Promise.all([import('@/lib/coordinator/decide'), import('@/lib/abuse/context'), import('@/lib/execution-settings')])
-  try {
-    const answers = await hostedBillingScope.run({ workspaceId: await executionWorkspace(userId, null), ownerId: userId }, () => decide('briefing-highlights', briefingHighlightInput(candidates), briefingHighlightQuestions(candidates)))
-    return readBriefingHighlights(answers, candidates)
-  } catch { return [] }
-}
-
-type Briefing = typeof briefings.$inferSelect
-
-/** A daily briefing with nothing in it only records that the day was checked; the person sees no briefing. */
-const shown = (row: Briefing | undefined) => row && !(row.kind === 'daily' && !row.total) ? row : null
-
-/** True when the row still has to give way to today's daily briefing: none yet, or one written on connecting before it came due. */
-const pending = (row: Briefing | undefined, dueAt: Date) => !row || (row.kind === 'first' && row.createdAt < dueAt)
-
-/**
- * Hands a briefing with something in it to the Coordinator, which writes it to
- * the person in its chat (R-21). The event's dedupe key keeps it to one push
- * per briefing kind and local date. Its writer wakes the Coordinator on commit.
- */
-async function pushBriefing(row: Briefing): Promise<boolean> {
-  if (!row.total) return false
-  const items = (await briefingHighlights(row.userId, row.highlights)).map(item => ({ suggestionId: item.id, source: item.source, action: item.action, title: displayTitle(item), actor: item.actor, url: item.url, required: item.required }))
-  const [person] = await db.select({ name: users.name }).from(users).where(eq(users.id, row.userId)).limit(1)
-  // A briefing enters the person's Coordinator chat: its bot row is resolved here. It summarises the account's
-  // suggestions, which name no workspace: the personal workspace's Coordinator.
-  const { botId } = await (await import('@/lib/coordinator/coordinator-bot')).coordinatorBot(row.userId, null)
-  await recordCoordinatorEvent(db, briefingEvent({ ...row, counts: row.counts as Record<string, number> }, items, person?.name?.trim() || null, botId))
-  return true
-}
-
-/**
- * Writes the daily briefing from the last 24 hours, also when it is empty, so
- * each local date gets at most one, and pushes it. It replaces only a `first`
- * briefing written before `dueAt`. `saved` is null when another writer got
- * there first.
- */
-async function writeDailyBriefing(userId: string, timeZone: string, dueAt: Date, now: Date) {
-  const row = await briefingRow(userId, timeZone, 'daily', now)
-  const [saved] = await db.insert(briefings).values({ ...row, createdAt: now }).onConflictDoUpdate({
-    target: [briefings.userId, briefings.localDate],
-    set: { kind: row.kind, timeZone: row.timeZone, highlights: row.highlights, counts: row.counts, total: row.total, createdAt: now },
-    setWhere: and(eq(briefings.kind, 'first'), lt(briefings.createdAt, dueAt)),
-  }).returning()
-  return { saved: saved ?? null, pushed: saved ? await pushBriefing(saved) : false }
-}
-
-/** 每日建议 is on: no user_preferences row, or both dailySuggestions and memoryEnabled (it needs 记忆). */
-const dailySuggestionsAllowed = sql<boolean>`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`
-
-/** Whether the person's daily briefing (每日建议) may be written: the cron, the lazy read and the first briefing all skip them when off. */
-export async function dailySuggestionsOn(userId: string): Promise<boolean> {
-  const [row] = await db.select({ on: dailySuggestionsAllowed }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1)
-  return row?.on ?? true
-}
-
-/**
- * The person's current briefing. The briefings cron writes the daily one at
- * 08:00 their time; this is the fallback when it has not run yet. Before
- * 08:00 it is the latest briefing from the last day (yesterday's, or one
- * written on connecting an app), so nothing is written early.
- */
-export async function todaysBriefing(userId: string, timeZoneName: string | null) {
-  const timeZone = safeTimeZone(timeZoneName)
-  const now = new Date()
-  const { date: today, hour } = localClock(timeZone, now)
-  if (hour < BRIEFING_HOUR) {
-    const [latest] = await db.select().from(briefings).where(and(eq(briefings.userId, userId), gte(briefings.createdAt, new Date(now.getTime() - BRIEFING_WINDOW_MS)))).orderBy(desc(briefings.localDate)).limit(1)
-    return shown(latest)
-  }
-  const todays = async () => (await db.select().from(briefings).where(and(eq(briefings.userId, userId), eq(briefings.localDate, today))).limit(1))[0]
-  const existing = await todays()
-  const dueAt = localInstant(timeZone, today, BRIEFING_HOUR)
-  if (!pending(existing, dueAt) || !await dailySuggestionsOn(userId)) return shown(existing)
-  const { saved } = await writeDailyBriefing(userId, timeZone, dueAt, now)
-  return shown(saved ?? await todays())
+/** An app connection delivers immediately. Explicit refresh follows the daily schedule. */
+export async function todaysBriefing(userId: string, timeZone: string | null, kind: 'daily' | 'first' = 'daily') {
+  const schedule = briefingSchedule(kind, timeZone, new Date())
+  if (!schedule) return
+  const [recipient] = await briefingRecipients(schedule, eq(users.id, userId), 1)
+  if (recipient) await writeBriefing(recipient)
 }
 
 /**
@@ -209,7 +201,7 @@ export async function todaysBriefing(userId: string, timeZoneName: string | null
  * updates detectedTimeZone, which 自动 switches back to.
  */
 export async function recordTimeZone(userId: string, timeZoneName: string | null, { replace = true } = {}) {
-  if (!timeZoneName || safeTimeZone(timeZoneName) !== timeZoneName) return false
+  if (safeTimeZone(timeZoneName) !== timeZoneName) return false
   const now = new Date()
   const insert = db.insert(userTimeZones).values({ userId, timeZone: timeZoneName, source: 'auto', detectedTimeZone: timeZoneName, updatedAt: now })
   const manual = eq(userTimeZones.source, 'manual')
@@ -237,50 +229,37 @@ const BRIEFING_CONCURRENCY = 8
  */
 export async function writeDueBriefings({ now = new Date(), limit = 500, deadline = Infinity }: { now?: Date; limit?: number; deadline?: number } = {}) {
   const zones = (await db.selectDistinct({ timeZone: userTimeZones.timeZone }).from(userTimeZones)).map(row => row.timeZone)
-  const people: { userId: string; timeZone: string; dueAt: Date }[] = []
-  for (const zone of dueBriefingZones(zones, now)) {
+  const people: Recipient[] = []
+  for (const zone of zones) {
     if (people.length > limit) break
-    const rows = await db.select({ userId: userTimeZones.userId }).from(userTimeZones)
-      .leftJoin(briefings, and(eq(briefings.userId, userTimeZones.userId), eq(briefings.localDate, zone.localDate)))
-      .leftJoin(userPreferences, eq(userPreferences.userId, userTimeZones.userId))
-      .where(and(eq(userTimeZones.timeZone, zone.timeZone), dailySuggestionsAllowed, or(isNull(briefings.userId), and(eq(briefings.kind, 'first'), lt(briefings.createdAt, zone.dueAt)))))
-      .limit(limit + 1 - people.length)
-    people.push(...rows.map(row => ({ userId: row.userId, timeZone: zone.timeZone, dueAt: zone.dueAt })))
+    const schedule = briefingSchedule('daily', zone, now)
+    if (!schedule) continue
+    const members = db.select({ id: userTimeZones.userId }).from(userTimeZones).where(eq(userTimeZones.timeZone, zone))
+    people.push(...await briefingRecipients(schedule, inArray(users.id, members), limit + 1 - people.length))
   }
-  const result = { zones: zones.length, due: Math.min(people.length, limit), written: 0, empty: 0, skipped: 0, failed: 0, deferred: Math.max(0, people.length - limit), pushed: 0 }
+  const result = { zones: zones.length, due: Math.min(people.length, limit), written: 0, empty: 0, skipped: 0, failed: 0, deferred: Math.max(0, people.length - limit) }
   const batch = people.slice(0, limit)
   for (let index = 0; index < batch.length; index += BRIEFING_CONCURRENCY) {
     if (Date.now() > deadline) { result.deferred += batch.length - index; break }
     await Promise.all(batch.slice(index, index + BRIEFING_CONCURRENCY).map(async person => {
       try {
-        const { saved, pushed: queued } = await writeDailyBriefing(person.userId, person.timeZone, person.dueAt, now)
-        if (queued) result.pushed++
-        if (!saved) result.skipped++
-        else if (saved.total) result.written++
-        else result.empty++
+        const status = await writeBriefing(person)
+        result[status]++
       } catch (error) {
         result.failed++
         console.error('Daily briefing failed', { causes: causeFields(error) })
       }
     }))
   }
-  return result
+  return { ...result, pushed: result.written }
 }
 
-/**
- * Writes the briefing right after the person connects an app, replacing
- * today's, and queues it for the Coordinator. True when it was queued.
- */
-export async function writeFirstBriefing(userId: string, timeZoneName: string | null) {
-  if (!await dailySuggestionsOn(userId)) return false
-  const row = await briefingRow(userId, safeTimeZone(timeZoneName), 'first', new Date())
-  const [saved] = await db.insert(briefings).values(row).onConflictDoUpdate({ target: [briefings.userId, briefings.localDate], set: { kind: row.kind, timeZone: row.timeZone, highlights: row.highlights, counts: row.counts, total: row.total, createdAt: new Date() } }).returning()
-  return saved ? pushBriefing(saved) : false
-}
-
-/** The suggestions a briefing names, in its order, skipping any since dismissed. */
-export async function briefingHighlights(userId: string, ids: readonly string[]) {
+// A dismissal, snooze or new action title may have landed while the model was choosing.
+async function briefingHighlights(tx: Pick<typeof db, 'select'>, userId: string, ids: string[]) {
   if (!ids.length) return []
-  const rows = await db.select().from(suggestions).where(and(eq(suggestions.userId, userId), inArray(suggestions.id, [...ids]), isNull(suggestions.dismissedAt), sql`not exists (select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=${suggestions.id})`))
-  return ids.flatMap(id => rows.filter(row => row.id === id))
+  const { id, source, action, title, actionTitle, actor, url, required } = suggestions
+  const rows = await tx.select({ suggestionId: id, source, action, title, actionTitle, actor, url, required })
+    .from(suggestions).where(and(visible(userId), inArray(id, ids)))
+  return rows.sort((a, b) => ids.indexOf(a.suggestionId) - ids.indexOf(b.suggestionId))
+    .map(({ actionTitle, ...item }) => ({ ...item, title: displayTitle({ actionTitle, title: item.title }) }))
 }

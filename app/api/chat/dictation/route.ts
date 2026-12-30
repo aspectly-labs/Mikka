@@ -77,7 +77,6 @@ export const POST = defineRoute<'session', 'pat-scoped'>(
     auth: 'session',
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
-    write: true,
     onWorkspaceError: () => withNoSniff(dictationFailure('notFound', 404)),
   },
   async ({ request, session, requestId }) => {

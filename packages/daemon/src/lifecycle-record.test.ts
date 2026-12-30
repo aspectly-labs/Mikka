@@ -57,12 +57,12 @@ describe("daemon lifecycle record", () => {
 describe("mikka daemon", () => {
   it("records the signal that stopped it", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "mikka-daemon-"))
-    const daemon = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "..", "bin", "mikka.ts"), "daemon", "--dev", "--no-auto-update", "--server", "memory", "--data-dir", dataDir], { stdio: "ignore" })
+    const daemon = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "..", "bin", "mikka.ts"), "daemon", "--dev", "--no-auto-update", "--data-dir", dataDir], { stdio: "ignore" })
     const exited = new Promise<number | null>(resolve => daemon.once("exit", resolve))
-    const log = join(dataDir, "logs", "daemon.log")
-    while (!(existsSync(log) && readFileSync(log, "utf8").includes("device session open"))) await new Promise(resolve => setTimeout(resolve, 100))
+    const record = join(dataDir, "logs", LIFECYCLE_FILE)
+    await expect.poll(() => existsSync(record), { timeout: 30_000 }).toBe(true)
     daemon.kill("SIGTERM")
     expect(await exited).toBe(0)
-    expect(JSON.parse(readFileSync(join(dataDir, "logs", LIFECYCLE_FILE), "utf8"))).toMatchObject({ phase: "exited", reason: "signal:SIGTERM", code: 0, pid: daemon.pid })
+    expect(JSON.parse(readFileSync(record, "utf8"))).toMatchObject({ phase: "exited", reason: "signal:SIGTERM", code: 0, pid: daemon.pid })
   })
 })

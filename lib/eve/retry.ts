@@ -1,4 +1,6 @@
 import 'server-only'
+import {sql} from 'drizzle-orm'
+import {bots} from '../db/schema'
 import {createHash} from 'node:crypto'
 import {Client,ClientError,type ClientSession} from 'eve/client'
 import {emptySessionView,foldEvents,idle,session as eveSession,turns} from 'eve/events'
@@ -17,16 +19,16 @@ const defaultServices:EveRetryServices={async open(scope,headers){
   return (await new Client({baseUrl:base.toString(),headers,redirect:'manual'}).sessions.create()).session
 }}
 
-export function eveRetryHeaders(requestHeaders:Headers,publicOrigin=readEnv('BETTER_AUTH_URL')) {
+function eveRetryHeaders(requestHeaders: Headers) {
   const headers:Record<string,string>={}
   for(const key of ['cookie','authorization','origin','sec-fetch-site','x-mikka-workspace-id','x-mikka-locale']) {
     const value=requestHeaders.get(key);if(value!==null)headers[key]=value
   }
   if(!headers.cookie&&!headers.authorization)throw new Error('authRequired')
-  // The product endpoint has authenticated this caller already. Native mobile
-  // requests omit Origin; supply the configured app origin on this server hop.
-  // Preserve an explicitly supplied value so the native CSRF guard can reject it.
-  if(!requestHeaders.has('origin'))headers.origin=new URL(publicOrigin??DEFAULT_LOCAL_APP_ORIGIN).origin
+  // Forward explicit origins unchanged for the upstream CSRF check.
+  if (!requestHeaders.has('origin')) {
+    headers.origin = new URL(readEnv('BETTER_AUTH_URL') ?? DEFAULT_LOCAL_APP_ORIGIN).origin
+  }
   return headers
 }
 
@@ -44,18 +46,15 @@ export function eveRetrySubmission(sessionId:string,turnId:string,source:EveRetr
 /** User-requested continuation through eve's normal send API. The native
  * snapshot owns failure/working state; no product lease starts another loop. */
 export async function retryEveTurn(ownerId:string,botId:string,requestHeaders:Headers,services:EveRetryServices=defaultServices) {
-  const {pool}=await import('../db')
-  const bot=(await pool.query<{workspaceId:string}>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2',[botId,ownerId])).rows[0]
+  const {db,pool}=await import('../db')
+  const {rows:[bot]}=await db.execute<{workspaceId:string;bindingOwned:boolean}>(sql`
+    SELECT bot."workspaceId",c."bindingId" IS NULL OR b.id IS NOT NULL AS "bindingOwned"
+    FROM ${bots} bot LEFT JOIN bot_model_choices c
+      ON c."ownerId"=bot."ownerId" AND c."workspaceId"=bot."workspaceId" AND c."botKey"=bot.id::text
+    LEFT JOIN byos_bindings b ON b.id=c."bindingId" AND b."ownerId"=bot."ownerId"
+    WHERE bot.id=${botId} AND bot."ownerId"=${ownerId}`)
   if(!bot)return {queued:false as const,reason:'nothingToRetry' as const}
-  // A resend frozen on another owner's binding would only refuse at
-  // turn.started (#3057): answer up front, like the thread send path does.
-  // Read the saved row — botModel would write a default before eligibility.
-  const saved=(await pool.query<{bindingId:string|null}>(
-    'SELECT "bindingId" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-    [ownerId,bot.workspaceId,botId])).rows[0]?.bindingId
-  if(saved&&await new (await import('../execution-settings')).ExecutionSettings(pool)
-    .bindingHeldElsewhere({ownerId,workspaceId:bot.workspaceId},saved))
-    return {queued:false as const,reason:'accountUnavailable' as const}
+  if(!bot.bindingOwned)return {queued:false as const,reason:'accountUnavailable' as const}
   const scope=await assertEveScope({ownerId,botId,workspaceId:bot.workspaceId,surface:'web'})
   const headers=eveRetryHeaders(requestHeaders)
   // Credentials are the current request's. A host service token would lose

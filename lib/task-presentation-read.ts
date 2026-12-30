@@ -5,7 +5,6 @@ import { ActionFailureError } from '@/lib/action-error'
 import { db, pool, withDatabaseClient } from '@/lib/db'
 import { issues } from '@/lib/db/schema'
 import { readTaskAttention } from '@/lib/inbox/store'
-import { readTaskStageComments } from './task-stage-comments'
 import { readTaskDispatches } from '@/lib/task-dispatches'
 import { teamIssues } from '@/lib/db/team-schema'
 import { factorySourceAllowed, readFactoryFlowStates } from '@/lib/factory/public-flow'
@@ -17,7 +16,7 @@ import { ISSUE_STATUS_CODES } from '@/lib/issue-meta'
 import { pullRequestSchema, readIssueMetadata, type IssuePullRequest } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
-import { taskSchedule } from '@/lib/task-block-runs'
+import { taskSchedule } from '@/lib/task-schedule'
 import { taskPresentationsInput, type TaskPresentationsInput } from '@/lib/task-presentation-input'
 import { taskPresentation, type TaskPresentation } from '@/lib/task-presentation'
 import { readTaskStateRuns } from '@/lib/task-state-read'
@@ -48,7 +47,7 @@ async function taskRows(reader: Reader, workspaceId: string, ids: readonly strin
   const rows = await db.select({ id: issues.id, userId: issues.userId, workspaceId: issues.workspaceId,
     ownershipState: issues.ownershipState, scope: issues.scope, scopeVersion: issues.scopeVersion,
     status: issues.status, identifier: issues.issuedIdentifier, content: issueAttrsContent,
-    schedule: taskSchedule(issues.id, reader.id, workspaceId) }).from(issues)
+    schedule: taskSchedule(reader.id, workspaceId) }).from(issues)
     .where(and(inArray(issues.id, [...ids]), visibility.predicate))
   // Preserve the legacy JSON-null mikka/orvilo tombstone check as issueForUser.
   return rows.map(row => ({ ...row, metadata: readIssueMetadata(row.content) })).filter(row => !row.metadata.deletedAt)
@@ -59,8 +58,8 @@ type FactoryStateRow = Pick<FactoryTask, 'id' | 'issueId' | 'userId' | 'workspac
 /** One bounded read for a visible list. APP reads share a read-only snapshot;
  * live tenant membership stays locked through its commit in the separate WS DB.
  * Neither full task bodies nor private Run/Factory payloads are selected. */
-export function readTaskPresentations(user: Reader, input: TaskPresentationsInput, work?: { includeDiscussionSources: true }): Promise<TaskPresentations> {
-  return readPresentationBatch(user, input, false, work)
+export function readTaskPresentations(user: Reader, input: TaskPresentationsInput): Promise<TaskPresentations> {
+  return readPresentationBatch(user, input, false)
 }
 
 /** Keep the detail endpoint's explicit Factory denial while sharing every
@@ -72,7 +71,7 @@ export async function readTaskPresentation(user: Reader, workspaceId: string, is
   return item
 }
 
-async function readPresentationBatch(user: Reader, input: TaskPresentationsInput, requireFactoryAccess: boolean, work?: { includeDiscussionSources: true }): Promise<TaskPresentations> {
+async function readPresentationBatch(user: Reader, input: TaskPresentationsInput, requireFactoryAccess: boolean): Promise<TaskPresentations> {
   const parsed = taskPresentationsInput.parse(input)
   const { workspaceId } = parsed
   const wanted = [...new Set(parsed.issueIds)]
@@ -138,7 +137,6 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
             else dispatchByIssue.set(issueId, [dispatch])
           }
         }
-        const stageComments = work?.includeDiscussionSources ? await readTaskStageComments(workspaceId, ids) : undefined
         const attention = parsed.includeInboxReason ? await readTaskAttention(client, reader.id, workspaceId, ids) : undefined
         const byId = new Map(visible.map(task => [task.id, task]))
         const status = new Map(rows.filter(readable).map(task => [task.id, task.status]))
@@ -170,7 +168,6 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
             ...presentation,
             workStatus: userWorkStatusFromTaskState(presentation),
             ...(parsed.includeLinkedChats ? { linkedChats: chatsByIssue.get(task.id) ?? [] } : {}),
-            ...(stageComments ? { factoryStageComments: stageComments.get(task.id) ?? [] } : {}),
             ...(parsed.includePullRequests ? { pullRequests: pullsByIssue.get(task.id) ?? [] } : {}),
             ...(attention ? { inboxReason: attention.get(task.id) ?? null } : {}),
             ...(parsed.includeBotDispatches ? { botDispatches: dispatchByIssue.get(task.id) ?? [] } : {}),

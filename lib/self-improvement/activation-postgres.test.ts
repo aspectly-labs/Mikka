@@ -8,12 +8,11 @@ import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { improvementTestDatabase } from "./test-database";
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from "./builtin-skill";
-import { withdrawSkillApproval } from "./activation";
-import type { FactoryTask } from "../factory/store";
+import { currentSkillEligibility, lockSkillScope, resolveSkillVersion } from "./registry";
 
 const databaseURL = improvementTestDatabase(process.env);
 test(
-  "PG activation and approval withdrawal remain atomic, immutable and replay-safe",
+  "PG historical withdrawal blocks active use but preserves version reads and immutable publication history",
   { skip: !databaseURL, timeout: 120000 },
   async (t) => {
     const target = new URL(await isolatedPostgresURL(databaseURL!)),
@@ -47,6 +46,7 @@ test(
       eventId = randomUUID(),
       proposalId = randomUUID(),
       repoId = randomUUID(),
+      agentId = randomUUID(),
       approvalId = randomUUID(),
       publicationId = randomUUID();
     // Completion receipts reference the authenticated owner, as production
@@ -64,6 +64,13 @@ test(
       [eventId, userId, eventId, issueId],
     );
     const tx = await pool.connect();
+    const artifact = { ...BASELINE_ARTIFACT, versionId: candidateId };
+    const run = { id: randomUUID(), issueId, agentId, deviceRepoId: repoId };
+    const history = (operation: "activate" | "withdraw") => tx.query(
+      `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [randomUUID(), userId, issueId, repoId, candidateId, operation, publicationId, approvalId],
+    );
     try {
       await tx.query("BEGIN");
       await tx.query(
@@ -104,7 +111,7 @@ test(
           JSON.stringify(BASELINE_ARTIFACT),
           BASELINE_MARKDOWN,
           candidateId,
-          JSON.stringify({ ...BASELINE_ARTIFACT, versionId: candidateId }),
+          JSON.stringify(artifact),
         ],
       );
       await tx.query(
@@ -113,7 +120,7 @@ test(
           candidateId,
           userId,
           issueId,
-          randomUUID(),
+          agentId,
           repoId,
           proposalId,
           taskId,
@@ -122,64 +129,42 @@ test(
         ],
       );
       await tx.query(
-        `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId") VALUES($1,$2,$3,$4,$5,'activate',$6,$7)`,
-        [
-          randomUUID(),
-          userId,
-          issueId,
-          repoId,
-          candidateId,
-          publicationId,
-          approvalId,
-        ],
+        `INSERT INTO improvement_skill_run_purposes("runId","userId","versionId",purpose) VALUES($1,$2,$3,'active')`,
+        [run.id, userId, candidateId],
       );
+      await history("activate");
       await tx.query("COMMIT");
-      const task = { id: taskId, userId, issueId } as FactoryTask;
+
+      // Seed the historical approval and ledger state. A rolled-back fixture
+      // must leave the version eligible for the next reader.
+      for (const end of ["ROLLBACK", "COMMIT"]) {
+        await tx.query("BEGIN");
+        await tx.query("SELECT id FROM factory_tasks WHERE id=$1 FOR UPDATE", [taskId]);
+        await tx.query("SELECT id FROM issues WHERE id=$1 FOR SHARE", [issueId]);
+        await lockSkillScope(tx, userId, issueId, repoId);
+        await currentSkillEligibility(tx, userId, run, artifact);
+        await tx.query(
+          'UPDATE factory_approvals SET "revokedAt"=clock_timestamp() WHERE id=$1',
+          [approvalId],
+        );
+        await history("withdraw");
+        await tx.query(end);
+        const { rows: [approval] } = await pool.query(
+          'SELECT "revokedAt" FROM factory_approvals WHERE id=$1', [approvalId],
+        );
+        assert.equal(approval.revokedAt !== null, end === "COMMIT");
+      }
+
+      await assert.rejects(history("withdraw"), {
+        code: "23505",
+        constraint: "improvement_skill_lifecycle_publication_operation_key",
+      });
       await tx.query("BEGIN");
-      await tx.query(
-        'UPDATE factory_approvals SET "revokedAt"=clock_timestamp() WHERE id=$1',
-        [approvalId],
-      );
-      await withdrawSkillApproval(tx, task, approvalId);
-      await tx.query("ROLLBACK");
-      assert.equal(
-        (
-          await pool.query(
-            'SELECT "revokedAt" FROM factory_approvals WHERE id=$1',
-            [approvalId],
-          )
-        ).rows[0].revokedAt,
-        null,
-      );
-      assert.equal(
-        (
-          await pool.query(
-            'SELECT * FROM improvement_skill_lifecycle WHERE "publicationId"=$1',
-            [publicationId],
-          )
-        ).rowCount,
-        1,
-      );
-      await tx.query("BEGIN");
-      await tx.query("SELECT id FROM factory_tasks WHERE id=$1 FOR UPDATE", [
-        taskId,
-      ]);
-      await tx.query("SELECT id FROM issues WHERE id=$1 FOR SHARE", [issueId]);
-      await tx.query(
-        'UPDATE factory_approvals SET "revokedAt"=clock_timestamp() WHERE id=$1',
-        [approvalId],
-      );
-      await withdrawSkillApproval(tx, task, approvalId);
-      await withdrawSkillApproval(tx, task, approvalId);
+      await assert.rejects(currentSkillEligibility(tx, userId, run, artifact), { code: "runUnavailable" });
+      const historical = await resolveSkillVersion(tx, userId, run, candidateId);
+      assert.deepEqual(historical.artifact, artifact);
+      assert.equal(historical.markdown, BASELINE_MARKDOWN);
       await tx.query("COMMIT");
-      assert.ok(
-        (
-          await pool.query(
-            'SELECT "revokedAt" FROM factory_approvals WHERE id=$1',
-            [approvalId],
-          )
-        ).rows[0].revokedAt,
-      );
       const events = (
         await pool.query(
           'SELECT * FROM improvement_skill_lifecycle WHERE "publicationId"=$1 ORDER BY "createdAt"',

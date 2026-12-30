@@ -37,22 +37,19 @@ function encodeCursor(userId: string, page: Page): string {
   if (encoded.length > 4096) throw new GitHubCursorError()
   return encoded
 }
-function decodeCursor(userId: string, cursor?: string): Page | null {
+function decodeCursor(userId: string, cursor?: string): Page {
   if (cursor === undefined) return { remote: null, offset: 0 }
-  if (!cursor.startsWith(CURSOR_PREFIX) || cursor.length > 4096) return null
-  try {
-    const raw = cursor.slice(CURSOR_PREFIX.length)
-    const bytes = Buffer.from(raw, 'base64url')
-    if (bytes.toString('base64url') !== raw) return null
-    const value: unknown = JSON.parse(bytes.toString())
-    if (!Array.isArray(value) || value.length !== 3 || value[0] !== cursorScope(userId) ||
-      !(value[1] === null || (typeof value[1] === 'string' && value[1].length <= 2048)) ||
-      !Number.isSafeInteger(value[2]) || value[2] < 0) return null
-    return { remote: value[1], offset: value[2] }
-  } catch {
-    // boundary-fallback: malformed caller pagination cursor base64url/JSON fails closed to null (githubToolCursorInvalid)
-    return null
-  }
+  if (!cursor.startsWith(CURSOR_PREFIX) || cursor.length > 4096) throw new GitHubCursorError()
+  const raw = cursor.slice(CURSOR_PREFIX.length)
+  const bytes = Buffer.from(raw, 'base64url')
+  if (bytes.toString('base64url') !== raw) throw new GitHubCursorError()
+  let value: unknown
+  try { value = JSON.parse(bytes.toString()) }
+  catch (cause) { throw new GitHubCursorError('githubToolCursorInvalid', { cause }) }
+  if (!Array.isArray(value) || value.length !== 3 || value[0] !== cursorScope(userId) ||
+    !(value[1] === null || (typeof value[1] === 'string' && value[1].length <= 2048)) ||
+    !Number.isSafeInteger(value[2]) || value[2] < 0) throw new GitHubCursorError()
+  return { remote: value[1], offset: value[2] }
 }
 
 function cataloguePage(userId: string, result: Record<string, unknown>, page: Page, name?: string) {
@@ -89,8 +86,11 @@ function cataloguePage(userId: string, result: Record<string, unknown>, page: Pa
 /** `token` is asked only for `userId`, the caller; it throws GitHubAccessError when there is no usable credential. */
 export function createGitHubMcpRuntime(token: (userId: string) => Promise<{ token: string }>, dependencies: McpDependencies = {}, guard?: GitHubMcpGuard) {
   return async (userId: string, command: GitHubMcpCommand) => {
-    const page = 'name' in command ? null : decodeCursor(userId, command.cursor)
-    if (!('name' in command) && !page) return { error: 'githubToolCursorInvalid' }
+    let page: Page | null = null
+    if (!('name' in command)) {
+      try { page = decodeCursor(userId, command.cursor) }
+      catch (error) { if (error instanceof GitHubCursorError) return { error: 'githubToolCursorInvalid' }; throw error }
+    }
     const name = 'tool' in command ? command.tool : undefined
     if (name !== undefined && (typeof name !== 'string' || name.length < 1 || name.length > 128)) return { error: 'githubToolNameInvalid' }
     const result = await runMcpCommand(async () => {

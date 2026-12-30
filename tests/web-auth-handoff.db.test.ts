@@ -1,7 +1,7 @@
 // Real PostgreSQL + Better Auth email sessions. Run only against the isolated test database.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { after, before, mock, test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { z } from 'zod'
 import { isE2eTarget } from './helpers/e2e-target.mjs'
 import { challengeFor, sha256Hex } from '../lib/desktop-auth-server'
@@ -10,10 +10,9 @@ import { webConnectionURL } from '../lib/web-connection/policy'
 import { withBasePath } from '../lib/base-path'
 import { createWebTransport } from '../lib/web-connection/transport'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
-import { safeDesktopSession, withDesktopSession } from '../lib/desktop-rpc/session'
+import { safeDesktopSession, withDesktopReadSession } from '../lib/desktop-rpc/session'
 
 const dbUrl = process.env.MIKKA_DATABASE_URL ?? process.env.DATABASE_URL
-mock.module(new URL('../lib/request-log.ts', import.meta.url).href, { namedExports: { noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler } } as never)
 let auth: typeof import('../lib/auth').auth
 let pool: import('pg').Pool
 let origin: string
@@ -61,11 +60,10 @@ before(async () => {
   // A narrow session action avoids unrelated provider/configuration side effects.
   const transport = createWebTransport({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    scope: (_identity, work) => work(),
   })
   const rpc = createDesktopRpc({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    scope: (session, work) => withDesktopSession(session, work),
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: { 'desktop.session': { args: z.tuple([]), invoke: async () => {
       const value = await auth.api.getSession({ headers: new Headers() })
       return value && safeDesktopSession(value)
@@ -77,7 +75,7 @@ before(async () => {
     const prepared = await transport(request, '/api/desktop/rpc')
     if (prepared instanceof Response) return prepared
     assert.ok(prepared, 'official cross-origin caller uses bearer transport')
-    return prepared.response(await prepared.run(() => rpc(prepared.request)))
+    return prepared.response(await rpc(prepared.request))
   }
 })
 after(async () => {

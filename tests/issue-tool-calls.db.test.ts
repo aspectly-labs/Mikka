@@ -6,6 +6,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { recordPushGrant } from './support/github-app-stub'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
+import { measured } from './helpers/read-metrics'
 import { seedAllowedModel } from './support/allowed-model'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
 
@@ -39,7 +40,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
   const { createIssue: createIssueAction, updateIssue: updateIssueAction } = await import('../lib/mcp/actions')
   const { actAs } = await import('../lib/acting-user')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
-  const { createCoordinatorRegistry } = await import('../workflows/coordinator/tools')
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
   const { systemActor, agentActor } = await import('../lib/activity-actor')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { promoteIssueToTeam } = await import('../app/actions/issues')
@@ -102,7 +103,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     assert.deepEqual(await legacyState(), beforeInvalidContract)
     // The actual registered Workflow tool invokes its scoped step and shared
     // actions. No test-only issue writer stands in for the Coordinator.
-    const tools = createCoordinatorRegistry(owner, coordinator, undefined, { coordinator: true })
+    const tools = coordinatorTools(owner, coordinator)
     const create = () => tools.create_issue!.execute!(input, { toolCallId: callId, messages: [], context: {} })
     const results = await settledValues([create(), create()])
     assert.ok('id' in results[0], JSON.stringify(results[0]))
@@ -196,18 +197,18 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     await updateIssue(owner, { issueId: id, title: 'Later user request' }, actor, `later-${randomUUID()}`)
     assert.deepEqual(await updateIssue(owner, { issueId: id, title: 'Updated title', status: 'doing' }, actor, updateCall), changed)
     assert.equal((await pool.query('select title from issues where id=$1', [id])).rows[0].title, 'Later user request')
-    const { collectIssueEffects } = await import('../lib/issue-effects')
-    const effects: Parameters<typeof collectIssueEffects>[0] = []
-    const completed = await collectIssueEffects(effects, () => updateIssue(owner, { issueId: id, status: 'done' }, actor))
+    const completeCall = `complete-${randomUUID()}`
+    const completed = await updateIssue(owner, { issueId: id, status: 'done' }, actor, completeCall)
     assert.ok('id' in completed)
     const statusEvents = await pool.query('SELECT kind,"botId" FROM coordinator_events WHERE "userId"=$1 AND "issueId"=$2 AND kind=$3', [owner, id, 'issue_done'])
     assert.deepEqual(statusEvents.rows, [{ kind: 'issue_done', botId: coordinator }])
-    assert.deepEqual(effects.filter(effect => effect.kind === 'wake'), [], 'the committed Coordinator event already wakes its owner')
-    // Pre-existing tool receipts may still have a pending wake from an earlier deployment.
+    const receipt = await pool.query('SELECT effects FROM issue_tool_calls WHERE "userId"=$1 AND "toolCallId"=$2', [owner, completeCall])
+    assert.deepEqual(receipt.rows, [{ effects: [] }], 'the committed Coordinator event already wakes its owner')
+    // Replay is read-only even when a pre-cutover receipt has a legacy wake.
     await pool.query('UPDATE issue_tool_calls SET effects=$3::jsonb WHERE "userId"=$1 AND "toolCallId"=$2', [owner, updateCall, JSON.stringify([{ kind: 'wake', userId: owner }])])
     assert.deepEqual(await updateIssue(owner, { issueId: id, title: 'Updated title', status: 'doing' }, actor, updateCall), changed)
     const replayedWake = await pool.query('SELECT effects FROM issue_tool_calls WHERE "userId"=$1 AND "toolCallId"=$2', [owner, updateCall])
-    assert.deepEqual(replayedWake.rows, [{ effects: [] }], 'the existing receipt replays and clears its wake')
+    assert.deepEqual(replayedWake.rows, [{ effects: [{ kind: 'wake', userId: owner }] }], 'replay leaves the receipt untouched')
     assert.deepEqual(await updateIssue(stranger, { issueId: id, title: 'Unauthorized' }, actor, `foreign-${randomUUID()}`), { error: 'issueNotFound' })
     assert.ok('id' in await createIssue(stranger, { title: 'Separate owner' }, actor, callId), 'same tool call id is scoped to owner')
     // MCP writes name the Coordinator by its old system actor; the registered tools write as its bot row.
@@ -219,7 +220,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
     const sourceId=randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$4,'user_message',$3,'{"text":"Create a task to keep the API compatible"}')`,[sourceId,owner,sourceId,coordinator])
-    const factoryTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true})
+    const factoryTools=coordinatorTools(owner,coordinator)
     const request={sourceEventId:sourceId,title:'Factory intake fixture',body:'Keep the API compatible',rationale:'Actual personal source fixture',missingInformation:[],missingPermissions:[],needsSpec:false}
     type Receipt=import('../lib/factory/public-receipt').FactoryActionReceipt
     const invoke=factoryTools.intake_factory_request!.execute! as unknown as (input:unknown,options:{toolCallId:string;messages:never[];context:object})=>Promise<Receipt|{error:string}>
@@ -250,7 +251,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     process.env.MIKKA_BYOS_ENABLED = '1'
     const botWorkspace = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1', [coordinator])).rows[0].workspaceId
     await seedAllowedModel(pool, owner, { workspaceId: botWorkspace, deviceIds: [device] })
-    const lifecycleTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true})
+    const lifecycleTools=coordinatorTools(owner,coordinator)
     const first=routed[0];assert.ok('binding' in first)
     const dispatch=lifecycleTools.dispatch_factory_task!.execute! as unknown as (input:unknown,options:{toolCallId:string;messages:never[];context:object})=>Promise<Receipt|{error:string}>
     const dispatchInput={binding:first.binding,agentId:worker,deviceRepoId:repo}
@@ -307,6 +308,9 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { seedUser, seedPersonalWorkspace, seedProject, seedProjectTasks } = await import('./support/workspace-admin-db')
   const { MCP_SCOPE } = await import('../lib/mcp/resource')
+  const { actAs } = await import('../lib/acting-user')
+  const { tokenWorkspace } = await import('../lib/tokens/principal')
+  const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
   const owner = await seedUser(pool, 'MCP Project retirement')
   const clientId = randomUUID(), raw = randomUUID(), token = 'mka_' + raw
   const workspaceId = await seedPersonalWorkspace(pool, owner)
@@ -357,8 +361,20 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
     assert.ok(issue.id)
     assert.ok(!Object.hasOwn(issue, 'projectId') && !Object.hasOwn(issue, 'project'))
     await seedProjectTasks(pool, projectId, [issue.id])
+    const { rows: [{ revision }] } = await pool.query<{ revision: number }>('select revision from issues where id=$1', [issue.id])
+    const assigned = await actAs({ id: owner, [tokenWorkspace]: workspaceId }, () => updateIssueMetadata({
+      id: issue.id, revision, patch: { assignee: { kind: 'member', id: owner } },
+    }))
+    assert.ok('issue' in assigned && assigned.issue)
     refused(await tool('update_issue', { issueId: issue.id, title: 'Must not write', projectId: null }), /projectId/)
-    assert.equal(result(await tool('get_issue', { issueId: issue.id })).title, 'MCP task')
+
+    const { value: read } = await measured(async () => result(await tool('get_issue', { issueId: issue.id })),
+      sql => assert.doesNotMatch(sql, /\bworkspace_project(?:s|_tasks)\b/i))
+    assert.equal(read.title, 'MCP task')
+    assert.ok(issue.identifier)
+    assert.deepEqual([read.identifier, read.number, read.assignee], [
+      issue.identifier, issue.number, { kind: 'member', id: owner, name: 'MCP Project retirement' },
+    ])
 
     const updated = result(await tool('update_issue', { issueId: issue.id, title: 'MCP task updated' }))
     const fetched = result(await tool('get_issue', { issueId: issue.id }))

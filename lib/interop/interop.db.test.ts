@@ -4,9 +4,16 @@
 // resource ACL of their own Workspace. Cross-tenant grants never apply.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { conflictPath, createDriveMirror } from '@mikka/daemon/run-drive'
+import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
+import { measured } from '../../tests/helpers/read-metrics'
+import { createThread } from '../threads/store'
+import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 
 mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedExports: { invokeDecision: async () => null } })
@@ -14,7 +21,7 @@ mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedEx
 test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspace', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
-  const { pool: appPool } = await import('../db')
+  const { pool: appPool, db } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   const users: string[] = []
   t.after(async () => {
@@ -23,8 +30,10 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     await pool.query('DELETE FROM drive_volumes WHERE "workspaceId" IN (SELECT "workspaceId" FROM mikka_workspace_members WHERE "userId"=ANY($1))', [users])
     await pool.query('DELETE FROM artifacts WHERE "userId"=ANY($1)', [users])
     await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
+    await pool.query('DELETE FROM threads WHERE owner_id=ANY($1)', [users])
     await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
     await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
+    await pool.query('DELETE FROM workspace_environments WHERE "createdBy"=ANY($1)', [users])
     await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [users])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
@@ -35,17 +44,18 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   users.push(owner, teammate, outsider)
   const team = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: teammate, role: 'member' }])
   const other = await seedWorkspace(pool, outsider, [{ userId: outsider, role: 'admin' }])
-  const ownerBot = await seedBot(pool, team.id, owner), teammateBot = await seedBot(pool, team.id, teammate), outsiderBot = await seedBot(pool, other.id, outsider)
-  const agent = randomUUID(), issue = randomUUID(), thread = randomUUID(), teammateRun = randomUUID(), artifact = randomUUID()
+  const ownerBot = await seedBot(pool, team.id, owner), teammateBot = await seedBoundBot(pool, team.id, teammate), outsiderBot = await seedBot(pool, other.id, outsider)
+  const agent = randomUUID(), issue = randomUUID(), thread = randomUUID(), artifact = randomUUID()
   await pool.query('INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,\'codex\',\'Interop agent\')', [agent, owner])
   await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority) VALUES($1,$2,$3,'Interop task','{"type":"doc"}','todo','normal')`, [issue, owner, team.id])
-  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,report) VALUES($1,$2,$3,$4,$5,'succeeded',$6)`,
-    [thread, owner, agent, team.id, issue, JSON.stringify({ summary: 'Shipped the parser' })])
+  const owned = await createThread(db, { workspaceId: team.id, ownerId: owner, issueId: issue })
+  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,report,thread_id) VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)`,
+    [thread, owner, agent, team.id, issue, JSON.stringify({ summary: 'Shipped the parser' }), owned.id])
   await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES(gen_random_uuid(),$1,1,$2),(gen_random_uuid(),$1,2,$3)', [thread,
     JSON.stringify({ type: 'text-delta', delta: 'Parser ' }), JSON.stringify({ type: 'text-delta', delta: 'done.' })])
   const teammateAgent = randomUUID()
   await pool.query('INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,\'codex\',\'Teammate agent\')', [teammateAgent, teammate])
-  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [teammateRun, teammate, teammateAgent, team.id])
+  const teammateRun = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: team.id, status: 'running' })
   await pool.query(`INSERT INTO artifacts(id,"userId","workspaceId","runId","issueId",kind,title,"latestVersion") VALUES($1,$2,$3,$4,$5,'markdown','Design',1)`, [artifact, owner, team.id, thread, issue])
   await pool.query(`INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES($1,$2,1,'inline','# Design',$3,8,'Owner')`,
     [randomUUID(), artifact, createHash('sha256').update('# Design').digest('hex')])
@@ -82,6 +92,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_thread_messages', { runId: thread }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_artifact', { artifactId: artifact }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'send_to_thread', { runId: thread, text: 'x', key: 'k2' }), notFound)
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_threads', {}), { threads: [] })
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_artifacts', {}), { artifacts: [] })
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_list', { scope: 'thread', scopeId: thread }), notFound)
   })
@@ -131,8 +142,11 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   await t.test('Drive: a Bot shares its own folder by version; others need the ACL', async () => {
     const listed = await runInteropTool(asTeammateBot, 'drive_list', { scope: 'bot', scopeId: teammateBot }) as { volume: null; volumes: unknown[] }
     assert.deepEqual([listed.volume, listed.volumes], [null, []])
-    const conflict = await runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1', expectedDigest: 'f'.repeat(64), mutationId: 'write-0001' }) as { error: string; headDigest: string }
+    const [conflict, concurrent] = await Promise.all(['write-0001', 'write-race'].map(mutationId =>
+      runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1',
+        expectedDigest: 'f'.repeat(64), mutationId }) as Promise<{ error: string; headDigest: string; headVersionId: string }>))
     assert.equal(conflict.error, 'interop_drive_conflict')
+    assert.deepEqual(concurrent, conflict, 'concurrent first writes find the same empty head')
     const head = conflict.headDigest
     const written = await runInteropTool(asTeammateBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v1', expectedDigest: head, mutationId: 'write-0002' }) as { headDigest: string; replayed: boolean; volumeId: string }
     assert.equal(written.replayed, false)
@@ -152,6 +166,174 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.equal((await runInteropTool(asOwnerBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }) as { content: string }).content, 'v1')
     assert.deepEqual(await runInteropTool(asOwnerBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v2', expectedDigest: written.headDigest, mutationId: 'write-0004' }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+    // The versioned Drive tool owns intentional deletes.
+    const deletion = { scope: 'bot', scopeId: teammateBot, path: 'notes.md', expectedDigest: written.headDigest, mutationId: 'delete-0001' }
+    await runInteropTool(asTeammateBot, 'drive_write', deletion)
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+  })
+
+  await t.test('Drive reads one file and its current head without fetching unrelated paths', async t => {
+    const { agentDriveOwner } = await import('../drive/contract')
+    const { createDriveVolume, setPersonalDriveArchive } = await import('../drive/volumes')
+    const { applyDriveWrite } = await import('../drive/store')
+    const location = { workspaceId: team.id, driveScope: 'bot', scopeId: teammateBot } as const
+    const ownerId = agentDriveOwner(team.id, 'bot', teammateBot)
+    const actor = { ownerId, authorName: 'Bot' }
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+    const volume = await createDriveVolume(pool, actor, { ...location, name: 'Mirror' }, sha256)
+    const target = { scope: 'bot', scopeId: teammateBot, volumeId: volume.id, path: 'notes.md' }
+    const write = (content: string, expectedDigest: string) => runInteropTool(asTeammateBot, 'drive_write', {
+      ...target, content, expectedDigest, mutationId: randomUUID(),
+    }) as Promise<{ headDigest: string }>
+    const read = () => measured(() => runInteropTool(asTeammateBot, 'drive_read', { ...target, encoding: 'base64' }))
+    const first = await write('v1', volume.headDigest)
+    const small = await read()
+    const expected = { ...target, sha256: sha256('v1'), sizeBytes: 2, encoding: 'base64', content: 'djE=' }
+    assert.deepEqual(small.value, { ...expected, headDigest: first.headDigest })
+
+    const expanded = await applyDriveWrite(pool, { ownerId, volumeId: volume.id, driveScope: 'bot' }, actor, {
+      expectedDigest: first.headDigest, mutationId: 'mirror-expand',
+      changes: Array.from({ length: 999 }, (_, i) => ({
+        op: 'put', mode: 0o644, path: `other/${i}.md`, sha256: expected.sha256, sizeBytes: expected.sizeBytes,
+      })),
+    })
+    const large = await read()
+    assert.deepEqual(large.value, { ...expected, headDigest: expanded.headDigest })
+    t.diagnostic(`Drive read PostgreSQL result bytes for 1 and 1,000 paths: ${small.resultBytes} and ${large.resultBytes}`)
+    assert.ok(small.resultBytes > 0 && large.resultBytes > 0)
+    assert.ok(large.resultBytes < small.resultBytes + 1024, 'unrelated paths stay in PostgreSQL')
+
+    const cleared = await write('', expanded.headDigest)
+    assert.deepEqual((await read()).value, { ...expected, sha256: sha256(''), sizeBytes: 0, content: '', headDigest: cleared.headDigest })
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'workspace', volumeId: volume.id, path: target.path }), notFound)
+    await setPersonalDriveArchive(pool, { ...location, ownerId }, volume.id, true)
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', target), notFound)
+  })
+
+  await t.test('Drive lists a literal prefix at the current head and the daemon refuses a truncated tree', async t => {
+    const { createDriveVolume, setPersonalDriveArchive } = await import('../drive/volumes')
+    const { applyDriveWrite } = await import('../drive/store')
+    const scope = { scope: 'workspace', scopeId: team.id } as const
+    const location = { workspaceId: team.id, driveScope: 'team-workspace', scopeId: team.id } as const
+    const actor = { ownerId: `drive-team:${team.id}`, authorName: 'Member' }
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+    const create = (name: string) => createDriveVolume(pool, actor, { ...location, name }, sha256)
+    const list = async (options: { volumeId?: string; prefix?: string } = {}) => {
+      const result = await runInteropTool(asTeammate, 'drive_list', { ...scope, ...options })
+      assert.ok('volume' in result && 'volumes' in result)
+      const { volume, volumes } = result
+      assert.ok(Array.isArray(volumes))
+      assert.ok(volume && typeof volume === 'object' && 'id' in volume && 'entries' in volume)
+      return { ...result, volume, volumes }
+    }
+    const first = await create('First')
+    const prefix = 'z%_/', path = prefix + 'report.md'
+    const written = await runInteropTool(asTeammate, 'drive_write', {
+      ...scope, path, content: 'ok', expectedDigest: first.headDigest, mutationId: randomUUID(),
+    })
+    assert.ok('headDigest' in written && typeof written.headDigest === 'string')
+    const small = await measured(() => list({ prefix }))
+    const file = { sha256: sha256('ok'), sizeBytes: 2 }
+    assert.deepEqual(small.value.volume.entries, [{ path, ...file }])
+    const paths = ['z!_/other', 'z%0/other', 'a/😀', 'a/\uE000', ...Array.from({ length: MCP_DRIVE_LIMITS.entries }, (_, i) => `item/${i}`)]
+    const next = await applyDriveWrite(pool, { ownerId: actor.ownerId, volumeId: first.id, driveScope: location.driveScope }, actor, {
+      expectedDigest: written.headDigest, mutationId: randomUUID(),
+      changes: paths.map(path => ({ op: 'put', mode: 0o644, path, ...file })),
+    })
+    const large = await measured(() => list({ prefix }))
+    t.diagnostic(`Drive prefix PostgreSQL result bytes and statements for 1 and ${next.entryCount} paths: ${small.resultBytes}/${small.statements} and ${large.resultBytes}/${large.statements}`)
+    assert.deepEqual(large.value.volume, { id: first.id, name: first.name, headVersionId: next.headVersionId,
+      headDigest: next.headDigest, entries: [{ path, ...file }] })
+    const { rows: [head] } = await pool.query('SELECT "updatedAt" FROM drive_volumes WHERE id=$1', [first.id])
+    assert.deepEqual(large.value.volumes, [{ id: first.id, name: first.name, headDigest: next.headDigest, entryCount: paths.length + 1,
+      totalBytes: 2 * (paths.length + 1), updatedAt: head.updatedAt.toISOString() }])
+    assert.deepEqual((await list({ prefix: '\0' })).volume.entries, [])
+    assert.deepEqual((await list()).volume.entries, paths.sort().slice(0, MCP_DRIVE_LIMITS.entries).map(path => ({ path, ...file })))
+    const root = await mkdtemp(join(tmpdir(), 'drive-truncated-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const mirror = createDriveMirror({ root, runId: randomUUID(), scopes: [{ ...scope, write: true }],
+      call: async (name, args) => {
+        const value = await runInteropTool(asTeammate, name, args)
+        assert.ok(!Array.isArray(value))
+        return { isError: 'error' in value, value }
+      },
+    })
+    assert.equal(await mirror.pull(), false)
+
+    // Select the oldest creation time (then ID) across the whole scope, outside the 100 newest IDs.
+    const others = []
+    for (let i = 0; i < 102; i++) others.push(await create(`Folder ${i}`))
+    const [oldest, tied] = others
+    // JavaScript dates tie within one millisecond, even when the smaller ID was created later.
+    await pool.query(`UPDATE drive_volumes SET "createdAt"=CASE id
+      WHEN $1 THEN TIMESTAMPTZ '2000-01-01 00:00:00.000900+00'
+      ELSE TIMESTAMPTZ '2000-01-01 00:00:00.000100+00' END WHERE id IN ($1,$2)`, [oldest!.id, tied!.id])
+    const page = await measured(() => list())
+    t.diagnostic(`Drive list PostgreSQL result bytes and statements for 103 volumes: ${page.resultBytes}/${page.statements}`)
+    assert.deepEqual(page.value.volumes.map(row => row.id), others.slice(-100).reverse().map(row => row.id))
+    assert.equal(page.value.volume.id, oldest!.id)
+    const write = { ...scope, path, content: 'current', expectedDigest: oldest!.headDigest, mutationId: randomUUID() }
+    const receipt = await runInteropTool(asTeammate, 'drive_write', write)
+    assert.ok('volumeId' in receipt)
+    assert.equal(receipt.volumeId, oldest!.id)
+    const read = await measured(() => runInteropTool(asTeammate, 'drive_read', { ...scope, path }))
+    assert.ok('content' in read.value)
+    assert.equal(read.value.content, 'current')
+    assert.ok(read.resultBytes < 2048, 'default reads only load the chosen volume')
+    assert.deepEqual((await list({ volumeId: first.id, prefix })).volume, large.value.volume)
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_list', { scope: 'workspace', volumeId: first.id }), notFound)
+    await setPersonalDriveArchive(pool, { ...location, ownerId: actor.ownerId }, oldest!.id, true)
+    assert.deepEqual(await runInteropTool(asTeammate, 'drive_list', { ...scope, volumeId: oldest!.id }), notFound)
+    assert.deepEqual(await runInteropTool(asTeammate, 'drive_write', { ...write, volumeId: oldest!.id }), notFound)
+    assert.equal((await list()).volume.id, tied!.id)
+    assert.ok(small.resultBytes > 0 && large.resultBytes < small.resultBytes + 1024, 'unrelated files stay in PostgreSQL')
+    assert.ok(page.resultBytes < page.responseBytes + 2048, 'only the summary page and selected head leave PostgreSQL')
+  })
+
+  await t.test('Drive checkpoints preserve repeated edits, missing files and concurrent writers', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'drive-checkpoints-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const scope = { scope: 'bot', scopeId: ownerBot } as const
+    const principal = await botPrincipal(owner, ownerBot)
+    const client = (runId: string) => createDriveMirror({
+      root: join(root, runId), runId, scopes: [{ ...scope, write: true }],
+      call: async (name, args) => {
+        const value = await runInteropTool(principal, name, args) as Record<string, unknown>
+        return { isError: 'error' in value, value }
+      },
+    })
+    const remote = (path: string) => runInteropTool(principal, 'drive_read', { ...scope, path }) as Promise<{ content: string }>
+    const runId = randomUUID()
+    const local = client(runId), other = client(randomUUID())
+    const folder = local.folders[0].path
+    assert.equal(await local.pull(), true)
+    // Returning to the same head must not replay the earlier A → B receipt.
+    for (const value of ['A', 'B', 'A', 'B']) {
+      await writeFile(join(folder, 'plan.md'), value)
+      assert.equal(await local.push(), true)
+      assert.equal((await remote('plan.md')).content, value)
+    }
+
+    await rm(join(folder, 'plan.md'))
+    await symlink(join(folder, 'empty'), join(folder, 'link'))
+    await writeFile(join(folder, 'empty'), '')
+    assert.equal(await local.push(), false)
+    assert.equal((await remote('plan.md')).content, 'B')
+    assert.equal((await remote('empty')).content, '')
+    assert.deepEqual(await remote('link'), notFound)
+
+    await local.pull()
+    await other.pull()
+    for (const path of ['plan.md', 'empty']) {
+      await writeFile(join(folder, path), 'local')
+      await writeFile(join(other.folders[0].path, path), 'other')
+    }
+    assert.equal(await other.push(), true)
+    assert.equal(await local.push(), true)
+    for (const path of ['plan.md', 'empty']) {
+      assert.equal(await readFile(join(folder, path), 'utf8'), 'other')
+      assert.equal((await remote(conflictPath(path, runId))).content, 'local')
+    }
   })
 
   await t.test('an environment Drive follows sharing and personal ownership', async () => {
@@ -224,9 +406,16 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const written = await volumes.PUT(new Request('http://localhost/mikka/api/v1/drive/volumes', { method: 'PUT', headers: auth,
       body: JSON.stringify({ scope: 'thread', scopeId: teammateRun, path: 'hello.md', content: 'hi', expectedDigest: headDigest, mutationId: 'api-first-0002' }) }))
     assert.equal(written.status, 200)
-    const { volumeId } = await written.json() as { volumeId: string }
-    const file = await files.GET(new Request(`http://localhost/mikka/api/v1/drive/volumes/${volumeId}/files?path=hello.md`, { headers: auth }), { params: Promise.resolve({ volumeId }) })
+    const { volumeId, headDigest: current } = await written.json() as { volumeId: string; headDigest: string }
+    const readDrive = () => files.GET(new Request(`http://localhost/mikka/api/v1/drive/volumes/${volumeId}/files?path=hello.md`, { headers: auth }), { params: Promise.resolve({ volumeId }) })
+    const file = await readDrive()
     assert.equal(((await file.json()) as { content: string }).content, 'hi')
+    await runInteropTool(asTeammate, 'drive_write', { scope: 'thread', scopeId: teammateRun, volumeId, path: 'hello.md',
+      content: 'x'.repeat(MCP_DRIVE_LIMITS.readBytes + 1), expectedDigest: current, mutationId: 'api-oversize' })
+    const oversized = await measured(readDrive)
+    assert.equal(oversized.value.status, 413)
+    assert.deepEqual(await oversized.value.json(), { error: 'interop_drive_unavailable', detail: 'file_too_large' })
+    assert.ok(oversized.resultBytes > 0 && oversized.resultBytes < MCP_DRIVE_LIMITS.readBytes, 'oversized inline bytes stay in PostgreSQL')
 
     const token = `mksvc_${randomBytes(32).toString('base64url')}`
     const serviceId = randomUUID()
@@ -260,10 +449,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('continuing an ended thread needs the owner\'s explicit grant; a working thread does not', async () => {
-    const live = randomUUID(), threadId = randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [live, owner, agent, team.id])
-    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [threadId, team.id, owner])
-    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, live])
+    const live = randomUUID()
+    const { id: threadId } = await createThread(db, { workspaceId: team.id, ownerId: owner })
+    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,thread_id) VALUES($1,$2,$3,$4,'running',$5)`, [live, owner, agent, team.id, threadId])
     assert.deepEqual(await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }), notFound)
     // Shared visibility gives the teammate canSteer on both threads, but no explicit grant.
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
@@ -303,14 +491,45 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const { driveSyncScopes } = await import('./drive')
     const scopes = await driveSyncScopes(await runPrincipal(teammate, teammateRun))
     assert.deepEqual(scopes, [{ scope: 'thread', scopeId: teammateRun, write: true }, { scope: 'workspace', scopeId: team.id, write: true }])
-    const botRun = randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",status) VALUES($1,$2,$3,$4,$5,'running')`, [botRun, teammate, teammateAgent, team.id, teammateBot])
+    const botRun = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: team.id, botId: teammateBot, status: 'running' })
     assert.deepEqual((await driveSyncScopes(await runPrincipal(teammate, botRun))).map(row => row.scope), ['thread', 'bot', 'workspace'])
     await assert.rejects(driveSyncScopes(asTeammateBot), { code: 'interop_invalid_request' })
   })
 
+  await t.test('list_threads returns one latest attempt with its root ACL and persisted Bot metadata', async () => {
+    const environmentId = (await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [teammateBot])).rows[0].environmentId
+    const work = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId: teammateBot, environmentId, title: 'Bot work' })
+    const root = randomUUID(), latest = randomUUID()
+    const { rows } = await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status,"createdAt","continuesRunId")
+      VALUES ($1,$3,$4,$5,$6,$7,'succeeded',now(),NULL),($2,$3,$4,$5,$6,$7,'running',now()+interval '1 minute',$1)
+      RETURNING id,"createdAt"`, [root, latest, teammate, teammateAgent, team.id, teammateBot, work.id])
+    const updatedAt = rows.find(row => row.id === latest).createdAt.toISOString()
+    assert.deepEqual(await runInteropTool(asTeammate, 'list_threads', { limit: 1 }), { threads: [{
+      runId: latest, rootRunId: root, threadId: work.id, botId: teammateBot, environmentId, title: work.title,
+      issueId: null, ownedByOwner: true, status: 'running', updatedAt,
+    }] })
+    const { listThreads } = await import('./threads')
+    assert.equal((await listThreads(asTeammate)).filter(row => row.threadId === work.id).length, 1)
+    assert.deepEqual((await listThreads(asTeammateBot, { issueId: issue })).map(row => row.rootRunId), [thread])
+    // A continuation remains the latest attempt even if the root clock ran ahead.
+    await pool.query(`UPDATE agent_runs SET "createdAt"=now()+interval '2 minutes' WHERE id=$1`, [root])
+    const listed = async () => (await listThreads(asTeammate)).filter(row => row.threadId === work.id)
+    assert.deepEqual((await listed()).map(row => [row.runId, row.status]), [[latest, 'running']])
+    await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [latest])
+    const { removeThread, undoRemoveThread } = await import('../thread-lifecycle-owner')
+    const { tokenWorkspace } = await import('../tokens/principal')
+    const reader = { id: teammate, [tokenWorkspace]: team.id }
+    assert.ok(await removeThread(reader, root))
+    assert.deepEqual(await listed(), [])
+    assert.ok(await undoRemoveThread(reader, root))
+    assert.deepEqual((await listed()).map(row => row.runId), [latest])
+  })
+
   await t.test('/api/v1/grants: only the owner creates; an admin lists and revokes; subjects stay in the tenant', async () => {
-    const { createPersonalAccessToken, revokePersonalAccessToken, rotatePersonalAccessToken } = await import('../tokens/store')
+    const { createPersonalAccessToken, revokePersonalAccessToken } = await import('../tokens/store')
+    const { generatePersonalAccessToken } = await import('../tokens/format')
+    const { accountApi } = await import('./http')
+    const { putAgentGrant } = await import('./grants')
     const collection = await import('../../app/api/v1/grants/[kind]/[resourceId]/route')
     const single = await import('../../app/api/v1/grants/[kind]/[resourceId]/[subjectKind]/[subjectId]/route')
     const admin = await seedUser(pool, 'interop-admin')
@@ -323,8 +542,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const readOnly = await token(owner, team.id, ['grants:read'])
     const outsiderToken = await token(outsider, other.id, ['grants:read', 'grants:write'])
     const params = { kind: 'thread', resourceId: thread }
-    const put = (bearer: string, body: unknown) => collection.PUT(new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, {
-      method: 'PUT', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), { params: Promise.resolve(params) })
+    const writeRequest = (bearer: string, body: unknown) => new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, {
+      method: 'PUT', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const put = (bearer: string, body: unknown) => collection.PUT(writeRequest(bearer, body), { params: Promise.resolve(params) })
     const list = (bearer: string) => collection.GET(new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, { headers: { authorization: `Bearer ${bearer}` } }), { params: Promise.resolve(params) })
     const revoke = (bearer: string, subjectKind: string, subjectId: string) => single.DELETE(new Request('http://localhost/x', { method: 'DELETE', headers: { authorization: `Bearer ${bearer}` } }),
       { params: Promise.resolve({ ...params, subjectKind, subjectId }) })
@@ -367,12 +587,20 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const credential = await createPersonalAccessToken(owner, team.id, { name: 'grant lifecycle', scopes: ['grants:write'] })
     assert.equal((await put(credential.token, grant)).status, 200)
     assert.deepEqual(await readGrant(), grant.capabilities)
-    const rotated = await rotatePersonalAccessToken(owner, team.id, { id: credential.id })
+    const rotated = generatePersonalAccessToken()
+    const stale = await accountApi(writeRequest(credential.token, replace), 'grants:write', async manager => {
+      // Same ID and scopes, but the credential changed between authentication and the write lease.
+      await pool.query(`UPDATE personal_access_tokens SET "tokenHash"=$2, hint=$3 WHERE id=$1`,
+        [credential.id, rotated.tokenHash, rotated.hint])
+      return putAgentGrant(manager, params.kind, params.resourceId, replace)
+    })
+    assert.deepEqual([stale.status, await stale.json()], [404, notFound])
+    assert.deepEqual(await readGrant(), grant.capabilities)
     assert.equal((await put(credential.token, replace)).status, 401)
     assert.deepEqual(await readGrant(), grant.capabilities)
     assert.equal((await put(rotated.token, replace)).status, 200)
     assert.deepEqual(await readGrant(), replace.capabilities)
-    await revokePersonalAccessToken(owner, team.id, { id: rotated.id })
+    await revokePersonalAccessToken(owner, team.id, { id: credential.id })
     assert.equal((await revoke(rotated.token, 'bot', newBot)).status, 401)
     assert.deepEqual(await readGrant(), replace.capabilities)
 
@@ -401,5 +629,27 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       await pool.query('DELETE FROM mikka_organization_workspaces WHERE "organizationId"=$1', [organizationId])
       await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
     }
+  })
+  await t.test('direct threads commit one Bot Home and one message per account request', async () => {
+    const { createDirectThread } = await import('./create-thread')
+    const first = await seedBoundBot(pool, team.id, teammate)
+    const second = await seedBoundBot(pool, team.id, teammate)
+    const requestId = randomUUID()
+    const submit = (botId: string, environmentId?: string) =>
+      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId, model: { id: 'gpt-5' } })
+    const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
+    await assert.rejects(submit(first, other.environmentId), { code: 'interop_invalid_request' })
+    await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
+    const results = await Promise.allSettled([submit(first), submit(second)])
+    const accepted = results.find(row => row.status === 'fulfilled')?.value
+    assert.ok(accepted)
+    assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
+    const replay = await submit(accepted.botId)
+    assert.equal(replay.eventId, accepted.eventId)
+    assert.equal(replay.duplicate, true)
+    const { rows } = await pool.query(`SELECT e.id, t.bot_id FROM coordinator_events e
+      JOIN threads t ON t.bot_id=e."botId" AND t.kind='bot_home'
+      WHERE e."userId"=$1 AND e.payload->>'submissionId'=$2`, [teammate, requestId])
+    assert.deepEqual(rows, [{ id: accepted.eventId, bot_id: accepted.botId }])
   })
 })

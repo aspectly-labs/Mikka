@@ -18,7 +18,7 @@ export type LastMessage = { role: string; streamId?: string; createdAt?: Date }
  */
 export type CoordinatorChatState = { working: boolean; error: string | null; cause?: string; failureDetails?: RunFailure }
 
-/** Whether the turn holding the lease has stored its reply: what follows (finishing the execution, a phone push, releasing the lease) is not work the person waits for. */
+/** The chat stops spinning when the turn stores its reply, before lease release. */
 function replied(session: Session | undefined, last: LastMessage | undefined): boolean {
   return Boolean(session?.leaseHolder && last?.role === 'assistant' && last.streamId?.startsWith(`${session.leaseHolder}:`))
 }
@@ -28,15 +28,6 @@ function causeOf(session: Session | undefined, event: WaitingEvent): string | un
   if (!session?.lastError) return undefined
   if (event.createdAt && (!session.lastErrorAt || session.lastErrorAt < event.createdAt)) return undefined
   return session.lastError
-}
-
-/**
- * What a chat's 停止 can stop, and so what the sidebar's spinner shows (decision 2026-11-22-1600, as ChatGPT and Claude:
- * from the moment a send is accepted): a running turn, input eve accepted, and input waiting for its turn, which
- * stopChatTurn ends before any turn takes it (stop-before-turn.ts). One state for the chat's Stop and the sidebar.
- */
-export function coordinatorTurnStoppable(session: Session | undefined, waiting: readonly WaitingEvent[], now = new Date(), last?: LastMessage): boolean {
-  return coordinatorChatState(session, waiting, now, last).working
 }
 
 /** A wake lease acknowledges inbox delivery, not the duration of a model turn. */

@@ -1,12 +1,11 @@
 import { repositorySchema } from '@/lib/github/repository-input'
 import { readRepositoryBranches } from '@/lib/github/user-access'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { repositoryRead } from '../request'
+import { repositoryAuthRequired, repositoryRead } from '../request'
 
-export const GET = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
+export const GET = defineRoute<'human-session-only', 'none'>(
+  { route: '/api/integrations/github/repositories/branches', auth: 'human-session-only', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: repositoryAuthRequired },
   repositoryRead(
-    '/api/integrations/github/repositories/branches',
     params => {
       const name = repositorySchema.safeParse(params.get('repository'))
       const page = params.get('page') ?? '1'

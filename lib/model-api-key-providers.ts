@@ -8,16 +8,16 @@
  */
 import { z } from 'zod'
 
-export const API_KEY_PRESETS = ['anthropic', 'openai', 'deepseek', 'kimi'] as const
+const API_KEY_PRESETS = ['anthropic', 'openai', 'deepseek', 'kimi'] as const
 export type ApiKeyPreset = (typeof API_KEY_PRESETS)[number]
 export type ApiKeyProvider = ApiKeyPreset | 'custom'
-export const API_KEY_PROTOCOLS = ['anthropic', 'openai', 'openai_responses', 'gemini'] as const
+const API_KEY_PROTOCOLS = ['anthropic', 'openai', 'openai_responses', 'gemini'] as const
 export type ApiKeyProtocol = (typeof API_KEY_PROTOCOLS)[number]
 export type ApiKeyHarness = 'claude_code' | 'codex'
 
-export const MAX_CUSTOM_HEADERS = 20
-export const MAX_CUSTOM_HEADER_NAME_BYTES = 128
-export const MAX_CUSTOM_HEADER_VALUE_BYTES = 2048
+const MAX_CUSTOM_HEADERS = 20
+const MAX_CUSTOM_HEADER_NAME_BYTES = 128
+const MAX_CUSTOM_HEADER_VALUE_BYTES = 2048
 const MAX_CUSTOM_HEADERS_TOTAL_BYTES = 16 * 1024
 
 /** Hop-by-hop and security/auth/proxy headers that custom providers may never set. */
@@ -35,52 +35,44 @@ const HEADER_VALUE_PATTERN = /^[\t\x20-\x7e\x80-\xff]*$/
 const utf8Encoder = new TextEncoder()
 const utf8Bytes = (value: string) => utf8Encoder.encode(value).byteLength
 
-/** Validates optional custom HTTP headers for a custom API key provider. Never logs values. */
-export const customHeadersSchema = z.record(z.string(), z.string()).superRefine((headers, ctx) => {
-  const entries = Object.entries(headers)
-  if (entries.length > MAX_CUSTOM_HEADERS) {
-    ctx.addIssue({ code: 'custom', message: 'too_many_custom_headers' })
-    return
-  }
-  const seen = new Set<string>()
-  let totalBytes = 0
-  for (const [rawName, value] of entries) {
-    const name = rawName.trim()
-    if (!name || !HEADER_NAME_PATTERN.test(name)) {
-      ctx.addIssue({ code: 'custom', path: [rawName], message: 'invalid_header_name' })
-      continue
-    }
-    const lower = name.toLowerCase()
-    if (BLOCKED_CUSTOM_HEADERS.has(lower)) {
-      ctx.addIssue({ code: 'custom', path: [rawName], message: 'blocked_header_name' })
-      continue
-    }
-    if (seen.has(lower)) {
-      ctx.addIssue({ code: 'custom', path: [rawName], message: 'duplicate_header_name' })
-      continue
-    }
-    seen.add(lower)
-    const nameBytes = utf8Bytes(name)
-    const valueBytes = utf8Bytes(value)
-    if (nameBytes > MAX_CUSTOM_HEADER_NAME_BYTES) {
-      ctx.addIssue({ code: 'custom', path: [rawName], message: 'header_name_too_long' })
-      continue
-    }
-    if (!HEADER_VALUE_PATTERN.test(value) || valueBytes > MAX_CUSTOM_HEADER_VALUE_BYTES) {
-      ctx.addIssue({ code: 'custom', path: [rawName], message: 'invalid_header_value' })
-      continue
-    }
-    totalBytes += nameBytes + valueBytes
-  }
-  if (totalBytes > MAX_CUSTOM_HEADERS_TOTAL_BYTES) {
-    ctx.addIssue({ code: 'custom', message: 'custom_headers_too_large' })
-  }
-}).transform(headers => {
-  const normalized: Record<string, string> = {}
-  for (const [rawName, value] of Object.entries(headers)) {
-    normalized[rawName.trim()] = value
+// Stored rows may contain invalid entries. A request must pass every header
+// through that same filter without dropping even one or it is rejected.
+const customHeaders = z.record(z.string(), z.string()).transform((headers, ctx) => {
+  const normalized = parseCustomHeaders(headers) ?? {}
+  if (Object.keys(normalized).length !== Object.keys(headers).length) {
+    ctx.addIssue({ code: 'custom', message: 'invalid_custom_headers' })
   }
   return normalized
+}).optional()
+
+// The desktop RPC and settings actions share the same strict request shapes.
+// Testing a provider allows a short key and no label. Saving it requires both
+// a full key and, for custom providers, a nonempty label.
+export const MAX_MODELS = 200
+export const modelId = z.string().trim().min(1).max(128)
+const name = z.string().max(60).trim()
+const apiKey = z.string().max(512).trim()
+const baseUrl = z.string().max(500).trim().min(1)
+const protocol = z.enum(API_KEY_PROTOCOLS)
+const models = z.array(z.string().max(128).trim().min(1)).max(MAX_MODELS).optional()
+const preset = { provider: z.enum(API_KEY_PRESETS), name: name.optional(), replaceId: z.uuid().optional() }
+const custom = { ...preset, provider: z.literal('custom'), baseUrl, protocol, models, customHeaders }
+export const addApiKeyInput = z.discriminatedUnion('provider', [
+  z.strictObject({ ...preset, apiKey: apiKey.min(8) }),
+  z.strictObject({ ...custom, name: name.min(1), apiKey: apiKey.min(8) }),
+])
+export const testApiKeyInput = z.discriminatedUnion('provider', [
+  z.strictObject({ ...preset, apiKey: apiKey.min(1) }),
+  z.strictObject({ ...custom, apiKey: apiKey.min(1) }),
+])
+export const detectProtocolInput = z.strictObject({ baseUrl, apiKey: apiKey.min(1), customHeaders })
+export const updateApiKeyInput = z.strictObject({
+  name: name.nullable().optional(),
+  apiKey: apiKey.min(8).optional(),
+  baseUrl: baseUrl.optional(),
+  protocol: protocol.optional(),
+  models,
+  customHeaders: customHeaders.nullable(),
 })
 
 /** Safely reads stored/untrusted custom headers, dropping any blocked or invalid entries. */
@@ -112,15 +104,6 @@ export function parseCustomHeaders(raw: unknown): Record<string, string> | undef
 import { API_KEY_PRESET_ENDPOINTS } from './model-gateway/provider-config'
 export { API_KEY_PRESET_ENDPOINTS } from './model-gateway/provider-config'
 
-/**
- * Effective protocol for display/routing when reading legacy stored rows:
- * `protocol: 'openai'` with `responsesApi: true` maps cleanly to `'openai_responses'`.
- */
-export function effectiveApiKeyProtocol(key: Pick<ApiKeyView, 'protocol' | 'responsesApi'>): ApiKeyProtocol {
-  if (key.protocol === 'openai' && key.responsesApi) return 'openai_responses'
-  return key.protocol
-}
-
 /** The models list a custom provider is checked against, by its protocol. */
 export function customModelsUrl(baseUrl: string, protocol: ApiKeyProtocol): string {
   const base = baseUrl.replace(/\/+$/, '')
@@ -140,31 +123,6 @@ export function apiKeyChatBaseUrl(key: Pick<ApiKeyView, 'provider' | 'baseUrl' |
   return key.protocol === 'openai' || key.protocol === 'openai_responses' || key.protocol === 'gemini' ? key.baseUrl : null
 }
 
-/** The Agent that speaks a protocol: Codex the OpenAI ones, Claude Code the Anthropic one (§ 3). */
-export const protocolHarness = (protocol: ApiKeyProtocol): ApiKeyHarness =>
-  protocol === 'openai' || protocol === 'openai_responses' ? 'codex' : 'claude_code'
-
-/** The protocols a key serves: every one its preset's API speaks, or the custom provider's one. Anthropic first. */
-export function apiKeyProtocols(key: Pick<ApiKeyView, 'provider' | 'protocol'>): ApiKeyProtocol[] {
-  if (key.provider === 'custom') return [key.protocol]
-  const endpoints = API_KEY_PRESET_ENDPOINTS[key.provider].endpoints
-  return (['anthropic', 'openai'] as const).filter(protocol => endpoints[protocol])
-}
-
-/** The key fields that decide which Agents it serves. */
-export type ApiKeyAgentFields = Pick<ApiKeyView, 'provider' | 'protocol' | 'responsesApi'>
-
-/**
- * The protocols an Agent can run a key on natively: Codex runs on the Responses API
- * only, so an OpenAI-protocol custom provider without it serves bot chats
- * (Chat Completions) but not Codex. Gemini runs through LiteLLM, not natively.
- */
-const agentProtocols = (key: ApiKeyAgentFields) => apiKeyProtocols(key).filter(protocol =>
-  protocol !== 'gemini' && (protocol !== 'openai' || key.responsesApi))
-
-/** The Agents that can run a key's models natively (Claude Code first). */
-export const apiKeyHarnesses = (key: ApiKeyAgentFields): ApiKeyHarness[] => agentProtocols(key).map(protocolHarness)
-
 /**
  * The Agents that can run a key's models through Mikka's unified LiteLLM model
  * gateway (decisions 2026-11-15-2000 & 2026-11-20-0530): LiteLLM translates
@@ -182,14 +140,6 @@ export function gatewayKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol
   return key.responsesApi ? ['claude_code', 'codex'] : ['claude_code']
 }
 
-/** What one Agent talks to with this key, or null when the key does not serve that Agent. */
-export function apiKeyEndpoint(key: ApiKeyAgentFields & Pick<ApiKeyView, 'baseUrl'>, harness: ApiKeyHarness): { protocol: ApiKeyProtocol; baseUrl: string } | null {
-  const protocol = agentProtocols(key).find(item => protocolHarness(item) === harness)
-  if (!protocol) return null
-  const baseUrl = key.provider === 'custom' ? key.baseUrl : API_KEY_PRESET_ENDPOINTS[key.provider].endpoints[protocol]
-  return baseUrl ? { protocol, baseUrl } : null
-}
-
 /**
  * LiteLLM routing for one BYOK run: the Agent's own protocol and host when
  * the key speaks it, never the stored protocol column. DeepSeek and Kimi
@@ -199,7 +149,7 @@ export function apiKeyEndpoint(key: ApiKeyAgentFields & Pick<ApiKeyView, 'baseUr
  * Responses API (`chatCompletionsOnly: false`); `'gemini'` routes via LiteLLM's
  * Gemini provider for both harnesses.
  */
-export function liteLlmByokRoute(key: ApiKeyAgentFields & Pick<ApiKeyView, 'baseUrl'>, harness: ApiKeyHarness): {
+export function liteLlmByokRoute(key: Pick<ApiKeyView, 'provider' | 'protocol' | 'responsesApi' | 'baseUrl'>, harness: ApiKeyHarness): {
   provider: 'anthropic' | 'openai' | 'gemini'
   apiBase: string
   chatCompletionsOnly: boolean
@@ -210,14 +160,13 @@ export function liteLlmByokRoute(key: ApiKeyAgentFields & Pick<ApiKeyView, 'base
   if (key.provider === 'custom' && key.protocol === 'openai_responses') {
     return key.baseUrl ? { provider: 'openai', apiBase: key.baseUrl, chatCompletionsOnly: false } : null
   }
-  const endpoint = apiKeyEndpoint(key, harness)
-  if (endpoint) {
-    const anthropic = endpoint.protocol === 'anthropic'
-    return {
-      provider: anthropic ? 'anthropic' : 'openai',
-      apiBase: endpoint.baseUrl,
-      chatCompletionsOnly: !anthropic && key.provider !== 'openai',
-    }
+  const protocol = harness === 'codex' ? 'openai' : 'anthropic'
+  if (protocol === 'openai' && !key.responsesApi) return null
+  const apiBase = key.provider === 'custom'
+    ? key.protocol === protocol ? key.baseUrl : null
+    : API_KEY_PRESET_ENDPOINTS[key.provider].endpoints[protocol]
+  if (apiBase) {
+    return { provider: protocol, apiBase, chatCompletionsOnly: protocol === 'openai' && key.provider !== 'openai' }
   }
   const chat = apiKeyChatBaseUrl(key)
   if (!chat || harness !== 'claude_code') return null
@@ -231,7 +180,7 @@ export interface ApiKeyView {
   /** A custom provider's own name; null for the presets. */
   name: string | null
   baseUrl: string | null
-  /** A custom provider's protocol. A preset's is stored but not used: it serves `apiKeyProtocols`. */
+  /** A custom provider's protocol. A preset can serve both protocols through its configured endpoints. */
   protocol: ApiKeyProtocol
   /** The key's last four characters. */
   last4: string
@@ -239,7 +188,7 @@ export interface ApiKeyView {
   models: string[]
   /** Why the last 重新获取模型 failed (401/403, or anything else); null after a good answer. */
   modelsError: 'invalid' | 'unavailable' | null
-  /** Whether the OpenAI endpoint serves the Responses API, which Codex runs on. Probed for custom providers only; presets serve it. */
+  /** Whether the key supports Responses for Codex, including conversion by LiteLLM. */
   responsesApi: boolean
   /** Request features this provider rejects, turned off (decision 2026-11-15-2000); absent means all on. */
   features?: import('./model-gateway/features').GatewayFeatures

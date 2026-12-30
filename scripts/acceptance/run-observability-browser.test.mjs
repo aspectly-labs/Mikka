@@ -28,7 +28,7 @@ function inputs() {
     MIKKA_OBSERVABILITY_MODEL_CASE: item.id, ACME_DEMO_EMAIL: EMAIL, ACME_DEMO_PASSWORD: PASSWORD,
     PATH: '/usr/bin', HOME: '/synthetic-home', GITHUB_TOKEN: 'SYNTHETIC_GITHUB_TOKEN', PROVIDER_KEY: 'SYNTHETIC_PROVIDER_KEY' }
   const ready = { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id, workspaceId, botId,
-    profileId: fixture.profileId, marker: fixture.marker, model: item.model, harness: item.harness, destination: 'cloud',
+    profileId: fixture.profileId, marker: fixture.marker, harness: item.harness, destination: 'cloud',
     input: fixture.input, artifact: { title: fixture.title, content: fixture.content }, expiresAt: new Date(time + 480_000).toISOString() }
   return { ready, env, signal: controller.signal, controller, now: () => time, expire: () => { time += 480_001 } }
 }
@@ -123,7 +123,7 @@ function browserFixture(input, options = {}) {
           if (!state.activeMenu) return 0
           if (descriptor.has?.name === input.ready.marker && options.ambiguousProfile) return 2
           if (options.missingHostedChoice === state.activeMenu) return 0
-          const expected = { workspace: 'Synthetic personal', bot: 'Coordinator', machine: 'Mikka Cloud', profile: input.ready.marker }[state.activeMenu]
+          const expected = { workspace: 'Synthetic personal', bot: 'Mikka observability ' + input.ready.case, machine: 'Mikka Cloud', profile: input.ready.marker }[state.activeMenu]
           return descriptor.has?.name === expected ? 1 : 0
         }
         if (options.hostedTask && descriptor.role === 'text') {
@@ -585,15 +585,15 @@ test('an acceptance marker installation failure submits nothing and closes the a
   assert.equal(f.state.browserClosed, true)
 })
 
-test('hosted shell and create window select the exact Personal, Coordinator, Cloud and fixture Profile before one click', async () => {
+test('hosted shell and create window select the exact Personal workspace, Bot, Cloud and fixture Profile before one click', async () => {
   const input = inputs()
   const f = browserFixture(input, { hostedShell: true, hostedTask: true, switchWorkspace: true, delayedNavigation: true })
   const session = await startObservabilityBrowser(f.args)
   assert.equal(f.state.navigationWaits, 1)
   assert.equal(f.state.selected, workspaceId)
   assert.deepEqual(f.calls.filter(call => call.type === 'click' && call.role === 'menuitemradio').map(call => call.has),
-    ['Synthetic personal', 'Coordinator', 'Mikka Cloud', input.ready.marker])
-  assert.equal(f.state.chosenBot, 'Coordinator')
+    ['Synthetic personal', 'Mikka observability ' + input.ready.case, 'Mikka Cloud', input.ready.marker])
+  assert.equal(f.state.chosenBot, 'Mikka observability ' + input.ready.case)
   assert.equal(f.state.chosenMachine, 'Mikka Cloud')
   assert.equal(f.state.chosenProfile, input.ready.marker)
   assert.equal(f.calls.some(call => call.type === 'click' && call.selector === 'button.ui-as-side__search[aria-haspopup="dialog"]:visible'), true)
@@ -601,23 +601,15 @@ test('hosted shell and create window select the exact Personal, Coordinator, Clo
   assert.equal(f.calls.some(call => call.type === 'click' && call.name instanceof RegExp && call.name.test('Create task ⌘↵')), true)
   assert.equal(f.state.submitAttempts, 1)
   assert.equal(f.state.submissionSent, 1)
-  assert.equal(f.reports[0].profileMatched && f.reports[0].cloudDestinationSelected && f.reports[0].coordinatorSelected, true)
+  assert.equal(f.reports[0].profileMatched && f.reports[0].cloudDestinationSelected && f.reports[0].botSelected, true)
   await session.close()
   assert.equal(f.state.signOuts, 1)
   assert.equal(f.reports.at(-1).cleanup.status, 'closed')
   assert.deepEqual(f.calls.filter(call => call.type === 'api' && call.method !== 'GET').map(call => call.path), ['/mikka/api/auth/sign-out'])
 })
 
-test('hosted create window omits Hand to only when the Coordinator is the sole handler', async () => {
-  const f = browserFixture(inputs(), { hostedShell: true, hostedTask: true, noBotPicker: true })
-  const session = await startObservabilityBrowser(f.args)
-  assert.equal(f.state.chosenBot, 'Coordinator')
-  assert.equal(f.calls.some(call => call.type === 'click' && call.role === 'menuitemradio' && call.has === 'Coordinator'), false)
-  assert.equal(f.state.submitAttempts, 1)
-  await session.close()
-})
-
 for (const [kind, options] of [
+  ['no Bot picker', { noBotPicker: true }],
   ['mixed picker surfaces', { mixedTaskControls: true }],
   ['missing bot picker with a Hand to row', { missingHostedBot: true }],
   ['missing Profile row', { missingHostedProfileRow: true }],
@@ -625,7 +617,7 @@ for (const [kind, options] of [
   ['ambiguous Profile choice', { ambiguousProfile: true }],
   ['missing Cloud choice', { missingHostedChoice: 'machine' }],
   ['missing fixture Profile choice', { missingHostedChoice: 'profile' }],
-  ['unapplied Coordinator choice', { hostedChoiceNotApplied: 'bot' }],
+  ['unapplied Bot choice', { hostedChoiceNotApplied: 'bot' }],
   ['unapplied Cloud choice', { hostedChoiceNotApplied: 'machine' }],
   ['unapplied Profile choice', { hostedChoiceNotApplied: 'profile' }],
   ['Profile changes while Replay becomes ready', { hostedChoiceChangesAtReplay: true }],

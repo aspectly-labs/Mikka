@@ -294,7 +294,7 @@ test('the HTTP scenario exercises real cursor arguments, account isolation, delt
       assert.ok(READ_ACTIONS.includes(name))
       const sent = JSON.parse(rpcReadRequest(name, args, environment, refs).init.body)
       assert.deepEqual(desktopActionSchemas[sent.action].parse(decode(sent.args)), args)
-      if (name === 'syncCoordinatorChat' && scenario === 'reload-restored') assert.equal(args[1], undefined)
+      if (name === 'syncCoordinatorChat' && scenario === 'scoped-focus-catchup') assert.equal(args[1], undefined)
       if (actor === 'peer') {
         if (name === 'syncCoordinatorChat') return { error: 'botNotFound' }
         if (name === 'pollIssue') return { error: 'issueNotFound' }
@@ -337,6 +337,6 @@ test('the HTTP scenario exercises real cursor arguments, account isolation, delt
   })
   await exerciseReadCases({ owner: client('owner'), peer: client('peer'), fixture, environment })
   assert.equal(phase, 'removed')
-  for (const scenario of ['cold', 'warm', 'reload-restored', 'peer-denied', 'peer-isolation', 'one-row-delta', 'deleted']) assert.ok(calls.some(call => call.scenario === scenario), scenario)
+  for (const scenario of ['cold', 'warm', 'scoped-focus-catchup', 'peer-denied', 'peer-isolation', 'one-row-delta', 'deleted']) assert.ok(calls.some(call => call.scenario === scenario), scenario)
   assert.ok(calls.some(call => call.name === 'pollIssueActivityPage' && call.scenario === 'deleted'))
 })

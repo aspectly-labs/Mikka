@@ -19,17 +19,19 @@ import { assertRecoveredCheck } from './check-start-recovery'
 import { candidateRecheckRound, candidateRecheckDispatchSource, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { withDatabaseClient } from '@/lib/db'
 import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
+import type { PausedPlanner } from './approved-spec-handoff'
 
 /** Provider I/O boundary; no model input selects these callbacks. */
 export const factoryAutomaticRuntime = {
   park: async (pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, nextRunId?: string, existing?: PoolClient) => {
     const { parkThreadMachine, retainThreadMachineForHandoff } = await import('@/lib/cloud-computer/thread-machines')
     if (nextRunId && await retainThreadMachineForHandoff(pool, actor, runId, nextRunId, existing)) return
-    await parkThreadMachine(pool, actor, runId, undefined, undefined, existing)
+    await parkThreadMachine(pool, actor, runId, undefined, existing)
   },
   // The durable Factory workflow owns its lifecycle; do not spawn a second,
   // non-idempotent child workflow from its retried handoff step.
-  start: async (actor: { userId: string; workspaceId: string }, runId: string) => (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false),
+  start: async (actor: { userId: string; workspaceId: string }, runId: string, planner?: PausedPlanner) =>
+    (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false, planner),
   enqueue: async (_pool: Pool, actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string) => {
     const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
     await start(factoryCloudStageHandoff, [actor, previousRunId, runId])
@@ -89,7 +91,7 @@ export function automaticFactoryDispatch(pool: Pool) {
     const firstImplementation = !check && source.kind === 'plan'
     const selectStageProfile = check || firstImplementation
     const reviewConfig = task.stage === 'review' && !checkStart ? await withDatabaseClient(tx, () => codeReviewConfiguration(workspaceId)) : null
-    const continueImplementation = !check && !firstImplementation
+    const previousRunId = selectStageProfile ? undefined : source.id
     if (checkStart && (!check || checkStart.taskId !== task.id || checkStart.candidateId !== task.candidateId ||
         checkStart.sourceEventId !== task.sourceEventId || checkStart.attemptId === task.attemptId ||
         checkStart.run.deviceKind !== source.deviceKind || checkStart.run.agentDefinition.executionIdentity.workspaceId !==
@@ -103,14 +105,13 @@ export function automaticFactoryDispatch(pool: Pool) {
     if (task.route && typeof task.route === 'object' && (task.route as Record<string, unknown>).eveFactory) {
       if (source.deviceKind !== 'cloud') throw new FactoryError('eveFactoryRouteMismatch')
       const { queueEveFactoryStageRun, eveFactoryDispatchAdapters, driveEveFactoryStage, failEveFactoryStage } = await import('../eve/factory/adapter')
-      const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, configure: {
+      const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, previousRunId, configure: {
         ...eveFactoryDispatchAdapters.configure,
         review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
         verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
       } })
       const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: checkStart?.run.agentId ?? source.agentId, deviceRepoId: checkStart?.run.deviceRepoId ?? source.deviceRepoId }, tx)
       await assertFrozenDispatch(result.runId)
-      if (continueImplementation) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [result.runId, source.id])
       return async () => {
         try { await driveEveFactoryStage(result.runId) }
         catch (error) { await failEveFactoryStage(result.runId, error instanceof FactoryError ? error.code : 'eveFactorySessionUnavailable') }
@@ -185,18 +186,17 @@ export function automaticFactoryDispatch(pool: Pool) {
         deviceRepoId = (await ensureDeviceRepository(task.userId, target.deviceId, source.remoteUrl, tx)).id
         const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
         selection = { ...inheritedPolicy, model: target.model, agentProfile: profileChoice.agentProfile,
-          modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'local', profileEffort: profileChoice.agentProfile?.effort }),
+          modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'local' }),
           ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
           ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
       }
-      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, context, undefined, { ...selection, origin: source.origin ?? 'factory', originRef: source.originRef ?? null, ...(continueImplementation ? { threadRunId: source.id } : {}), pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (continueImplementation && source.agentDefinition?.readOnly) }),
+      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, context, undefined, { ...selection, origin: source.origin ?? 'factory', originRef: source.originRef ?? null, threadRunId: previousRunId, pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
         checkStart ? { ...defaultFactoryDispatchAdapters, configure: { ...defaultFactoryDispatchAdapters.configure,
           review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
           verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
-        } } : defaultFactoryDispatchAdapters)
+        } } : { ...defaultFactoryDispatchAdapters, previousRunId })
       const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId, deviceRepoId }, tx)
       await assertFrozenDispatch(result.runId)
-      if (continueImplementation) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [result.runId, source.id])
       if (recovery && !check) await tx.query('UPDATE agent_runs SET "retryOf"=$2,attempt=$3 WHERE id=$1', [result.runId, source.id, source.attempt + 1])
       return async () => { notifyDeviceWork(deviceId) }
     }
@@ -214,7 +214,7 @@ export function automaticFactoryDispatch(pool: Pool) {
       const { bindAgentToConnection } = await import('@/lib/model-dispatch')
       const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
       model = { model: target.model, agentProfile: profileChoice.agentProfile,
-        modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'cloud', profileEffort: profileChoice.agentProfile?.effort }),
+        modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'cloud' }),
         ...(entry.kind === 'api_key' ? { apiKeyId: entry.keyId } : entry.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(tx,
           { ownerId: task.userId, workspaceId: source.workspaceId }, runtime.agentId, target.harness, entry.connectionId, target.model) }) }
     } else if (selectStageProfile && !checkStart) model = await chooseCloudRunModel(pool, { ownerId: task.userId, workspaceId: source.workspaceId, botId: task.botId }, runtime.agentId, source.harness, undefined, source.remoteUrl ? 'task' : 'desktop')
@@ -225,19 +225,18 @@ export function automaticFactoryDispatch(pool: Pool) {
     const actor = { userId: task.userId, workspaceId: source.workspaceId as string }
     const dispatch = createFactoryDispatch(pool, store, (client, _owner, _input, _bot, context) => queueCloudRun(pool, actor, {
       botId: runtimeBotId, issueId: task.issueId, agentId: runtime.agentId, deviceRepoId: repoId, title: issue.title, body: tiptapToText(issue.content), ...model, model: cloudModel, ...inheritedPolicy,
-      withoutBot: task.botId === null, ...(continueImplementation ? { threadRunId: source.id } : {}), readOnly: check || (continueImplementation && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
+      withoutBot: task.botId === null, threadRunId: previousRunId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
       allowLocalRecovery: source.agentDefinition?.allowLocalRecovery, sourceEventId: context.sourceEventId,
       // The stage continues the source run's entry; a legacy source names the
       // Factory stage that dispatches it rather than guessing 'web'.
       origin: source.origin ?? 'factory', originRef: source.originRef ?? null,
-    }, client, context), { ...defaultFactoryDispatchAdapters, configure: {
+    }, client, context), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
       ...defaultFactoryDispatchAdapters.configure,
       review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
       verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
     } })
     const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: runtime.agentId, deviceRepoId: repoId }, tx)
     await assertFrozenDispatch(result.runId)
-    if (continueImplementation) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [result.runId, source.id])
     return async () => {
       // A host workflow owns the handoff. Parking revokes the completed
       // worker's device token; its request must not perform the next stage's

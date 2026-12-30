@@ -80,19 +80,16 @@ export async function authenticateEveRequest(request: Request, readExpectation?:
   }
   if (request.method !== 'GET' && request.method !== 'HEAD' && !request.headers.has('authorization')) {
     if (request.headers.get('sec-fetch-site') === 'cross-site') return null
-    let origin:string, expected:string
-    try {
-      origin = new URL(request.headers.get('origin') ?? '').origin
-      expected = new URL(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN).origin
-    } catch { return null }
-    if (origin !== expected) return null
+    const origin = URL.parse(request.headers.get('origin') ?? '')?.origin
+    const expected = URL.parse(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN)?.origin
+    if (!origin || !expected || origin !== expected) return null
   }
-  const { auth } = await import('../api-auth')
+  const { getApiSession } = await import('../api-auth')
   const credentials = new Headers(request.headers)
   // An explicit bearer is its own credential. Never let an invalid header
   // fall back to a cookie after bypassing the browser Origin gate.
   if (credentials.has('authorization')) credentials.delete('cookie')
-  const session = await auth.api.getSession({ headers: credentials, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: credentials, query: { disableCookieCache: true } })
   if (!session) return null
   const expected = await readExpectation?.()
   if (expected === null || (expected?.expectedOwnerId && expected.expectedOwnerId !== session.user.id)) return null

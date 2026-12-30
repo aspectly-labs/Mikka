@@ -1,8 +1,12 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
+import type { Harness } from '@mikka/protocol/harness'
+import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, issues, threads } from '../db/schema'
+import { currentTaskThreadRunSql } from '../task-thread-run'
+import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
+import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
@@ -33,6 +37,17 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
 
 const dialect = new PgDialect()
 
+/** Called under the completion lock. The submission receipt belongs to this
+ * exact turn, even when it delivered a new version of an older artifact. */
+export async function readStandaloneCompletion(db: Pick<typeof import('../db').db, 'execute'>, run: typeof agentRuns.$inferSelect) {
+  if (run.issueId || !run.threadId || !run.workspaceId) return
+  const { rows: [bound] } = await db.execute<{ hasArtifact: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=${run.userId}
+      AND e."runId"=${run.id} AND e."issueId" IS NULL AND e.kind='artifact_submitted') AS "hasArtifact"
+    FROM (${standaloneRunBinding(run.userId, run.workspaceId, run.id)}) t WHERE t.id=${run.threadId}`)
+  return bound
+}
+
 // A queued standalone retry and its machine binding commit together. Only
 // the machine lifecycle can acknowledge Stop and preserve the original VM.
 function machineOwnedRetry(run: typeof agentRuns | ReturnType<typeof sql.identifier>) {
@@ -48,10 +63,44 @@ export const machineOwnedRetrySql = dialect.sqlToQuery(machineOwnedRetry(sql.ide
 type Owner = { ownerId: string; workspaceId: string }
 type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
 
-// Execution receipts and historical links are read on the caller's connection,
+// Execution receipts and work threads are read on the caller's connection,
 // including uncommitted bindings in a dispatch or billing transaction.
 function ownedRuns(owner: Owner) {
   return and(eq(agentRuns.userId, owner.ownerId), eq(agentRuns.workspaceId, owner.workspaceId))
+}
+
+/** Bind the active attempt and its root before resolving human controls. */
+export async function readHumanControlTarget(
+  db: Pick<typeof import('../db').db, 'execute'>, userId: string, runId: string, rootId: string, issueId?: string | null,
+) {
+  const { rows: [target] } = await db.execute<{
+    independentCheck: boolean; subagent: boolean; kind: string; threadRelation: string | null; repositoryAvailable: boolean
+    harness: Harness; issueId: string | null; stopRequestedAt: Date | null; status: string
+  }>(sql`SELECT EXISTS (
+    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
+    ) AS "independentCheck", coalesce(r."threadRelation", root."threadRelation") AS "threadRelation",
+    coalesce(r."threadRelation"='subagent' OR root."threadRelation"='subagent',false) AS subagent,
+    coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,r."issueId",r."stopRequestedAt",r.status,
+    (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+        AND b."workspaceId"=r."workspaceId"
+      ))) AS "repositoryAvailable",
+    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
+    JOIN ${agentRuns} root ON root.id=${rootId} AND root."userId"=r."userId"
+      AND root."workspaceId" IS NOT DISTINCT FROM r."workspaceId" AND root."issueId" IS NOT DISTINCT FROM r."issueId"
+      AND root.thread_id IS NOT DISTINCT FROM r.thread_id
+    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${userId}
+      ${issueId === undefined ? sql`` : sql`AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`}`)
+  return target && { ...target, planRepository: isNativeThreadPlanHarness(target.harness) && target.repositoryAvailable }
+}
+
+export async function readRunModelSource(q: Pick<PoolClient, 'query'>, ownerId: string, workspaceId: string | null, runId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT "agentDefinition"->>'modelSource' AS source,
+    "agentDefinition"#>>'{apiKey,keyId}' AS "keyId" FROM ${agentRuns}
+    WHERE id=${runId} AND "userId"=${ownerId} AND "workspaceId" IS NOT DISTINCT FROM ${workspaceId}`)
+  const { rows: [route] } = await q.query<{ source: string | null; keyId: string | null }>(statement.sql, statement.params)
+  return route
 }
 
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
@@ -66,42 +115,85 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
 
-export async function threadAnchor(q: Query, owner: Owner, reference: string) {
-  const statement = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns}
-    WHERE ${ownedRuns(owner)} AND (id=${reference} OR thread_id=${reference})
-    ORDER BY (id=${reference}) DESC, id LIMIT 1`)
-  return (await q.query(statement.sql, statement.params)).rows[0]?.id
+/** Request reads intersect ownership with the same live parent Task as the directory. */
+export function threadParentVisible(userId: string, workspaceId: string, issue: SQLWrapper = agentRuns.issueId) {
+  return sql`(${issue} IS NULL OR EXISTS (SELECT 1 FROM ${issues}
+    WHERE ${issues.id}=${issue} AND ${issueVisibilityPredicate(userId, [workspaceId])}))`
 }
 
-/** All attempts must still belong to this owner and tenant. A partial backfill
- * can leave nulls, but a second binding or a split history is ambiguous. */
-export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[], reference: string) {
-  const statement = dialect.sqlToQuery(sql`WITH binding AS (
-      SELECT min(thread_id::text)::uuid AS id FROM ${agentRuns}
-      WHERE id=ANY(${sql.param(ids)}::uuid[]) AND ${ownedRuns(owner)}
-      HAVING count(*)=${ids.length} AND count(DISTINCT thread_id)<=1
-    )
-    SELECT binding.id FROM binding WHERE NOT EXISTS (
-      SELECT 1 FROM ${agentRuns} WHERE ${ownedRuns(owner)}
-        AND (thread_id=binding.id OR thread_id=${reference} OR ${agentRuns.id}=${reference})
-        AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
-    )`)
-  return (await q.query(statement.sql, statement.params)).rows[0]
+/** Select one execution to locate the chain. An ID naming two different
+ * bindings (or a non-work row in the same binding) is ambiguous. */
+export async function threadAnchor(q: Query, owner: Owner, reference: string) {
+  const statement = dialect.sqlToQuery(sql`WITH candidate AS (
+      SELECT id,thread_id,"userId","workspaceId","issueId" FROM ${agentRuns}
+      WHERE ${ownedRuns(owner)} AND thread_id IS NOT NULL AND (id=${reference} OR thread_id=${reference})
+      ORDER BY (id=${reference}) DESC,id LIMIT 1
+    ) SELECT r.id,r.thread_id AS "threadId",r."issueId" FROM candidate r
+    WHERE (r."issueId" IS NULL OR EXISTS (SELECT 1 FROM ${issues} i
+        WHERE i.id=r."issueId" AND i."workspaceId"=r."workspaceId" AND i."ownershipState"='bound'))
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} other
+        WHERE other."userId"=r."userId" AND other."workspaceId"=r."workspaceId"
+          AND (other.thread_id=r.thread_id OR other.thread_id=${reference} OR other.id=${reference})
+          AND (other.thread_id IS DISTINCT FROM r.thread_id OR other.kind='group_chat'))`)
+  return (await q.query(statement.sql, statement.params)).rows[0] as
+    { id: string; threadId: string; issueId: string | null } | undefined
+}
+
+export async function lockPrimaryTaskRun(tx: PoolClient, userId: string, issueId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT r.id,r."issueId",r."botId",r."workspaceId",r.status,r.thread_id AS "threadId",a."taskId"
+    FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
+    LEFT JOIN ${factoryAttempts} a ON a."runId"=r.id
+    WHERE r."userId"=${userId} AND r."issueId"=${issueId} AND ${sql.raw(currentTaskThreadRunSql)}
+    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR UPDATE OF r`)
+  type Primary = Pick<typeof agentRuns.$inferSelect, 'id' | 'issueId' | 'botId' | 'workspaceId' | 'status' | 'threadId'>
+  return (await tx.query<Primary & { taskId: string | null }>(statement.sql, statement.params)).rows[0]
+}
+
+/** Only an admitted root in this same tenant may replace the observed thread. */
+export async function linkThreadReplacement(tx: PoolClient, userId: string, issueId: string,
+  observed: { rootRunId: string; threadId: string }, runId: string) {
+  const statement = dialect.sqlToQuery(sql`UPDATE ${agentRuns} old SET "threadReplacedBy"=fresh.id,"updatedAt"=now() FROM ${agentRuns} fresh
+    WHERE old.id=${observed.rootRunId} AND old."userId"=${userId} AND old."issueId"=${issueId} AND old.thread_id=${observed.threadId}
+      AND old."threadReplacedBy" IS NULL AND old."deletedAt" IS NULL AND fresh.id=${runId} AND fresh."userId"=old."userId"
+      AND fresh."issueId"=old."issueId" AND fresh."workspaceId"=old."workspaceId" AND fresh.thread_id<>old.thread_id`)
+  return (await tx.query(statement.sql, statement.params)).rowCount
 }
 
 /** The authorized Factory task is already locked on this client. Premark and
  * return its exact owned Runs together, retaining those locks for the caller. */
-export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
-  task: { id: string; userId: string; issueId: string }) {
+export function fenceFactoryRuns(tx: Pick<PoolClient, 'query'>,
+  task: { id: string; userId: string; issueId: string }, preservedRunId?: string) {
   const statement = dialect.sqlToQuery(sql`UPDATE ${agentRuns}
     SET "stopRequestedAt"=COALESCE(${agentRuns.stopRequestedAt},now()),"updatedAt"=now()
     WHERE ${agentRuns.id} IN (SELECT ${factoryAttempts.runId} FROM ${factoryAttempts} WHERE ${eq(factoryAttempts.taskId, task.id)})
       AND ${and(eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))}
+      AND ${agentRuns.id} IS DISTINCT FROM ${preservedRunId ?? null}::uuid
     RETURNING ${agentRuns.id},${agentRuns.status},${agentRuns.workspaceId}`)
   return tx.query<Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'workspaceId'>>(statement.sql, statement.params)
 }
 
 type MachineOwner = { userId: string; workspaceId: string }
+
+export async function lockQueuedFactoryMachine(tx: Pick<PoolClient, 'query'>, actor: MachineOwner, runId: string, snapshotId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT m.state,m."sandboxId",(m.lifecycle->>'sponsoredUntil')::timestamptz AS "sponsoredUntil",
+     m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
+     m."operationId",
+     r."agentDefinition"#>>'{taskCompute,provider}' AS "taskComputeProvider",
+     r."agentDefinition"#>>'{taskCompute,size}' AS "taskComputeSize",
+     repo."repoPath" AS "repositoryKey"
+    FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."snapshotId"=${snapshotId}
+      AND r.status='queued' AND r."stopRequestedAt" IS NULL
+    FOR UPDATE OF m`)
+  const { rows: [row] } = await tx.query<{
+    state: string; sandboxId: string | null; sponsoredUntil: Date | null
+    sponsoredSize: string | null; operationId: string
+    taskComputeProvider: string | null; taskComputeSize: string | null; repositoryKey: string | null
+  }>(statement.sql, statement.params)
+  return row
+}
 
 export async function stopObservedRun(client: PoolClient, actor: MachineOwner,
   row: { runId: string; epoch: number; sandboxId: string | null }, cause: string, claimId: string, now: number) {
@@ -170,4 +262,53 @@ export async function hasNativeMachineHistory(client: PoolClient, actor: Machine
         OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
     LIMIT 1`)
   return Boolean((await client.query(statement.sql, statement.params)).rowCount)
+}
+
+/** Admission and execution use the same receipt and current task access. */
+export async function publishedThreadPull(q: Pick<PoolClient, 'query'>, target: Owner & { repo: string; number: number } & (
+  | { runIds: readonly string[]; headSha: string | null }
+  | { id: string; taskId: string; runId: string; lock?: boolean }
+)) {
+  const { ownerId, workspaceId } = target
+  const runIds = 'runIds' in target ? target.runIds : [target.runId]
+  const url = `https://github.com/${target.repo}/pull/${target.number}`.toLowerCase()
+  const filter = 'id' in target
+    ? sql`AND p."issueId"=${target.taskId} AND EXISTS (
+        SELECT 1 FROM thread_pull_merge_intents WHERE id=${target.id} AND state='armed'
+        ${target.lock ? sql`FOR UPDATE SKIP LOCKED` : sql``})`
+    : target.headSha ? sql`AND p."pullRequest"->>'headSha'=${target.headSha}` : sql``
+  const lock = 'id' in target
+    ? target.lock ? sql`FOR SHARE OF ${issues},t,r,p SKIP LOCKED` : sql``
+    : sql`FOR UPDATE OF t FOR SHARE OF ${issues},r,p`
+  const query = dialect.sqlToQuery(sql`SELECT p."runId",p."issueId",p."pullRequest"->>'headSha' AS "headSha"
+    FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.issue_id=p."issueId"
+    JOIN ${issues} ON issues.id=p."issueId" AND issues."workspaceId"=r."workspaceId"
+    WHERE p.status='published' AND p."runId"=ANY(${sql.param(runIds)}::uuid[])
+      AND lower(rtrim(p."pullRequest"->>'url','/'))=${url}
+      AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId}
+      AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND t.archived_at IS NULL
+      AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=r."botId"
+        AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId" AND b."archivedAt" IS NULL))
+      AND ${issueVisibilityPredicate(ownerId, [workspaceId])} ${filter}
+    ORDER BY p."createdAt" DESC,p."runId" LIMIT 1 ${lock}`)
+  const { rows } = await q.query<{ runId: string; issueId: string; headSha: string | null }>(query.sql, query.params)
+  return rows[0]
+}
+
+export type PendingPullMerge = { id: string; ownerId: string; workspaceId: string; runId: string }
+
+/** A verified review invalidates the PR badge and wakes any intent in the same owner’s published run. */
+export async function publishedPullReviewTargets(q: Pick<PoolClient, 'query'>, repo: string, number: number) {
+  type Target = { issueId: string } & (PendingPullMerge | { id: null })
+  const query = dialect.sqlToQuery(sql`SELECT DISTINCT p."issueId", i.id, i."ownerId", i."workspaceId", i."runId"
+    FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i."ownerId"=p."userId" AND i."workspaceId"=r."workspaceId"
+      AND i.state='armed' AND lower(i.repo)=${repo} AND i.number=${number}
+    WHERE p.status='published' AND p."remoteKey"=${'v2/github.com/'+repo} AND p."issueId" IS NOT NULL
+      AND lower(rtrim(p."pullRequest"->>'url','/'))=${'https://github.com/'+repo+'/pull/'+number} LIMIT 50`)
+  const { rows } = await q.query<Target>(query.sql, query.params)
+  return { issueIds: rows.map(row => row.issueId), pending: rows.filter(row => row.id !== null) }
 }

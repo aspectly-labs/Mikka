@@ -1,41 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { outcomeCounts, planInvitations, usedItems } from './batch-outcome'
+import { planInvitations } from './batch-outcome'
 
-// Per-item batch results (ALE-28), pure: who to act on and why the rest is
-// skipped. The invitation action that consumes them is exercised against real
-// PostgreSQL in tests/audit-delivery.db.test.ts.
-
-const members = new Set(['already@example.invalid'])
-
-test('one already-member address does not throw away the rest of the batch', () => {
-  const plan = planInvitations(['new@example.invalid', 'already@example.invalid', 'other@example.invalid'], members)
-  assert.deepEqual(usedItems(plan), ['new@example.invalid', 'other@example.invalid'])
-  assert.deepEqual(plan[1], { item: 'already@example.invalid', used: false, reason: 'alreadyMember' })
+test('one link per new address, with an ordered outcome for every occurrence', () => {
+  const first = 'first@example.invalid', member = 'member@example.invalid', last = 'last@example.invalid'
+  const { response: { data, outcomes }, hashes } = planInvitations([first, member, first, last, member, first], new Set([member]))
+  assert.deepEqual(data.map(link => link.email), [first, last])
+  assert.deepEqual([...hashes.keys()], [first, last])
+  const duplicate = { email: first, created: false, reason: 'duplicate' }
+  const existing = { email: member, created: false, reason: 'alreadyMember' }
+  assert.deepEqual(outcomes, [
+    { ...data[0], created: true }, existing, duplicate, { ...data[1], created: true }, existing, duplicate,
+  ])
+  assert.notEqual(data[0].path, data[1].path)
+  for (const { path } of data) assert.match(path, /^\/invite\/[a-f0-9]{64}$/)
 })
 
-test('a pending invitation is invited again, which is how its stale link is renewed', () => {
-  assert.deepEqual(planInvitations(['pending@example.invalid'], members), [{ item: 'pending@example.invalid', used: true }])
-})
-
-test('repeats inside one batch are reported once and invited once', () => {
-  const plan = planInvitations(['a@example.invalid', 'A@EXAMPLE.INVALID', ' a@example.invalid '], members)
-  assert.deepEqual(usedItems(plan), ['a@example.invalid'])
-  assert.deepEqual(plan.map(outcome => outcome.used), [true, false, false])
-  assert.deepEqual(plan.filter(outcome => !outcome.used).map(outcome => outcome.used === false && outcome.reason), ['duplicate', 'duplicate'])
-})
-
-test('addresses are compared the way the unique index compares them', () => {
-  const plan = planInvitations([' Already@Example.Invalid '], members)
-  assert.deepEqual(plan, [{ item: 'already@example.invalid', used: false, reason: 'alreadyMember' }])
-})
-
-test('the summary counts what happened and why', () => {
-  const plan = planInvitations(['new@example.invalid', 'already@example.invalid', 'pending@example.invalid', 'new@example.invalid'], members)
-  assert.deepEqual(outcomeCounts(plan), { used: 2, skipped: { alreadyMember: 1, duplicate: 1 } })
-})
-
-test('an all-new batch reports nothing skipped', () => {
-  assert.deepEqual(outcomeCounts(planInvitations(['a@example.invalid', 'b@example.invalid'], members)), { used: 2, skipped: {} })
-  assert.deepEqual(planInvitations([], members), [])
+test('an empty plan has no links or writes', () => {
+  assert.deepEqual(planInvitations([], new Set()), { response: { data: [], outcomes: [] }, hashes: new Map() })
 })

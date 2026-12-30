@@ -1,8 +1,10 @@
+import { checkProfileUnderRunLock } from '../../tests/helpers/claim-profile'
 import { resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { Pool } from 'pg'
 import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBoundBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
 import type { OrderEntry, OrderHarness, StoredEntry } from '@/lib/model-order-plan'
@@ -11,6 +13,7 @@ process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
 test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }, profiles, { resolveModelDispatch }] = await Promise.all([
     import('@/lib/db'), import('@/lib/workspace-db'), import('./agent-profile'), import('@/lib/model-dispatch'),
@@ -133,7 +136,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const fetch = globalThis.fetch
     globalThis.fetch = async () => { providerCalls++; throw new Error('fixed target must not call a provider') }
     try {
-      for (const [name, selection, expectedQueries] of [['own subscription', ownSelection, 5], ['own key', ownKey, 5], ['workspace key', workspaceKey, 4]] as const) await t.test(name, async t => {
+      for (const [name, selection, expectedQueries] of [['own subscription', ownSelection, 4], ['own key', ownKey, 5], ['workspace key', workspaceKey, 4]] as const) await t.test(name, async t => {
         const original = await inspect(selection, true), fixed = await inspect(selection, false)
         assert.deepEqual(original.result, { ok: true }); assert.deepEqual(fixed.result, original.result)
         assert.equal(fixed.statements.length, expectedQueries)
@@ -167,7 +170,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
         try { await compare(ownSelection, 'accepted') } finally { await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [own, JSON.stringify({ revision: '1', models: ['fixed-entry-model', 'unrelated-model'] })]) }
       })
       await t.test('a teammate\'s subscription is refused (decision 2026-11-17)', async () => { await compare(sharedSelection) })
-      await t.test('the shared owner must still be an active member', async () => {
+      await t.test('a suspended teammate’s subscription is also refused', async () => {
         await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [who.workspaceId, payor.ownerId])
         try { await compare(sharedSelection) } finally { await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [who.workspaceId, payor.ownerId]) }
       })
@@ -205,6 +208,35 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
           await profiles.assertProfileTarget(holding, who, ownSelection)
           await assert.rejects(writer.query('UPDATE byos_connections SET paused=true WHERE id=$1', [own]), { code: '55P03' })
         } finally { await holding.query('ROLLBACK'); await writer.query('ROLLBACK'); holding.release(); writer.release() }
+      })
+      for (const [selection, detail, sql, id, revoke, restore] of [
+        [ownSelection, 'paused', 'UPDATE byos_connections SET paused=$2 WHERE id=$1', own, true, false],
+        [workspaceKey, 'missing', 'UPDATE model_api_keys SET "workspaceId"=$2 WHERE id=$1', keys[1], randomUUID(), who.workspaceId],
+      ] as const) await t.test(`admission rejects the now ${detail} credential after waiting for the source lock`, async t => {
+        const writer = await pool.connect(), reader = await pool.connect()
+        let settled: Promise<unknown> | undefined
+        try {
+          await writer.query('BEGIN')
+          await writer.query(sql, [id, revoke])
+          await reader.query('BEGIN')
+          const { pid } = (await reader.query('SELECT pg_backend_pid() AS pid')).rows[0]
+          const admission = outcome(() => profiles.assertProfileTarget(reader, who, selection))
+          settled = Promise.allSettled([admission])
+          await t.waitFor(async () => {
+            const { rows } = await writer.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked', [pid])
+            assert.equal(rows[0].blocked, true, 'admission must wait on the revoking transaction')
+          }, { interval: 10, timeout: 4_000 })
+          await writer.query('COMMIT')
+          assert.deepEqual(await admission, { code: 'agentProfileModelUnavailable', detail })
+          assert.equal(providerCalls, 0)
+        } finally {
+          await writer.query('ROLLBACK')
+          await settled
+          await reader.query('ROLLBACK')
+          reader.release()
+          writer.release()
+          await pool.query(sql, [id, restore])
+        }
       })
     } finally { globalThis.fetch = fetch }
   })
@@ -380,9 +412,9 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       const dispatchWithUsage = (usage: () => Promise<void>) => profiles.resolveAgentProfileDispatch(pool, who,
         { ...request, profileId: 'default' }, {
           resolve: (query, scope, asked, location, requestedDevice, dependencies) => resolveModelDispatch(query, scope, asked, location, requestedDevice, {
-            ...dependencies, refreshQuota: async (requester, connectionId, _signal, credentialOwnerId) => {
+            ...dependencies, refreshQuota: async (requester, connectionId) => {
               assert.equal(requester.ownerId, who.ownerId); assert.equal(requester.workspaceId, who.workspaceId)
-              assert.equal(credentialOwnerId, who.ownerId); assert.equal(connectionId, claudeSource)
+              assert.equal(connectionId, claudeSource)
               calls.push(connectionId); await usage()
             },
           }),
@@ -461,16 +493,16 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
   const review = await store.create(scope, { ...content('Review'), skills: ['independent-review'] })
 
   await t.test('a persisted task-form Default choice uses preferred models with custom roles present and retains its continuation pin', async () => {
-    const [{ db }, { recordPersonalSubmission }, { requestedAgentProfile }] = await Promise.all([
+    const [{ db }, { recordPersonalSubmission }, { requestedTaskSelection }] = await Promise.all([
       import('../db'), import('../coordinator-submission'), import('./profile-request'),
     ])
     const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
     const receipt = await recordPersonalSubmission(db, scope.ownerId, 'Use the preferred models for this task.', { botId, submissionId: randomUUID(), profileId: 'default' })
     assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [receipt.eventId])).rows[0].payload.profileId, 'default')
-    const profileId = await requestedAgentProfile(pool, owner, receipt.eventId, review.id)
+    const profileId = (await requestedTaskSelection(pool, { ...owner, issueId }, receipt.eventId, review.id, {})).profileId
     assert.equal(profileId, 'default', 'the stored task choice wins over the model-proposed review role')
-    await assert.rejects(requestedAgentProfile(pool, { ...owner, ownerId: foreign.ownerId }, receipt.eventId, 'default'), { code: 'agentProfilePinConflict' })
-    await assert.rejects(requestedAgentProfile(pool, { ...owner, botId: randomUUID() }, receipt.eventId, 'default'), { code: 'agentProfilePinConflict' })
+    await assert.rejects(requestedTaskSelection(pool, { ...owner, issueId, ownerId: foreign.ownerId }, receipt.eventId, 'default', {}), { code: 'runInvalid' })
+    await assert.rejects(requestedTaskSelection(pool, { ...owner, issueId, botId: randomUUID() }, receipt.eventId, 'default', {}), { code: 'runInvalid' })
     const beforeBindings = (await pool.query('SELECT * FROM byos_bindings WHERE "ownerId"=$1 ORDER BY id', [scope.ownerId])).rows
     assert.deepEqual(await profiles.agentProfileDispatchAvailability(pool, owner, { profileId, asked: { harness: 'codex' }, location: 'local' }), { available: true })
     assert.deepEqual((await pool.query('SELECT * FROM byos_bindings WHERE "ownerId"=$1 ORDER BY id', [scope.ownerId])).rows, beforeBindings, 'preview remains read-only')
@@ -576,8 +608,41 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       // the source binding or its enclosing run before the real owner commits.
       await tx.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,prompt,"agentDefinition") VALUES ($1,$2,$3,$4,$5,'queued','Outer transaction fixture',$6)`, [randomUUID(), who.ownerId, agentId, device, taskIssue, JSON.stringify({ agentProfile: selected.agentProfile })])
     }
-    return { who, sourceId, profile, select, bindings, runs, queueMarker }
+    return { who, sourceId, profile, taskIssue, agentId, select, bindings, runs, queueMarker }
   }
+
+  await t.test('an unavailable request on a named Agent cannot bind the preferred model', async () => {
+    const { who, taskIssue, agentId, bindings } = await outerFixture('unavailable')
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [who.ownerId])
+    const request = { issueId: taskIssue, agentId, requestedModel: { id: 'vendor/removed-model' } }
+    const { target, selectionMode } = await profiles.resolveAgentProfileDispatch(pool, who, request)
+    assert.equal(target.kind, 'none')
+    assert.equal(target.reason, 'notOffered')
+    assert.equal(selectionMode, 'picked')
+    assert.equal(await bindings(), 0)
+    assert.deepEqual(await profiles.agentProfileDispatchAvailability(pool, who, request), { available: false, reason: 'notOffered' })
+  })
+
+  await t.test('fresh dispatch ignores a stored Profile effort and freezes the task or workspace effort', async () => {
+    const { workerModelDispatchFromTarget } = await import('../agent-kit/worker')
+    const { who, sourceId, profile, taskIssue } = await outerFixture('effort', true)
+    assert.ok(profile)
+    const { entries: [entry] } = await (await import('../model-order')).readOrder(pool, who)
+    await legacyFixedRow(who, profile, definition(profile.name, entry.harness, sourceId, entry.model))
+    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high' WHERE "ownerId"=$1`, [who.ownerId])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [sourceId, JSON.stringify({ effortSupport: { [entry.model]: ['low', 'medium', 'high'] } })])
+    for (const effort of ['medium', undefined] as const) {
+      const { agentProfile, target, selectionMode } = await profiles.resolveAgentProfileDispatch(pool, who, {
+        issueId: taskIssue, profileId: profile.id, location: 'local', asked: entry,
+        requestedModel: effort && { id: entry.model, effort },
+      })
+      assert.equal(target.kind, 'device')
+      assert.deepEqual([agentProfile?.definition.effort, agentProfile?.contentOnly, agentProfile?.effort], ['low', true, undefined])
+      assert.equal(selectionMode, 'picked')
+      assert.equal(workerModelDispatchFromTarget(target, { mode: selectionMode }).effort, effort ?? 'high')
+    }
+  })
 
   for (const kind of ['default', 'custom'] as const) await t.test(`Factory ${kind} finalization shares the outer transaction and pins membership through its real COMMIT`, async () => {
     const f = await outerFixture(kind, kind === 'custom'), raw = await pool.connect(), writer = await pool.connect()
@@ -846,7 +911,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
   })
 
   await t.test('admission binds exact target/source and only a started native continuation retains the frozen profile', async () => {
-    const { admitProfileSelection, assertRunProfileClaim } = await import('./profile-admission')
+    const { admitProfileSelection } = await import('./profile-admission')
     const resolved = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: review.id, location: 'local', asked: { harness: 'codex' } })
     assert.equal(resolved.target.kind, 'device')
     if (resolved.target.kind !== 'device') assert.fail('device expected')
@@ -861,16 +926,16 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const snapshot = { harness: 'codex', model: 'gpt-6-luna', agentProfile: selection, subscription: { bindingId }, executionIdentity: { workspaceId: scope.workspaceId } }
     await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,prompt,"startedAt","sessionId","agentDefinition") VALUES ($1,$2,$3,$4,$5,'succeeded','fixture',now(),'native-profile-fixture',$6)`, [sourceRunId, scope.ownerId, agents.codex, deviceId, issueId, JSON.stringify(snapshot)])
     await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,prompt,"agentDefinition") VALUES ($1,$2,$3,$4,$5,'queued','fixture',$6),($7,$2,$3,$4,$5,'queued','fixture',$8)`, [queuedRunId, scope.ownerId, agents.codex, deviceId, issueId, JSON.stringify(snapshot), continuedRunId, JSON.stringify({ ...snapshot, profileOriginRunId: sourceRunId })])
-    await assertRunProfileClaim(pool, queuedRunId)
+    await checkProfileUnderRunLock(pool, queuedRunId)
     await store.update(scope, review.id, review.version, { ...selection.definition, enabled: false, instructions: 'Changed future instructions.' })
-    await assert.rejects(assertRunProfileClaim(pool, queuedRunId), { message: 'agentProfileUnavailable' })
+    await assert.rejects(checkProfileUnderRunLock(pool, queuedRunId), { message: 'agentProfileUnavailable' })
     assert.equal(await admitProfileSelection(pool, { ...input, sourceRunId }), sourceRunId)
-    await assertRunProfileClaim(pool, continuedRunId)
+    await checkProfileUnderRunLock(pool, continuedRunId)
     // A manual native retry may retain stop-request history. It has no host
     // watchdog attempt/event and must keep the existing exact-session grant.
     await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now() WHERE id=$1`, [sourceRunId])
     await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [continuedRunId, sourceRunId])
-    await assertRunProfileClaim(pool, continuedRunId)
+    await checkProfileUnderRunLock(pool, continuedRunId)
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopRequestedAt"=NULL WHERE id=$1`, [sourceRunId])
     await assert.rejects(admitProfileSelection(pool, { ...input, sourceRunId: randomUUID() }), { message: 'agentProfileUnavailable' })
     await assert.rejects(admitProfileSelection(pool, { ...input, sourceRunId, ownerId: foreign.ownerId }), { message: 'agentProfileUnavailable' })
@@ -961,7 +1026,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
   })
   for (const mode of ['fixed', 'inherit', 'legacy', 'botless'] as const) await t.test(mode === 'legacy' ? 'watchdog preserves historical absence of Profile through queue and first claim on B' : `watchdog ${mode} Profile uses B's real source and retains the started role through queue and first claim`, async () => {
     const [{ createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding }, { queueFactoryRun }, { automaticFactoryDispatch },
-      { sweepFactoryWatchdog }, { claimLocalRun }, { assertRunProfileClaim, admitProfileSelection }, { profileNativeSessionMatches },
+      { sweepFactoryWatchdog }, { claimLocalRun }, { admitProfileSelection }, { profileNativeSessionMatches },
       { DAEMON_PROTOCOL_VERSION }, { workerDefinitionDigest }] = await Promise.all([
       import('./store'), import('./dispatch'), import('../agent-runs'), import('./automatic-dispatch'), import('./watchdog'),
       import('../computer/claim'), import('./profile-admission'), import('./profile-native-session'), import('@mikka/protocol/daemon'), import('../agent-kit/worker-digest'),
@@ -1089,7 +1154,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     await assert.rejects(claimLocalRun(pool, run.id, b.id, lease, binding.id), { message: 'agentProfileUnavailable' })
     await pool.query('UPDATE factory_tasks SET "attemptId"=$2 WHERE id=$1', [task.id, attempt.id])
     await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [binding.connectionId])
-    await assert.rejects(assertRunProfileClaim(pool, run.id), { message: 'agentProfileUnavailable' })
+    await assert.rejects(checkProfileUnderRunLock(pool, run.id), { message: 'agentProfileUnavailable' })
     await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [binding.connectionId])
     await pool.query('UPDATE agent_runs SET "startedAt"=NULL WHERE id=$1', [first.runId])
     await assert.rejects(claimLocalRun(pool, run.id, b.id, lease, binding.id), { message: 'agentProfileUnavailable' })

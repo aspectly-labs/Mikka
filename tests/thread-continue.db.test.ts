@@ -10,7 +10,9 @@ import { observePoolCommits } from '../lib/db/commit-effects'
 import { mock, test } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { cleanGitHubThreadDispatch } from './support/local-run-fixture'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { isolateQuestionWakes } from './support/question-wake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 
@@ -29,7 +31,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const steps = await import('../workflows/coordinator/steps')
   const { readRunChain } = await import('../lib/threads/read')
   const { sendThreadMessage } = await import('../lib/thread-continue')
-  const { pool: appPool } = await import('../lib/db')
+  const { db, pool: appPool } = await import('../lib/db')
+  const { admitWorkThread, createThread } = await import('../lib/threads/store')
   const { workspacePool } = await import('../lib/workspace-db')
   const { withProjectResourceLease } = await import('../lib/project-resources/store')
   const { chatBotId } = await import('../lib/coordinator/coordinator-bot')
@@ -41,19 +44,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await coordinator.flush()
     github.restore()
     await pool.query('DELETE FROM run_messages WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"threadReplacedBy"=NULL,"parentRunId"=NULL WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
+    await cleanGitHubThreadDispatch(pool, users)
     await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM github_repository_installations WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM account WHERE "userId" = ANY($1)', [users])
+    await (await import('../lib/builtin-gateway/runtime')).builtinGateway()?.stop()
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
   const person = async (registerTask = false) => {
@@ -202,8 +196,111 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
       WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
     await start(run)
-    return { id, run, deviceId, start, finish, chain, enqueue, messages }
+    return { id, ws, threadId, run, deviceId, start, finish, chain, enqueue, messages }
   }
+
+  await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunEventBatch } = await import('../lib/secrets/run-events')
+    const { identityMasker } = await import('../lib/secrets/mask')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const { getIssueThread } = await import('../app/actions/agents')
+    const { id, ws, threadId, run, deviceId, start, finish } = await standaloneQueue()
+    const session = await threadActionSession(id, ws.id)
+    const detail = () => session.run(() => getIssueThread(null, threadId, { kind: 'history' }))
+    const flow = async () => (await detail()).thread.factoryFlow
+    const answered = { stage: 'completed', stages: ['triage', 'completed'], workStatus: 'done', completion: 'answered' }
+    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
+    await persistRunEventBatch(run, 0, [
+      { type: 'tool-input-start', toolCallId: 'read', toolName: 'read_file' },
+      { type: 'tool-output-available', toolCallId: 'read', output: 'Read only' },
+      { type: 'text-delta', id: 'answer', delta: 'The workspace is empty.' },
+    ], identityMasker)
+    await persistRunCompletion(id, run, { stopReason: 'turn_ended', report: emptyRunReport() }, deviceId)
+    const first = await detail()
+    assert.equal(first.thread.factoryTaskId, null)
+    assert.deepEqual(first.thread.factoryFlow, answered)
+    assert.equal((await readRunChain(pool, a.id, run)), null)
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'waiting' })
+    await start(next.runId)
+    await finish(next.runId)
+    assert.deepEqual(await flow(), answered)
+    const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
+    await start(change.runId)
+    await persistRunCompletion(id, change.runId, { stopReason: 'turn_ended',
+      report: { ...emptyRunReport('Saved'), filesChanged: ['notes.txt'] } }, deviceId)
+    await finish(change.runId)
+    assert.deepEqual(await flow(), { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+    const silent = await sendThreadMessage(id, change.runId, 'Continue', 'user', randomUUID())
+    await start(silent.runId)
+    await persistRunEventBatch(silent.runId, 0, [{ type: 'text-delta', id: 'blank', delta: ' ' }], identityMasker)
+    const forged = { ...emptyRunReport(), factoryOutcome: 'answer' }
+    await persistRunCompletion(id, silent.runId, { stopReason: 'turn_ended', report: forged }, deviceId)
+    const missing = await flow()
+    assert.equal(missing?.completion, undefined)
+    assert.equal(missing?.workStatus, 'blocked')
+  })
+
+  for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, run, deviceId, chain } = await standaloneQueue()
+    const report = { ...emptyRunReport(summary), verificationCommand: { command: 'pnpm test', basis: 'package.json' } }
+    await persistRunCompletion(id, run, { stopReason: 'turn_ended', report }, deviceId)
+    const flow = (await chain()).factoryFlow
+    assert.deepEqual(flow?.stages, summary ? ['triage', 'completed'] : ['triage'])
+    assert.equal(flow?.workStatus, summary ? 'done' : 'blocked')
+    assert.equal(flow?.completion, summary ? 'answered' : undefined)
+  })
+
+  await t.test('Factory preserves a read-only follow-up and does not count its review request as output', async () => {
+    const { buildFactoryExecutionEnvelope } = await import('../lib/factory/execution-envelope')
+    const { id, run, start, finish, chain } = await standaloneQueue()
+    const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', readOnly: true })
+    const workspaceReview = { batchId: randomUUID(), fingerprint: 'a'.repeat(64), sourceRunId: randomUUID() }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"="agentDefinition" || $2::jsonb WHERE id=$1',
+      [run, { factoryExecution, workspaceReview }])
+    await finish(run)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const { rows: [child] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])
+    assert.equal(child.agentDefinition.readOnly, true)
+    assert.deepEqual(child.agentDefinition.factoryExecution, factoryExecution)
+    await start(next.runId)
+    await finish(next.runId)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+  })
+
+  await t.test('Factory distinguishes a submitted artifact from a text answer without relying on changed paths', async t => {
+    const { submitArtifact } = await import('../lib/artifacts/store')
+    const { id, run, finish, chain } = await standaloneQueue()
+    const artifact = await submitArtifact({ userId: id, runId: run, issueId: null, authorName: 'Worker' },
+      { title: 'Notes', kind: 'markdown', content: 'Delivery notes' })
+    assert.ok('artifactId' in artifact)
+    t.after(async () => { await pool.query('DELETE FROM artifacts WHERE id=$1', [artifact.artifactId]) })
+    await finish(run)
+    assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done' })
+  })
+
+  await t.test('Factory withholds an answer on failed checks, a blocker or an outstanding question', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    for (const [reason, expected, kind] of [
+      ['turn_ended', 'blocked', 'failed'], ['blocked', 'blocked', 'blocked'], ['asked_human', 'needs_you', 'question'],
+    ] as const) {
+      const { id, run, deviceId, chain } = await standaloneQueue()
+      const report = emptyRunReport('Partial output')
+      if (reason === 'turn_ended') report.verify.status = 'failed'
+      await persistRunCompletion(id, run, { stopReason: reason, report }, deviceId)
+      const flow = (await chain()).factoryFlow
+      assert.deepEqual(flow?.stages, ['triage'])
+      assert.equal(flow?.workStatus, expected)
+      assert.equal(flow?.needsYou?.kind, kind)
+      assert.equal(flow?.completion, undefined)
+    }
+  })
 
   await t.test('an ordinary standalone reply drains queued input once without submitting a task', async () => {
     const { run, finish, chain, enqueue, messages } = await standaloneQueue()
@@ -225,6 +322,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const stopped = await chain()
     assert.equal(stopped.latestRunId, run)
     assert.equal(stopped.attempts.at(-1)?.status, 'cancelled')
+    assert.deepEqual(stopped.factoryFlow, { stage: 'cancelled', stages: ['triage', 'cancelled'], workStatus: 'done' })
     assert.deepEqual(await messages(), [{ text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null }])
     await assert.rejects(enqueue('Late queue'), { code: 'threadDeliveryUnavailable' })
     const restart = await sendThreadMessage(id, run, 'Restart explicitly', 'user', randomUUID())
@@ -500,6 +598,12 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await taskState(), replacement)
   })
 
+  async function offerSecondModel(b: Awaited<ReturnType<typeof person>>, second: string) {
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1`, [b.connection, JSON.stringify({ revision: '1', models: ['gpt-5', second] })])
+    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa',$5)`, [randomUUID(), b.id, b.ws.id, b.connection, second])
+    await pool.query(`UPDATE devices SET harnesses=$2 WHERE id=$1`, [b.deviceId, JSON.stringify(mac.map(h => ({ ...h, modelSlots: [...h.modelSlots, { slot: second, model: second, name: second }] })))])
+  }
+
   await t.test('a supported continuation freezes the selected model and subscription, including across a lost acknowledgement', async () => {
     const b = await person()
     const initial = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: 'picked:' + randomUUID() }, undefined, b.botId) as unknown as { runId: string }
@@ -510,9 +614,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Running stays frozen.', 'user', randomUUID(), undefined, choice), /threadCannotContinue/)
     await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Queued model stays frozen.', 'user', randomUUID(), 'queue', choice), /threadCannotContinue/)
     await end(initial.runId, 'succeeded')
-    await pool.query(`UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1`, [b.connection, JSON.stringify({ revision: '1', models: ['gpt-5', second] })])
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa',$5)`, [randomUUID(), b.id, b.ws.id, b.connection, second])
-    await pool.query(`UPDATE devices SET harnesses=$2 WHERE id=$1`, [b.deviceId, JSON.stringify(mac.map(h => ({ ...h, modelSlots: [...h.modelSlots, { slot: second, model: second, name: second }] })))])
+    await offerSecondModel(b, second)
     const menu = await threadModelMenu(b.id, b.ws.id, b.issueId, initial.runId)
     assert.ok(menu?.groups.some(group => group.options.some(option => option.modelId === second)))
     assert.equal(await threadModelMenu(a.id, a.ws.id, b.issueId, initial.runId), null)
@@ -526,6 +628,47 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(frozen.agentDefinition.modelDispatch.mode, 'picked')
     assert.deepEqual(await sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', id, undefined, choice), receipt)
     await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', id, undefined, { ...choice, model: 'gpt-5' }), /submissionConflict/)
+  })
+
+  await t.test('a newer fork on the same Agent cannot supply the primary thread’s model or account', async () => {
+    const { forkThread } = await import('../lib/thread-continue')
+    const { changeOrder } = await import('../lib/model-order')
+    const owner = await person()
+    const dispatch = () => steps.dispatchRun(owner.id, { model: { harness: 'codex' }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: randomUUID() }, undefined, owner.botId)
+    const frozen = async (runId: string) => (await pool.query(`SELECT thread_id AS "threadId","agentId",
+      "agentDefinition"->>'model' AS model,"agentDefinition"->'subscription' AS subscription,
+      "agentDefinition"->'modelDispatch' AS "modelDispatch","agentDefinition"->'agentProfile' AS "agentProfile"
+      FROM agent_runs WHERE id=$1`, [runId])).rows[0]
+    const first = await dispatch()
+    assert.ok('runId' in first && first.runId, JSON.stringify(first))
+    const primary = await frozen(first.runId)
+    await end(first.runId, 'succeeded')
+    const fork = await forkThread(owner.id, owner.ws.id, { runId: first.runId, mode: 'summary', text: 'Try another approach.', requestId: randomUUID() })
+    await end(fork.runId, 'succeeded')
+    const choice = { model: `provider-${randomUUID()}`, source: { kind: 'subscription' as const, connectionId: owner.connection } }
+    await offerSecondModel(owner, choice.model)
+    await changeOrder(pool, { ownerId: owner.id, workspaceId: owner.ws.id }, { kind: 'add', entries: [{ harness: 'codex', ...choice }] })
+    const changed = await sendThreadMessage(owner.id, fork.runId, 'Switch only the fork.', 'user', randomUUID(), undefined, choice)
+    await end(changed.runId, 'succeeded')
+    const sibling = await frozen(changed.runId)
+    assert.equal(sibling.threadId, fork.threadId)
+    assert.notEqual(sibling.threadId, primary.threadId)
+    assert.equal(sibling.agentId, primary.agentId)
+    assert.equal(sibling.model, choice.model)
+    assert.notEqual(sibling.subscription.bindingId, primary.subscription.bindingId)
+
+    const next = await dispatch()
+    assert.ok('runId' in next && next.runId, JSON.stringify(next))
+    assert.partialDeepStrictEqual(next, { thread: 'continued', threadId: primary.threadId, continuesRunId: first.runId })
+    assert.deepEqual(await frozen(next.runId), primary)
+
+    // A historical attempt without a model must not borrow one from any earlier attempt.
+    await end(next.runId, 'succeeded')
+    await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'model' WHERE id=$1`, [next.runId])
+    await assert.rejects(sendThreadMessage(owner.id, next.runId, 'Continue.'), { code: 'threadModelUnavailable' })
+    assert.deepEqual(await dispatch(), { error: 'threadModelUnavailable', issueId: owner.issueId, threadRunId: next.runId })
+    assert.equal((await readRunChain(pool, owner.id, first.runId))?.latestRunId, next.runId)
   })
 
   await t.test('a dispatch records its entry and a person continuation is an app entry', async () => {
@@ -785,12 +928,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('an authenticated thread answer uses its Factory task Bot scope and resumes exactly once', async t => {
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
-    const { questionReference } = await import('../lib/factory/questions/store')
     const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
-    const { questionWakeRuntime, claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
-    const wake = mock.method(questionWakeRuntime, 'enqueue', async (..._args: Parameters<typeof questionWakeRuntime.enqueue>) => 'fixture-workflow')
-    const workflowStatus = mock.method(questionWakeRuntime, 'status', async () => 'completed')
-    t.after(() => { wake.mock.restore(); workflowStatus.mock.restore() })
+    const { claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
+    const { submit: wake } = isolateQuestionWakes(t)
     for (const scope of ['bot', 'legacy', 'separate-runtime'] as const) await t.test(scope === 'legacy' ? 'legacy task without a Bot' : scope === 'bot' ? 'Bot-owned task' : 'Coordinator task on another Bot computer in the same workspace', async () => {
       const legacyNullScope = scope === 'legacy'
       const b = await person()
@@ -849,7 +989,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         const claimTx = await pool.connect()
         try {
           await claimTx.query('BEGIN')
-          const originalClaim = await factoryRuntimeForBot(legacyNullScope ? null : b.botId).claim(claimTx, b.id, childDevice, initial.runId, new Date(Date.now() + 60_000).toISOString())
+          const originalClaim = await factoryRuntimeForBot(legacyNullScope ? null : b.botId).claim(claimTx, b.id, childDevice, initial.runId)
           assert.equal(originalClaim.preserveQuestionWorktree, true)
         } finally {
           try { await claimTx.query('ROLLBACK') } finally { claimTx.release() }
@@ -861,7 +1001,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,"finishedAt"=now(),report=$3 WHERE id=$1`,
         [initial.runId, nativeSessionId, JSON.stringify({ summary: 'Synthetic CLI handoff', question: { questionId, kind: 'decision', question: 'Continue the original task?', options: [] } })])
       const recorded = await questions.record(b.id, initial.runId)
-      await questions.escalate(b.id, { reference: questionReference(recorded), eventId: randomUUID(), reason: 'Only the owner can decide.' })
+      await questions.escalate(b.id, { reference: recorded.reference, eventId: randomUUID(), reason: 'Only the owner can decide.' })
       const snapshot = async () => (await pool.query(`SELECT to_jsonb(q) AS question,to_jsonb(t) AS task,
         (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) AS runs,
         (SELECT count(*)::int FROM run_messages WHERE "userId"=$1) AS messages
@@ -993,12 +1133,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         [inputId, origin.id, JSON.stringify({ type: 'tool-input-available', toolName: 'shell', toolCallId: 'before-question',
           input: { command: 'wc -c REPORT.md && sha256sum REPORT.md' } }), observedAt, outputId,
           JSON.stringify({ type: 'tool-output-available', toolCallId: 'before-question', output: { exitCode: 0, output: '52 REPORT.md' } })])
-      const claim = await questions.claimContinuation(b.id, childDevice, next.id, new Date(Date.now() + 60_000).toISOString())
+      const { claimCloudRun } = await import('../lib/computer/claim')
+      const bindingId = next.agentDefinition.subscription.bindingId
+      await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)', [origin.id, bindingId])
+      let claim: Record<string, unknown> = {}
+      const claimed = await withProjectResourceLease(b.id, b.ws.id, () =>
+        claimCloudRun(pool, { userId: b.id, workspaceId: b.ws.id }, next.id, childDevice, new Date(Date.now() + 60_000),
+          bindingId, async tx => { claim = await runtime.claim(tx, b.id, childDevice, next.id) }, undefined, false))
+      assert.equal(claimed?.ownerId, b.id)
       assert.equal(claim.continuesRunId, origin.id, 'the host handoff resumes the question origin')
       assert.equal((await pool.query('SELECT "continuesRunId" FROM agent_runs WHERE id=$1', [next.id])).rows[0].continuesRunId, null,
         'claim does not invent a persisted predecessor to make the reader pass')
-      for (const id of [origin.id, next.id]) await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)',
-        [id, next.agentDefinition.subscription.bindingId])
       await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,
         "worktreePath"=$3,"finishedAt"=clock_timestamp(),report=$4 WHERE id=$1`,
         [next.id, nativeSessionId, worktree, JSON.stringify({ summary: 'Synthetic resumed submission',
@@ -1017,7 +1162,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const producerAttemptId = current.attemptId
       current = (await runtime.store.apply(b.id, factoryBinding(current), randomUUID(), {
         action: 'advance', stage: 'review', reason: 'Independent review remains required' })).task
-      const result = JSON.parse(await producerCommandObservations(pool, current, candidate))
+      const result = JSON.parse((await producerCommandObservations(pool, current, candidate)).text)
       assert.deepEqual(result.records, [], 'the resumed segment has no new command observations')
       assert.equal(result.inheritedRecordsOmitted, false)
       assert.equal(result.inheritedRecords.length, 1, 'normal cloud answer/claim/settle preserves the pre-question command')
@@ -1038,7 +1183,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       ] as [string, string, unknown[]][]) {
         await assert.rejects(pool.query(statement, args), { code: '23514' }, label)
         assert.deepEqual(await lineage(), beforeLineage, `${label}: the rejected write changes no run authority`)
-        assert.deepEqual(JSON.parse(await producerCommandObservations(pool, current, candidate)), result,
+        assert.deepEqual(JSON.parse((await producerCommandObservations(pool, current, candidate)).text), result,
           `${label}: the admitted same-tenant question evidence stays intact`)
       }
       const corruptions: [string, string, unknown[]][] = [
@@ -1059,11 +1204,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         try {
           await tx.query('BEGIN')
           await tx.query(sql, args)
-          assert.deepEqual(JSON.parse(await producerCommandObservations(tx, current, candidate)).inheritedRecords, [], label)
+          assert.deepEqual(JSON.parse((await producerCommandObservations(tx, current, candidate)).text).inheritedRecords, [], label)
         } finally { await tx.query('ROLLBACK'); tx.release() }
       }
-      assert.deepEqual(JSON.parse(await producerCommandObservations(pool, { ...current, userId: a.id }, candidate)).inheritedRecords, [])
-      assert.deepEqual(JSON.parse(await producerCommandObservations(pool, current, { ...candidate, executionSha: 'c'.repeat(40) })).inheritedRecords, [])
+      assert.deepEqual(JSON.parse((await producerCommandObservations(pool, { ...current, userId: a.id }, candidate)).text).inheritedRecords, [])
+      assert.deepEqual(JSON.parse((await producerCommandObservations(pool, current, { ...candidate, executionSha: 'c'.repeat(40) })).text).inheritedRecords, [])
       const wakesBeforeTerminalReplay = woken.length
       await loseAcknowledgement()
       assert.deepEqual(await sendThreadMessage(b.id, initial.runId, text, human, requestId), accepted)
@@ -1225,16 +1370,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('an ordinary owned live message is acknowledged once even after its run ends', async () => {
     const runId = randomUUID(), requestId = randomUUID(), text = 'One ordinary owner message.'
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","deviceId",status,prompt,"botId")
-      SELECT $1,"userId","agentId","deviceId",'running','Synthetic ordinary live thread',"botId"
-      FROM agent_runs WHERE id=$2`, [runId, first.runId])
+    await pool.query(`INSERT INTO agent_runs(id,thread_id,"workspaceId","userId","agentId","deviceId",status,prompt,"botId")
+      SELECT $1,$3,"workspaceId","userId","agentId","deviceId",'running','Synthetic ordinary live thread',"botId"
+      FROM agent_runs WHERE id=$2`, [runId, first.runId, await admitWorkThread(db, { workspaceId: a.ws.id, ownerId: a.id, issueId: null, botId: a.botId, environmentId: null })])
     assert.deepEqual(await sendThreadMessage(a.id, runId, text, 'user', requestId), { runId, continued: false })
     const eventId = (await pool.query(`SELECT id FROM coordinator_events WHERE "userId"=$1 AND payload->'threadSubmission'->>'requestId'=$2`, [a.id, requestId])).rows[0].id
     await end(runId, 'succeeded')
     await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}' WHERE id=$1`, [eventId])
     assert.deepEqual(await sendThreadMessage(a.id, runId, text, 'user', requestId), { runId, continued: false })
     const { sendOwnedRunMessage } = await import('../lib/run-control')
-    const { db } = await import('../lib/db')
     await sendOwnedRunMessage(db, a.id, { runId, text, messageId: eventId })
     await assert.rejects(sendOwnedRunMessage(db, a.id, { runId, text: 'Different.', messageId: eventId }), { code: 'submissionConflict' })
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1', [runId])).rows[0].n, 1)
@@ -1325,35 +1469,60 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '10 minutes' WHERE id=$1`, [initial.runId])
-    const { SessionMailbox } = await import('../lib/session-mailbox')
-    const store = new SessionMailbox(pool, owner.ws.id)
-    const runBox = await store.run(owner.id, initial.runId)
+    const { mailboxChat, interruptMailboxCommit } = await import('./support/mailbox')
+    const to = randomUUID()
+    await pool.query(`INSERT INTO session_mailboxes (id,"userId","workspaceId",kind,"sessionKey","latestRunId")
+      VALUES ($1,$2,$3,'run',$4::uuid::text,$4)`, [to, owner.id, owner.ws.id, initial.runId])
+    await pool.query('UPDATE agent_runs SET "mailboxId"=$1 WHERE id=$2', [to, initial.runId])
     await end(initial.runId, 'succeeded')
     await observeFixtureAllowance(owner)
     const teammate = await seedUser(pool, 'thread-continue-mail')
     users.push(teammate)
     await pool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'member\',\'active\')', [owner.ws.id, teammate, `${teammate}@example.invalid`])
     const peerBot = await seedBot(pool, owner.ws.id, teammate)
-    const sender = await store.conversation(teammate, 'bot', peerBot)
-    const message = { to: runBox.mailboxId, key: randomUUID(), text: 'Schema changed; please regenerate.' }
-    await assert.rejects(store.send(sender, message), /Recipient unavailable/, 'no canSteer, no delivery')
+    const sender = await mailboxChat(pool, teammate, owner.ws.id, peerBot)
+    const message = { action: 'send', to, key: randomUUID(), text: 'Schema changed; please regenerate.' }
+    const send = async () => {
+      const { status, body } = await sender.call(message)
+      if (status !== 200) throw Error((body as {error: string}).error)
+      return body as { continuationRunId?: string; duplicate: boolean }
+    }
+    await assert.rejects(send(), /Recipient unavailable/, 'no canSteer, no delivery')
     // Shared visibility gives canSteer, but continuing an ended run needs the owner's explicit grant.
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=$1`, [initial.runId])
-    await assert.rejects(store.send(sender, message), /explicit grant/)
+    await assert.rejects(send(), /explicit grant/)
     assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "dedupeKey"=$1', [message.key])).rowCount, 0, 'a refused envelope leaves nothing')
     await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='thread' AND id=$1`, [initial.runId])
     await pool.query(`INSERT INTO resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities) VALUES ('thread',$1,'bot',$2,'{canSteer}')`, [initial.runId, peerBot])
-    const receipt = await store.send(sender, message)
+    await interruptMailboxCommit('unconfirmed')
+    const unknown = await sender.call(message)
+    assert.equal(unknown.status, 409)
+    assert.equal((unknown.body as { commitState: string }).commitState, 'unconfirmed')
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, initial.runId)
+    const receipt = await send()
     assert.ok(receipt.continuationRunId, JSON.stringify(receipt))
     const { rows: [next] } = await pool.query('SELECT status,"continuesRunId","userId",prompt FROM agent_runs WHERE id=$1', [receipt.continuationRunId])
     assert.deepEqual([next.status, next.continuesRunId, next.userId], ['queued', initial.runId, owner.id])
     assert.match(next.prompt, /Schema changed; please regenerate\./)
     const { rows: shown } = await pool.query('SELECT origin FROM run_messages WHERE "runId"=$1', [receipt.continuationRunId])
     assert.deepEqual(shown.map(row => row.origin), ['peer'])
-    const again = await store.send(sender, message)
+    const again = await send()
     assert.equal(again.duplicate, true)
     assert.equal(again.continuationRunId, undefined, 'a retried envelope never starts a second continuation')
     assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, receipt.continuationRunId)
+
+    await end(receipt.continuationRunId, 'succeeded')
+    await observeFixtureAllowance(owner)
+    message.key = randomUUID()
+    await interruptMailboxCommit('committed')
+    const acknowledged = await sender.call(message)
+    assert.equal(acknowledged.status, 409)
+    assert.equal((acknowledged.body as { commitState: string }).commitState, 'committed')
+    const resumed = await readRunChain(pool, owner.id, initial.runId)
+    assert.equal(resumed?.attempts.length, 3, 'a known COMMIT still starts the peer continuation')
+    assert.equal((await send()).duplicate, true)
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, resumed?.latestRunId)
+    assert.equal((await pool.query(`select id from run_messages where "runId"=$1 and origin='peer'`, [resumed?.latestRunId])).rowCount, 1)
   })
 
   await t.test('ordinary text cannot cancel a blocked original-session task or queue a fresh continuation', async () => {
@@ -1363,8 +1532,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const failedId = randomUUID(), failedAttemptId = randomUUID(), questionId = randomUUID(), originalSession = `original:${initial.runId}`
     const continuation = { questionId, originRunId: initial.runId, originSessionId: originalSession, followUp: 'Previously answered question', requireSessionResume: true }
     await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`, [initial.runId, originalSession])
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition","baseBranch","sessionId","questionContinuation","continuesRunId","stopReason","createdAt","finishedAt")
-      SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'failed',prompt,"botId","agentDefinition","baseBranch",$2,$3,id,'error',"createdAt"+interval '1 second',now() FROM agent_runs WHERE id=$4`,
+    await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition","baseBranch","sessionId","questionContinuation","continuesRunId","stopReason","createdAt","finishedAt")
+      SELECT $1,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'failed',prompt,"botId","agentDefinition","baseBranch",$2,$3,id,'error',"createdAt"+interval '1 second',now() FROM agent_runs WHERE id=$4`,
     [failedId, originalSession, JSON.stringify(continuation), initial.runId])
     await pool.query(`UPDATE factory_attempts SET status='waiting' WHERE id=$1`, [task.attemptId])
     await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
@@ -1393,7 +1562,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { factoryRuntimeForBot, factoryAuthorize } = await import('../lib/factory/runtime')
     const { createLegacyFactoryStore } = await import('./helpers/factory-legacy')
     const { factoryBinding } = await import('../lib/factory/dispatch')
-    const { latestThreadRunModel } = await import('../lib/computer/run-model')
     const { latestTaskRun } = await import('../lib/thread-dispatch')
     const fixture = async (executeCount: number, atExecution = false, legacyReview = false) => {
       const b = await person()
@@ -1429,7 +1597,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       // and regardless of its old attempt status. No executor runs in this fixture.
       for (let ordinal = 2; ordinal <= executeCount; ordinal++) {
         const runId = randomUUID()
-        await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition","continuesRunId","createdAt","finishedAt") SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'succeeded',prompt,"botId","agentDefinition",id,"createdAt"+interval '1 second',"createdAt"+interval '1500 milliseconds' FROM agent_runs WHERE id=$2`, [runId, producerRunId])
+        await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition","continuesRunId","createdAt","finishedAt") SELECT $1,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'succeeded',prompt,"botId","agentDefinition",id,"createdAt"+interval '1 second',"createdAt"+interval '1500 milliseconds' FROM agent_runs WHERE id=$2`, [runId, producerRunId])
         await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason,output) VALUES ($1,$2,'execute',$3,$3,$4,$5,'Synthetic legacy execution','{}')`, [randomUUID(), task.id, ordinal, ordinal === 2 ? 'waiting' : 'blocked', runId])
         producerRunId = runId
       }
@@ -1440,14 +1608,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         await pool.query(`UPDATE factory_tasks SET stage='execute',status='failed',"attemptId"=(SELECT id FROM factory_attempts WHERE "taskId"=$1 AND stage='execute' ORDER BY position DESC LIMIT 1),"candidateId"=NULL,revision=revision+1 WHERE id=$1`, [task.id])
       } else {
       await pool.query(`INSERT INTO factory_candidates (id,"taskId",kind,sha,repository,environment,scope,"runId") VALUES ($1,$2,'deliverable',NULL,$3,$4,'fixture',$5)`, [candidateId, task.id, repo.remoteUrl, `device:${producer.deviceId}`, producerRunId])
-      await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",kind,status,prompt,"botId","agentDefinition","sessionId","stopReason","finishedAt") SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'acceptance','succeeded',prompt,"botId","agentDefinition",$2,'submitted',now() FROM agent_runs WHERE id=$3`, [reviewId, `review:${reviewId}`, producerRunId])
+      await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",kind,status,prompt,"botId","agentDefinition","sessionId","stopReason","finishedAt") SELECT $1,$4,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'acceptance','succeeded',prompt,"botId","agentDefinition",$2,'submitted',now() FROM agent_runs WHERE id=$3`, [reviewId, `review:${reviewId}`, producerRunId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
       await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId","sessionId","candidateId",reason,output) VALUES ($1,$2,'review',1,$3,'failed',$4,$5,$6,'Synthetic failed independent review',$7)`, [reviewAttemptId, task.id, executeCount + 1, reviewId, `review:${reviewId}`, candidateId, JSON.stringify({ requestEpoch: task.sourceEventId, completion: { runId: reviewId, trustedFailureProvenance: true } })])
       await pool.query(`UPDATE factory_tasks SET stage='review',status='failed',"attemptId"=$2,"candidateId"=$3,revision=revision+1 WHERE id=$1`, [task.id, reviewAttemptId, candidateId])
       }
       assert.equal((await readRunChain(pool, b.id, producerRunId))?.latestRunId, producerRunId, 'synthetic history ends at its last producer')
-      assert.equal((await latestTaskRun(pool, b.id, b.issueId))?.id, producerRunId, 'task dispatch sees the same last producer')
-      const model = (await latestThreadRunModel(pool, b.id, b.issueId, producer.agentId))!
-      const request = { issueId: b.issueId, agentId: producer.agentId, repo: repo.remoteUrl, ...model, threadRunId: producerRunId, note: 'Continue the same request.', requestKey: `budget:${randomUUID()}` }
+      const previous = await latestTaskRun(pool, b.id, b.issueId)
+      assert.equal(previous?.id, producerRunId, 'task dispatch sees the same last producer')
+      assert.ok(previous?.runModel)
+      const request = { issueId: b.issueId, agentId: producer.agentId, repo: repo.remoteUrl, ...previous.runModel, threadRunId: producerRunId, note: 'Continue the same request.', requestKey: `budget:${randomUUID()}` }
       const snapshot = async () => (await pool.query(`SELECT jsonb_build_object(
         'task',(SELECT to_jsonb(t) FROM factory_tasks t WHERE t.id=$1),
         'attempts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.position) FROM factory_attempts a WHERE a."taskId"=$1),
@@ -1579,10 +1748,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messagesBefore = await botMessages()
     const request = 'Current owner request: append resume-1146-589b807d only on the first line; the new exact 74-byte file is ' + JSON.stringify(newText)
     const { latestTaskRun } = await import('../lib/thread-dispatch')
-    const { latestThreadRunModel } = await import('../lib/computer/run-model')
     const { continuationNote } = await import('../lib/thread-continuation')
-    const previous = (await latestTaskRun(pool, b.id, b.issueId))!
-    const priorModel = (await latestThreadRunModel(pool, b.id, b.issueId, previous.agentId))!
+    const previous = await latestTaskRun(pool, b.id, b.issueId)
+    assert.ok(previous?.runModel)
+    const priorModel = previous.runModel
     const sent = await sendThreadMessage(b.id, initial.runId, request)
     assert.equal(sent.continued, true)
     const task = (await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1', [sent.runId])).rows[0]
@@ -1595,7 +1764,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(event.payload.postedToChat, true)
     assert.equal(event.tier, 'background')
     assert.ok(event.deliveredAt, 'provenance only: never a second Bot inbox turn')
-    const { wakingChats } = await import('../lib/coordinator/store')
+    const { wakingChats } = await import('../lib/coordinator/triage-store')
     assert.ok(!(await wakingChats(b.id)).includes(b.botId), 'the current Coordinator does not wake for delivered provenance')
     const prompt = (await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [sent.runId])).rows[0].prompt
     assert.match(prompt, /Current owner request for this Factory task/)
@@ -1613,8 +1782,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const candidateId = randomUUID(), sha = 'a'.repeat(40), reviewId = randomUUID(), reviewAttempt = randomUUID()
     await pool.query(`UPDATE agent_runs SET status='succeeded',report=$2 WHERE id=$1`, [sent.runId, JSON.stringify({ deliverableCommit: sha, summary: newText })])
     await pool.query(`INSERT INTO factory_candidates (id,"taskId",kind,sha,repository,environment,scope,"runId") VALUES ($1,$2,'deliverable',NULL,$3,$4,'fixture',$5)`, [candidateId, task.id, repo.remoteUrl, `device:${execution.deviceId}`, sent.runId])
-    const insertRun = async (id: string) => pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [id, 'Historical issue context: Initial exact 53-byte file: ' + JSON.stringify(oldText), sent.runId])
-    await insertRun(reviewId)
+    await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,$4,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [reviewId, 'Historical issue context: Initial exact 53-byte file: ' + JSON.stringify(oldText), sent.runId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
     await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId","candidateId",reason) SELECT $1,$2,'review',1,COALESCE(max(position),0)+1,'pending',$3,$4,'synthetic review' FROM factory_attempts WHERE "taskId"=$2`, [reviewAttempt, task.id, reviewId, candidateId])
     await pool.query(`UPDATE factory_tasks SET stage='review',status='pending',"attemptId"=$2,"candidateId"=$3 WHERE id=$1`, [task.id, reviewAttempt, candidateId])
     const { configureFactoryCheck } = await import('../lib/factory/checks')
@@ -1637,7 +1805,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     let repairQueues = 0
     const dispatch = createFactoryDispatch(pool, factoryRuntimeForBot(b.botId).store, async tx => {
       repairQueues++
-      await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [repairId, 'Historical issue: ' + JSON.stringify(oldText), sent.runId])
+      await tx.query(`INSERT INTO agent_runs (id,"continuesRunId",thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [repairId, 'Historical issue: ' + JSON.stringify(oldText), sent.runId])
       return { runId: repairId }
     })
     const dispatchRepair = () => withProjectResourceLease(b.id, b.ws.id, () =>
@@ -1655,7 +1823,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.ok(repaired.prompt.slice(validationEnd + 2).startsWith('Current owner request for this Factory task:'),
       'the current owner request immediately follows required visual validation guidance')
     assert.ok(repaired.prompt.indexOf(request) < repaired.prompt.indexOf('Historical issue:'))
-    await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [repairId, sent.runId])
     await end(repairId, 'failed')
     const nextRequest = 'A fresh owner follow-up after this failure: keep the exact 74-byte target ' + JSON.stringify(newText)
     const next = await sendThreadMessage(b.id, initial.runId, nextRequest)
@@ -1702,10 +1869,27 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const b = await person()
     const old = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
     await end(old.runId, 'succeeded')
-    // A newer thread on the same task (the person asked for a new one).
+    // The owner starts a replacement while an unkeyed reply waits for the same task lock.
+    const lock = await pool.connect()
     const newer = randomUUID()
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId") SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId",'succeeded','newer',"botId" FROM agent_runs WHERE id=$2`, [newer, old.runId])
-    await pool.query(`UPDATE agent_runs SET "threadReplacedBy"=$1 WHERE id=$2`, [newer, old.runId])
+    try {
+      await lock.query('BEGIN')
+      await lock.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', b.id, b.issueId])])
+      const reply = sendThreadMessage(b.id, old.runId, 'Never forward this.')
+      const deadline = Date.now() + 10_000
+      while (!(await lock.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='advisory'
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rowCount) {
+        assert.ok(Date.now() < deadline, 'reply reached the dispatch lock')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId") SELECT $1,$3,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'queued','newer',"botId" FROM agent_runs WHERE id=$2`, [newer, old.runId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
+      await pool.query(`UPDATE agent_runs SET "threadReplacedBy"=$1 WHERE id=$2`, [newer, old.runId])
+      await lock.query('COMMIT')
+      await assert.rejects(reply, { code: 'threadReplaced' })
+      assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "runId"=$1', [newer])).rowCount, 0)
+    } finally {
+      lock.release(true)
+    }
     await assert.rejects(sendThreadMessage(b.id, old.runId, 'Again.'), { code: 'threadReplaced' })
   })
   await t.test('a scheduled occurrence resumes its completed standing thread once and replays the same Run', async () => {
@@ -1785,6 +1969,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const secondFork = await forkThread(owner.id, owner.ws.id, { ...input, requestId: randomUUID(), text: 'Try a second branch.' })
     assert.notEqual(secondFork.runId, fork.runId)
     assert.equal(secondFork.replacedThreadId, null)
+
+    await end(fork.runId, 'succeeded')
+    const request = randomUUID(), sessionId = randomUUID()
+    const follow = (userId: string) => sendThreadMessage(userId, fork.runId, 'Keep the fork independent.', { source: 'human', sessionId }, request)
+    await assert.rejects(follow(teammate), { code: 'runNotFound' })
+    const continued = await follow(owner.id)
+    assert.equal(continued.continued, true)
+    assert.deepEqual(await follow(owner.id), continued)
+    const { rows: next } = await pool.query('SELECT id,thread_id,"threadRelation" FROM agent_runs WHERE "continuesRunId"=$1', [fork.runId])
+    assert.deepEqual(next, [{ id: continued.runId, thread_id: fork.threadId, threadRelation: 'fork' }])
+    assert.equal((await readRunChain(pool, owner.id, source.runId))?.latestRunId, source.runId)
+    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [source.runId])).rows[0].status, 'running')
   })
 
   await t.test('owner Fork preserves its explicit historical placement, including no Environment', async t => {
@@ -1801,7 +1997,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const { rows: [old] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [source.runId])
       assert.ok(old.agentDefinition.projectExecution?.environment)
       const oldExecution = { ...old.agentDefinition.projectExecution, environment: environment ? { ...old.agentDefinition.projectExecution.environment, id: environment } : null }
-      await pool.query('UPDATE agent_runs SET thread_id=NULL,"agentDefinition"=$2 WHERE id=$1', [source.runId, { ...old.agentDefinition, projectExecution: oldExecution }])
+      const historical = await createThread(db, { workspaceId: owner.ws.id, ownerId: owner.id, issueId: owner.issueId, environmentId: environment })
+      await pool.query('UPDATE agent_runs SET thread_id=$3,"agentDefinition"=$2 WHERE id=$1', [source.runId, { ...old.agentDefinition, projectExecution: oldExecution }, historical.id])
       await end(source.runId, 'succeeded')
       await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [randomUUID(), source.runId, JSON.stringify({ type: 'text-delta', id: 'historical', delta: 'Historically scoped answer.' })])
       await observeFixtureAllowance(owner)
@@ -1819,7 +2016,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     })
   })
 
-  await t.test('a send whose continuation is frozen on another owner\'s binding is refused before a run queues', async () => {
+  await t.test('a continuation requires its owner’s saved subscription before a run queues', async () => {
     const member = await person()
     const initial = await steps.dispatchRun(member.id, { model: { harness: 'codex' as const }, issueId: member.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, member.botId) as unknown as { runId: string }
     await end(initial.runId, 'succeeded')
@@ -1828,9 +2025,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES($1,$2,$3,$4)', [initial.runId, member.botId, member.ws.id, member.id])
     const { rows: [seeded] } = await pool.query<{ def: unknown }>(`SELECT "agentDefinition" AS def FROM agent_runs WHERE id=$1`, [initial.runId])
     const { rows: [foreign] } = await pool.query('SELECT id FROM byos_bindings WHERE "ownerId"=$1', [a.id])
-    const { rows: [frozen] } = await pool.query<{ bindingId: string }>(`UPDATE agent_runs SET "agentDefinition"=jsonb_set(jsonb_set("agentDefinition",'{subscription,bindingId}',to_jsonb($2::text)),'{apiKey}','null'::jsonb) WHERE id=$1 RETURNING "agentDefinition"->'subscription'->>'bindingId' AS "bindingId"`, [initial.runId, foreign.id])
-    assert.equal(frozen.bindingId, foreign.id, 'the seeded run froze on a subscription the update rewrote')
-    await assert.rejects(sendThreadMessage(member.id, initial.runId, 'Send it again.'), { code: 'executionAccountUnavailable' })
+    for (const bindingId of [foreign.id, randomUUID()]) {
+      const { rows: [frozen] } = await pool.query<{ bindingId: string }>(`UPDATE agent_runs SET "agentDefinition"=jsonb_set(jsonb_set("agentDefinition",'{subscription,bindingId}',to_jsonb($2::text)),'{apiKey}','null'::jsonb) WHERE id=$1 RETURNING "agentDefinition"->'subscription'->>'bindingId' AS "bindingId"`, [initial.runId, bindingId])
+      assert.equal(frozen.bindingId, bindingId)
+      await assert.rejects(sendThreadMessage(member.id, initial.runId, 'Send it again.'), { code: 'executionAccountUnavailable' })
+    }
     const { rows: [{ count }] } = await pool.query<{ count: string }>('SELECT count(*)::text AS count FROM agent_runs WHERE "userId"=$1', [member.id])
     assert.equal(count, '1', 'the refusal happens before any continuation run is created')
     await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [initial.runId, JSON.stringify(seeded.def)])
@@ -1849,15 +2048,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   })
 
   await t.test('a deleted thread takes no more messages until it is restored', async () => {
-    const { deleteThread, restoreThread } = await import('../lib/thread-lifecycle-owner')
+    const { removeThread, undoRemoveThread } = await import('../lib/thread-lifecycle-owner')
     const owner = await person()
     const run = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await end(run.runId, 'succeeded')
     await observeFixtureAllowance(owner)
-    const deleted = await deleteThread(pool, { ownerId: owner.id, workspaceId: owner.ws.id, runId: run.runId })
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const reader = { id: owner.id, [tokenWorkspace]: owner.ws.id }
+    const deleted = await removeThread(reader, run.runId)
     assert.ok(deleted && deleted !== 'working')
     await assert.rejects(sendThreadMessage(owner.id, run.runId, 'Go on.'), { code: 'runNotFound' })
-    assert.ok(await restoreThread(pool, { ownerId: owner.id, workspaceId: owner.ws.id, runId: run.runId }))
+    assert.ok(await undoRemoveThread(reader, run.runId))
     assert.equal((await sendThreadMessage(owner.id, run.runId, 'Go on.')).continued, true)
   })
 })

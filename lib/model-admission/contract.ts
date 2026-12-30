@@ -1,3 +1,4 @@
+import { subscriptionModelId } from '../hosted-model-selection'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
@@ -9,8 +10,7 @@ const routeScope = {
   principalIds: z.array(z.string().min(1).max(200)).min(1).max(100).optional(),
   dataRegions: z.array(z.enum(['unknown', 'us', 'eu'])).min(1).max(3),
 }
-const subscriptionModelId = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/)
-export const modelAdmissionPolicySchema = z.strictObject({
+const modelAdmissionPolicySchema = z.strictObject({
   schemaVersion: z.literal(1),
   revoked: z.boolean().default(false),
   routes: z.array(z.discriminatedUnion('provider', [z.strictObject({

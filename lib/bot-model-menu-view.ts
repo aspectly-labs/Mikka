@@ -4,15 +4,8 @@
  * and tests can read it.
  */
 
-import { modelKeyOf, type ModelModes } from './model-capabilities'
-import { modelDisplayName } from './model-display-name'
+import type { ModelModes } from './model-capabilities'
 import type { ModelRouteHealth } from './model-route-rejection'
-
-/**
- * The retired id of 「Mikka 默认」 (decision 2026-11-15-1900). No menu offers it
- * and no save accepts it; it only lets old clients and tests be recognised.
- */
-export const HOSTED_CHOICE = '00000000-0000-0000-0000-000000000000'
 
 /** The menu's id for a catalogue model run on Mikka 额度: `credits:<vendor/model>`. */
 export const creditsOptionId = (model: string) => `credits:${model}`
@@ -61,7 +54,7 @@ export interface BotModelMenuOption {
  * byos_connections id; `byok` is a model_api_keys id, the person's own or the workspace's key.
  * `label` names the connection as the person knows it (account label, key name and masked suffix); empty for credits.
  */
-export interface BotModelRoute {
+interface BotModelRoute {
   kind?: 'credits' | 'plan' | 'key'
   source: 'credits' | 'subscription' | 'byok'
   connectionId: string | null
@@ -128,23 +121,13 @@ export function pickerRouteKey(option: BotModelMenuOption): string {
 
 export interface ModelRouteGroup { key: string; name: string; routes: BotModelMenuOption[] }
 
-const routeOrder: Record<BotModelGroupKind, number> = { subscription: 0, apiKey: 1, shared: 2, hosted: 3 }
-
-export function orderedRouteGroups(groups: BotModelMenuGroup[]): BotModelMenuGroup[] {
-  return [...groups].sort((a, b) => routeOrder[a.kind] - routeOrder[b.kind])
-}
-
 export function groupModelOptions(groups: BotModelMenuGroup[]): ModelRouteGroup[] {
-  const byModel = new Map<string, ModelRouteGroup>()
-  for (const group of orderedRouteGroups(groups)) {
-    for (const option of group.options) {
-      const key = option.modelKey ?? modelKeyOf(option.modelId, option.provider, option.route?.label)
-      const model = byModel.get(key) ?? { key, name: option.name ?? modelDisplayName(key).name, routes: [] }
-      model.routes.push(option)
-      byModel.set(key, model)
-    }
-  }
-  return [...byModel.values()]
+  const options = groups.flatMap(group => group.options)
+  const byModel = Map.groupBy(options, option => option.modelKey ?? option.id)
+  return Array.from(byModel, ([key, routes]) => ({
+    key, routes,
+    name: routes.find(route => route.name && route.name !== route.modelId)?.name ?? routes[0].modelId,
+  }))
 }
 
 export interface BotModelMenu {
@@ -163,32 +146,5 @@ export interface BotModelMenu {
   chat?: { modes?: ModelModes; effort: import('./model-routing').ModelRoutingEffort | null; serviceTier: import('./model-routing').ModelSpeedMode | 'standard' | null }
 }
 
-/** The option the chip and the menu's check mark stand for. */
-export function isCurrent(menu: Pick<BotModelMenu, 'current'>, option: BotModelMenuOption) {
-  return menu.current.id === option.id
-}
-
-/**
- * The menu as it reads the moment the person picks `id`, before the server answers: the chip and the check mark move
- * at once. Only what the menu already knows is claimed (the option, its group's kind and label); a fallback or a used-up
- * quota is the server's to say when it answers. Null when the menu has no such option.
- */
-export function withChosenModel(menu: BotModelMenu, id: string): BotModelMenu | null {
-  for (const group of menu.groups) {
-    const option = group.options.find(item => item.id === id)
-    if (option) return { ...menu, current: { ...option, kind: group.kind, chosen: true, available: true, ...(group.credentialLabel ? { credentialLabel: group.credentialLabel } : {}) } }
-  }
-  return null
-}
-
 /** Nothing chosen: what the menu reports when no choice, subscription or key applies. */
 export const NO_MODEL: BotModelCurrent = { id: '', modelId: '', provider: '', kind: 'none', chosen: false, available: false }
-
-/**
- * The person's own subscription a refused Mikka 额度 turn can move to (decision
- * 2240): the first in the menu's order, its first model. Null with none.
- */
-export function ownSubscriptionOption(menu: Pick<BotModelMenu, 'groups'>): { option: string; provider: string; plan: string | null } | null {
-  const group = menu.groups.find(item => item.kind === 'subscription' && item.owner === undefined && item.options.length > 0)
-  return group ? { option: group.options[0].id, provider: group.provider ?? group.options[0].provider, plan: group.plan ?? null } : null
-}

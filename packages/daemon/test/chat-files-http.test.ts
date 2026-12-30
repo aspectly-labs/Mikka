@@ -6,7 +6,7 @@ import { createReadStream } from 'node:fs'
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHAT_FILE_MAX_BYTES, chatFileReference } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_MAX_BYTES, chatFileReference, splitChatFiles } from '@mikka/protocol/chat-attachments'
 import type { RunAssignment } from '../src/server-link'
 
 it('large file downloads use the private storage capability without forwarding the device credential', async () => {
@@ -23,6 +23,7 @@ it('large file downloads use the private storage capability without forwarding t
     text: null,
     downloadUrl: 'https://account.r2.cloudflarestorage.com/bucket/private?signature=fixture',
   }
+  let deviceReads = 0
   let storageReads = 0
   const fetcher = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (String(url).includes('/register')) return new Response(null, { status: 204 })
@@ -43,6 +44,7 @@ it('large file downloads use the private storage capability without forwarding t
       })
       return new Response(stream, { headers: { etag: file.storageEtag } })
     }
+    deviceReads++
     expect(headers.get('authorization')).toBe('Bearer private-device-session')
     expect(new URL(String(url)).searchParams.get('transfer')).toBe('stream')
     return Response.json(file)
@@ -58,22 +60,31 @@ it('large file downloads use the private storage capability without forwarding t
       harnesses: [],
     })
     .catch(() => {})
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  const adapterStateDir = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
   try {
-    await materializeChatFiles(chatFileReference(file), directory, id => link.downloadChatFile(
-      { runId: 'run', deviceId: 'device' } as RunAssignment,
-      id,
-      new AbortController().signal,
-    ))
+    const ref = chatFileReference(file)
+    const input = { prompt: splitChatFiles(`Task\n${ref}`), followUp: splitChatFiles(`Note\n${ref}`) }
+    const assignment = { runId: 'run', deviceId: 'device' } as RunAssignment
+    const { prompt, followUp } = await materializeChatFiles(input, {
+      adapterStateDir,
+      runId: assignment.runId,
+      download: id => link.downloadChatFile(assignment, id, new AbortController().signal),
+    })
+    const directory = join(adapterStateDir, 'inputs', assignment.runId)
     const path = join(directory, `${file.id}.zip`)
+    expect(prompt).toMatch(/^Task\n\nAttached files/)
+    expect(followUp).toMatch(/^Note\n\nAttached files/)
+    expect(prompt).toContain(path)
+    expect(followUp).toContain(path)
     expect((await stat(path)).size).toBe(file.size)
     const actual = createHash('sha256')
     for await (const bytes of createReadStream(path)) actual.update(bytes)
     expect(actual.digest('hex')).toBe(expected.digest('hex'))
+    expect(deviceReads).toBe(1)
     expect(storageReads).toBe(1)
     expect(await readdir(directory)).toEqual([`${file.id}.zip`])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(adapterStateDir, { recursive: true, force: true })
   }
 })
 
@@ -110,14 +121,16 @@ it('a download capability cannot select a different origin or exceed its authori
   )
   expect(external).toBe(false)
   file.downloadUrl = 'https://account.r2.cloudflarestorage.com/private'
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  const adapterStateDir = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
   try {
-    await expect(materializeChatFiles(chatFileReference(file), directory, id =>
-      link.downloadChatFile(assignment, id, new AbortController().signal),
-    )).rejects.toThrow('content mismatch')
+    await expect(materializeChatFiles({ prompt: splitChatFiles(chatFileReference(file)) }, {
+      adapterStateDir,
+      runId: assignment.runId,
+      download: id => link.downloadChatFile(assignment, id, new AbortController().signal),
+    })).rejects.toThrow('content mismatch')
     expect(cancelled).toBe(true)
-    expect(await readdir(directory)).toEqual([])
+    expect(await readdir(join(adapterStateDir, 'inputs', assignment.runId))).toEqual([])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(adapterStateDir, { recursive: true, force: true })
   }
 })

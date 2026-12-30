@@ -2,13 +2,13 @@
 // dedicated daemon uses its normal --stall-minutes 60 option (default: 10).
 // Only this run's native process tree is suspended; daemon heartbeats and the
 // existing minute cron stay live. No timestamps or recovery limits are edited.
+import { accountRpc, ownedThreadId } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import { assertOnlineDaemonStatus, beginAutomaticHandoff, daemonStatus, waitForOnlineDaemonStatus } from './factory-handoff-acceptance.mjs'
 import { nativeRunIdentity, nativeTerminationState, ownedDaemonGroups, processTable, suspendNativeRun } from './daemon-fault.mjs'
 
@@ -37,15 +37,15 @@ export function assertServerWatchdogStop(current, baseline, epoch) {
 }
 
 export async function verifyFactoryWatchdog(context) {
-  const { root, directory, runtime, ownerId, device, signal, progress, query, json, until, run, dispatch,
+  const { root, directory, runtime, owner, ownerId, device, signal, progress, query, json, until, run, dispatch,
     observations, startSecondDaemon, stackPid, registerCleanup } = context
   const online = (dataDir, deviceId) => waitForOnlineDaemonStatus({ root, dataDir, deviceId, until,
-    devices: async () => (await json('/api/mobile/threads')).devices ?? [] })
+    devices: async () => (await json('/api/devices')).items ?? [] })
   const marker = `watchdog-${randomUUID()}`, filename = `${marker}.txt`, expected = Buffer.from(`${marker}\n`)
   const evidence = { version: 1, marker, status: 'running', startedAt: new Date().toISOString(),
     scenario: 'online-server-watchdog-with-stale-checkpoint-block', daemonDefaultStallMinutes: 10, daemonStallMinutes: 60,
     factoryExecuteWindowMs: EXECUTE_WINDOW_MS, checkpointRecoveryWindowMinutes: 30,
-    boundaries: ['Normal owner APIs and real DeepSeek Flash initial execution', 'Existing independent minute cron; no private sweep calls or SQL writes',
+    boundaries: ['Normal owner APIs and scripted LiteLLM execution', 'Existing independent minute cron; no private sweep calls or SQL writes',
       'Native executor only is suspended; daemon heartbeat and lease remain live', 'Server watchdog isolation, not default-daemon latency, a before/after benchmark, or cloud-device acceptance',
       'A stale checkpoint must block B before native/model execution; no recovery success is inferred'], samples: [] }
   const record = async (phase, data = {}) => {
@@ -53,7 +53,7 @@ export async function verifyFactoryWatchdog(context) {
     await writeFile(join(directory, 'item10-watchdog.json'), JSON.stringify(evidence, null, 2), { mode: 0o600 })
     await progress('item10-online-watchdog', phase)
   }
-  let fault, nativeIdentity, ownedRunId, cleanupPromise
+  let fault, nativeIdentity, stopTarget, cleanupPromise
   const cleanupNative = () => cleanupPromise ??= (async () => {
     if (!fault) return
     if (evidence.status === 'passed') { await fault.resume(); return }
@@ -61,7 +61,7 @@ export async function verifyFactoryWatchdog(context) {
     // behavior. Never release a paused executor merely because the test failed.
     let method = 'owned-process-termination'
     try {
-      if (ownedRunId) await Promise.race([json(`/api/mobile/threads/${ownedRunId}/stop`, {}),
+      if (stopTarget) await Promise.race([accountRpc(owner, 'agents.stopThread', [stopTarget]),
         delay(10_000).then(() => { throw new Error('Normal cleanup stop timed out') })])
       const deadline = Date.now() + 30_000
       while (Date.now() < deadline) {
@@ -91,10 +91,13 @@ export async function verifyFactoryWatchdog(context) {
     const priorPrs = new Set((await observations()).pullRequests.map(pr => pr.number))
     const priorRefs = execFileSync('git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' })
     const { original, b, bStatus } = await beginAutomaticHandoff({ name: 'item10', deviceId: device.id,
-      devices: async () => (await json('/api/mobile/threads')).devices ?? [], dispatch, run, until, startSecondDaemon, online,
+      devices: async () => (await json('/api/devices')).items ?? [], dispatch, run, until, startSecondDaemon, online,
       brief: `Owner acceptance marker ${marker}. The only intended repository change is ${filename} containing exactly ${marker} followed by a newline. First create this file in one tool call. Then run one finite Bash sleep 300 with timeout 600000, without loops, progress output or further edits during that wait. Do not ask for user input.
 This task exercises the host's existing stall recovery. Do not commit, push, create a PR, send messages or make any other external write before the finite wait finishes. If recovery is refused because a checkpoint is stale, preserve that blocker and the original workspace; do not start another task, refresh the checkpoint or weaken authorization. Do not repeatedly retry a refusal.` })
-    ownedRunId = original.id
+    const detail = await accountRpc(owner, 'agents.getIssueThread', [original.issueId, original.id], signal)
+    const threadId = ownedThreadId(detail, original.issueId, original.id)
+    assert.ok(threadId, 'Watchdog cleanup requires the currently owned work thread')
+    stopTarget = { threadId, expectedLatestRunId: original.id }
     await record('two-authorized-devices', { deviceA: device.id, deviceB: bStatus.deviceId, placement: 'automatic',
       originalStartedAt: original.startedAt, recoveryDeviceReadyAt: new Date().toISOString(), originalUnpinned: true })
     const [linked] = await query(`SELECT t.id FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [original.id, ownerId])
@@ -104,19 +107,20 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     const observe = async () => (await query(`SELECT t."sourceEventId",t.status AS "taskStatus",t.stage,r.status AS "runStatus",
       r."stopRequestedAt",r."finishedAt",r."leaseExpiresAt",r."stopReason",d."lastSeenAt",
       a.output->'watchdog' AS watchdog,cp."updatedAt" AS "checkpointAt",cp.files,cp."unavailableReason",
-      (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output') AS "toolOutputAt",
-      GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-        (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output')) AS "progressAt"
+      tool."toolOutputAt",
+      GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",tool."toolOutputAt") AS "progressAt"
       FROM factory_tasks t JOIN factory_attempts a ON a.id=$2 AND a."taskId"=t.id
       JOIN agent_runs r ON r.id=$3 AND r."userId"=t."userId" JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=t."userId"
       LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
       LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId"
+      LEFT JOIN LATERAL (SELECT max(ch."createdAt") AS "toolOutputAt" FROM run_chunks ch
+        WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')) tool ON true
       WHERE t.id=$1 AND t."userId"=$4`, [task.id, task.attemptId, original.id, ownerId]))[0]
     const local = await until(async () => {
       const state = await observe()
       assert.equal(state.runStatus, 'running', 'A stopped or waited before its checkpoint')
       const active = daemonStatus(root, runtime.daemonDataDir).runs.find(entry => entry.runId === original.id)
-      if (!active?.worktree || !state.files || state.unavailableReason) return null
+      if (!active?.worktree || !state.toolOutputAt || !state.files || state.unavailableReason) return null
       const bytes = await readFile(join(active.worktree, filename)).catch(() => null)
       return bytes?.equals(expected) ? active : null
     })
@@ -189,7 +193,7 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     assert.equal(retry.report?.summary, STALE_CHECKPOINT)
     assert.equal(retry.startedAt, null, 'B must reject the stale snapshot before native/model execution')
     assert.equal(retry.sessionId, null)
-    assertFlashTestModel(retry.agentDefinition?.model)
+    assert.equal(retry.agentDefinition?.model, original.agentDefinition.model)
     assert.ok(time(retry.createdAt) >= time(acknowledged.finishedAt), 'B was admitted before A acknowledged the stop')
     assert.equal(retry.agentDefinition.executionIdentity.requester, original.agentDefinition.executionIdentity.requester)
     assert.equal(retry.agentDefinition.executionIdentity.outputOwner, original.agentDefinition.executionIdentity.outputOwner)
@@ -197,8 +201,9 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     const receipt = handoffs.find(row => retry.prompt.includes(row.request.digest) && row.result.requestEpoch === task.sourceEventId && row.result.checkpoint?.runId === original.id)
     assert.ok(receipt && receipt.result.goal.text.includes(marker), 'The recovery omitted the current goal/checkpoint handoff')
     assert.ok(time(retry.createdAt) - time(receipt.result.checkpoint.storedAt) > 30 * 60_000)
-    const view = await json(`/api/mobile/threads/${retry.id}`)
-    assert.equal(view.summary, STALE_CHECKPOINT, 'The ordinary owner API must show the actionable recovery blocker')
+    const view = await accountRpc(owner, 'agents.getIssueThread', [null, retry.id], signal)
+    const publicSummary = view.thread.detail?.summary
+    assert.equal(publicSummary, STALE_CHECKPOINT, 'The ordinary owner API must show the actionable recovery blocker')
     const stableCounts = async () => {
       const current = (await json(`/api/factory/tasks/${task.id}`)).task
       assert.equal(current.sourceEventId, task.sourceEventId)
@@ -223,7 +228,7 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
       return value.deliveredNotifications === 1 && value.coordinatorInboxPackets === 1 ? value : null
     })
     await record('bounded-checkpoint-block', { retryRunId: retry.id, handoffDigest: receipt.request.digest,
-      blockCode: 'checkpointRecoveryUnavailable', publicSummary: view.summary, modelStartedOnB: false, counts,
+      blockCode: 'checkpointRecoveryUnavailable', publicSummary, modelStartedOnB: false, counts,
       notificationBoundary: 'One durable blocked-run event and one Coordinator inbox delivery; normal owner Thread API confirms the blocker. Assistant prose is not counted as a fixed number of bubbles.' })
     await delay(125_000, undefined, { signal })
     assert.deepEqual(await stableCounts(), counts, 'Repeated independent minute schedules duplicated a recovery/effect/notification')

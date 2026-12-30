@@ -4,8 +4,11 @@ import { createConnection, createServer, type Socket } from 'node:net'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect, type APIRequestContext } from '@playwright/test'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
-import { productionApplication } from '../../apps/desktop/test/production-application.mjs'
+import { productionApplication } from '@mikka/desktop/test/production-application'
+import { agentRuns } from '../../lib/db/schema'
+import { admitWorkThread } from '../../lib/threads/store'
 import { generatePersonalAccessToken } from '../../lib/tokens/format'
 
 // Real compiled HTTP + Better Auth + PostgreSQL; all records are synthetic and retained.
@@ -141,8 +144,14 @@ test.beforeAll(async () => {
   await pool.query('insert into issues (id,"userId","workspaceId",title,content,status,priority,scope) values ($1,$2,$3,$4,$5,\'todo\',\'normal\',\'workspace\')', [boundary.issue, owner, workspace, `${prefix}-thread-boundary`, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 133 } } })])
   await workspacePool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [boundary.issue, boundaryTeam, workspace, owner])
   await pool.query('insert into agents (id,"userId",harness,name,instructions) values ($1,$2,\'codex\',\'BOUNDARY_PRIVATE_AGENT\',\'BOUNDARY_PRIVATE_INSTRUCTIONS\')', [boundary.agent, outsider])
-  await pool.query(`insert into agent_runs (id,"userId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",report,"workspaceId")
-    values ($1,$2,$3,$4,'running','BOUNDARY_PRIVATE_PROMPT',0,char_length('BOUNDARY_PRIVATE_PROMPT'),$5,$6)`, [boundary.run, outsider, boundary.issue, boundary.agent, JSON.stringify({ summary: 'BOUNDARY_PRIVATE_REPORT' }), workspace])
+  const db = drizzle(pool)
+  const threadId = await admitWorkThread(db, { workspaceId: workspace, ownerId: outsider, issueId: boundary.issue, botId: null, environmentId: null })
+  const prompt = 'BOUNDARY_PRIVATE_PROMPT'
+  const placed = await db.insert(agentRuns).values({
+    id: boundary.run, userId: outsider, workspaceId: workspace, threadId, issueId: boundary.issue, agentId: boundary.agent,
+    status: 'running', prompt, promptTaskStart: 0, promptTaskLength: prompt.length, report: { summary: 'BOUNDARY_PRIVATE_REPORT' },
+  }).returning({ workspaceId: agentRuns.workspaceId, threadId: agentRuns.threadId })
+  expect(placed).toEqual([{ workspaceId: workspace, threadId }])
   await pool.query('insert into run_chunks (id,"runId",seq,chunk) values ($1,$2,1,$3)', [randomUUID(), boundary.run, JSON.stringify({ type: 'text-delta', delta: 'BOUNDARY_PRIVATE_CHUNK' })])
   await pool.query('insert into agent_sessions (id,"userId",title) values ($1,$2,$3)', [boundary.history, outsider, `${prefix}-thread-boundary`])
   await pool.query('insert into agent_turns (id,"sessionId","userId",prompt,completion,status,"attemptId") values ($1,$2,$3,\'private archive question\',\'BOUNDARY_PRIVATE_ARCHIVE\',\'complete\',$4)', [randomUUID(), boundary.history, outsider, randomUUID()])
@@ -183,7 +192,6 @@ test.beforeAll(async () => {
   }
   const bound = await pool.query('select "workspaceId","ownershipState" from issues where id=$1', [boundary.issue])
   expect(bound.rows).toEqual([{ workspaceId: workspace, ownershipState: 'bound' }])
-  expect((await pool.query('select "workspaceId" from agent_runs where id=$1', [boundary.run])).rows).toEqual([{ workspaceId: workspace }])
   if (process.env.SITE_SEARCH_REQUIRE_DUAL_PG === '1') {
     expect((await pool.query('select count(*)::int n from mikka_workspace_members where "userId"=$1', [owner])).rows[0].n).toBe(0)
     expect((await workspacePool.query('select count(*)::int n from agent_sessions where "userId"=$1', [owner])).rows[0].n).toBe(0)
@@ -299,10 +307,10 @@ test('retired archive title hit locates owner history beyond the latest 100 with
   // Archive GET refreshes cookies; explicitly suppress the API context's cookie jar.
   expect((await request.get(endpoint, { headers: { cookie: '' } })).status()).toBe(401)
   const generated = await request.post('http://127.0.0.1:3210/mikka/api/agent', { headers: { cookie }, data: { prompt: 'synthetic retired generation must not execute' } })
-  expect(generated.status()).toBe(405)
+  expect(generated.status()).toBe(404)
   const retained = await pool.query('select completion from agent_turns where "sessionId"=$1', [archivedId])
   expect(retained.rows.map(row => row.completion)).toEqual([archivedCompletion])
-  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 405; selected title remains outside recent list')
+  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 404; selected title remains outside recent list')
 })
 
 test('searchable task grants no colleague thread content, old history or private DM authority', async ({ request }) => {
@@ -334,9 +342,11 @@ test('searchable task grants no colleague thread content, old history or private
   // This is not an HTTP action claim and does not replace auth/permission implementations.
   const script = `
     import assert from 'node:assert/strict'
-    import { listIssueThreads, getIssueThread, sendIssueThreadMessage } from './app/actions/agents.ts'
+    import { pollIssueThreads, getIssueThread, sendIssueThreadReply } from './app/actions/agents.ts'
     import { actAs } from './lib/acting-user.ts'
-    import { pool as applicationPool } from './lib/db/index.ts'
+    import { eq } from 'drizzle-orm'
+    import { db, pool as applicationPool } from './lib/db/index.ts'
+    import { runMessages } from './lib/db/schema.ts'
     import { workspaceDb } from './lib/workspace-db.ts'
     import { tokenWorkspace } from './lib/tokens/principal.ts'
     import { enterprisePrincipal } from './lib/enterprise/principal.ts'
@@ -344,7 +354,7 @@ test('searchable task grants no colleague thread content, old history or private
     const ownerReader = { id: owner, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId } }
     const outsiderReader = { id: outsider, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId: foreignSessionId } }
     try {
-      const rows = await actAs(ownerReader, () => listIssueThreads(boundary.issue))
+      const { threads: rows } = await actAs(ownerReader, () => pollIssueThreads(boundary.issue))
       assert.equal(rows.length, 1)
       assert.equal(rows[0].id, boundary.run)
       assert.equal(rows[0].detail, null)
@@ -353,9 +363,9 @@ test('searchable task grants no colleague thread content, old history or private
       assert.ok(!JSON.stringify(rows).includes('BOUNDARY_PRIVATE_'))
       const denied = error => error?.code === 'runNotFound'
       await assert.rejects(actAs(ownerReader, () => getIssueThread(boundary.issue, boundary.run)), denied)
-      await assert.rejects(actAs(ownerReader, () => sendIssueThreadMessage({ issueId: boundary.issue, runId: boundary.run, text: 'must not be written' })), denied)
-      const messages = await applicationPool.query('select count(*)::int n from run_messages where "runId"=$1', [boundary.run])
-      assert.equal(messages.rows[0].n, 0)
+      assert.equal((await actAs(ownerReader, () => sendIssueThreadReply({ issueId: boundary.issue, runId: boundary.run, text: 'must not be written' }))).error, 'runNotFound')
+      const messages = await db.select({ id: runMessages.id }).from(runMessages).where(eq(runMessages.runId, boundary.run)).limit(1)
+      assert.deepEqual(messages, [])
       const own = await actAs(outsiderReader, () => getIssueThread(boundary.issue, boundary.run))
       assert.equal(own.thread.prompt, 'BOUNDARY_PRIVATE_PROMPT')
       assert.ok(JSON.stringify(own.chunks).includes('BOUNDARY_PRIVATE_CHUNK'))

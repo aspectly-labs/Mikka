@@ -11,15 +11,13 @@ import type { DeviceCommandKind } from '@/lib/device-management'
 import { deviceRequestCaller } from '@/lib/device-request-context'
 import { ackMailboxNotices, pendingMailboxNotices } from '@/lib/device-mailbox-notices'
 import { freeDeviceSlots } from '@/lib/device-capacity'
+import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
 /**
  * The single workspace this MVP serves. The protocol's register answer
  * carries a workspace id; the app itself has no workspaces yet.
  */
 export const WORKSPACE_ID = '00000000-0000-4000-8000-000000000001'
-
-/** Run states where the daemon may still be working: not terminal. */
-const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 
 /**
  * A run the server took back from this device: its lease ended (a closed
@@ -29,8 +27,8 @@ const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_
  * replaced the heartbeat's `revoked` list). Bounded to recent lease ends: a
  * daemon past its local grace has stopped the run itself.
  */
-export const TAKEN_BACK_WINDOW = '10 minutes'
-export const DEVICE_WORK_RUN_LIMIT = 500
+const TAKEN_BACK_WINDOW = '10 minutes'
+const DEVICE_WORK_RUN_LIMIT = 500
 const takenBackSql = (alias: string) => `(${alias}."leaseExpiresAt"<=now() AND ${alias}."leaseExpiresAt">now()-interval '${TAKEN_BACK_WINDOW}'
   AND (${alias}.status IN ('preparing','running','paused','waiting_input','finishing') OR ${alias}."stopReason"='device_lost'))`
 
@@ -212,7 +210,7 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
         AND ($9 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,control,kind}'='compact'))))),
     CASE WHEN $6 THEN (SELECT json_build_object('id', c.id, 'kind', c.kind) FROM device_management_commands c
       WHERE c."deviceId"=$1 AND c."completedAt" IS NULL AND NOT (c.id = ANY($7::uuid[])) ORDER BY c."createdAt" LIMIT 1) END)`,
-  [deviceId, [...LIVE_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
+  [deviceId, [...UNFINISHED_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
     (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands),
     ...(options.goalTokenId ? [options.goalTokenId] : [])])
   return { work, deviceCommand }
@@ -229,12 +227,12 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   const skipUuids = skip.filter(id => z.uuid().safeParse(id).success)
   const takenBackExpr = takenBackSql('"agent_runs"')
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt, deletedAt: agentRuns.deletedAt, takenBack: sql<boolean>`${sql.raw(takenBackExpr)}` })
+    .select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt, takenBack: sql<boolean>`${sql.raw(takenBackExpr)}` })
     .from(agentRuns)
     .where(and(
       eq(agentRuns.deviceId, deviceId),
       skipUuids.length ? notInArray(agentRuns.id, skipUuids) : undefined,
-      or(inArray(agentRuns.status, [...LIVE_RUN_STATUSES]), sql.raw(takenBackExpr)),
+      or(inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), sql.raw(takenBackExpr)),
       sql`(${agentRuns.status} <> 'queued' OR ${agentRuns.deletedAt} IS NULL)`,
     ))
     .orderBy(
@@ -246,12 +244,10 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   // A run whose lease ended gets its stop here, whether the server took it back
   // or a stop (policy, revocation, a person) ended the lease at the same time.
   const takenBack = rows.filter(run => run.takenBack && !skipped.has(run.id)).map(run => ({ kind: 'stop' as const, runId: run.id }))
-  const runs = rows.filter(run => (LIVE_RUN_STATUSES as readonly string[]).includes(run.status) && !run.takenBack)
-  const live = runs.filter(run => !skipped.has(run.id))
+  const live = rows.filter(run => !run.takenBack && !skipped.has(run.id))
   // A device is offered only as many queued runs as its saved concurrency limit still allows.
-  const queuedRuns = options.queued
-    ? live.filter(run => run.status === 'queued' && !run.deletedAt).map(run => run.id).slice(0, Math.min(100, await freeDeviceSlots(pool, deviceId)))
-    : []
+  const queued = options.queued ? live.filter(run => run.status === 'queued').map(run => run.id) : []
+  const queuedRuns = queued.length ? queued.slice(0, Math.min(100, await freeDeviceSlots(pool, deviceId))) : []
   if (live.length === 0) return { commands: takenBack.slice(0, 500), queuedRuns }
   const messages = await db
     .select({ id: runMessages.id, runId: runMessages.runId, text: runMessages.text, origin: runMessages.origin,

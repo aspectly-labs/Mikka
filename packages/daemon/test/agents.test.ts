@@ -3,11 +3,11 @@
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { inspect } from "node:util"
 
 import { execa } from "execa"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
 import { normalizeRepository } from "@mikka/protocol/repository"
@@ -15,7 +15,7 @@ import { normalizeRepository } from "@mikka/protocol/repository"
 import { onLines } from "../src/agents/child"
 import { commitMessage, publishRun, snapshotTree } from "../src/agents/publish"
 import { MCP_SERVER_SCRIPT, RunContext } from "../src/agents/run-context"
-import type { Logger } from "../src/log"
+import { createLogger } from "../src/log"
 import { cleanupTempDirs, makeRepo, tempDir } from "./helpers"
 
 afterEach(() => cleanupTempDirs())
@@ -190,6 +190,28 @@ describe("mikka MCP server", () => {
       expect(existsSync(join(root, 'handoff.json'))).toBe(false)
     } finally { client.close() }
   })
+  it("rejects nonregular or unreadable files and keeps raw content out of blocked errors and logs", async () => {
+    const ctx = new RunContext({ harness: "codex", worktree: await makeRepo(), runDir: tempDir(), privateDir: tempDir() })
+    const log = createLogger()
+    const warnings = vi.spyOn(log, "warn")
+    const target = join(ctx.runDir, "elsewhere.json")
+    writeFileSync(target, JSON.stringify({ kind: "submit" }))
+    symlinkSync(target, ctx.handoffFile)
+    expect(ctx.readHandoff(log)).toBeNull()
+    ctx.clearHandoff()
+    writeFileSync(ctx.handoffFile, "private-input")
+    expect(ctx.readHandoff(log)).toBeNull()
+    expect(warnings).toHaveBeenCalledTimes(2)
+    expect(inspect(warnings.mock.calls, { depth: null })).not.toContain("private-input")
+    writeFileSync(ctx.handoffFile, JSON.stringify({
+      kind: "blocked", blockedOn: ["private-input"], summary: {}, verify: { status: "passed" },
+    }))
+    expect(ctx.readHandoff()).toEqual({
+      type: "exit", outcome: "failed", stopReason: "blocked", error: "Blocked on an external condition",
+      report: { summary: "", openQuestions: [], nextStep: null },
+    })
+  })
+
   it("lists the hand-in tools and records a submit as the session's exit", async () => {
     const repo = await makeRepo()
     const ctx = new RunContext({
@@ -240,6 +262,10 @@ describe("mikka MCP server", () => {
       expect(ctx.handoffFile.startsWith(ctx.runDir)).toBe(true)
       ctx.clearHandoff()
       expect(ctx.readHandoff()).toBeNull()
+
+      writeFileSync(ctx.handoffFile, "null")
+      expect(ctx.readHandoff()).toBeNull()
+      ctx.clearHandoff()
 
       // A read-only check hands in one verdict per criterion (ADR 0046).
       const criterionId = randomUUID()
@@ -388,8 +414,6 @@ describe("run context", () => {
       expect((await execa('git', ['status', '--porcelain'], { cwd: worktree })).stdout).toBe('')
       expect((await execa('git', ['rev-parse', 'HEAD'], { cwd: worktree })).stdout).toBe(before)
       expect(ctx.readHandoff()).toBeNull()
-      expect(ctx.policy().allowWrite).not.toContain(worktree)
-      expect(ctx.policy().denyWrite).toContain(worktree)
       await client.request('tools/call', { name: 'submit', arguments: { summary: 'Observed the README before planning.',
         spec: { title: 'Document the sandbox', sections: [{ heading: 'Scope', items: ['Keep the observed sandbox heading.'] }] },
         split: { issues: [{ key: 'readme', title: 'Document the sandbox', criteria: [{ body: 'README retains the observed heading.' }] }] },
@@ -651,67 +675,16 @@ describe("run context", () => {
       expect(JSON.parse(result.result.content[0].text).exitCode).toBe(0)
     } finally { client.close() }
   })
-  it("lets the run write its worktree and run dir, never git's files, and reach any host", async () => {
-    const repo = await makeRepo()
-    const ctx = new RunContext({
-      harness: "codex",
-      worktree: await worktreeOf(repo),
-      networkAllow: ["registry.npmjs.org"],
-      extraWrite: ["/tmp/codex-auth.json"],
-      runDir: tempDir(),
-      privateDir: tempDir("orvp-"),
-      // An older server's network deny restricts nothing (ADR 2026-11-27-1615).
-      policy: { ...defaultRunPolicy(), permissions: { ...defaultRunPolicy().permissions, network: "deny" } },
-    })
-    const policy = ctx.policy()
-    expect(policy).toMatchObject({
-      allowWrite: [ctx.worktree, ctx.runDir, "/tmp/codex-auth.json"],
-      denyWrite: [
-        join(ctx.worktree, ".git"),
-        join(ctx.gitDir, "commondir"),
-        join(ctx.gitDir, "gitdir"),
-        join(ctx.gitDir, "config.worktree"),
-      ],
-      allowDomains: [
-        "openai.com",
-        "*.openai.com",
-        "chatgpt.com",
-        "*.chatgpt.com",
-        "*",
-      ],
-    })
-    expect(policy.allowWrite).not.toContain(ctx.gitDir)
-    const home = homedir()
-    expect(policy.denyRead).toEqual(
-      expect.arrayContaining([
-        join(home, ".ssh"),
-        join(home, ".aws"),
-        join(home, ".claude/.credentials.json"),
-      ]),
-    )
-    // Codex still reads its own login; the others never see it.
-    expect(policy.denyRead).not.toContain(join(home, ".codex/auth.json"))
-  })
 
-  it("a read-only check can read its worktree but not write it (ADR 0046)", async () => {
-    const repo = await makeRepo()
+  it("refuses a missing daemon directory before launch", async () => {
+    const root = tempDir()
     const ctx = new RunContext({
       harness: "codex",
-      worktree: await worktreeOf(repo),
-      runDir: tempDir(),
-      privateDir: tempDir("orvp-"),
-      policy: { ...defaultRunPolicy(), readOnly: true },
+      worktree: await worktreeOf(await makeRepo()),
+      runDir: join(root, "run"),
+      privateDir: join(root, "missing"),
     })
-    const policy = ctx.policy()
-    // The worktree moves out of the writable set and into the denied one;
-    // the run dir stays writable so the handoff still lands.
-    expect(policy.allowWrite).not.toContain(ctx.worktree)
-    expect(policy.allowWrite).toEqual([ctx.runDir])
-    expect(policy.denyWrite).toEqual(
-      expect.arrayContaining([ctx.worktree, join(ctx.worktree, ".git")]),
-    )
-    // Its instructions say so, so the agent does not try.
-    expect(ctx.instructions()).toContain("read-only check")
+    expect(() => ctx.assertLaunchInputs()).toThrow(/ENOENT/)
   })
 })
 
@@ -1088,7 +1061,11 @@ describe("the planning hand-in (ADR ORV-205)", () => {
         issues: [{ ...split.issues[0]!, blockedBy: ["nope"] }],
       },
     })
-    const report = ctx.readHandoff()?.report
+    const log = createLogger()
+    const warnings = vi.spyOn(log, "warn")
+    const report = ctx.readHandoff(log)?.report
+    expect(warnings).toHaveBeenCalledOnce()
+    expect(inspect(warnings.mock.calls, { depth: null })).not.toContain("nope")
     // The submit still ends the run; only the unbuildable plan is left out.
     expect(report?.summary).toBe("Wrote the spec.")
     expect(report?.plan).toBeUndefined()

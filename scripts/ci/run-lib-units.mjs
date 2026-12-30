@@ -10,17 +10,13 @@ import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const REACT_TEST_FILES = [
-  'lib/subagent-card.test.ts',
   'lib/devices/dispatchable.test.ts',
   'lib/issue-states.test.ts',
   'lib/bot-models.test.ts',
-  'lib/task-work-pulls.test.ts',
-  'lib/thread-artifacts.test.ts',
   'lib/run-origin.test.ts',
   'lib/run-origin-writes.test.ts',
   'lib/device-report-body.test.ts',
   'lib/thread-machine.test.ts',
-  'lib/model-display-name.test.ts',
   'lib/single-flight.test.ts',
   'lib/auth-cookies.test.ts',
   'lib/server-runtime/runtime-entrypoints.test.ts',
@@ -59,8 +55,6 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'lib/computer/event-page.test.ts',
   'lib/coordinator/chat-live.test.ts',
   'lib/deployment-switches.test.ts',
-  'lib/mobile-thread-status.test.ts',
-  'lib/mobile-task-view.test.ts',
   'lib/task-state.test.ts',
   'lib/user-work-status.test.ts',
   'lib/computer/events.test.ts',
@@ -79,7 +73,6 @@ export const MODULE_MOCK_TEST_FILES = [
   'lib/action-error-confirm.test.ts',
   'lib/batch-outcome.test.ts',
   'lib/issue-member-role.test.ts',
-  'lib/task-activity-timeline.test.ts',
   'lib/cloud-template-models.test.ts',
   'lib/coordinator/event-line.test.ts',
   'lib/coordinator/personal-skill-grant.test.ts',
@@ -114,7 +107,6 @@ export const DELEGATED_SUBSCRIPTS = [
 // auto-discovered into the standard leg.
 const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/abuse/workflow-model.test.ts',
-  'lib/agent-history-import.test.ts',
   'lib/auth-email.test.ts',
   'lib/cloud-computer/runtime.test.ts',
   'lib/computer/handler.test.ts',
@@ -125,7 +117,6 @@ const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/eve/approval-recovery.test.ts',
   'lib/first-touch.test.ts',
   'lib/live/lists.targets.test.ts',
-  'lib/postgres-text.test.ts',
   'lib/rich-text/comments-model.test.ts',
   'lib/thread-commands.test.ts',
   'lib/workspace-navigation.test.ts',

@@ -6,7 +6,6 @@ import { telemetryId } from '@mikka/protocol/trace-context'
 import { DECISION_BILLING_FAILURE_CODES, DECISION_FAILURE_REASONS } from '../coordinator/decision-failure'
 import { shortName } from './labels'
 
-export { scrubString }
 
 // The last step before a span leaves the process (docs/operations/tracing.md,
 // "Privacy"). Only allowlisted attribute keys survive; SQL keeps its
@@ -23,7 +22,7 @@ export function statementId(text: string): string {
 }
 
 /** SQL text with string and number literals replaced by `?`, whitespace collapsed, cut to the limit. Placeholders ($1) stay. */
-export function normalizeStatement(text: string): string {
+function normalizeStatement(text: string): string {
   const normalized = text
     .replace(/(?:\b[eE])?'(?:[^']|'')*'/g, '?')
     .replace(/\$([A-Za-z_][\w]*)?\$[\s\S]*?\$\1\$/g, '?')
@@ -74,11 +73,11 @@ const ALLOWED = new Set([
 const STATEMENT_KEYS = new Set(['db.query.text', 'db.statement'])
 const RECONCILE_PREFIX = 'mikka.cron.suggestions_reconcile.'
 const RECONCILE_COUNTS = new Set([
-  'github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
+  'github_errors', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
   'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged',
 ])
-const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed', 'relay_enabled'])
-const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'factory_settlement', 'relay_settlement'])
+const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'other_source_failed', 'relay_enabled'])
+const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'relay_settlement'])
 const GMAIL_INGEST_FLAGS = new Set([
   'failed', 'invalid_response', ...DECISION_FAILURE_REASONS,
   ...DECISION_BILLING_FAILURE_CODES.map(code => 'billing_code_' + code),

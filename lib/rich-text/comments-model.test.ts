@@ -1,50 +1,35 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as Y from 'yjs'
-import {
-  COMMENT_MARK,
-  CommentMark,
-  THREADS_FIELD,
-  addThread,
-  createThreadStore,
-  replyToThread,
-  seedThreads,
-  setThreadResolved,
-} from './comments-model'
+import { encodedIssueDocument, loadIssueDocument, readIssueThreads, upsertThreadMessage } from '@/lib/task-comments/issue-document'
+import { addThread, threadMap } from './comments-model'
 
-test('pure Yjs comment model seeds, adds, replies, resolves, and notifies subscribers', () => {
-  assert.equal(COMMENT_MARK, 'comment')
-  assert.equal(THREADS_FIELD, 'threads')
-  assert.equal(CommentMark.name, 'comment')
-
+test('Factory updates keep persisted discussion IDs and notify observers only on changes', () => {
   const doc = new Y.Doc()
-  const store = createThreadStore(doc)
-  let notifications = 0
-  const unsubscribe = store.subscribe(() => { notifications++ })
+  const threads = threadMap(doc)
+  assert.equal(threads, doc.getMap('threads'))
+  const origins: unknown[] = []
+  threads.observeDeep((_, transaction) => origins.push(transaction.origin))
 
-  seedThreads(doc, [{
-    id: 't1',
-    author: 'Alice',
-    createdAt: '2026-11-23T00:00:00Z',
-    messages: [{ author: 'Alice', body: 'Seed', at: '2026-11-23T00:00:00Z' }],
-  }])
-  assert.equal(store.isOpen('t1'), true)
+  const at = '2026-11-23T00:00:00Z'
+  const question = { author: 'Bob', authorUserId: 'bob', body: 'Question', at }
+  addThread(doc, { id: 't1', author: 'Bob', authorUserId: 'bob', createdAt: at, messages: [question] }, 'seed')
+  doc.transact(() => threads.get('t1')!.set('resolved', true), 'resolve')
+  const stage = { threadId: 't2', messageId: 'stage-1', author: 'Bot', body: 'Started', at }
+  upsertThreadMessage(doc, stage)
+  upsertThreadMessage(doc, { ...stage, messageId: 'stage-2', body: 'Review' })
+  upsertThreadMessage(doc, { ...stage, body: 'Complete' })
+  upsertThreadMessage(doc, { ...stage, body: 'Complete' })
+  assert.deepEqual(origins, ['seed', 'resolve', 'discussion', 'discussion', 'discussion'])
 
-  addThread(doc, {
-    id: 't2',
-    author: 'Bob',
-    createdAt: '2026-11-23T00:01:00Z',
-    messages: [{ author: 'Bob', body: 'Question', at: '2026-11-23T00:01:00Z' }],
-  }, 'test')
-  assert.equal(replyToThread(doc, 't2', { id: 't2-reply', author: 'Alice', body: 'Answer', at: '2026-11-23T00:02:00Z' }), true)
-  assert.equal(replyToThread(doc, 't2', { id: 't2-reply', author: 'Alice', body: 'Duplicate', at: '2026-11-23T00:02:00Z' }), true)
-  assert.equal(store.getSnapshot().t2.messages.length, 2)
-
-  assert.equal(setThreadResolved(doc, 't2', true), true)
-  assert.equal(store.isOpen('t2'), false)
-  assert.ok(notifications >= 3)
-
-  unsubscribe()
-  store.destroy()
+  const restored = loadIssueDocument(encodedIssueDocument(doc), { type: 'doc' })
+  assert.deepEqual(readIssueThreads(restored), [
+    { id: 't1', author: 'Bob', authorUserId: 'bob', createdAt: at, resolved: true, messages: [{ id: 't1-1', ...question }] },
+    { id: 't2', author: 'Bot', createdAt: at, resolved: false, messages: [
+      { id: 'stage-1', author: 'Bot', body: 'Complete', at },
+      { id: 'stage-2', author: 'Bot', body: 'Review', at },
+    ] },
+  ])
+  restored.destroy()
   doc.destroy()
 })

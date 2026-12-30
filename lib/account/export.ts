@@ -4,21 +4,18 @@ import { and, desc, eq, gt, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db, pool } from '@/lib/db'
 import { accountDataExports } from '@/lib/db/schema'
-import { readBoundedPostgres } from '@/lib/workspace-read-budget'
 import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportArtifacts, scopedAccountExportBotMessages, scopedAccountExportBots, scopedAccountExportTasks,
-  startExportAuthorization,
+  createOwnedPaginator, startExportAuthorization,
 } from '@/lib/tenant-data/export-readers'
 import { streamExportFiles } from './export-files'
 import {
-  createOwnedPaginator,
   encodeExport,
   streamConnectionsSection,
   streamJsonSection,
   streamThreadsSection,
   streamWorkspacesSection,
-  type ExportRow,
 } from './export-sections'
 
 /** How long an emailed download link works. */
@@ -170,20 +167,12 @@ async function* generateAccountExport(
   signal: AbortSignal,
   markMetadataCleanupUnconfirmed: () => void,
 ): AsyncGenerator<Uint8Array> {
-  const userId = scope.userId
   await assertCurrent()
-  const readRows = async <T extends ExportRow = ExportRow>(text: string, values: unknown[]): Promise<T[]> =>
-    (await readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal },
-      client => client.query<T>(text, values),
-      markMetadataCleanupUnconfirmed)).rows
-  const readSnapshot = <T>(read: (client: Parameters<Parameters<typeof readBoundedPostgres>[2]>[0]) => Promise<T>): Promise<T> =>
-    readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal }, read, markMetadataCleanupUnconfirmed, { isolation: 'repeatable read' })
-  const authorization = await startExportAuthorization(scope, database, assertCurrent, { read: readRows, readSnapshot })
-  const checkpoint = async () => { await authorization.checkpoint(); signal.throwIfAborted() }
+  const authorization = await startExportAuthorization(scope, database, assertCurrent, signal, markMetadataCleanupUnconfirmed)
+  const { userId, read: rows, checkpoint } = authorization
   await checkpoint()
-  const rows = (text: string, values: unknown[]) => readRows<ExportRow>(text, values)
   // Account-data sections: the same bounded pagination; the tenant list is unused.
-  const owned = createOwnedPaginator(userId, rows, signal, checkpoint)
+  const owned = createOwnedPaginator(authorization, signal)
 
   yield encodeExport('{"format":"mikka-account-export","version":1,"exportedAt":')
   yield encodeExport(JSON.stringify(now.toISOString()))
@@ -198,27 +187,27 @@ async function* generateAccountExport(
   const [timeZone] = await rows('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId])
   yield encodeExport(`,"timeZone":${JSON.stringify(timeZone ?? null)}`)
   yield* streamWorkspacesSection(userId, signal, markMetadataCleanupUnconfirmed)
-  yield* streamJsonSection('bots', scopedAccountExportBots(scope, database, authorization))
+  yield* streamJsonSection('bots', scopedAccountExportBots(authorization))
   yield* streamJsonSection('agents', owned({
     select: 'id, name, harness, description, instructions, "createdAt"', from: 'agents', where: '"userId"=$1', order: ['"createdAt"', 'id'],
   }, row => [row.createdAt, row.id]))
-  yield* streamThreadsSection(scope, database, authorization)
-  yield* streamJsonSection('botMessages', scopedAccountExportBotMessages(scope, database, authorization))
-  yield* streamJsonSection('tasks', scopedAccountExportTasks(scope, database, authorization))
+  yield* streamThreadsSection(authorization)
+  yield* streamJsonSection('botMessages', scopedAccountExportBotMessages(authorization))
+  yield* streamJsonSection('tasks', scopedAccountExportTasks(authorization))
   yield* streamJsonSection('memory', owned({
     select: 'kind, subject, repository, value, confidence, state, "userEdited", "firstSeenAt", "lastSeenAt", "expiresAt", id', from: 'user_facts',
     where: '"userId"=$1 and state <> \'deleted\'', order: ['"firstSeenAt"', 'id'],
   }, row => [row.firstSeenAt, row.id]), ['id'])
-  yield* streamJsonSection('artifacts', scopedAccountExportArtifacts(scope, database, authorization))
+  yield* streamJsonSection('artifacts', scopedAccountExportArtifacts(authorization))
   yield* streamJsonSection('savedLogins', owned({
     select: 'origin, alt_origins as "altOrigins", username, auth_kind as "authKind", created_at as "createdAt", last_used_at as "lastUsedAt", id', from: 'credentials',
     where: 'user_id=$1 and revoked_at is null', order: ['created_at', 'id'],
   }, row => [row.createdAt, row.id]), ['id'])
-  yield* streamConnectionsSection(userId, rows, owned)
+  yield* streamConnectionsSection(authorization, owned)
   // Files: metadata and bytes carry their tenant reference, and every
   // checkpoint re-reads both the grant and the tenant before more bytes move.
   yield encodeExport(',"files":[')
-  const manifest = yield* streamExportFiles(scope, database, { authorization, signal })
+  const manifest = yield* streamExportFiles(authorization, signal)
   await checkpoint()
   yield encodeExport(`],"fileManifest":${JSON.stringify(manifest)}}`)
 }

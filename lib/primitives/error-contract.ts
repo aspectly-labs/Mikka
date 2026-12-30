@@ -11,79 +11,22 @@
  *   caller strings ever leak into any field of `MikkaErrorContract`.
  * - `primaryAction` is a single object (never an array); `actions` and
  *   `secondaryActions` are forbidden at both type and runtime boundaries.
- * - Pure TypeScript with zero runtime imports so Web, Desktop, iOS, Workers,
+ * - Pure TypeScript with no external runtime dependencies so Web, Desktop, iOS, Workers,
  *   and API routes share one authoritative primitive.
  */
 
-export const MIKKA_ERROR_CODES = [
-  'QUOTA_EXHAUSTED',
-  'CREDITS_EXHAUSTED',
-  'USAGE_BUDGET_EXHAUSTED',
-  'RATE_LIMITED',
-  'MODEL_UNAVAILABLE',
-  'CONTEXT_WINDOW_EXCEEDED',
-  'SUBSCRIPTION_EXPIRED',
-  'SUBSCRIPTION_REFUSED',
-  'AUTH_REQUIRED',
-  'SIGNUP_VERIFICATION_UNAVAILABLE',
-  'SIGNUP_VERIFICATION_FAILED',
-  'AUTH_EMAIL_DELIVERY_UNAVAILABLE',
-  'WORKSPACE_ACCESS_DENIED',
-  'WORKSPACE_SUSPENDED',
-  'RESOURCE_NOT_FOUND',
-  'RESOURCE_CONFLICT',
-  'MESSAGE_TOO_LONG',
-  'VALIDATION_ERROR',
-  'UPSTREAM_UNAVAILABLE',
-  'RUN_EXECUTION_FAILED',
-  'INTERNAL_ERROR',
-] as const
+import { isResetTime, parseRefusalString, resetTime } from './error-input'
 
-type MikkaErrorCode = (typeof MIKKA_ERROR_CODES)[number]
+import {
+  errorCatalog, httpErrorCode, isKnownSource, namedErrors, runFailureCodes, sourceRecovery,
+  type CodeConstraint, type ErrorCode, type Recovery,
+} from './error-catalog'
 
-export const MIKKA_ERROR_CATEGORIES = [
-  'quota',
-  'rate_limit',
-  'model',
-  'auth',
-  'permission',
-  'validation',
-  'upstream',
-  'internal',
-] as const
-
-type MikkaErrorCategory = (typeof MIKKA_ERROR_CATEGORIES)[number]
-
-export const MIKKA_ERROR_HTTP_STATUSES = [
-  400,
-  401,
-  403,
-  404,
-  409,
-  413,
-  429,
-  500,
-  502,
-  503,
-] as const
-
-type MikkaErrorHttpStatus = (typeof MIKKA_ERROR_HTTP_STATUSES)[number]
-
-export const MIKKA_ERROR_ACTION_KINDS = [
-  'none',
-  'retry',
-  'add_credits',
-  'switch_model',
-  'connect_subscription',
-  'open_billing',
-  'sign_in',
-  'upgrade_plan',
-] as const
-
-type MikkaErrorActionKind = (typeof MIKKA_ERROR_ACTION_KINDS)[number]
+type Constraints = typeof errorCatalog
+type ActionKind = Constraints[ErrorCode]['actions'][number]
 
 /** Strictly one typed recovery CTA (or `'none'` when no action is appropriate). */
-type MikkaErrorPrimaryAction<K extends MikkaErrorActionKind = MikkaErrorActionKind> =
+type MikkaErrorPrimaryAction<K extends ActionKind = ActionKind> =
   K extends 'none'
     ? { readonly kind: 'none'; readonly target?: undefined }
     : { readonly kind: K; readonly target?: string }
@@ -105,22 +48,19 @@ interface MikkaErrorContractBase {
   readonly secondaryActions?: never
 }
 
-type Constraints = typeof CODE_CONSTRAINTS
-
 export type MikkaErrorContract = {
-  [Code in MikkaErrorCode]: MikkaErrorContractBase & {
+  [Code in ErrorCode]: MikkaErrorContractBase & {
     readonly code: Code
     readonly category: Constraints[Code]['category']
     readonly httpStatus: Constraints[Code]['statuses'][number]
     readonly retryable: Constraints[Code] extends { retryable: boolean } ? Constraints[Code]['retryable'] : boolean
     readonly primaryAction: MikkaErrorPrimaryAction<Constraints[Code]['actions'][number]>
   }
-}[MikkaErrorCode]
+}[ErrorCode]
 
 export interface MikkaErrorContractOptions {
   /** Workspace context used to choose a single accurate billing/model CTA. */
   personal?: boolean
-  admin?: boolean
   subscribed?: boolean
   upgradeAvailable?: boolean
   workspaceId?: string | null
@@ -138,259 +78,9 @@ export interface MikkaErrorEnvelope {
   readonly errorContract: MikkaErrorContract
 }
 
-const CODE_SET = new Set<string>(MIKKA_ERROR_CODES)
-const CATEGORY_SET = new Set<string>(MIKKA_ERROR_CATEGORIES)
-const HTTP_STATUS_SET = new Set<number>(MIKKA_ERROR_HTTP_STATUSES)
-const ACTION_KIND_SET = new Set<string>(MIKKA_ERROR_ACTION_KINDS)
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const SAFE_RELATIVE_TARGET_RE = /^\/[a-z0-9/_-]{0,120}(?:\?[a-z0-9_=&-]{1,160})?$/i
 const SAFE_SOURCE_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
-
-interface CodeConstraint {
-  readonly category: MikkaErrorCategory
-  readonly statuses: readonly [MikkaErrorHttpStatus, ...MikkaErrorHttpStatus[]]
-  readonly actions: readonly [MikkaErrorActionKind, ...MikkaErrorActionKind[]]
-  readonly retryable?: boolean
-  readonly sources?: readonly string[]
-  readonly sourcesByStatus?: Partial<Record<MikkaErrorHttpStatus, readonly string[]>>
-}
-
-// The first status and action are the canonical defaults. Other entries
-// admit explicit status hints and context-specific recovery actions.
-const CODE_CONSTRAINTS = {
-  QUOTA_EXHAUSTED: {
-    category: 'quota',
-    statuses: [429, 403],
-    actions: ['switch_model', 'add_credits', 'open_billing', 'upgrade_plan', 'connect_subscription', 'none'],
-    sources: [
-      'quota_exhausted', 'quotaUsed', 'run_quota_exceeded', 'usageLimitReached', 'usage_limit_reached',
-      'usage_limit_exceeded', 'usageLimitExceeded',
-    ],
-  },
-  CREDITS_EXHAUSTED: {
-    category: 'quota',
-    statuses: [429, 403],
-    actions: ['add_credits', 'open_billing', 'upgrade_plan', 'switch_model', 'connect_subscription'],
-    retryable: false,
-    sources: [
-      'points_exhausted', 'free_allowance_used', 'verification_required', 'usageCreditsExhausted',
-      'cloud_quota_exhausted', 'cloud_machine_unfunded', 'insufficient_quota', 'quota_exceeded',
-      'payment_required', 'billing_not_active', 'billing_error',
-    ],
-  },
-  USAGE_BUDGET_EXHAUSTED: {
-    category: 'quota',
-    statuses: [403, 429],
-    actions: ['open_billing', 'upgrade_plan', 'none'],
-    retryable: false,
-    sources: [
-      'usage_budget_exhausted', 'billing_hard_limit', 'billing_hard_limit_reached', 'sessionBudgetExceeded',
-    ],
-  },
-  RATE_LIMITED: {
-    category: 'rate_limit',
-    statuses: [429],
-    actions: ['retry', 'upgrade_plan', 'switch_model'],
-    retryable: true,
-    sources: [
-      'SIGNUP_RATE_LIMITED', 'signupRateLimited', 'signInRateLimited', 'subscription_rate_limited',
-      'rateLimited', 'run_rate_limited', 'cloud_rate_limited', 'dataExportRateLimited', 'rateLimitExceeded',
-      'rate_limit', 'rate_limit_error', 'rate_limit_exceeded', 'rate_limit_reached', 'too_many_requests',
-      'resource_exhausted', 'rate_limited',
-    ],
-  },
-  MODEL_UNAVAILABLE: {
-    category: 'model',
-    statuses: [503, 400, 404],
-    actions: ['switch_model', 'connect_subscription', 'retry'],
-    sourcesByStatus: {
-      404: ['modelNotFound', 'model_not_found'],
-      400: [
-        'executionModelUnknown', 'subscription_model_unavailable', 'modelRequired', 'modelRejected',
-        'provider_request_rejected', 'modelProviderMismatch', 'modelProviderPolicyConflict',
-      ],
-      503: [
-        'run_model_unavailable', 'threadModelUnavailable', 'runModelMissing', 'executionHarnessUnavailable',
-        'model_not_available', 'model_unavailable', 'model_deprecated', 'model_retired',
-        'subscription_model_not_reported', 'modelNotReported', 'modelRouteDenied', 'modelPolicyRevoked',
-        'modelRegionUnverified', 'modelPrincipalUnavailable', 'modelPolicyChanged', 'modelPolicyInvalid',
-        'modelTransportActive', 'modelProviderNotConfigured',
-      ],
-    },
-  },
-  CONTEXT_WINDOW_EXCEEDED: {
-    category: 'model',
-    statuses: [413, 400],
-    actions: ['switch_model', 'none'],
-    retryable: false,
-    sources: [
-      'contextWindowExceeded', 'run_context_length_exceeded', 'context_length_exceeded',
-      'context_window_exceeded', 'max_tokens_exceeded', 'prompt_too_long',
-    ],
-  },
-  SUBSCRIPTION_EXPIRED: {
-    category: 'auth',
-    statuses: [401],
-    actions: ['connect_subscription'],
-    retryable: false,
-    sources: [
-      'run_subscription_expired', 'reconnect_required', 'reconnect', 'disconnected', 'pending_auth',
-      'invalid_credential_bundle',
-    ],
-  },
-  SUBSCRIPTION_REFUSED: {
-    category: 'permission',
-    statuses: [403],
-    actions: ['switch_model', 'connect_subscription', 'none'],
-    retryable: false,
-    sources: [
-      'binding_required', 'binding_mismatch', 'stale_binding', 'selectionChanged',
-      'provider_approval_required', 'isolation_required', 'provider_route_unavailable',
-      'runtimeUnavailable', 'provider_access_denied', 'accessDenied',
-      'subscription_local_runtime_unavailable', 'subscription_hosted_runtime_unavailable',
-    ],
-  },
-  AUTH_REQUIRED: {
-    category: 'auth',
-    statuses: [401],
-    actions: ['sign_in'],
-    retryable: false,
-    sources: [
-      'authRequired', 'SESSION_NOT_FRESH', 'unauthorized', 'authentication_error', 'authentication_failed',
-      'invalid_authentication', 'invalidCredentials', 'emailNotVerified', 'EMAIL_NOT_VERIFIED',
-      'INVALID_EMAIL_OR_PASSWORD', 'USER_EMAIL_NOT_FOUND', 'INVALID_PASSWORD',
-      'CREDENTIAL_ACCOUNT_NOT_FOUND', 'desktop_session_expired', 'desktop_session_changed',
-      'web_connection_session_expired', 'web_connection_sign_in_required', 'web_auth_session_expired',
-      'review_auth_required', 'map_auth_required', 'cloud_not_connected', 'cloud_server_revoked',
-      'model_gateway_token_invalid',
-    ],
-  },
-  SIGNUP_VERIFICATION_UNAVAILABLE: {
-    category: 'upstream',
-    statuses: [503],
-    actions: ['retry'],
-    retryable: true,
-    sources: ['turnstileUnavailable', 'turnstile_unavailable'],
-  },
-  SIGNUP_VERIFICATION_FAILED: {
-    category: 'validation',
-    statuses: [400],
-    actions: ['retry'],
-    retryable: true,
-    sources: ['TURNSTILE_REQUIRED', 'TURNSTILE_INVALID', 'turnstileFailed', 'turnstile_failed'],
-  },
-  AUTH_EMAIL_DELIVERY_UNAVAILABLE: {
-    category: 'upstream',
-    statuses: [503],
-    actions: ['retry'],
-    retryable: true,
-    sources: ['emailUnavailable', 'emailDeliveryFailed', 'mail_delivery_unavailable'],
-  },
-  WORKSPACE_ACCESS_DENIED: {
-    category: 'permission',
-    statuses: [403],
-    actions: ['none', 'open_billing', 'sign_in'],
-    retryable: false,
-    sources: [
-      'workspaceAccessDenied', 'run_access_denied', 'cloud_access_denied', 'cloud_scope_missing',
-      'INVALID_ORIGIN', 'permission_error', 'permission_denied', 'access_denied', 'forbidden',
-      'executionAccountUnavailable', 'memberOwnerOnly', 'scheduleAdminRequired',
-      'scheduleWorkspaceAccessDenied', 'teamIssueAccessDenied', 'web_auth_forbidden',
-      'interop_scope_required', 'model_gateway_protocol_mismatch', 'inferenceHookDenied', 'cyberPolicy',
-      'bioPolicy', 'misalignmentPolicyViolation', 'tooManyDenials',
-    ],
-  },
-  WORKSPACE_SUSPENDED: {
-    category: 'permission',
-    statuses: [403],
-    actions: ['none', 'open_billing'],
-    retryable: false,
-    sources: ['workspaceMembershipSuspended'],
-  },
-  RESOURCE_NOT_FOUND: {
-    category: 'validation',
-    statuses: [404],
-    actions: ['none'],
-    retryable: false,
-    sources: [
-      'workspaceNotFound', 'workspace_not_found', 'runNotFound', 'issueNotFound', 'botNotFound',
-      'agentNotFound', 'deviceNotFound', 'projectNotFound', 'teamNotFound', 'not_found', 'not_found_error',
-      'review_not_found', 'map_not_found', 'interop_not_found',
-    ],
-  },
-  RESOURCE_CONFLICT: {
-    category: 'validation',
-    statuses: [409],
-    actions: ['none', 'retry', 'sign_in'],
-    sources: [
-      'runAlreadyActive', 'runNotActive', 'threadWorking', 'issueStale', 'projectStale',
-      'submissionConflict', 'scheduleVersionConflict', 'activeTurnNotSteerable',
-    ],
-  },
-  MESSAGE_TOO_LONG: {
-    category: 'validation',
-    statuses: [413],
-    actions: ['none'],
-    retryable: false,
-    sources: [
-      'messageTooLong', 'personalInstructionsTooLong', 'deviceNameTooLong', 'botNameTooLong',
-      'avatarTooLarge', 'terminal_input_too_large', 'map_too_large', 'map_source_too_large',
-      'model_gateway_body_too_large', 'request_too_large',
-    ],
-  },
-  VALIDATION_ERROR: {
-    category: 'validation',
-    statuses: [400],
-    actions: ['none', 'sign_in', 'retry'],
-    retryable: false,
-    sources: [
-      'DISPOSABLE_EMAIL', 'disposableEmail', 'PASSWORD_TOO_SHORT', 'PASSWORD_TOO_LONG', 'password_length',
-      'passwordTooShort', 'passwordTooLong', 'passwordIncorrect', 'messageRequired', 'validationGeneric',
-      'badRequest', 'bad_request', 'invalid_request', 'invalid_request_error', 'run_invalid_request',
-      'runInvalid', 'cloud_invalid_request', 'interop_invalid_request', 'model_gateway_body_invalid',
-    ],
-  },
-  UPSTREAM_UNAVAILABLE: {
-    category: 'upstream',
-    statuses: [503, 502],
-    actions: ['retry', 'connect_subscription', 'switch_model'],
-    sourcesByStatus: {
-      502: [
-        'run_network_error', 'run_provider_error', 'httpConnectionFailed', 'responseStreamConnectionFailed',
-        'responseStreamDisconnected', 'responseTooManyFailedAttempts', 'connection_error', 'network_error',
-        'provider_error', 'api_error', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTFOUND',
-        'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'ETIMEDOUT', 'ESOCKETTIMEDOUT',
-        'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
-        'ABORT_ERR',
-      ],
-      503: [
-        'backend_unavailable', 'provider_temporarily_unavailable', 'quota_unknown', 'quotaChecking',
-        'retry', 'usage_concurrency_limit', 'usage_cost_unavailable', 'serverOverloaded', 'overloaded',
-        'overloaded_error', 'flexUnavailable', 'policyCapacityUnavailable', 'cloud_unavailable',
-        'run_timeout', 'run_mcp_unavailable', 'subscription_timeout', 'timeout', 'timeout_error',
-        'request_timeout', 'wake_failed', 'wake_start_unconfirmed', 'coordinatorUnavailable',
-      ],
-    },
-  },
-  RUN_EXECUTION_FAILED: {
-    category: 'internal',
-    statuses: [500],
-    actions: ['retry', 'switch_model', 'none'],
-    sources: [
-      'run_failed', 'wake_exhausted', 'model_tool_unavailable', 'subscription_generation_failed',
-      'provider_operation_failed', 'sandboxError', 'threadRollbackFailed',
-    ],
-  },
-  INTERNAL_ERROR: {
-    category: 'internal',
-    statuses: [500],
-    actions: ['none', 'retry'],
-    retryable: false,
-    sources: ['internalServerError', 'internal_server_error', 'server_error'],
-  },
-} as const satisfies Record<MikkaErrorCode, CodeConstraint>
 
 const ALLOWED_CONTRACT_KEYS = new Set([
   'code',
@@ -406,7 +96,9 @@ const ALLOWED_CONTRACT_KEYS = new Set([
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SAFE_PARAM_RE = /^[A-Za-z0-9_.-]{1,128}$/
 
-/** Read an own data property without invoking getters or proxies. */
+const ACTION_KEYS = new Set(['kind', 'target'])
+
+/** Read an own data property without invoking getters. */
 function own(value: unknown, key: string): unknown {
   if (!value || (typeof value !== 'object' && typeof value !== 'function')) return undefined
   try {
@@ -429,174 +121,54 @@ function safeBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined
 }
 
-function safeTarget(target: unknown): string | undefined {
-  if (typeof target !== 'string') return undefined
-  return SAFE_RELATIVE_TARGET_RE.test(target) ? target : undefined
-}
-
-function settingsTarget(section: 'billing' | 'models', workspaceId?: string | null): string {
-  const workspace =
-    typeof workspaceId === 'string' && UUID_RE.test(workspaceId) ? workspaceId.toLowerCase() : null
-  return `/settings?section=${section}${workspace ? `&workspace=${workspace}` : ''}`
-}
-
-/**
- * Normalize a timestamp or Retry-After hint into a strict ISO-8601 UTC string.
- * Rejects arbitrary/untrusted strings so secrets or prose can never pass through.
- */
-export function normalizeResetAt(
-  value: unknown,
-  options: { retryAfter?: unknown; now?: number } = {},
-): string | null {
-  const fromAbsolute = parseAbsoluteResetAt(value)
-  if (fromAbsolute) return fromAbsolute
-  const fromRetryAfter = parseRetryAfter(options.retryAfter, options.now)
-  if (fromRetryAfter) return fromRetryAfter
-  return null
-}
-
-function parseAbsoluteResetAt(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  if (value instanceof Date) {
-    const ms = value.getTime()
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    // Codex RateLimitWindow uses Unix epoch seconds; JS timestamps use milliseconds.
-    if (value >= 1_000_000_000 && value < 1_000_000_000_000) {
-      return new Date(Math.trunc(value * 1000)).toISOString()
-    }
-    if (value >= 1_000_000_000_000 && value < 100_000_000_000_000) {
-      return new Date(Math.trunc(value)).toISOString()
-    }
-    return null
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (trimmed.length > 64 || !ISO_DATETIME_RE.test(trimmed)) return null
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  return null
-}
-
-function parseRetryAfter(value: unknown, now = Date.now()): string | null {
-  if (value === null || value === undefined) return null
-  const base = Number.isFinite(now) ? now : Date.now()
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value <= 0 || value > 365 * 86_400) return null
-    return new Date(base + Math.round(value * 1000)).toISOString()
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed || trimmed.length > 64) return null
-    if (/^\d{1,8}$/.test(trimmed)) {
-      const seconds = Number.parseInt(trimmed, 10)
-      if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 365 * 86_400) return null
-      return new Date(base + seconds * 1000).toISOString()
-    }
-    if (ISO_DATETIME_RE.test(trimmed)) {
-      const ms = Date.parse(trimmed)
-      return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-    }
-    // RFC 9110 IMF-fixdate (e.g. "Wed, 21 Oct 2026 07:28:00 GMT")
-    if (/^[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT$/.test(trimmed)) {
-      const ms = Date.parse(trimmed)
-      return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-    }
-  }
-  return null
-}
-
-function makeAction<K extends MikkaErrorActionKind>(
-  kind: K,
-  target?: string,
-): MikkaErrorPrimaryAction<K> {
-  if (kind === 'none') return { kind: 'none' } as MikkaErrorPrimaryAction<K>
-  const validated = safeTarget(target)
-  return (validated ? { kind, target: validated } : { kind }) as MikkaErrorPrimaryAction<K>
-}
-
-function withOptionalFields(
-  contract: MikkaErrorContract,
-  resetAt: string | null,
-  sourceCode?: string,
-): MikkaErrorContract {
-  const safeSource =
-    sourceCode && KNOWN_SAFE_SOURCE_CODES.has(sourceCode) ? sourceCode : undefined
-  return {
-    ...contract,
-    ...(resetAt !== null ? { resetAt } : {}),
-    ...(safeSource ? { sourceCode: safeSource } : {}),
-  }
-}
-
-/**
- * Runtime contract guard: verifies closed enum values, exact category match,
- * strictly single `primaryAction`, valid ISO `resetAt` if present, and zero
- * extra/leaked properties.
- */
-export function isMikkaErrorContract(value: unknown): value is MikkaErrorContract {
+function hasOnlyFields(value: unknown, allowed: ReadonlySet<string>): value is object {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  let keys: (string | symbol)[]
   try {
-    keys = Reflect.ownKeys(value)
+    return Reflect.ownKeys(value).every(key => typeof key === 'string' && allowed.has(key))
   } catch {
     return false
   }
-  for (const key of keys) {
-    if (typeof key !== 'string' || !ALLOWED_CONTRACT_KEYS.has(key)) return false
-  }
+}
+
+/** Validate and copy only wire fields. Request IDs and field paths belong to the emitting route. */
+function readContract(value: unknown, defaultReset: string | null): MikkaErrorContract | null {
   const code = own(value, 'code')
+  if (typeof code !== 'string' || !Object.hasOwn(errorCatalog, code)) return null
+  if (!hasOnlyFields(value, ALLOWED_CONTRACT_KEYS)) return null
+  const rule: CodeConstraint = errorCatalog[code as ErrorCode]
   const category = own(value, 'category')
   const httpStatus = own(value, 'httpStatus')
   const retryable = own(value, 'retryable')
-  const resetAt = own(value, 'resetAt')
-  const primaryAction = own(value, 'primaryAction')
+  const resetAt = own(value, 'resetAt') ?? defaultReset
   const sourceCode = own(value, 'sourceCode')
   const requestId = own(value, 'requestId')
   const param = own(value, 'param')
 
-  if (typeof code !== 'string' || !CODE_SET.has(code)) return false
-  const constraint: CodeConstraint = CODE_CONSTRAINTS[code as MikkaErrorCode]
-  if (typeof category !== 'string' || !CATEGORY_SET.has(category)) return false
-  if (constraint.category !== category) return false
-  if (typeof httpStatus !== 'number' || !HTTP_STATUS_SET.has(httpStatus)) return false
-  if (!constraint.statuses.includes(httpStatus as MikkaErrorHttpStatus)) return false
-  if (typeof retryable !== 'boolean') return false
-  if (constraint.retryable !== undefined && retryable !== constraint.retryable) return false
-  if (resetAt !== undefined && resetAt !== null) {
-    if (typeof resetAt !== 'string' || !ISO_DATETIME_RE.test(resetAt) || !Number.isFinite(Date.parse(resetAt))) {
-      return false
-    }
-  }
-  if (sourceCode !== undefined) {
-    if (typeof sourceCode !== 'string' || !SAFE_SOURCE_CODE_RE.test(sourceCode)) return false
-    if (!KNOWN_SAFE_SOURCE_CODES.has(sourceCode)) return false
-  }
-  if (requestId !== undefined) {
-    if (typeof requestId !== 'string' || !SAFE_REQUEST_ID_RE.test(requestId)) return false
-  }
-  if (param !== undefined) {
-    if (typeof param !== 'string' || !SAFE_PARAM_RE.test(param)) return false
-  }
-  if (!primaryAction || typeof primaryAction !== 'object' || Array.isArray(primaryAction)) return false
-  let actionKeys: (string | symbol)[]
-  try {
-    actionKeys = Reflect.ownKeys(primaryAction)
-  } catch {
-    return false
-  }
-  for (const key of actionKeys) {
-    if (key !== 'kind' && key !== 'target') return false
-  }
-  const kind = own(primaryAction, 'kind')
-  const target = own(primaryAction, 'target')
-  if (typeof kind !== 'string' || !ACTION_KIND_SET.has(kind)) return false
-  if (!constraint.actions.includes(kind as MikkaErrorActionKind)) return false
-  if (kind === 'none' && target !== undefined) return false
-  if (target !== undefined && (typeof target !== 'string' || !SAFE_RELATIVE_TARGET_RE.test(target))) return false
-  return true
+  if (category !== rule.category) return null
+  if (typeof httpStatus !== 'number' || !rule.statuses.includes(httpStatus)) return null
+  if (typeof retryable !== 'boolean' || (rule.retryable !== undefined && retryable !== rule.retryable)) return null
+  if (resetAt !== null && !isResetTime(resetAt)) return null
+  if (sourceCode !== undefined && (typeof sourceCode !== 'string' || !SAFE_SOURCE_CODE_RE.test(sourceCode) || !isKnownSource(sourceCode))) return null
+  if (requestId !== undefined && (typeof requestId !== 'string' || !SAFE_REQUEST_ID_RE.test(requestId))) return null
+  if (param !== undefined && (typeof param !== 'string' || !SAFE_PARAM_RE.test(param))) return null
+
+  const action = own(value, 'primaryAction')
+  if (!hasOnlyFields(action, ACTION_KEYS)) return null
+  const kind = own(action, 'kind')
+  const target = own(action, 'target')
+  if (typeof kind !== 'string' || !rule.actions.includes(kind)) return null
+  if (target !== undefined && (kind === 'none' || typeof target !== 'string' || !SAFE_RELATIVE_TARGET_RE.test(target))) return null
+  return {
+    code, category, httpStatus, retryable,
+    ...(resetAt !== null ? { resetAt } : {}),
+    primaryAction: target ? { kind, target } : { kind },
+    ...(sourceCode ? { sourceCode } : {}),
+  } as MikkaErrorContract
+}
+
+/** Exact per-code status, category, retry and one-action constraints also apply to embedded contracts. */
+export function isMikkaErrorContract(value: unknown): value is MikkaErrorContract {
+  return readContract(value, null) !== null
 }
 
 /** Additively attach `errorContract` metadata to an existing payload without mutating it. */
@@ -607,788 +179,211 @@ export function attachErrorContract<T extends Record<string, unknown>>(
   return { ...payload, errorContract: contract }
 }
 
-// ---------------------------------------------------------------------------
-// Closed allowlist of recognized legacy / protocol / canonical source codes.
-// Only codes from this closed set can ever be echoed in `sourceCode`.
-// ---------------------------------------------------------------------------
+type Context = Omit<MikkaErrorContractOptions, 'resetAt' | 'retryAfter' | 'now'> & { resetAt: string | null }
 
-// Index only the aliases declared by each canonical contract. A source bound
-// to a particular status overrides the HTTP hint supplied by its caller.
-const ALIAS_BY_SOURCE = new Map<string, { code: MikkaErrorCode; status?: MikkaErrorHttpStatus }>()
-for (const code of MIKKA_ERROR_CODES) {
-  const { sources, sourcesByStatus, statuses }: CodeConstraint = CODE_CONSTRAINTS[code]
-  for (const source of sources ?? []) ALIAS_BY_SOURCE.set(source, { code })
-  for (const status of statuses) {
-    for (const source of sourcesByStatus?.[status] ?? []) ALIAS_BY_SOURCE.set(source, { code, status })
-  }
-}
-
-const KNOWN_SAFE_SOURCE_CODES = new Set<string>([
-  ...MIKKA_ERROR_CODES,
-  ...ALIAS_BY_SOURCE.keys(),
-  // These codes have context-specific recovery rules in classifyKnownCode.
-  'platform_paused',
-  'usage_in_progress',
-  'billing_authorization_revoked',
-  'billing_scope_missing',
-  'billing_owner_missing',
-  'account_unavailable',
-  'billing_unverified',
-  'unavailable',
-  'EMAIL_ALREADY_REGISTERED',
-  'USER_ALREADY_EXISTS',
-  'INVALID_TOKEN',
-  'emailRegistered',
-  'invalid_token',
-  'governance_denied',
-  'apiKeyNotFound',
-  'run_api_key_invalid',
-  'run_credentials_unavailable',
-  'interop_drive_unavailable',
-  'workspace_owner_credits_depleted',
-  'workspace_member_credits_depleted',
-  'workspace_owner_usage_limit_reached',
-  'workspace_member_usage_limit_reached',
-  'credit_balance_too_low',
-  'insufficient_balance',
-  'invalid_api_key',
-])
-
-// ---------------------------------------------------------------------------
-// Strict string-envelope parsing (mirrors lib/chat-failure.ts & lib/chat-balance.ts
-// so tool outputs and arbitrary prose can never spoof a billing/cloud refusal).
-// ---------------------------------------------------------------------------
-
-const REF_SUFFIX_RE = /\s*·\s*ref\s+[A-Za-z0-9_-]{1,128}$/
-const KNOWN_ERROR_PREFIX_RE =
-  /^(?:Error|PaidResourceError|SubscriptionRefusal|CodedError|WorkspaceError|ActionFailureError|CloudServiceError|GovernanceError|ModelAdmissionError|RunFailureError|APIError):\s*/
-const AI_SDK_STREAM_STEP_RE =
-  /^Step "step\/\/@ai-sdk\/workflow@\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?\/\/doStreamStep" failed after \d+ retries:\s*/i
-const COORDINATOR_STEP_RE =
-  /^Step "step\/\/\.\/workflows\/coordinator\/[A-Za-z0-9_./-]+" failed after \d+ retries:\s*/
-const HOOK_FAILED_RE = /^Hook "[a-z][a-z0-9_.-]*" failed:\s*/
-const BALANCE_REFUSAL_RE =
-  /^Insufficient Balance(?: \(request_id:\s*[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\))?$/i
-const CODE_WITH_DETAIL_RE = /^([A-Za-z][A-Za-z0-9_.:-]{0,63})(?: \(([a-z][a-z0-9_]{0,63})\))?$/
-
-interface ParsedStringCode {
-  code: string
-  detail?: string
-  isApiBalance?: boolean
-}
-
-function parseRefusalString(raw: string): ParsedStringCode | null {
-  const firstLine = raw.split('\n').find((part) => part.trim())?.trim()
-  if (!firstLine || firstLine.length > 512) return null
-  const withoutRef = firstLine.replace(REF_SUFFIX_RE, '').trim()
-  // Check exact AI SDK stream step balance refusal first (never loose substring match).
-  const afterStreamStep = withoutRef.replace(AI_SDK_STREAM_STEP_RE, '').trim()
-  if (BALANCE_REFUSAL_RE.test(afterStreamStep)) {
-    return { code: 'insufficient_balance', isApiBalance: true }
-  }
-  const stripped = afterStreamStep
-    .replace(COORDINATOR_STEP_RE, '')
-    .replace(HOOK_FAILED_RE, '')
-    .replace(KNOWN_ERROR_PREFIX_RE, '')
-    .trim()
-  const match = CODE_WITH_DETAIL_RE.exec(stripped)
-  if (!match) return null
-  const candidate = match[1]
-  if (!KNOWN_SAFE_SOURCE_CODES.has(candidate)) return null
-  return { code: candidate, ...(match[2] ? { detail: match[2] } : {}) }
-}
-
-// ---------------------------------------------------------------------------
-// Context extraction & canonical code classification
-// ---------------------------------------------------------------------------
-
-interface ResolvedContext {
-  personal?: boolean
-  admin?: boolean
-  subscribed?: boolean
-  upgradeAvailable?: boolean
-  workspaceId?: string | null
-  resetAt: string | null
-  status?: number
-}
-
-function resolveContext(input: unknown, options: MikkaErrorContractOptions = {}): ResolvedContext {
-  const personal = options.personal ?? safeBoolean(own(input, 'personal'))
-  const admin = options.admin ?? safeBoolean(own(input, 'admin'))
-  const subscribed = options.subscribed ?? safeBoolean(own(input, 'subscribed'))
-  const upgradeAvailable = options.upgradeAvailable ?? safeBoolean(own(input, 'upgradeAvailable'))
-  const workspaceId =
-    options.workspaceId ?? safeString(own(input, 'workspaceId'), 64) ?? null
-
-  const primaryWindow = own(input, 'primary')
-  const secondaryWindow = own(input, 'secondary')
-  const paused = own(input, 'paused')
-  const rawReset =
-    options.resetAt ??
+function resolveContext(input: unknown, options: MikkaErrorContractOptions): Context {
+  const absolute = options.resetAt ??
     own(input, 'resetAt') ??
     own(input, 'resetsAt') ??
     own(input, 'quotaResetsAt') ??
-    own(paused, 'resetsAt') ??
-    own(primaryWindow, 'resetsAt') ??
-    own(secondaryWindow, 'resetsAt')
-
-  const rawRetryAfter =
-    options.retryAfter ??
-    own(input, 'retryAfter') ??
-    own(input, 'retryAfterSeconds')
-
-  const resetAt = normalizeResetAt(rawReset, {
-    retryAfter: rawRetryAfter,
-    now: options.now,
-  })
-
-  const status =
-    options.status ??
-    safeNumber(own(input, 'httpStatus')) ??
-    safeNumber(own(input, 'statusCode')) ??
-    safeNumber(own(input, 'status'))
-
-  return { personal, admin, subscribed, upgradeAvailable, workspaceId, resetAt, status }
+    own(own(input, 'paused'), 'resetsAt') ??
+    own(own(input, 'primary'), 'resetsAt') ??
+    own(own(input, 'secondary'), 'resetsAt')
+  const retryAfter = options.retryAfter ?? own(input, 'retryAfter') ?? own(input, 'retryAfterSeconds')
+  return {
+    personal: options.personal ?? safeBoolean(own(input, 'personal')),
+    subscribed: options.subscribed ?? safeBoolean(own(input, 'subscribed')),
+    upgradeAvailable: options.upgradeAvailable ?? safeBoolean(own(input, 'upgradeAvailable')),
+    workspaceId: options.workspaceId ?? safeString(own(input, 'workspaceId'), 64),
+    resetAt: resetTime(absolute, retryAfter, options.now),
+    status: options.status ??
+      safeNumber(own(input, 'httpStatus')) ??
+      safeNumber(own(input, 'statusCode')) ??
+      safeNumber(own(input, 'status')),
+  }
 }
 
-function classifyCanonicalCode(
-  code: MikkaErrorCode,
-  ctx: ResolvedContext,
-  sourceCode?: string,
-): MikkaErrorContract {
-  const constraint: CodeConstraint = CODE_CONSTRAINTS[code]
-  const { category, statuses, actions } = constraint
-  const httpStatus = statuses.find(status => status === ctx.status) ?? statuses[0]
-  const retryable = constraint.retryable ?? (code === 'UPSTREAM_UNAVAILABLE' || code === 'RUN_EXECUTION_FAILED')
+function settingsTarget(section: 'billing' | 'models', workspaceId?: string | null): string {
+  const workspace =
+    typeof workspaceId === 'string' && UUID_RE.test(workspaceId) ? workspaceId.toLowerCase() : null
+  return `/settings?section=${section}${workspace ? `&workspace=${workspace}` : ''}`
+}
+
+function recoveryTarget(kind: string, ctx: Context): string | undefined {
+  switch (kind) {
+    case 'upgrade_plan':
+    case 'open_billing':
+    case 'add_credits':
+      return settingsTarget('billing', ctx.workspaceId)
+    case 'switch_model':
+    case 'connect_subscription':
+      return settingsTarget('models', ctx.workspaceId)
+    case 'sign_in':
+      return '/sign-in'
+  }
+}
+
+/** Project every recovery through one canonical contract. Explicit source rules outrank ambient hints. */
+function project(choice: Recovery, ctx: Context, sourceCode?: string): MikkaErrorContract {
+  const { code } = choice
+  const rule: CodeConstraint = errorCatalog[code]
+  const { category, statuses, actions } = rule
+  const httpStatus = choice.status ?? statuses.find(status => status === ctx.status) ?? statuses[0]
+  const retryable = choice.retryable ?? rule.retryable ?? (code === 'UPSTREAM_UNAVAILABLE' || code === 'RUN_EXECUTION_FAILED')
   const resetAt = category === 'quota' || code === 'RATE_LIMITED' || code === 'UPSTREAM_UNAVAILABLE'
     ? ctx.resetAt
     : null
 
   let kind = actions[0]
-  if (ctx.upgradeAvailable && (code === 'QUOTA_EXHAUSTED' || code === 'RATE_LIMITED')) {
+  if (choice.action) {
+    kind = choice.action
+  } else if (ctx.upgradeAvailable && (code === 'QUOTA_EXHAUSTED' || code === 'RATE_LIMITED')) {
     kind = 'upgrade_plan'
   } else if (ctx.personal === false && (code === 'QUOTA_EXHAUSTED' || code === 'CREDITS_EXHAUSTED')) {
     kind = 'open_billing'
   }
-
-  let target: string | undefined
-  switch (kind) {
-    case 'upgrade_plan':
-    case 'open_billing':
-    case 'add_credits':
-      target = settingsTarget('billing', ctx.workspaceId)
-      break
-    case 'switch_model':
-    case 'connect_subscription':
-      target = settingsTarget('models', ctx.workspaceId)
-      break
-    case 'sign_in':
-      target = '/sign-in'
-      break
-  }
-
-  // The indexed constraint and its code form one member of the discriminated union.
-  const primaryAction = makeAction(kind, target)
-  return withOptionalFields(
-    { code, category, httpStatus, retryable, primaryAction } as MikkaErrorContract,
-    resetAt,
-    sourceCode,
-  )
+  const target = choice.target ?? recoveryTarget(kind, ctx)
+  return {
+    code, category, httpStatus, retryable,
+    primaryAction: target ? { kind, target } : { kind },
+    ...(resetAt !== null ? { resetAt } : {}),
+    ...(sourceCode && isKnownSource(sourceCode) ? { sourceCode } : {}),
+  } as MikkaErrorContract
 }
 
-function classifyKnownCode(
-  code: string,
-  detail: string | undefined,
-  ctx: ResolvedContext,
-): MikkaErrorContract | null {
-  if (CODE_SET.has(code)) {
-    return classifyCanonicalCode(code as MikkaErrorCode, ctx, code)
-  }
-  const alias = ALIAS_BY_SOURCE.get(code)
-  if (alias) {
-    const context = alias.status === undefined ? ctx : { ...ctx, status: alias.status }
-    return classifyCanonicalCode(alias.code, context, code)
-  }
-
-  const billing = settingsTarget('billing', ctx.workspaceId)
-  const models = settingsTarget('models', ctx.workspaceId)
-
-  // --- Governance details ---
-  if (code === 'governance_denied') {
-    if (detail === 'seat_limit' || detail === 'feature_unavailable' || detail === 'template_limit') {
-      return withOptionalFields(
-        {
-          code: 'QUOTA_EXHAUSTED',
-          category: 'quota',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('upgrade_plan', billing),
-        },
-        ctx.resetAt,
-        code,
-      )
-    }
-    if (detail === 'not_found') return classifyCanonicalCode('RESOURCE_NOT_FOUND', ctx, code)
-    if (detail === 'invalid_request') return classifyCanonicalCode('VALIDATION_ERROR', ctx, code)
-    return classifyCanonicalCode('WORKSPACE_ACCESS_DENIED', ctx, code)
-  }
-
-  // --- run_credentials_unavailable details ---
-  if (code === 'run_credentials_unavailable') {
-    if (detail === 'quota_exhausted') {
-      return classifyCanonicalCode('QUOTA_EXHAUSTED', ctx, code)
-    }
-    if (
-      detail === 'credential_expired' ||
-      detail === 'credential_missing' ||
-      detail === 'native_credentials'
-    ) {
-      return classifyCanonicalCode('SUBSCRIPTION_EXPIRED', ctx, code)
-    }
-    return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', ctx, code)
-  }
-
-  // --- interop_drive_unavailable detail ---
-  if (code === 'interop_drive_unavailable') {
-    if (detail === 'file_too_large') {
-      return classifyCanonicalCode('MESSAGE_TOO_LONG', ctx, code)
-    }
-    return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', ctx, code)
-  }
-
-  switch (code) {
-    // --- Quota / usage limits ---
-    case 'workspace_owner_usage_limit_reached':
-      return withOptionalFields(
-        {
-          code: 'QUOTA_EXHAUSTED',
-          category: 'quota',
-          httpStatus: 429,
-          retryable: false,
-          primaryAction: makeAction('open_billing', billing),
-        },
-        ctx.resetAt,
-        code,
-      )
-
-    case 'workspace_member_usage_limit_reached':
-      return withOptionalFields(
-        {
-          code: 'QUOTA_EXHAUSTED',
-          category: 'quota',
-          httpStatus: 429,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        ctx.resetAt,
-        code,
-      )
-
-    // --- Credits / Mikka points / API balance ---
-    case 'workspace_owner_credits_depleted':
-    case 'workspace_member_credits_depleted':
-      return withOptionalFields(
-        {
-          code: 'CREDITS_EXHAUSTED',
-          category: 'quota',
-          httpStatus: 429,
-          retryable: false,
-          primaryAction: makeAction('open_billing', billing),
-        },
-        ctx.resetAt,
-        code,
-      )
-
-    case 'insufficient_balance':
-    case 'credit_balance_too_low':
-      return withOptionalFields(
-        {
-          code: 'CREDITS_EXHAUSTED',
-          category: 'quota',
-          httpStatus: 429,
-          retryable: false,
-          primaryAction: makeAction('switch_model', models),
-        },
-        ctx.resetAt,
-        code,
-      )
-
-    // --- Subscription refused / account or key misconfigured ---
-    case 'account_unavailable':
-    case 'unavailable':
-    case 'billing_unverified':
-    case 'apiKeyNotFound':
-    case 'run_api_key_invalid':
-    case 'invalid_api_key':
-      return withOptionalFields(
-        {
-          code: 'SUBSCRIPTION_REFUSED',
-          category: 'permission',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('connect_subscription', models),
-        },
-        null,
-        code,
-      )
-
-    // --- Auth / session required ---
-    case 'INVALID_TOKEN':
-    case 'invalid_token':
-      if (ctx.status === 401) return classifyCanonicalCode('AUTH_REQUIRED', ctx, code)
-      return withOptionalFields(
-        {
-          code: 'VALIDATION_ERROR',
-          category: 'validation',
-          httpStatus: 400,
-          retryable: false,
-          primaryAction:
-            detail === 'password_reset'
-              ? makeAction('retry', '/forgot-password')
-              : makeAction('none'),
-        },
-        null,
-        code,
-      )
-
-    // --- Workspace access denied / suspended / billing permissions ---
-    case 'billing_authorization_revoked':
-    case 'billing_scope_missing':
-    case 'billing_owner_missing':
-      return withOptionalFields(
-        {
-          code: 'WORKSPACE_ACCESS_DENIED',
-          category: 'permission',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('open_billing', billing),
-        },
-        null,
-        code,
-      )
-
-    // --- Conflicts ---
-    case 'EMAIL_ALREADY_REGISTERED':
-    case 'USER_ALREADY_EXISTS':
-    case 'emailRegistered':
-      return withOptionalFields(
-        {
-          code: 'RESOURCE_CONFLICT',
-          category: 'validation',
-          httpStatus: 409,
-          retryable: false,
-          primaryAction: makeAction('sign_in', '/sign-in'),
-        },
-        null,
-        code,
-      )
-
-    case 'usage_in_progress':
-      return withOptionalFields(
-        {
-          code: 'RESOURCE_CONFLICT',
-          category: 'validation',
-          httpStatus: 409,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        null,
-        code,
-      )
-
-    // --- Upstream / transient / provider unavailable ---
-    case 'platform_paused':
-      return withOptionalFields(
-        {
-          code: 'UPSTREAM_UNAVAILABLE',
-          category: 'upstream',
-          httpStatus: 503,
-          retryable: false,
-          primaryAction: ctx.subscribed
-            ? makeAction('switch_model', models)
-            : makeAction('connect_subscription', models),
-        },
-        ctx.resetAt,
-        code,
-      )
-
-    default:
-      return null
-  }
+function fromSource(code: string | undefined, ctx: Context, detail?: string): MikkaErrorContract | null {
+  const rule = code && sourceRecovery(code, ctx, detail)
+  return rule ? project(rule, ctx, code) : null
 }
 
-function extractCodexErrorInfo(value: unknown, ctx: ResolvedContext): MikkaErrorContract | null {
-  if (typeof value === 'string') {
-    return classifyKnownCode(value, undefined, ctx)
-  }
+function fromText(text: string | undefined, ctx: Context, detail?: string): MikkaErrorContract | null {
+  const parsed = text && parseRefusalString(text)
+  return parsed ? fromSource(parsed.code, ctx, detail ?? parsed.detail) : null
+}
+
+function codexFailure(value: unknown, ctx: Context): MikkaErrorContract | null {
+  if (typeof value === 'string') return fromSource(value, ctx)
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  // Tagged union variant like { httpConnectionFailed: { httpStatusCode: 503 } }
+  // A tagged transport error with a known status carries the status's semantics.
   for (const variant of [
     'httpConnectionFailed',
     'responseStreamConnectionFailed',
     'responseStreamDisconnected',
     'responseTooManyFailedAttempts',
     'activeTurnNotSteerable',
-  ] as const) {
+  ]) {
     const inner = own(value, variant)
-    if (inner !== undefined) {
-      const innerStatus = safeNumber(own(inner, 'httpStatusCode'))
-      if (variant !== 'activeTurnNotSteerable' && innerStatus !== undefined) {
-        const byStatus = classifyHttpStatus(innerStatus, { ...ctx, status: innerStatus }, variant)
-        if (byStatus) return byStatus
-      }
-      return classifyKnownCode(variant, undefined, { ...ctx, status: innerStatus ?? ctx.status })
-    }
+    if (inner === undefined) continue
+    const status = safeNumber(own(inner, 'httpStatusCode'))
+    const context = { ...ctx, status: status ?? ctx.status }
+    const code = status !== undefined && variant !== 'activeTurnNotSteerable' && httpErrorCode(status)
+    return code ? project({ code }, context, variant) : fromSource(variant, context)
   }
-  // ModelProviderError tagged union: { type: 'modelProviderNotConfigured', ... }
-  const type = safeString(own(value, 'type'), 80)
-  if (type) return classifyKnownCode(type, undefined, ctx)
-  return null
+  return fromSource(safeString(own(value, 'type'), 80), ctx)
 }
 
-function classifyChatFailureShape(input: unknown, ctx: ResolvedContext): MikkaErrorContract | null {
-  const kind = safeString(own(input, 'kind'), 32)
-  if (!kind) return null
-  if (kind === 'hosted') {
-    const code = safeString(own(input, 'code'), 64)
-    return code ? classifyKnownCode(code, undefined, ctx) : null
-  }
-  if (kind === 'subscription') {
-    const notice = safeString(own(input, 'notice'), 64)
-    return notice ? classifyKnownCode(notice, undefined, ctx) : null
-  }
-  if (kind === 'wake') {
-    const code = safeString(own(input, 'code'), 64)
-    return code ? classifyKnownCode(code, undefined, ctx) : null
-  }
-  if (kind === 'failed') {
-    const cloudCode = safeString(own(input, 'cloudCode'), 64)
-    if (cloudCode) {
-      const mapped = classifyKnownCode(cloudCode, undefined, ctx)
-      if (mapped) return mapped
-    }
-    const reason = safeString(own(input, 'reason'), 32)
-    if (reason === 'balance') {
-      return classifyKnownCode('insufficient_balance', undefined, ctx)
-    }
-    if (reason === 'modelRequired') {
-      return classifyKnownCode('modelRequired', undefined, ctx)
-    }
-    if (reason === 'tools') {
-      return classifyKnownCode('model_tool_unavailable', undefined, ctx)
-    }
-    // Check structured failureDetails if attached on ChatFailure
-    const details = own(input, 'failureDetails')
-    if (details) {
-      const fromDetails = classifyRunFailureShape(details, ctx)
-      if (fromDetails) return fromDetails
-    }
-    return classifyCanonicalCode('RUN_EXECUTION_FAILED', ctx)
-  }
-  return null
-}
-
-function classifyRunFailureShape(input: unknown, ctx: ResolvedContext): MikkaErrorContract | null {
+function runFailure(input: unknown, ctx: Context): MikkaErrorContract | null {
   if (own(input, 'schemaVersion') !== 1) return null
-  const code = safeString(own(input, 'code'), 80)
-  const detail = safeString(own(input, 'detail'), 80)
-  const status = safeNumber(own(input, 'status')) ?? ctx.status
-  const nextCtx = { ...ctx, status }
-  if (code) {
-    const byCode = classifyKnownCode(code, detail, nextCtx)
-    if (byCode) return byCode
-  }
+  const context = { ...ctx, status: safeNumber(own(input, 'status')) ?? ctx.status }
+  const known = fromSource(safeString(own(input, 'code'), 80), context, safeString(own(input, 'detail'), 80))
+  if (known) return known
   const category = safeString(own(input, 'category'), 32)
-  switch (category) {
-    case 'subscription':
-      return classifyCanonicalCode('SUBSCRIPTION_EXPIRED', nextCtx)
-    case 'api_key':
-      return classifyKnownCode('run_api_key_invalid', undefined, nextCtx)
-    case 'quota':
-      return classifyCanonicalCode('QUOTA_EXHAUSTED', nextCtx)
-    case 'rate_limit':
-      return classifyCanonicalCode('RATE_LIMITED', nextCtx)
-    case 'invalid_request':
-      return classifyCanonicalCode('VALIDATION_ERROR', nextCtx)
-    case 'access_denied':
-      return classifyCanonicalCode('WORKSPACE_ACCESS_DENIED', nextCtx)
-    case 'model_unavailable':
-      return classifyCanonicalCode('MODEL_UNAVAILABLE', nextCtx)
-    case 'context_length':
-      return classifyCanonicalCode('CONTEXT_WINDOW_EXCEEDED', nextCtx)
-    case 'timeout':
-    case 'network':
-    case 'provider':
-      return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', nextCtx)
-    case 'internal':
-      return classifyCanonicalCode('RUN_EXECUTION_FAILED', nextCtx)
-    default:
-      return null
+  if (category === 'api_key') return fromSource('run_api_key_invalid', context)
+  const code = category && runFailureCodes.get(category)
+  return code ? project({ code }, context) : null
+}
+
+function chatFailure(input: unknown, ctx: Context): MikkaErrorContract | null {
+  const kind = own(input, 'kind')
+  if (kind === 'hosted' || kind === 'wake') return fromSource(safeString(own(input, 'code'), 64), ctx)
+  if (kind === 'subscription') return fromSource(safeString(own(input, 'notice'), 64), ctx)
+  if (kind !== 'failed') return null
+  const cloud = fromSource(safeString(own(input, 'cloudCode'), 64), ctx)
+  if (cloud) return cloud
+  switch (own(input, 'reason')) {
+    case 'balance': return fromSource('insufficient_balance', ctx)
+    case 'modelRequired': return fromSource('modelRequired', ctx)
+    case 'tools': return fromSource('model_tool_unavailable', ctx)
+    default: return runFailure(own(input, 'failureDetails'), ctx) ?? project({ code: 'RUN_EXECUTION_FAILED' }, ctx)
   }
 }
 
-function classifyAuthRecoveryShape(input: unknown, ctx: ResolvedContext): MikkaErrorContract | null {
+function authRecovery(input: unknown, ctx: Context): MikkaErrorContract | null {
   if (own(input, 'ok') !== false) return null
-  const error = safeString(own(input, 'error'), 64)
-  if (!error) return null
+  const error = own(input, 'error')
   switch (error) {
+    case 'unavailable': return fromSource('AUTH_EMAIL_DELIVERY_UNAVAILABLE', ctx)
+    case 'failed': return project({ code: 'INTERNAL_ERROR' }, ctx)
     case 'rate_limited':
-      return classifyCanonicalCode('RATE_LIMITED', ctx, 'rate_limited')
     case 'invalid_token':
-      return classifyKnownCode('invalid_token', undefined, ctx)
     case 'password_length':
-      return classifyKnownCode('password_length', undefined, ctx)
-    case 'unavailable':
-      return classifyCanonicalCode('AUTH_EMAIL_DELIVERY_UNAVAILABLE', ctx, 'AUTH_EMAIL_DELIVERY_UNAVAILABLE')
     case 'turnstile_failed':
-      return classifyCanonicalCode('SIGNUP_VERIFICATION_FAILED', ctx, 'turnstile_failed')
     case 'turnstile_unavailable':
-      return classifyCanonicalCode('SIGNUP_VERIFICATION_UNAVAILABLE', ctx, 'turnstile_unavailable')
     case 'invalid_request':
-      return classifyCanonicalCode('VALIDATION_ERROR', ctx, 'invalid_request')
-    case 'failed':
-      return classifyCanonicalCode('INTERNAL_ERROR', ctx)
-    default:
-      return null
+      return fromSource(error, ctx)
+    default: return null
   }
 }
 
-function classifyQuotaViewOrEventShape(input: unknown, ctx: ResolvedContext): MikkaErrorContract | null {
-  // run_quota_paused coordinator event payload or ThreadQuotaView.paused or UsageLimit
-  const reason = safeString(own(input, 'reason'), 64)
-  if (reason === 'quota_exhausted') {
-    return classifyCanonicalCode('QUOTA_EXHAUSTED', ctx, 'quota_exhausted')
-  }
+function quotaFailure(input: unknown, ctx: Context): MikkaErrorContract | null {
+  // Coordinator pause event, ThreadQuotaView, UsageLimit, or Codex RateLimitSnapshot.
   const paused = own(input, 'paused')
-  if (paused && typeof paused === 'object' && !Array.isArray(paused) && safeString(own(paused, 'runId'), 128)) {
-    return classifyCanonicalCode('QUOTA_EXHAUSTED', ctx, 'quota_exhausted')
+  const provider = own(input, 'provider')
+  if (own(input, 'reason') === 'quota_exhausted'
+    || (paused && typeof paused === 'object' && !Array.isArray(paused) && safeString(own(paused, 'runId'), 128))
+    || (Array.isArray(own(input, 'pausedThreadIds')) && (provider === 'claude' || provider === 'codex'))) {
+    return fromSource('quota_exhausted', ctx)
   }
-  const pausedThreadIds = own(input, 'pausedThreadIds')
-  const provider = safeString(own(input, 'provider'), 32)
-  if (Array.isArray(pausedThreadIds) && (provider === 'claude' || provider === 'codex')) {
-    return classifyCanonicalCode('QUOTA_EXHAUSTED', ctx, 'quota_exhausted')
-  }
-  // Codex RateLimitSnapshot
-  const reachedType = safeString(own(input, 'rateLimitReachedType'), 64)
-  if (reachedType) {
-    return classifyKnownCode(reachedType, undefined, ctx)
-  }
-  return null
-}
-
-function cloneValidContract(
-  contract: MikkaErrorContract,
-  resetAtOverride: string | null,
-): MikkaErrorContract {
-  const effectiveResetAt =
-    contract.resetAt !== undefined && contract.resetAt !== null ? contract.resetAt : resetAtOverride
-  const action =
-    contract.primaryAction.kind === 'none'
-      ? { kind: 'none' as const }
-      : contract.primaryAction.target
-        ? { kind: contract.primaryAction.kind, target: contract.primaryAction.target }
-        : { kind: contract.primaryAction.kind }
-  return {
-    code: contract.code,
-    category: contract.category,
-    httpStatus: contract.httpStatus,
-    retryable: contract.retryable,
-    ...(effectiveResetAt !== null ? { resetAt: effectiveResetAt } : {}),
-    primaryAction: action,
-    ...(contract.sourceCode ? { sourceCode: contract.sourceCode } : {}),
-  } as MikkaErrorContract
+  return fromSource(safeString(own(input, 'rateLimitReachedType'), 64), ctx)
 }
 
 const MAX_ENVELOPE_DEPTH = 6
 
-/**
- * Normalize an existing Mikka or Codex refusal payload onto `MikkaErrorContract`.
- * Returns `null` when the input is not a recognized refusal (e.g. `null`,
- * `'ready'`, `{ ok: true }`, `{ working: true }`, or unrecognized free text).
- */
-export function normalizeLegacyRefusal(
-  input: unknown,
-  options: MikkaErrorContractOptions = {},
-): MikkaErrorContract | null {
-  return normalizeLegacyRefusalInternal(input, options, 0, new Set())
-}
-
-function normalizeLegacyRefusalInternal(
+function resolve(
   input: unknown,
   options: MikkaErrorContractOptions,
   depth: number,
   seen: Set<object>,
 ): MikkaErrorContract | null {
   if (input === null || input === undefined || depth > MAX_ENVELOPE_DEPTH) return null
-
   const ctx = resolveContext(input, options)
-
-  // Already a valid MikkaErrorContract
-  if (isMikkaErrorContract(input)) {
-    return cloneValidContract(input, ctx.resetAt)
-  }
-
-  // Raw string refusal/code
-  if (typeof input === 'string') {
-    const parsed = parseRefusalString(input)
-    if (!parsed) return null
-    if (parsed.isApiBalance) return classifyKnownCode('insufficient_balance', undefined, ctx)
-    return classifyKnownCode(parsed.code, parsed.detail, ctx)
-  }
-
+  if (typeof input === 'string') return fromText(input, ctx)
   if (typeof input !== 'object' || Array.isArray(input)) return null
-  if (seen.has(input)) return null
+
+  const contract = readContract(input, ctx.resetAt)
+  if (contract) return contract
+  if (seen.has(input) || own(input, 'working') === true || own(input, 'ok') === true) return null
   seen.add(input)
 
-  // Working / healthy states are never refusals
-  if (own(input, 'working') === true || own(input, 'ok') === true) return null
-
-  // Embedded additive errorContract (e.g. APIError.body.errorContract or response envelope)
-  const embedded = own(input, 'errorContract')
-  if (isMikkaErrorContract(embedded)) {
-    return cloneValidContract(embedded, ctx.resetAt)
+  const embedded = readContract(own(input, 'errorContract'), ctx.resetAt)
+  if (embedded) return embedded
+  // Better Auth and HTTP wrappers propagate only the status and normalized time hints.
+  function nested(value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    return resolve(value, { ...options, status: ctx.status, resetAt: ctx.resetAt ?? options.resetAt }, depth + 1, seen)
   }
-
-  // Better Auth APIError / HTTP wrapper with `.body`
   const body = own(input, 'body')
   if (body && typeof body === 'object' && !Array.isArray(body)) {
-    const bodyContract = own(body, 'errorContract')
-    if (isMikkaErrorContract(bodyContract)) {
-      return cloneValidContract(bodyContract, ctx.resetAt)
-    }
-    const fromBody = normalizeLegacyRefusalInternal(
-      body,
-      {
-        ...options,
-        status: ctx.status,
-        resetAt: ctx.resetAt ?? options.resetAt,
-      },
-      depth + 1,
-      seen,
-    )
-    if (fromBody) return fromBody
+    const bodyError = readContract(own(body, 'errorContract'), ctx.resetAt) ?? nested(body)
+    if (bodyError) return bodyError
   }
 
-  // ChatFailure shape (`{ kind: 'hosted' | 'subscription' | 'wake' | 'failed', ... }`)
-  const fromChat = classifyChatFailureShape(input, ctx)
-  if (fromChat) return fromChat
-
-  // RunFailure shape (`schemaVersion: 1`) or RunFailureError (`failureDetails`)
-  const fromRunFailure = classifyRunFailureShape(input, ctx)
-  if (fromRunFailure) return fromRunFailure
-  const nestedDetails = own(input, 'failureDetails')
-  if (nestedDetails) {
-    const fromNestedDetails = classifyRunFailureShape(nestedDetails, ctx)
-    if (fromNestedDetails) return fromNestedDetails
-  }
-
-  // AuthRecoveryResult failure (`{ ok: false, error, retryAfter? }`)
-  const fromAuthRecovery = classifyAuthRecoveryShape(input, ctx)
-  if (fromAuthRecovery) return fromAuthRecovery
-
-  // Quota paused event / ThreadQuotaView / UsageLimit / Codex RateLimitSnapshot
-  const fromQuota = classifyQuotaViewOrEventShape(input, ctx)
-  if (fromQuota) return fromQuota
-
-  // Codex TurnError / ErrorNotification (`{ codexErrorInfo }` or `{ error: TurnError }`)
-  const codexInfo = own(input, 'codexErrorInfo')
-  if (codexInfo !== undefined) {
-    const fromCodex = extractCodexErrorInfo(codexInfo, ctx)
-    if (fromCodex) return fromCodex
-  }
-  const directCodex = extractCodexErrorInfo(input, ctx)
-  if (directCodex) return directCodex
-
-  // Direct coded object: CodedError, PaidResourceError, SubscriptionRefusal,
-  // WorkspaceError, ActionFailureError, CloudServiceError, GovernanceError,
-  // ModelAdmissionError, ActionFailure `{ error: ActionErrorCode }`, JSON `{ code }`
+  // Preserve precedence when the same response also carries generic code or message fields.
+  const tagged = chatFailure(input, ctx)
+    ?? runFailure(input, ctx)
+    ?? runFailure(own(input, 'failureDetails'), ctx)
+    ?? authRecovery(input, ctx)
+    ?? quotaFailure(input, ctx)
+    ?? codexFailure(own(input, 'codexErrorInfo'), ctx)
+    ?? codexFailure(input, ctx)
+  if (tagged) return tagged
   const detail = safeString(own(input, 'detail'), 64)
-  const directCode =
-    safeString(own(input, 'code'), 80) ??
-    (typeof own(input, 'error') === 'string' ? safeString(own(input, 'error'), 80) : undefined)
-  if (directCode) {
-    const parsedDirect = parseRefusalString(directCode)
-    if (parsedDirect) {
-      const mapped = classifyKnownCode(parsedDirect.code, detail ?? parsedDirect.detail, ctx)
-      if (mapped) return mapped
-    }
-  }
-
-  // Nested `{ error: { ... } }` envelope (e.g. ErrorNotification / API JSON error)
-  const nestedError = own(input, 'error')
-  if (nestedError && typeof nestedError === 'object' && !Array.isArray(nestedError)) {
-    const fromNested = normalizeLegacyRefusalInternal(
-      nestedError,
-      {
-        ...options,
-        status: ctx.status,
-        resetAt: ctx.resetAt ?? options.resetAt,
-      },
-      depth + 1,
-      seen,
-    )
-    if (fromNested) return fromNested
-  }
-
-  // Error.message carrying a recognized refusal/coded string (never copies prose)
-  const message = safeString(own(input, 'message'), 512)
-  if (message) {
-    const parsedMessage = parseRefusalString(message)
-    if (parsedMessage) {
-      if (parsedMessage.isApiBalance) return classifyKnownCode('insufficient_balance', undefined, ctx)
-      const mapped = classifyKnownCode(parsedMessage.code, detail ?? parsedMessage.detail, ctx)
-      if (mapped) return mapped
-    }
-  }
-
-  // HostedUsage `{ state: HostedRefusal }` (ignore `'ready'`)
-  const state = safeString(own(input, 'state'), 64)
-  if (state && state !== 'ready') {
-    const mapped = classifyKnownCode(state, undefined, ctx)
-    if (mapped) return mapped
-  }
-
-  return null
-}
-
-function classifyHttpStatus(
-  status: number,
-  ctx: ResolvedContext,
-  sourceCode?: string,
-): MikkaErrorContract | null {
-  switch (status) {
-    case 400:
-    case 422:
-      return classifyCanonicalCode('VALIDATION_ERROR', ctx, sourceCode)
-    case 401:
-      return classifyCanonicalCode('AUTH_REQUIRED', ctx, sourceCode)
-    case 402:
-      return classifyCanonicalCode('CREDITS_EXHAUSTED', ctx, sourceCode)
-    case 403:
-      return classifyCanonicalCode('WORKSPACE_ACCESS_DENIED', ctx, sourceCode)
-    case 404:
-      return classifyCanonicalCode('RESOURCE_NOT_FOUND', ctx, sourceCode)
-    case 408:
-    case 504:
-      return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', { ...ctx, status: 503 }, sourceCode)
-    case 409:
-      return classifyCanonicalCode('RESOURCE_CONFLICT', ctx, sourceCode)
-    case 413:
-      return classifyCanonicalCode('MESSAGE_TOO_LONG', ctx, sourceCode)
-    case 429:
-      return classifyCanonicalCode('RATE_LIMITED', ctx, sourceCode)
-    case 502:
-      return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', { ...ctx, status: 502 }, sourceCode)
-    case 503:
-      return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', { ...ctx, status: 503 }, sourceCode)
-    case 500:
-      return classifyCanonicalCode('INTERNAL_ERROR', ctx, sourceCode)
-    default:
-      if (status >= 500 && status <= 599) {
-        return classifyCanonicalCode('INTERNAL_ERROR', ctx, sourceCode)
-      }
-      return null
-  }
+  const error = own(input, 'error')
+  const direct = safeString(own(input, 'code'), 80) ?? safeString(error, 80)
+  return fromText(direct, ctx, detail)
+    ?? nested(error)
+    ?? fromText(safeString(own(input, 'message')), ctx, detail)
+    ?? fromSource(safeString(own(input, 'state'), 64), ctx)
 }
 
 /**
@@ -1402,65 +397,23 @@ export function toMikkaErrorContract(
   options: MikkaErrorContractOptions = {},
 ): MikkaErrorContract {
   const seen = new Set<object>()
-  const recognized = normalizeLegacyRefusalInternal(input, options, 0, seen)
+  const recognized = resolve(input, options, 0, seen)
   if (recognized) return recognized
 
+  // Causes outrank the wrapper's class name and status. Share cycle and nesting limits.
   const ctx = resolveContext(input, options)
-
-  // Check error cause chain (bounded depth + cycle protection) before HTTP status fallback.
-  let cursor: unknown = own(input, 'cause')
-  for (let depth = 0; depth < 4 && cursor !== undefined && cursor !== null; depth++) {
+  let cursor = own(input, 'cause')
+  for (let depth = 1; depth <= 4 && cursor != null; depth++) {
     if (typeof cursor === 'object' && seen.has(cursor)) break
-    const fromCause = normalizeLegacyRefusalInternal(
-      cursor,
-      {
-        ...options,
-        resetAt: ctx.resetAt ?? options.resetAt,
-        status: ctx.status,
-      },
-      depth + 1,
-      seen,
-    )
-    if (fromCause) return fromCause
+    const cause = resolve(cursor, { ...options, status: ctx.status, resetAt: ctx.resetAt ?? options.resetAt }, depth, seen)
+    if (cause) return cause
     cursor = own(cursor, 'cause')
   }
 
-  // Known Error subclass names without an explicit code (read own or prototype data property safely)
-  const protoName =
-    input instanceof Error ? own(Object.getPrototypeOf(input), 'name') : undefined
-  const errorName = safeString(own(input, 'name'), 80) ?? safeString(protoName, 80)
-  if (errorName === 'AI_NoSuchModelError' || errorName === 'NoSuchModelError') {
-    return classifyCanonicalCode('MODEL_UNAVAILABLE', { ...ctx, status: 404 })
-  }
-  if (errorName === 'RateLimitError') {
-    return classifyCanonicalCode('RATE_LIMITED', ctx)
-  }
-  if (errorName === 'AuthenticationError' || errorName === 'AI_LoadAPIKeyError') {
-    return classifyCanonicalCode('AUTH_REQUIRED', ctx)
-  }
-  if (errorName === 'PermissionDeniedError') {
-    return classifyCanonicalCode('WORKSPACE_ACCESS_DENIED', ctx)
-  }
-  if (errorName === 'NotFoundError') {
-    return classifyCanonicalCode('RESOURCE_NOT_FOUND', ctx)
-  }
-  if (errorName === 'BadRequestError' || errorName === 'ValidationError') {
-    return classifyCanonicalCode('VALIDATION_ERROR', ctx)
-  }
-  if (
-    errorName === 'TimeoutError' ||
-    errorName === 'APIConnectionTimeoutError' ||
-    errorName === 'APIConnectionError' ||
-    errorName === 'NetworkError' ||
-    errorName === 'FetchError'
-  ) {
-    return classifyCanonicalCode('UPSTREAM_UNAVAILABLE', { ...ctx, status: 502 })
-  }
-
-  if (ctx.status !== undefined) {
-    const byStatus = classifyHttpStatus(ctx.status, ctx)
-    if (byStatus) return byStatus
-  }
-
-  return classifyCanonicalCode('INTERNAL_ERROR', ctx)
+  const prototypeName = input instanceof Error ? own(Object.getPrototypeOf(input), 'name') : undefined
+  const name = safeString(own(input, 'name'), 80) ?? safeString(prototypeName, 80)
+  const named = name && namedErrors.get(name)
+  if (named) return project(named, ctx)
+  const code = ctx.status === undefined ? undefined : httpErrorCode(ctx.status)
+  return project({ code: code ?? 'INTERNAL_ERROR' }, ctx)
 }

@@ -5,6 +5,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { Client, Pool } from 'pg'
+import { seedWorkRun } from './support/workspace-admin-db'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { orderMigrations } from '../scripts/migration-order.mjs'
@@ -137,11 +138,12 @@ test('Task presentation batches keep current tenant authority and one Factory pr
     }
 
     await t.test('conversation lists and owner changes read workspace authority from the workspace database', async () => {
-      const { conversationDirectory, conversationSidebar } = await import('../lib/conversation-directory')
+      const { conversationDirectory } = await import('../lib/conversation-directory')
       const { renameStandalone, standaloneOrganization, regenerateStandalone } = await import('../lib/standalone-chat-controls')
       const { renameThreadTitle } = await import('../lib/thread-title-server')
       const { conversationOrganization } = await import('../lib/conversation-organization')
-      const chat = randomUUID(), issue = await makeTask(), run = await makeRun(issue)
+      const chat = randomUUID(), issue = await makeTask()
+      const run = await seedWorkRun(application, { userId: owner, workspaceId: shared, agentId: agents.get(owner)!, issueId: issue })
       await application.query(`INSERT INTO conversations(id,"workspaceId",kind,title,"createdBy","creationPurpose")
         VALUES ($1,$2,'group','Split directory',$3,'conversation')`, [chat, shared, owner])
       await application.query(`INSERT INTO conversation_members("conversationId","memberType","memberId",role)
@@ -151,7 +153,6 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       assert.deepEqual(own.result.items.map(row => row.id).filter(id => id === chat || id === run).sort(), [chat, run].sort())
       assert.ok(own.statements.some(row => row.database === workspaceName && row.sql.includes('mikka_workspace_members')))
       assert.ok(!own.statements.some(row => row.database === appName && row.sql.includes('mikka_workspace_members')))
-      await conversationSidebar(application, owner, shared)
       assert.equal(await renameThreadTitle(application, run, owner, 'Split run', shared), 'Split run')
       assert.deepEqual(await conversationOrganization(application, owner, shared, run, { field: 'pinned', value: true }), { pinned: true, archived: false })
       assert.deepEqual(await standaloneOrganization(application, chat, owner, shared, { field: 'archived', value: true }), { pinned: false, archived: true })
@@ -206,7 +207,7 @@ test('Task presentation batches keep current tenant authority and one Factory pr
     })
 
     await t.test('the conversation directory resolves only the current requester’s readable formal task links in both directions', async () => {
-      const { conversationDirectory, conversationSidebar } = await import('../lib/conversation-directory')
+      const { conversationDirectory } = await import('../lib/conversation-directory')
       const { delegateGroupTask, authorizeGroupFactoryActor, groupTaskReferences } = await import('../lib/coordinator/group-factory')
       const { withTaskWorkspace } = await import('../lib/task-workspace')
       const { createIssueFromRequest } = await import('../lib/coordinator/issue-create')
@@ -265,8 +266,8 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         assert.equal(entry.issueId, expected[0].id)
         assert.equal(entry.identifier, expected[0].identifier)
         assert.equal(entry.taskTitle, expected[0].title)
-        const sidebar = await conversationSidebar(application, owner, shared, bot)
-        assert.deepEqual(sidebar[bot].items.find(row => row.kind === 'chat' && row.id === chat)?.linkedTasks, expected)
+        const byBot = await conversationDirectory(application, owner, shared, { botId: bot })
+        assert.deepEqual(byBot.items.find(row => row.kind === 'chat' && row.id === chat)?.linkedTasks, expected)
         assert.deepEqual(await directory({ id: owner, [tokenWorkspace]: other }), [])
         assert.deepEqual(await directory(peer), [])
         assert.deepEqual(await directory(owner, other), [])
@@ -326,11 +327,8 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       assert.equal((await batch([legacy])).items[legacy].pullRequests, undefined)
     })
 
-    await t.test('Task Activity identifies only present authorized Bot stage comments and preserves cross-thread matches as ordinary discussion', async () => {
+    await t.test('Task presentation exposes only the reader’s own Factory identity and keeps stage discussion private', async () => {
       const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
-      const { readTaskWork } = await import('../lib/task-work-read')
-      const { requireUser } = await import('../lib/issue-access')
-      const { mobileTask } = await import('../lib/mobile-tasks')
       const task = await makeTask(shared), foreign = await makeTask(other)
       const a = await makeFactory(task), b = await makeFactory(foreign, { workspaceId: other })
       const stageId = randomUUID(), humanId = randomUUID()
@@ -349,26 +347,20 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         await application.query('INSERT INTO issue_documents("issueId","userId",state) VALUES($1,$2,$3)', [task, owner, encodedIssueDocument(doc)])
       } finally { doc.destroy() }
       for (const reader of [owner, peer]) {
-        const presentation = await as(reader, shared, async () => (await readTaskWork(await requireUser(), shared, task)).presentation)
-        assert.deepEqual(presentation?.factoryStageComments, [{ threadId: a.id, messageId: stageId }])
-        const denied = await as(reader, shared, async () => readTaskWork(await requireUser(), shared, foreign))
-        assert.equal(denied.presentation, null)
-        for (const work of [false, true]) {
-          const detail = await as(reader, shared, async () => mobileTask(await requireUser(), task, shared, work))
-          assert.ok(detail, JSON.stringify({ owner: reader === owner, work }))
-          const discussions = detail.timeline.filter(fact => fact.kind !== 'history')
-          assert.deepEqual(discussions.map(fact => fact.id).sort(), [
-            `discussion:${a.id}:${stageId}`, `discussion:${a.id}:${humanId}`, `discussion:${b.id}:${stageId}`,
-          ].sort())
-          assert.deepEqual(discussions.filter(fact => fact.actor === 'bot').map(fact => [fact.threadId, fact.messageId, fact.body]),
-            [[a.id, stageId, 'Review']])
-        }
+        const { items } = await as(reader, shared, () => getTaskPresentations({
+          workspaceId: shared, issueIds: [task, foreign], includeFactoryIdentity: true,
+        }))
+        assert.ok(items[task])
+        assert.equal(items[task].factoryTaskId, reader === owner ? a.id : undefined)
+        assert.equal(items[foreign], undefined)
+        assert.equal(Object.hasOwn(items[task], 'factoryStageComments'), false)
+        const serialized = JSON.stringify(items)
+        for (const privateId of [stageId, humanId, b.id]) assert.ok(!serialized.includes(privateId))
       }
-      assert.equal((await batch([task])).items[task].factoryStageComments, undefined)
       const { taskPresentationsInput } = await import('../lib/task-presentation-input')
       assert.equal(taskPresentationsInput.safeParse({
         workspaceId: shared, issueIds: [task], includeFactoryStageComments: true,
-      }).success, false, 'source identity lookup is internal to Task detail')
+      }).success, false, 'discussion identities cannot be requested on a task presentation')
     })
 
     await t.test('the action returns current-tenant business status without another actor private Run or Factory', async () => {

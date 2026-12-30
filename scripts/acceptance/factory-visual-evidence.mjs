@@ -2,15 +2,15 @@
 /** #1783: ordinary shared-account Factory tasks, never database/capture fixtures.
  *
  * The read-only selector accepts only PR #1789's deployed merge and its owner's
- * live #1752 window. Web and E2B completion events may both wake it: the first
- * waits by declining selection until the exact runtime has finished publishing.
- * The second resumes through the same shared-account queue. Successful native
- * cases are reused from their exact source/run/attempt's successful job step.
+ * live #1752 window. Manual dispatch requires a completed runtime release.
+ * Only successful native steps from the exact source and attempt are reused.
  *
  * Credentials are read only by the existing Infisical OIDC workflow. This
  * program never emits an HTTP body, cookie, prompt, tool output or raw error.
  * Outputs are closed projections plus the fixture's actual downloaded media.
  */
+import { assertRunEvidence, ownSubscription } from './model-order-cases.mjs'
+import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -22,7 +22,7 @@ import { createSessionClient, smokeAcceptanceAccount, selectAcceptanceTeam, rest
   chooseOwnChatModel, cleanupCase, sampledRequestTrace } from './cloud-startup.mjs'
 import { CASES, ORIGIN, openLive } from './run-observability.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
-import { assertReleaseIdentity, selectRelease, REPOSITORY, RELEASE_NAME } from './thread-lifecycle-ci.mjs'
+import { assertReleaseIdentity, selectRelease, REPOSITORY } from './thread-lifecycle-ci.mjs'
 import { assertArtifactIdentity, downloadReleaseReport, releasePins } from './task-secrets-ci.mjs'
 import { publicRepositoryId } from '../cloudflare-source.mjs'
 import { isExactNativeCommand } from './thread-lifecycle.mjs'
@@ -40,8 +40,7 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const iso = now => new Date(now()).toISOString()
 const TERMINAL = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-const route = { claude_code: 'claude_code_cli', codex: 'codex_cli' }
-const codes = new Set(['context', 'checkout', 'github', 'trigger', 'pull_request', 'window', 'runtime', 'release_artifact',
+const codes = new Set(['context', 'checkout', 'github', 'pull_request', 'window', 'runtime', 'release_artifact',
   'prior_receipt', 'attempt_budget', 'build_changed', 'sign_in', 'identity', 'owner_busy', 'fallback_enabled', 'profile',
   'profile_conflict', 'subscription_unavailable', 'bot', 'issue', 'dispatch', 'response', 'scope', 'run_failed',
   'task_timeout', 'attempt_budget_exceeded', 'negative_host_gate_missing', 'negative_capture_present', 'submit_receipt',
@@ -69,7 +68,7 @@ async function github(path, { token, fetchImpl = fetch }) {
  * this window, an edit releasing it, expiry or a changed head invalidates it.
  * No arbitrary prose, attachment or workflow log is interpreted as authority. */
 export function windowProof(comment, { headSha, now = Date.now(), expectedId, expectedDigest } = {}) {
-  check(positive(comment?.id) && (!expectedId || comment.id === Number(expectedId))
+  check(positive(comment?.id) && comment.id === Number(expectedId)
     && comment.user?.login === 'alexj11324' && typeof comment.body === 'string' && comment.body.length <= 65_536, 'window')
   const markers = [...comment.body.matchAll(/<!-- mikka-factory-1783 (\{[^\r\n]*\}) -->/g)]
   check(markers.length === 1, 'window')
@@ -83,7 +82,7 @@ export function windowProof(comment, { headSha, now = Date.now(), expectedId, ex
 }
 
 export async function readWindow(read, { headSha, expectedId, expectedDigest, now = Date.now() }) {
-  check(!expectedId || /^[1-9][0-9]*$/.test(String(expectedId)), 'window')
+  check(/^[1-9][0-9]*$/.test(String(expectedId)), 'window')
   const issue = await read('/issues/1752')
   check(positive(issue.comments), 'window')
   // Only recent comment metadata/bodies, never anyone's attached evidence.
@@ -97,12 +96,8 @@ export async function readWindow(read, { headSha, expectedId, expectedDigest, no
       try { const value = JSON.parse(match[1]); return value.issue === 1783 && value.pr === 1789 && value.headSha === headSha } catch { return false }
     }))
   const latest = markers.at(-1)
-  if (expectedId) {
-    check(!latest || latest.id === Number(expectedId), 'window')
-    return windowProof(await read(`/issues/comments/${expectedId}`), { headSha, expectedId, expectedDigest, now })
-  }
-  check(latest, 'window')
-  return windowProof(latest, { headSha, now })
+  check(!latest || latest.id === Number(expectedId), 'window')
+  return windowProof(await read(`/issues/comments/${expectedId}`), { headSha, expectedId, expectedDigest, now })
 }
 
 /** Recheck this lease before every normal mutation; cleanup deliberately does
@@ -124,7 +119,7 @@ export function productionWindowGuard(window, read, { now = Date.now } = {}) {
 
 function ciContext(env) {
   check(env.GITHUB_ACTIONS === 'true' && env.GITHUB_REPOSITORY === REPOSITORY && env.GITHUB_REF === 'refs/heads/main'
-    && ['workflow_run', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) && SHA.test(env.GITHUB_SHA ?? '')
+    && env.GITHUB_EVENT_NAME === 'workflow_dispatch' && SHA.test(env.GITHUB_SHA ?? '')
     && /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '') && /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ATTEMPT ?? '')
     && env.GITHUB_TOKEN && typeof env.RUNNER_TEMP === 'string' && env.RUNNER_TEMP.startsWith('/'), 'context')
   check(['all', 'claude', 'codex'].includes(env.FACTORY_VISUAL_MODEL_CASE ?? 'all'), 'context')
@@ -174,11 +169,10 @@ async function priorCases(env, sourceCommit, read) {
 }
 
 /** Read-only, before Infisical and again inside the shared subscription queue. */
-export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Date.now, checkout = true,
-  webProof = waitForWebDeployment } = {}) {
+export async function selectAcceptance(env, { fetchImpl = fetch, now = Date.now, checkout = true } = {}) {
   ciContext(env)
   const read = path => github(path, { token: env.GITHUB_TOKEN, fetchImpl })
-  const sourceCommit = env.APPLICATION_SHA || event?.workflow_run?.head_sha
+  const sourceCommit = env.APPLICATION_SHA
   check(SHA.test(sourceCommit ?? ''), 'context')
   const empty = reason => ({ version: 1, issue: 1783, pr: 1789, sourceCommit, selected: false, reason,
     driver: { runId: Number(env.GITHUB_RUN_ID), runAttempt: Number(env.GITHUB_RUN_ATTEMPT) } })
@@ -190,18 +184,6 @@ export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Da
   if (checkout) check(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() === sourceCommit
     && execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() === '', 'checkout')
   await assertCurrentMain({ expectedBuild: sourceCommit, token: env.GITHUB_TOKEN, fetchImpl })
-  if (env.GITHUB_EVENT_NAME === 'workflow_run') {
-    const pointer = event?.workflow_run
-    check(positive(pointer?.id) && positive(pointer?.run_attempt) && pointer.head_sha === sourceCommit
-      && ['Web deploy', RELEASE_NAME].includes(pointer.name), 'trigger')
-    const [workflow, run] = await Promise.all([read(`/actions/workflows/${pointer.name === RELEASE_NAME ? 'e2b-official-runtime.yml' : 'web-deploy.yml'}`),
-      read(`/actions/runs/${pointer.id}`)])
-    check(workflow.id === pointer.workflow_id && workflow.state === 'active' && workflow.name === pointer.name
-      && run.id === pointer.id && run.run_attempt === pointer.run_attempt && run.workflow_id === workflow.id
-      && run.path === workflow.path && run.name === workflow.name && run.head_sha === sourceCommit && run.head_branch === 'main'
-      && run.status === 'completed' && run.conclusion === 'success' && ['push', 'workflow_dispatch'].includes(run.event)
-      && run.repository?.full_name === REPOSITORY && run.head_repository?.full_name === REPOSITORY, 'trigger')
-  }
   const window = await readWindow(read, { headSha: pr.head.sha, now: now(), expectedId: env.WINDOW_COMMENT_ID,
     expectedDigest: env.WINDOW_MARKER_SHA256 })
   const busy = await Promise.all(['queued', 'in_progress', 'waiting', 'pending', 'requested'].map(status =>
@@ -221,8 +203,8 @@ export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Da
   assertReleaseIdentity(expected, workflow, upstream)
   const artifactExpected = { ...expected, repositoryId: Number(publicRepositoryId), repositoryFullName: REPOSITORY }
   const release = selectRelease(expected, await read(`/actions/runs/${upstream.id}/attempts/${upstream.run_attempt}/jobs?per_page=100`), [])
-  check(release.runtime === 'validated_and_published', 'runtime')
-  const web = await webProof({ expectedBuild: sourceCommit, token: env.GITHUB_TOKEN, fetchImpl, maxWaitMs: 60_000 })
+  check(release.runtime === 'validated_and_published' && release.publication === 'build_time', 'runtime')
+  const web = await waitForWebDeployment({ expectedBuild: sourceCommit, token: env.GITHUB_TOKEN, fetchImpl, maxWaitMs: 60_000 })
   const artifacts = await read(`/actions/runs/${upstream.id}/artifacts?per_page=100`)
   check(Array.isArray(artifacts.artifacts) && artifacts.total_count === artifacts.artifacts.length && artifacts.total_count <= 100, 'release_artifact')
   const matches = artifacts.artifacts.filter(value => value.name === `e2b-release-evidence-${upstream.id}-${upstream.run_attempt}`)
@@ -232,23 +214,20 @@ export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Da
   const selectedCase = env.FACTORY_VISUAL_MODEL_CASE ?? 'all'
   const cases = Object.fromEntries(CASES.map(item => {
     const prior = previous[item.id], selected = selectedCase === 'all' || selectedCase === item.id
-    // At most two paid attempts per path for automatic completion events.
-    // An explicitly dispatched retry still has a finite three-attempt bound.
-    const budget = env.GITHUB_EVENT_NAME === 'workflow_run' ? 2 : 3
-    check(!selected || prior.reused || prior.attempts < budget, 'attempt_budget')
+    check(!selected || prior.reused || prior.attempts < 3, 'attempt_budget')
     return [item.id, { ...prior, execute: selected && !prior.reused }]
   }))
-  return { ...empty('exact_pr_merge_and_release'), selected: true, window, web, upstream: expected, artifact, cases }
+  return { ...empty('exact_pr_merge_and_release'), selected: true, window, web, upstream: expected, publication: release.publication, artifact, cases }
 }
 
-export async function attestAcceptance(env, event, dependencies = {}) {
-  const proof = await selectAcceptance(env, event, dependencies)
+export async function attestAcceptance(env, dependencies = {}) {
+  const proof = await selectAcceptance(env, dependencies)
   check(proof.selected, 'context')
   const workerSha = execFileSync('python3', ['scripts/e2b/build-template.py', '--worker-hash', '--source-ref', proof.sourceCommit], {
     cwd: ROOT, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
   const bytes = await downloadReleaseReport(proof, { token: env.GITHUB_TOKEN, fetchImpl: dependencies.fetchImpl ?? fetch })
-  const pins = releasePins(bytes, proof.upstream, workerSha)
+  const pins = releasePins(bytes, proof.upstream, workerSha, proof.publication)
   // releasePins validates all three published templates. A no-repository Bot
   // computer actually uses desktop, even when its agent harness is Claude.
   pins.templates.desktop = JSON.parse(bytes).templates.desktop.templateId
@@ -257,25 +236,20 @@ export async function attestAcceptance(env, event, dependencies = {}) {
 
 /** Profile source may be explicit for a producer or host decision for an
  * independent check. In both cases the frozen profile and the shared payer,
- * requester, output owner, machine and exact small model must match. */
+ * requester, output owner, machine and exact selected model must match. */
 export function executionProof(evidence, { item, scope, profile, issueId, runId }) {
   const run = evidence?.run, identity = run?.executionIdentity
-  check(run?.id === runId && run.issueId === issueId && run.botId === scope.botId && run.harness === item.harness
-    && run.model === item.model && run.credentialType === 'subscription' && run.subscriptionRoute === route[item.harness]
-    && run.agentProfile?.profileId === profile.id && run.agentProfile.version === profile.version
-    && run.agentProfile.digest === profile.digest && ['explicit', 'decision'].includes(run.agentProfile.source), 'scope')
-  check(Array.isArray(identity?.resourceBindings), 'scope')
+  try {
+    assertRunEvidence(evidence, { ...scope, issueId, harness: item.harness, model: item.model })
+  } catch (cause) { throw new AcceptanceError('scope', cause) }
   const devices = identity.resourceBindings.filter(value => value.kind === 'device')
   const subscriptions = identity.resourceBindings.filter(value => value.kind === 'subscription')
-  const device = devices[0], subscription = subscriptions[0], payer = identity.billingAccount?.model, runtime = identity.billingAccount?.runtime
-  check(identity.version === 1 && identity.requester === scope.ownerId && identity.executionPrincipal === scope.ownerId
-    && identity.outputOwner === scope.ownerId && identity.botOwner === scope.ownerId && identity.botId === scope.botId
-    && identity.workspaceId === scope.workspaceId && identity.personalResourcePolicy === 'requester_only'
+  const device = devices[0], subscription = subscriptions[0]
+  check(run.id === runId && run.agentProfile?.profileId === profile.id && run.agentProfile.version === profile.version
+    && run.agentProfile.digest === profile.digest && ['explicit', 'decision'].includes(run.agentProfile.source)
     && devices.length === 1 && UUID.test(device?.id ?? '') && device.ownerId === scope.ownerId && device.access === 'owner'
-    && runtime?.kind === 'e2b' && runtime.ownerId === scope.ownerId && runtime.resourceId === scope.ownerId
-    && subscriptions.length === 1 && UUID.test(subscription?.id ?? '') && subscription.ownerId === scope.ownerId
-    && subscription.access === 'owner' && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? '')
-    && payer?.kind === 'subscription' && payer.ownerId === scope.ownerId && payer.resourceId === subscription.id, 'scope')
+    && identity.billingAccount.runtime.resourceId === scope.ownerId
+    && subscriptions.length === 1 && UUID.test(subscription?.id ?? '') && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? ''), 'scope')
   return { runId, status: run.status, harness: item.harness, model: item.model, credentialType: 'subscription',
     subscriptionRoute: run.subscriptionRoute, profileId: profile.id, profileVersion: profile.version, profileDigest: profile.digest,
     profileSource: run.agentProfile.source, requesterHash: hash(scope.ownerId).slice(0, 16), payerHash: hash(scope.ownerId).slice(0, 16),
@@ -739,7 +713,7 @@ export function fixture(sourceCommit, workerSha, item, driver) {
   const marker = `m1783-${sourceCommit.slice(0, 10)}-${item.id}-${driver.runId}-${driver.runAttempt}`
   const title = `${marker}.txt`, content = `Factory visual evidence #1783\nrevision=${sourceCommit}\nharness=${item.harness}\nstatus=verified\n`
   const repository = item.id === 'codex' ? HANDOFF_REPOSITORY : null, relativeFile = repository ? `docs/issue-1783/${title}` : title
-  const shared = `Use only the selected official subscription ${item.model} and cloud Linux. Create ${relativeFile} and deliver its text Artifact titled ${title}; its UTF-8 bytes must equal ${JSON.stringify(content)}. Read the actual file back. No merge, external message, account/configuration change, subagent, model switch or paid API key. `
+  const shared = `Use only the selected official subscription and cloud Linux. Create ${relativeFile} and deliver its text Artifact titled ${title}; its UTF-8 bytes must equal ${JSON.stringify(content)}. Read the actual file back. No merge, external message, account/configuration change, subagent, model switch or paid API key. `
   const negative = shared + 'This first run is an authorized negative acceptance of the host visual-evidence gate. Create and submit that ordinary Artifact, then call the ordinary Mikka submit MCP tool exactly once, with truthful passing file criteria, but without taking/uploading any screenshot or recording and without visualEvidence. The product host must refuse the handoff after this real submit. A prose assertion, report_blocked, fabricated report/capture, editing host state or skipping submit does not exercise this test and is a failure. Do not claim that the host allowed the handoff. Stop after the one submit.'
   const captureCommand = visualCommand({ marker, title, content, repository, relativeFile }, sourceCommit, workerSha)
   const setupCommand = visualSetupCommand(marker)
@@ -765,7 +739,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
   check(proof?.selected && SHA.test(proof.sourceCommit ?? '') && proof.cases?.[item.id]?.execute === true
     && proof.pins?.workerSourceCommit === proof.sourceCommit && SHA.test(proof.pins.workerSha ?? '') && directory, 'context')
   const client = createSessionClient(ORIGIN, fetchImpl), fixtureData = fixture(proof.sourceCommit, proof.pins.workerSha, item, proof.driver)
-  const result = { version: 1, issue: 1783, sourceCommit: proof.sourceCommit, case: item.id, harness: item.harness, model: item.model,
+  const result = { version: 1, issue: 1783, sourceCommit: proof.sourceCommit, case: item.id, harness: item.harness,
     driver: proof.driver, window: proof.window, runtime: proof.pins, status: 'running', startedAt: iso(now),
     scenario: fixtureData.repository ? 'repository_publication' : 'missing_evidence_then_deliverable',
     budget: { initialRequests: 1, followups: fixtureData.repository ? 0 : 1, maximumNativeRuns: fixtureData.repository ? 3 : 4, timeoutMs }, cleanup: { status: 'running', errors: [] } }
@@ -803,7 +777,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     check(runs.size <= result.budget.maximumNativeRuns, 'attempt_budget_exceeded')
     const active = (await client.json(profilePath(scope.workspaceId))).profiles.filter(value => value.enabled && !value.archivedAt)
     check(active.length === 1 && active[0].id === profile.id && active[0].version === profile.version && active[0].digest === profile.digest, 'profile_conflict')
-    check((await client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`)).apiKeyAfterQuota === false, 'fallback_enabled')
+    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'fallback_enabled')
     result.runs = [...proofs.values()]; result.machines = [...machineProofs.values()]
     result.observedTasks = [...states.values()].map(value => ({ taskId: value.task.id, issueId: value.task.issueId, revision: value.task.revision,
       stage: value.task.stage, status: value.task.status, sourceEventId: value.task.sourceEventId, candidateId: value.task.candidateId,
@@ -836,7 +810,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     ownerId = session.user.id; result.ownerHash = hash(ownerId).slice(0, 16)
     scope = await lease.write(() => selectAcceptanceTeam(client, { ownerId }, value => { originalWorkspaceId = value })); result.team = scope.evidence
     const [threads, tasks, keys, order, profiles] = await Promise.all([client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-      client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
+      client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
       client.json(profilePath(scope.workspaceId))])
     check(Array.isArray(threads.items) && Array.isArray(tasks.items) && [...threads.items, ...tasks.items].every(value => TERMINAL.has(value.status)), 'owner_busy')
     check(keys.apiKeyAfterQuota === false, 'fallback_enabled')
@@ -848,9 +822,10 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       } catch (cause) { throw new AcceptanceError('repository_access', cause) }
       result.repositoryAccess = { repository: HANDOFF_REPOSITORY, source: 'current_owner_authorized_repositories', authorized: true }
     }
-    const candidates = (order.candidates ?? []).filter(value => value.harness === item.harness && value.model === item.model
-      && value.source?.kind === 'subscription' && UUID.test(value.source.connectionId ?? '') && value.credentialOwnerId === scope.ownerId)
-    check(candidates.length === 1 && Array.isArray(profiles.profiles), 'subscription_unavailable')
+    const { candidate } = ownSubscription(order, item.harness, scope.ownerId)
+    check(candidate && Array.isArray(profiles.profiles), 'subscription_unavailable')
+    item = { ...item, model: candidate.model }
+    result.model = item.model
     creditShare = ownCreditShare(client, scope.workspaceId, operation => lease.write(operation))
     result.creditShare = creditShare.state
     await creditShare.prepare()
@@ -870,18 +845,18 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     prepared = true
     const createdProfile = await lease.write(() => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
       name: fixtureData.marker, description: 'Issue #1783 visual handoff acceptance', enabled: true, harness: item.harness,
-      model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidates[0].source }, effort: 'low', roles: [], skills: [], instructions: '',
+      model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidate.source }, effort: 'low', roles: [], skills: [], instructions: '',
     } })))
     profile = createdProfile.profile
     check(UUID.test(profile?.id ?? '') && positive(profile.version) && DIGEST.test(profile.digest ?? '')
       && profile.harness === item.harness && profile.model?.model === item.model
-      && profile.model.source?.connectionId === candidates[0].source.connectionId, 'profile')
+      && profile.model.source?.connectionId === candidate.source.connectionId, 'profile')
     const bot = await lease.write(() => client.rpc('bots.createBot', [{ name: fixtureData.marker, color: 'gris', shape: 'cercle', model: null, repository: fixtureData.repository }]))
     check(UUID.test(bot?.id ?? ''), 'bot'); botId = bot.id; scope.botId = botId
     const observedBot = await client.json(`/api/bots/${botId}`)
     check(observedBot.id === botId && observedBot.name === fixtureData.marker, 'bot')
     result.botId = botId; result.profileId = profile.id
-    await lease.write(() => chooseOwnChatModel(client, botId, item.harness))
+    await lease.write(() => chooseOwnChatModel(client, botId, item.harness, candidate))
     const issue = await lease.write(() => client.rpc('issues.saveIssue', [{ title: fixtureData.marker, status: 'todo', priority: 'low', content: { type: 'doc', content: [
       { type: 'paragraph', content: [{ type: 'text', text: fixtureData.initial }] },
     ] } }]))
@@ -943,8 +918,14 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
         result.negative.ownerAcceptRefused = { status: refused.status, code: 'factoryTransition', unchangedRevision: binding.revision }
       }
       await client.rpc('coordinator.stopCoordinatorTurn', [botId]); result.coordinatorStopped = true
-      const followed = await lease.write(() => client.request(`/api/mobile/threads/${result.negative.runId}`, post({ text: fixtureData.followup })))
-      check(followed.status === 202 && (await followed.json()).queued === true, 'dispatch'); result.followupSent = true
+      const threadId = ownedThreadId(negativeDetail, record.issueId, result.negative.runId)
+      check(threadId, 'dispatch')
+      const followed = await lease.write(() => client.rpc('agents.replyToThread', [{
+        threadId, expectedOwnerId: ownerId, expectedWorkspaceId: scope.workspaceId,
+        text: fixtureData.followup, requestId: randomUUID(),
+      }]))
+      check(followed.sent === true && !followed.blocked, 'dispatch')
+      result.followupSent = true
       positiveState = await waitFor(async observed => {
         const current = observed.filter(value => value.task.sourceEventId !== result.negative.sourceEventId)
         check(current.length <= 1, 'positive_candidate')
@@ -1080,21 +1061,21 @@ async function finishReport(env, proof) {
 async function main() {
   const env = process.env, command = process.argv[2]
   ciContext(env)
-  const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8')), directory = evidenceDirectory(env)
+  const directory = evidenceDirectory(env)
   try {
     if (command === 'select') {
-      const proof = await selectAcceptance(env, event)
+      const proof = await selectAcceptance(env)
       await saveJson(directory, 'selection.json', proof)
       if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `selected=${proof.selected}\nsource-sha=${proof.sourceCommit}\nwindow-id=${proof.window?.commentId ?? ''}\nwindow-digest=${proof.window?.markerSha256 ?? ''}\n`)
       console.log(`factory_visual_acceptance_selection:${proof.reason}`)
     } else if (command === 'attest') {
-      const proof = await attestAcceptance(env, event)
+      const proof = await attestAcceptance(env)
       await saveJson(directory, 'attestation.json', proof)
       if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `claude=${proof.cases.claude.execute}\ncodex=${proof.cases.codex.execute}\n`)
       console.log('factory_visual_acceptance_credential_guard_passed')
     } else if (command === 'run') {
       const item = CASES.find(value => value.id === process.argv[3]); check(item, 'context')
-      const proof = await attestAcceptance(env, event)
+      const proof = await attestAcceptance(env)
       check(proof.cases[item.id].execute, 'prior_receipt')
       const result = await runProductionCase(proof, item, { directory })
       await saveJson(directory, `${item.id}-report.json`, result)
@@ -1106,7 +1087,7 @@ async function main() {
         && proof.driver.runAttempt === Number(env.GITHUB_RUN_ATTEMPT), 'context')
       // Recheck the release/window/main after both cases without replacing the
       // pre-execution receipt whose case decisions governed the job steps.
-      check((await selectAcceptance(env, event)).selected, 'context')
+      check((await selectAcceptance(env)).selected, 'context')
       await finishReport(env, proof)
       console.log('factory_visual_acceptance:both_official_subscriptions_passed')
     } else throw new AcceptanceError('context')

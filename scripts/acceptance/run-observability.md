@@ -56,13 +56,13 @@ All HTTP redirects are refused.
 
 The report gives closed failure codes, never upstream error text.
 
-Before reading Coordinator, the driver uses the workspace response's choices to
+Before reading the test Bot, the driver uses the workspace response's choices to
 identify exactly one personal workspace. It verifies that the signed-in account
 is its admin and sole member, with active admin membership. If the default is a
 team, an explicit workspace GET verifies the personal candidate first; the normal
 workspace.switchWorkspace action then changes only this new login session's
 cookie. A GET without a workspace query must confirm that selection before any
-Coordinator reads or preparation. Missing or ambiguous choices, mismatched members
+Bot reads or preparation. Missing or ambiguous choices, mismatched members
 and a failed switch/readback block the run. The driver calls no workspace creation
 API, never selects a team and leaves the independent browser's cookies untouched.
 Normal sign-out cleans up this session. The report records only workspaceId and the closed
@@ -75,8 +75,9 @@ email addresses. In browser mode, select the reported workspace separately.
 | workspace_missing | The signed-in account must own an admin personal workspace |
 | workspace_busy | Workspace bot runs, owner threads and existing Factory tasks must be idle/terminal |
 | task_inventory_truncated / task_inventory_changed | The finite cursor scan must complete within 100 pages of 50 tasks, with no repeated IDs/cursors or changed first page |
-| coordinator_disabled / coordinator_busy | Coordinator enabled, no working turn or pending human input |
-| model_not_restorable | Existing composer choice explicitly saved, available and present in its menu, with no current fallback |
+| coordinator_disabled / coordinator_busy | Test Bot enabled, no working turn or pending human input |
+| bot_configuration | Exactly one dedicated test Bot owned by the account in the selected personal workspace |
+| model_selection | The Bot has already selected the exact subscription, connection, provider and model, with no fallback |
 | paid_fallback_enabled | The existing subscription-to-API-Key fallback setting must be off |
 | profiles_active | No existing enabled Agent Profiles in this owner/workspace |
 | source_missing / source_ambiguous / source_blocked | Exactly one usable owned subscription source for the exact required model |
@@ -96,9 +97,8 @@ introducing periodic application polling.
 By default, paid_fallback_enabled and profiles_active remain read-only blockers.
 --prepare temporarily disables subscription-to-API-Key fallback and existing
 enabled Profiles through normal application APIs. It validates the other gates
-first; in all mode, an unavailable case does not prevent an available case from
-running. chosen=false with preferenceState=absent uses temporary-if-absent;
-cleanup uses revision-checked restore-implicit. Global model order is never changed.
+first. In all mode an unavailable case does not prevent an available case from
+running. The driver never writes Bot model choices or the global model order.
 
 Before each preparation or restoration write, both existing owner-wide run
 readers must report only terminal runs, including other workspaces. Each exposes
@@ -119,13 +119,19 @@ finally from running cannot guarantee restoration.
 
 ## What execution does
 
-Each selected case uses its exact existing subscription:
+Each case verifies the account's selected Claude Code or Codex subscription
+against its current model menu.
 
-- Claude Code: claude-haiku-5-5.
-- Codex: gpt-6-luna.
+Prepare a separate Bot in the demo account's personal workspace for each case.
+Use the exact names `Mikka observability claude` and `Mikka observability codex`
+and save the corresponding model in each Bot's composer before starting the driver.
+CLI invocations may pin the IDs with `MIKKA_OBSERVABILITY_CLAUDE_BOT_ID` and
+`MIKKA_OBSERVABILITY_CODEX_BOT_ID`. A supplied ID must match the authenticated
+owner and workspace. Browser runs always require a unique matching name as well.
+The driver reads the selected model before dispatch, during execution and at
+cleanup. A missing or inherited selection blocks that case.
 
-API execution creates one temporary fixed Agent Profile, selects the corresponding
-Coordinator composer subscription, and submits through the authenticated Eve
+API execution creates one temporary fixed Agent Profile and submits through the authenticated Eve
 session endpoint with a cloud destination and the Profile ID. The task requests a
 tiny text Artifact with exact bytes, plus the ordinary independent review and
 normal delivery acceptance. The frozen Factory flowVersion controls the checks:
@@ -162,8 +168,8 @@ then select the reported workspace. Confirm the backend selection separately:
 `/api/version` always identifies the official browser shell, including when its
 business requests target a selected self-hosted backend. Refresh the page to the
 deployed revision, then open New task outside a project page.
-Choose its Coordinator, explicitly choose Mikka Cloud,
-select the temporary Profile named by marker, paste input unchanged, and click
+Choose the dedicated Bot for the reported case and explicitly choose Mikka Cloud.
+Select the temporary Profile named by marker, paste input unchanged, and click
 Create task once before expiresAt. The deadline includes this waiting time. The driver
 does not inject a browser cookie or invoke an API message submission in this mode.
 
@@ -195,7 +201,7 @@ a runner-automatic progress message that explicitly says not to submit manually.
 It starts one independent browser context, signs in through the ordinary email
 form, verifies the current account and exact personal workspace in RAM, selects
 that workspace through the existing menu, and opens New task outside project
-context. It selects Coordinator, Mikka Cloud and the unique marker Profile,
+context. It selects the case's dedicated Bot, Mikka Cloud and the unique marker Profile,
 fills the generated input and clicks Create task once. It neither transfers the
 driver's cookie jar nor sends a task/model request through a separate API.
 A refusal, timeout, ambiguous selection or uncertain click never retries the
@@ -259,13 +265,13 @@ extra attempt triggers cancellation. This is an observation-based limit, not a
 server-side atomic spending fence: the API exposes neither a synchronous
 per-task native-attempt cap nor a hard dollar budget. A server-side continuation
 can start before its notification is read. The report explicitly records that
-limit. Deadlines, fixed small subscription models and no resubmission bound the
+limit. Deadlines, the selected subscriptions and no resubmission bound the
 driver's work.
 
 ## Evidence and cleanup
 
 production-run-observability-report/report.json contains only safe opaque IDs,
-the deployment SHA, timestamps, model/harness enums, stages/statuses, Artifact
+the deployment SHA, timestamps, selected model IDs and harnesses, stages/statuses, Artifact
 byte count/hash, cleanup results and the expected trace parent. Raw prompts,
 replies, tool contents, cookies, passwords, capability tickets, account email,
 provider responses and exception messages never enter the report or console.
@@ -281,11 +287,9 @@ records `ended` only for HTTP 200 with the exact run ID and state, or `not_creat
 after HTTP 404 plus a fresh owned terminal run and an explicit null machine read.
 Reading state `ended` alone is not a kill receipt. Any failed end keeps
 `ownMachinesEnded` false and cleanup incomplete; other owned machines are still closed.
-The driver archives its temporary Profile only after work is quiet,
-and restores the original explicit composer choice. It compares that setting
-before restoration and does not overwrite a concurrent edit. The current API
-offers no atomic model-choice revision; this is an optimistic comparison.
-A shared Coordinator is stopped only while all new human messages still belong
+The driver archives its temporary Profile only after work is quiet.
+It reports a concurrent model edit and preserves that choice. The test
+Bot's turn is stopped only while all new human messages still belong
 to the exact submitted fixture. Incomplete cleanup is reported as blocked and
 halts later cases. The driver's authentication session is closed in finally.
 

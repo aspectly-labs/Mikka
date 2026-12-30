@@ -3,17 +3,19 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { GET } from '../../app/api/web/complete/route'
-import { webAuthFlow, webAuthQuery, webAuthReturnPath } from './auth'
+import { webAuthSignInPath } from './auth'
 import { webAuthConfirmedNavigation, webAuthStateHash, webBearer } from './auth-server'
+import { officialWebCallback } from './policy'
+import { desktopAuthState } from '../desktop-auth'
 import { sha256Hex } from '../desktop-auth-server'
 
 const flow = { state: 'abcdefghijklmnop', callback: 'https://app.aspectlylabs.com/mikka/api/web/complete' }
-test('web handoff routing preserves confirmation and rejects ambiguous query values', () => {
-  const query = webAuthQuery(flow)
-  assert.deepEqual(webAuthFlow(query), flow)
-  assert.equal(webAuthFlow({ ...query, web_state: [flow.state, flow.state] }), null)
-  assert.equal(webAuthFlow({ ...query, web_callback: 'http://evil.example/api/web/complete' }), null)
-  assert.match(webAuthReturnPath(flow), /\/api\/web\/return\?/)
+test('web handoff targets sign-in with a single state and exact callback', () => {
+  const url = new URL(webAuthSignInPath(flow), 'https://selfhost.example')
+  assert.match(url.pathname, /\/sign-in$/)
+  assert.deepEqual([...url.searchParams], [['web', '1'], ['web_state', flow.state], ['web_callback', flow.callback]])
+  assert.equal(desktopAuthState([flow.state, flow.state]), null)
+  assert.equal(officialWebCallback('http://evil.example/api/web/complete', {}), null)
   assert.notEqual(webAuthStateHash(flow.state), sha256Hex(flow.state))
 })
 
@@ -27,7 +29,8 @@ test('binding requires same-origin confirmation; bearer parsing never accepts co
 })
 
 test('completion clears fragments before posting only code and state to its own origin and nonce channel', async () => {
-  const response = await GET()
+  const response = await GET(new Request(flow.callback, { headers: { 'X-Request-Id': 'web-complete' } }))
+  assert.equal(response.headers.get('X-Request-Id'), 'web-complete')
   const html = await response.text()
   const script = /<script>([\s\S]+)<\/script>/.exec(html)![1]
   const digest = createHash('sha256').update(script).digest('base64')

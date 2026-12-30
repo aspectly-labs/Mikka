@@ -48,6 +48,20 @@ test('real PostgreSQL: owner/workspace binding, one-use forms/leases, revocation
     assert.equal(metadata.length, 1)
     assert(!JSON.stringify(metadata).includes('credentialId'))
     assert(!JSON.stringify(metadata).includes(input.password))
+
+    const run = { userId: a.userId, workspaceId: a.workspaceId, botId: a.botId, runId: randomUUID() }
+    await pool.query(`INSERT INTO agent_runs VALUES($1,$2,$3,NULL,'running',now()+interval '1 hour')`, [run.runId, run.userId, run.botId])
+    await assert.rejects(store.lease({ ...run, workspaceId: randomUUID() }, origin, browserTarget, undefined, true), CredentialError)
+    assert.equal((await pool.query('SELECT 1 FROM credential_fill_leases')).rowCount, 0)
+    const runLease = await store.lease(run, origin, browserTarget, undefined, true)
+    assert(runLease.status === 'ready')
+    const binding = await pool.query(`SELECT user_id, workspace_id, bot_id, subagent_id, run_id, origin,
+      target->>'targetId' AS page, target->>'credentialMode' AS mode FROM credential_fill_leases WHERE nonce_hash=$1`, [hashNonce(runLease.lease)])
+    assert.deepEqual(binding.rows, [{
+      user_id: run.userId, workspace_id: run.workspaceId, bot_id: run.botId, subagent_id: null, run_id: run.runId,
+      origin, page: browserTarget.targetId, mode: 'password',
+    }])
+
     const otherBot = { ...a, botId: randomUUID(), subagentId: randomUUID() }
     await pool.query('INSERT INTO bots VALUES($1,$2,$3)', [otherBot.botId, a.userId, a.workspaceId])
     await pool.query(`INSERT INTO bot_subagents VALUES($1,$2,$3,$4,'running')`, [otherBot.subagentId, a.userId, a.workspaceId, otherBot.botId])
@@ -62,22 +76,52 @@ test('real PostgreSQL: owner/workspace binding, one-use forms/leases, revocation
     const retryTarget = (await pool.query('SELECT target FROM credential_fill_leases WHERE nonce_hash=$1', [hashNonce(retry.lease)])).rows[0].target
     assert.equal(retryTarget.credentialMode, 'password')
     await assert.rejects(fillCredential(pool, retry.lease, { kms, guard }), CredentialError)
-    const codeChallenge = await store.challenge(a, origin)
-    const codeLease = await store.otpLease(a, { nonce: codeChallenge.nonce, origin, code: '123456' }, browserTarget)
+    const issueCodeLease = async () => {
+      const { nonce } = await store.challenge(a, origin)
+      return store.otpLease(a, { nonce, origin, code: '123456' }, browserTarget)
+    }
+    const codeLease = await issueCodeLease()
     await assert.rejects(fillCredential(pool, codeLease, { kms, guard }), CredentialError)
     assert.equal((await pool.query(`SELECT count(*)::int AS count FROM credential_fill_leases WHERE input_kind='otp' AND input_envelope IS NOT NULL`)).rows[0].count, 0)
     await assert.rejects(fillCredential(pool, codeLease, { kms, guard }), CredentialError)
     const expired = await store.lease(a, origin, browserTarget)
-    await pool.query('UPDATE credential_fill_leases SET expires_at=now()-interval \'1 second\'')
     if (expired.status !== 'ready') throw new Error()
+    await pool.query(`UPDATE credential_fill_leases SET expires_at=now()-interval '1 second' WHERE nonce_hash=$1`, [hashNonce(expired.lease)])
     await assert.rejects(fillCredential(pool, expired.lease, { kms, guard }), CredentialError)
-    // Synthetic retained session; no broker may restore it in this test.
-    await pool.query(`INSERT INTO browser_sessions(credential_id,wrapped_dek,nonce,ciphertext,expires_at) SELECT credential_id,wrapped_dek,nonce,ciphertext,now()+interval '1 hour' FROM credential_secrets`)
+
+    // Replacing this login keeps its identity and expires the original session in place.
+    const session = (await pool.query(`INSERT INTO browser_sessions(credential_id,wrapped_dek,nonce,ciphertext,expires_at)
+      SELECT credential_id,wrapped_dek,nonce,ciphertext,now()+interval '1 hour' FROM credential_secrets RETURNING credential_id,nonce`)).rows[0]
+    // An independent connection must see each committed replacement, even when the session has already expired.
+    const replaceLogin = async () => {
+      const { nonce } = await store.challenge(run, origin)
+      assert.deepEqual(await store.save(run, { ...input, nonce, password: randomBytes(24).toString('base64url') }), { status: 'saved', origin })
+      const updated = await admin.query(`SELECT s.nonce, b.expires_at::text AS expiry
+        FROM "${schema}".credential_secrets s JOIN "${schema}".browser_sessions b USING (credential_id)
+        WHERE s.credential_id=$1 AND b.nonce=$2 AND b.expires_at<=now()`, [session.credential_id, session.nonce])
+      assert.equal(updated.rowCount, 1)
+      return updated.rows[0]
+    }
+    const first = await replaceLogin()
+    assert.notEqual(first.nonce, session.nonce)
+    assert.ok(first.expiry)
+    const second = await replaceLogin()
+    assert.notEqual(second.nonce, first.nonce)
+    assert.equal(second.expiry, first.expiry)
+
+    // Only the owner can expire the session and clear a pending code. Earlier claims keep their timestamps.
+    await pool.query(`UPDATE browser_sessions SET expires_at=now()+interval '1 hour' WHERE credential_id=$1`, [session.credential_id])
+    const pendingCode = await issueCodeLease()
+    const leaseTimes = async () => (await pool.query('SELECT consumed_at::text, expires_at::text FROM credential_fill_leases WHERE nonce_hash=$1', [hashNonce(lease.lease)])).rows[0]
+    const firstClaim = await leaseTimes()
+    assert.ok(firstClaim.consumed_at)
     const leasesBeforeRevocation = (await pool.query('SELECT count(*)::int AS count FROM credential_fill_leases')).rows[0].count
     assert.deepEqual(await store.remove(b, origin, input.username), { status: 'revoked' })
     assert.equal((await store.list(a)).length, 1)
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM browser_sessions WHERE expires_at>now()')).rows[0].count, 1)
+    assert.equal((await pool.query('SELECT 1 FROM credential_fill_leases WHERE nonce_hash=$1 AND consumed_at IS NULL AND input_envelope IS NOT NULL', [hashNonce(pendingCode)])).rowCount, 1)
     assert.deepEqual(await store.remove(a, origin, input.username), { status: 'revoked' })
+    assert.equal((await admin.query(`SELECT 1 FROM "${schema}".credentials WHERE id=$1 AND revoked_at IS NOT NULL`, [session.credential_id])).rowCount, 1)
     assert.equal((await store.list(a)).length, 0)
     assert.deepEqual(await store.lease(a, origin, browserTarget), { status: 'needs_login', origin })
     assert.equal((await pool.query('SELECT * FROM credential_secrets')).rowCount, 1)
@@ -85,6 +129,7 @@ test('real PostgreSQL: owner/workspace binding, one-use forms/leases, revocation
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM browser_sessions WHERE expires_at>now()')).rows[0].count, 0)
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM credential_fill_leases')).rows[0].count, leasesBeforeRevocation)
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM credential_fill_leases WHERE consumed_at IS NULL OR input_envelope IS NOT NULL')).rows[0].count, 0)
+    assert.deepEqual(await leaseTimes(), firstClaim)
   } finally {
     await pool.end()
     await admin.end()
@@ -220,7 +265,9 @@ test('real PostgreSQL: settings save a login without a browser, only for its own
     const again = await store.saveDirect(owner, { origin: 'https://example.com', username: 'fixture-user', password: replacement })
     assert.equal(again.id, saved.id)
     assert.notEqual((await pool.query('SELECT nonce FROM credential_secrets WHERE credential_id=$1', [saved.id])).rows[0].nonce, before)
-    assert.equal((await pool.query('SELECT count(*)::int AS count FROM browser_sessions WHERE expires_at>now()')).rows[0].count, 0)
+    const sessionExpiry = async () => (await pool.query('SELECT expires_at::text FROM browser_sessions WHERE credential_id=$1 AND expires_at<=now()', [saved.id])).rows[0]?.expires_at
+    const expiredAt = await sessionExpiry()
+    assert.ok(expiredAt)
 
     // A new password for an existing login, by id: the owner only, never a revoked login.
     await assert.rejects(store.replacePassword(other, saved.id, replacement), (error: unknown) => error instanceof CredentialError && error.status === 404)
@@ -228,6 +275,7 @@ test('real PostgreSQL: settings save a login without a browser, only for its own
     const replaced = await store.replacePassword(owner, saved.id, password)
     assert.deepEqual({ id: replaced.id, origin: replaced.origin }, { id: saved.id, origin: 'https://example.com' })
     await store.remove(owner, 'https://example.com', 'fixture-user')
+    assert.equal(await sessionExpiry(), expiredAt)
     await assert.rejects(store.replacePassword(owner, saved.id, password), CredentialError)
 
     // Saving it again after removal restores the same login.

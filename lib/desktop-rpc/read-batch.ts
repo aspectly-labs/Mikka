@@ -3,24 +3,18 @@ import { ActionFailureError } from '../action-error'
 import { WorkspaceError } from '../workspace-error'
 import { withRpcActionLog } from '../request-log'
 import { invokeDesktopAction, type DesktopActions } from './handler'
-import { isBatchReadAction, MAX_READ_BATCH, type ReadBatchCall, type ReadBatchItem } from './read-batch-contract'
+import type { ReadBatchItem } from './read-batch-contract'
 import { withReadBatchContext } from './read-batch-context'
+import type { ParsedReadBatch } from './schema-primitives'
 
 const actionErrors = channel('mikka.request.error')
 
-/** The transport schema validates the whole envelope before invoking this
- * action. Resolve and parse every original action again before executing any
- * item, so batching never skips a reader's argument or ownership checks. */
 export function createReadBatch(registry: () => DesktopActions) {
-  return async (calls: ReadBatchCall[]): Promise<ReadBatchItem[]> => {
-    if (!Array.isArray(calls) || calls.length < 1 || calls.length > MAX_READ_BATCH) throw new TypeError('desktop_rpc_request_invalid')
+  return async (calls: ParsedReadBatch): Promise<ReadBatchItem[]> => {
     const actions = registry()
     const prepared = calls.map(call => {
-      if (!call || !isBatchReadAction(call.action) || !Object.hasOwn(actions, call.action)) throw new TypeError('desktop_rpc_request_invalid')
-      const action = actions[call.action], args = action.args.safeParse(call.args)
-      if (!args.success) throw new TypeError('desktop_rpc_request_invalid', { cause: args.error })
-      if (!Array.isArray(args.data)) throw new TypeError('desktop_rpc_request_invalid')
-      return { name: call.action, action, args: args.data as never[] }
+      if (!Object.hasOwn(actions, call.action)) throw new TypeError('desktop_rpc_request_invalid')
+      return { name: call.action, action: actions[call.action], args: call.args as never[] }
     })
     return withReadBatchContext(async () => {
       let authFailure: ActionFailureError | undefined
@@ -32,7 +26,7 @@ export function createReadBatch(registry: () => DesktopActions) {
           if (result && typeof result === 'object' && 'error' in result && result.error === 'authRequired') throw new ActionFailureError('authRequired')
           return { ok: true, result }
         } catch (error) {
-          try { actionErrors.publish(error) } catch { /* boundary-fallback: diagnostics_channel subscriber errors must not alter the RPC reader result */ }
+          actionErrors.publish(error)
           if (error instanceof ActionFailureError) {
             if (error.code === 'authRequired') authFailure ??= error
             return { ok: false, status: error.code === 'authRequired' ? 401 : 400, error: { code: error.code } }

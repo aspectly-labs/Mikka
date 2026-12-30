@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { desktopWebTarget } from './desktop-web-target'
-import { mobileWebTarget } from './mobile-web-target'
 
 test('account and integration handoffs retain only the explicit page and locale', () => {
   const workspace = '11111111-1111-4111-8111-111111111111'
@@ -12,7 +11,6 @@ test('account and integration handoffs retain only the explicit page and locale'
     `/settings?section=integrations&workspace=${workspace}`,
   ]) {
     assert.equal(desktopWebTarget(path), path)
-    assert.equal(mobileWebTarget(path), path)
   }
   assert.equal(desktopWebTarget('/en/?settings=account'), '/en?settings=account')
 })

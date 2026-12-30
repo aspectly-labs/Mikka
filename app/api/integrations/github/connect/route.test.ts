@@ -18,7 +18,6 @@ const linked: string[] = []
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../../../../../lib/auth.ts', { auth: { api: { getSession: async () => viewer ? { user: { id: viewer } } : null }, $context: {} } })
 stub('../../../../../lib/auth-config.ts', { resolveAppOrigin: () => origin })
-stub('../../../../../lib/request-log.ts', { withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../lib/primitives/define-route.ts', { defineRoute: (_spec: unknown, handler: (ctx: { request: Request }) => Response) => (request: Request) => handler({ request }) })
 stub('../../../../../lib/github/app-config.ts', { readGitHubAppConfig: async () => configured ? { clientId: 'synthetic-client', clientSecret: 'synthetic-config' } : {} })
 stub('../../../../../lib/github/oauth-token.ts', { exchangeGitHubOAuthToken: async () => { exchanges++; return { access_token: 'synthetic-provider-result' } } })

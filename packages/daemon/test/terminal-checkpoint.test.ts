@@ -7,6 +7,7 @@ import type { AgentAdapter, AgentEvent, ExitEvent, StartOptions } from '../src/a
 import { CaptureUploader } from '../src/captures'
 import { createLogger } from '../src/log'
 import type { OutboxItem } from '../src/outbox'
+import { runPolicy } from '../src/permissions'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { WorktreeManager } from '../src/worktrees'
@@ -22,7 +23,7 @@ function deferred<T = void>() {
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
   events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher'>,
-  issueId: string | null = 'issue') {
+  issueId: string | null = 'issue', policy = runPolicy(undefined)) {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
   const entered = deferred<StartOptions>(), release = deferred()
@@ -44,7 +45,7 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
     return receipt
   }
   const save = vi.fn<NonNullable<SupervisorDeps['saveCheckpoint']>>(async (id, checkpoint) => acknowledge(id, checkpoint))
-  const supervisor = new RunSupervisor({ journal, log: createLogger({ level: 'silent' }),
+  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), journal, log: createLogger({ level: 'silent' }),
     worktrees: new WorktreeManager(join(root, 'worktrees')), adapters: new Map([['mock', adapter]]),
     repository: () => ({ repoId: 'repo', name: 'fixture', path: repo }),
     baseRef: async () => 'main', prepareRepository: async () => {}, saveCheckpoint: save, cancelGraceMs: 10, ...finishing,
@@ -52,7 +53,7 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
       if (item.kind === 'complete') { completion = item.completion; order.push('complete') }
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
   })
-  supervisor.start({ runId, deviceId: 'device', issueId, repoId: 'repo', harness: 'mock', prompt: 'work',
+  supervisor.start({ runId, deviceId: 'device', issueId, policy, repoId: 'repo', harness: 'mock', prompt: 'work',
     ...(issueId === null ? { threadId: crypto.randomUUID(), acceptsPrelaunchCancellation: true as const } : {}),
     leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
   return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion }
@@ -61,9 +62,8 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
 const stops: StopReason[] = ['asked_human', 'blocked', 'submitted', 'turn_ended', 'error']
 it.each(stops)('uploads the final workspace before %s releases its lease', async stopReason => {
   const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason, report: {
-    // Runtime input can contain fields excluded by the TypeScript contract.
     safePoint: { session: 'exited', checkpoint: 'ready', checkpointTakenAt: '2020-01-01T00:00:00.000Z', observedAt: '2020-01-01T00:00:00.000Z' },
-  } as ExitEvent['report'] })
+  } })
   try {
     const start = await f.entered.promise
     writeFileSync(join(start.cwd, 'draft.txt'), 'final work before waiting\n')
@@ -242,11 +242,14 @@ it('drains real video preparation after report failure before an error completio
   }, createLogger({ level: 'silent' }), pending)
   const flush = vi.spyOn(uploader, 'flush'), pendingDir = join(pending, 'terminal-run')
   const snapshot = vi.fn(async () => { throw new Error('Report snapshot failed') })
+  // This unverified hand-in needs an explicit draft push to reach the snapshot.
+  const policy = runPolicy(undefined)
   const f = await fixture(undefined, async function* () {
     yield { type: 'chunk', chunk: { type: 'tool-output-available', toolCallId: 'capture', output: 'queued' } }
     await waitFor(() => existsSync(pendingDir) && readdirSync(pendingDir).some(name => name.startsWith('.capture-process-')), 15_000, 1)
     yield { type: 'exit', outcome: 'succeeded', stopReason: 'submitted' }
-  }, { captures: uploader, publisher: { snapshot, publish: async () => { throw new Error('Unexpected publication') } } })
+  }, { captures: uploader, publisher: { snapshot, publish: async () => { throw new Error('Unexpected publication') } } },
+  'issue', { ...policy, permissions: { ...policy.permissions, git_push: 'allow' } })
   try {
     await f.entered.promise
     f.release.resolve()

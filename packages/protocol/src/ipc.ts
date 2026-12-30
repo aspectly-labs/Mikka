@@ -3,10 +3,6 @@
 export const IPC = {
   appOpenExternal: "mikka:app:open-external",
   appPrepareAuth: "mikka:app:prepare-auth",
-  appClaudeCallback: "mikka:app:claude-callback",
-  /** A one-shot loopback for a link finished in the system browser; also main -> renderer with its result. */
-  appPrepareReturn: "mikka:app:prepare-return",
-  appReturned: "mikka:app:returned",
   /** The downloaded update's version, or null; also main -> renderer once it downloads. */
   appUpdateReady: "mikka:app:update-ready",
   appInstallUpdate: "mikka:app:install-update",
@@ -14,16 +10,7 @@ export const IPC = {
   appRequireUpdate: "mikka:app:require-update",
   /** main -> renderer: a native menu command (DesktopMenuCommand), so ⌘W/⌘T work with focus in a text field. */
   appMenuCommand: "mikka:app:menu-command",
-  settingsGetAll: "mikka:settings:get-all",
-  settingsSet: "mikka:settings:set",
   quotaGet: "mikka:quota:get",
-  authGetState: "mikka:auth:get-state",
-  authSignIn: "mikka:auth:sign-in",
-  authDevSignIn: "mikka:auth:dev-sign-in",
-  authSignOut: "mikka:auth:sign-out",
-  authGetToken: "mikka:auth:get-token",
-  authLinkAccount: "mikka:auth:link-account",
-  previewHtml: "mikka:preview:html",
   notificationsShow: "mikka:notifications:show",
   notificationsSetBadge: "mikka:notifications:set-badge",
   /** The renderer subscribed; main hands over a click it stored. */
@@ -41,27 +28,11 @@ export const IPC = {
   appSettingsRead: "mikka:app-settings:read",
   appSettingsWrite: "mikka:app-settings:write",
   trayUpdate: "mikka:tray:update",
-  sshChanged: "mikka:ssh:changed",
-  sshHosts: "mikka:ssh:hosts",
-  sshBegin: "mikka:ssh:begin",
   sshCancel: "mikka:ssh:cancel",
-  sshAccept: "mikka:ssh:accept",
   sshState: "mikka:ssh:state",
-  sshLocal: "mikka:ssh:local",
-  sshRestartLocal: "mikka:ssh:restart-local",
-  /** Once per launch: make this computer a device (install, or restart then install). */
+  /** Set up this computer once per signed-in account context. */
   sshAutoLocal: "mikka:ssh:auto-local",
   deviceStatus: "mikka:device:status",
-  deviceLink: "mikka:device:link",
   devicePickRepo: "mikka:device:pick-repo",
-  deviceRepoEditors: "mikka:device:repo-editors",
-  deviceOpenRepoEditor: "mikka:device:open-repo-editor",
-  deviceRevealRepo: "mikka:device:reveal-repo",
-  deviceOpenRepoTerminal: "mikka:device:open-repo-terminal",
-  deviceAgentLogins: "mikka:device:agent-logins",
-  deviceAgentHistory: "mikka:device:agent-history",
-  deviceImportAgentHistory: "mikka:device:import-agent-history",
-  /** main -> renderer push of AuthState. */
-  authChanged: "mikka:auth:changed",
 } as const
 export { BUNDLED_IPC } from './bundled'

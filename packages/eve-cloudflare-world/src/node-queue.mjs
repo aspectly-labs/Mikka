@@ -1,7 +1,8 @@
 import { createCloudflareQueue } from '@fantasticfour/world-cloudflare'
 import { parseQueueName, WORKFLOW_FLOW_ROUTE } from '@workflow/world/queue.js'
 import { isSessionControlWake } from '@mikka/protocol/node-session-control-delivery'
-import { authenticateDelivery } from './queue-auth.mjs'
+import { withNativeDeliveryReceipt } from '@mikka/protocol/node-native-delivery-receipt'
+import { authenticateDelivery, bodyDigest } from './queue-auth.mjs'
 import { validRelease } from './queue-transport.mjs'
 
 /** The Node host's private outbound intercept routes only world.internal to
@@ -76,7 +77,13 @@ export function createNodeQueue({ deploymentId, fetchBound, signingKey, verifica
             request.headers.get('x-mikka-eve-release') !== deploymentId) return new Response(null, { status: 409 })
         const body = await request.text()
         if (!await authenticateDelivery(verificationKey ?? signingKey, deploymentId, request.headers, body, workload)) return new Response(null, { status: 403 })
-        const response = await handle(new Request(url, { method: 'POST', headers: request.headers, body }))
+        const execute = () => handle(new Request(url, { method: 'POST', headers: request.headers, body }))
+        // Only after the signed Business World delivery verifies. The SDK still solely owns execution.
+        const observe = workload === 'business' && process.env.MIKKA_DEPLOYMENT_STAGE === 'preview' && process.env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT
+        const response = observe ? await withNativeDeliveryReceipt(async () => ({
+          deliverySha256: await bodyDigest(request.headers.get('x-mikka-queue-signature')),
+          retries: Number(request.headers.get('cf-queue-retry-count')),
+        }), execute) : await execute()
         const receipt = new Response(response.body, response)
         receipt.headers.set('x-mikka-eve-release', deploymentId)
         return receipt

@@ -3,25 +3,20 @@ import { test } from 'node:test'
 import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { SubscriptionService } from './subscription-service'
 import { SubscriptionWorkflowModel } from './subscription-workflow-model'
-import { ExecutionSettings } from './execution-settings'
-import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
-import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
+import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 const priority = { codexServiceTier: 'priority' as const }
 const catalogue = (supported: boolean) => ({ revision: '1', models: ['fixture-model'], priorityVersion: 1, prioritySupport: { 'fixture-model': supported } })
 const encoder = new TextEncoder()
 type Policy = { codexServiceTier?: 'priority' | 'ultrafast'; claudeSpeed?: 'fast'; codexCyberAccessProgram?: 'daybreak_blue' | 'daybreak_red' }
 function modelService(route: 'codex_cpa' | 'claude_cpa', catalog: unknown, policy: Policy = {}) {
-  const { use, access } = subscriptionFixture(route)
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const row = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: 'custody-workspace', provider: route === 'codex_cpa' ? 'codex' as const : 'claude' as const, state: 'connected', epoch: '1', quota: access.connection!.quota, modelCatalog: catalog }
-  const counts = { bindings: 0, connections: 0, memberships: 0, admissions: 0, streams: 0, workerCalls: 0 }
+  const { use, row, repository } = fixtureSubscriptionAccount(route)
+  row.workspaceId = 'custody-workspace'
+  Object.assign(row, { modelCatalog: catalog })
+  const counts = { reads: 0, memberships: 0, admissions: 0, streams: 0, workerCalls: 0 }
   const payloads: Record<string, unknown>[] = []
-  const repository = {
-    binding: async () => { counts.bindings++; return { ...access.binding!, modelId: 'fixture-model' } },
-    connection: async () => { counts.connections++; return structuredClone(row) },
-    scope: () => ({ ownerId: row.ownerId, workspaceId: row.workspaceId, connectionId: row.id, provider: row.provider }),
-  } as unknown as SubscriptionService['repository']
+  const read = repository.bindingConnection
+  repository.bindingConnection = async (...args) => { counts.reads++; return read(...args) }
   const worker = {
     forUse() { return this },
     call() { counts.workerCalls++; throw new Error('unexpected quota/catalogue RPC') },
@@ -34,7 +29,7 @@ function modelService(route: 'codex_cpa' | 'claude_cpa', catalog: unknown, polic
       } })
     },
   }
-  const service = new SubscriptionService(repository, () => worker as never, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => { counts.memberships++ }, async () => { counts.admissions++ }, undefined, policy, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker as never, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => { counts.memberships++ }, async () => { counts.admissions++ }, policy, fixtureSubscriptionChat(worker))
   return { service, use, row, counts, payloads }
 }
 async function request(f: ReturnType<typeof modelService>, providerOptions?: Record<string, Record<string, unknown>>) {
@@ -54,7 +49,7 @@ test('priority changes only the requested tier and adds no model RPC or authoriz
   const { service_tier: _tier, ...rest } = actual
   assert.deepEqual(rest, original)
   assert.deepEqual(fast.counts, ordinary.counts)
-  assert.deepEqual(fast.counts, { bindings: 4, connections: 6, memberships: 3, admissions: 2, streams: 1, workerCalls: 0 })
+  assert.deepEqual(fast.counts, { reads: 4, memberships: 3, admissions: 2, streams: 1, workerCalls: 0 })
 })
 
 for (const [name, value] of [
@@ -119,30 +114,6 @@ test('the same account catalogue read preserves known true/false and leaves miss
   await assert.rejects(service.models(f.use.ownerId, f.row.id), { code: 'backend_unavailable' })
 })
 
-test('existing catalogue transaction stores priority evidence with the same epoch fence and update', async () => {
-  const statements: { sql: string; values?: unknown[] }[] = []
-  const connection = { id: id(4), epoch: '7', provider: 'codex', workspaceId: id(2) }
-  const client = { query: async (sql: string, values?: unknown[]) => {
-    statements.push({ sql, values })
-    return sql.startsWith('SELECT id,') ? { rowCount: 1, rows: [{ id: connection.id, modelSettings: null }] } : { rowCount: 1, rows: [] }
-  }, release() {} }
-  const pool = { query: async () => ({ rowCount: 1, rows: [connection] }), connect: async () => client }
-  const settings = new ExecutionSettings(pool as never)
-  settings.botModels = async () => []
-  await settings.refreshBotModels({ ownerId: 'alice', workspaceId: id(2) }, id(4), async () => [
-    { id: 'gpt-6-luna', name: 'Luna', prioritySupported: true },
-    { id: 'gpt-6-sol', name: 'Sol', prioritySupported: false },
-    { id: 'other', name: 'Unknown' },
-  ])
-  const writes = statements.filter(s => s.sql.startsWith('UPDATE byos_connections'))
-  assert.equal(writes.length, 1)
-  const saved = JSON.parse(String(writes[0].values![1]))
-  assert.deepEqual(saved, { revision: '7', models: ['gpt-6-luna', 'gpt-6-sol', 'other'], webSearchVersion: 1, priorityVersion: 1, prioritySupport: { 'gpt-6-luna': true, 'gpt-6-sol': false } })
-  const fence = statements.find(s => s.sql.includes('FOR UPDATE'))!
-  assert.deepEqual(fence.values, [id(4), 'alice', '7'])
-  assert.equal(statements.at(-1)!.sql, 'COMMIT')
-})
-
 test('codex ultrafast and claude fast only send when advertised by current-epoch catalogue', async () => {
   const withUltrafast = { ...catalogue(true), ultrafastSupport: { 'fixture-model': true } }
   const withoutUltrafast = { ...catalogue(true), ultrafastSupport: { 'fixture-model': false } }
@@ -189,21 +160,17 @@ test('codex Daybreak forwards access_programs.cyber only when current-epoch cata
   // nativeRequest re-checks current-epoch daybreakSupport on codex_cli and strips unapproved access_programs.
   const forwarded: Record<string, unknown>[] = []
   const nativeFixture = (catalog: unknown, route: 'codex_cli' | 'claude_code_cli' = 'codex_cli') => {
-    const base = modelService(route === 'codex_cli' ? 'codex_cpa' : 'claude_cpa', catalog)
-    base.row.provider = route === 'codex_cli' ? 'codex' : 'claude'
-    const repo = {
-      ...base.service.repository,
-      pool: { query: async () => ({ rows: [{ userId: base.use.ownerId, agentDefinition: { cliModelSelection: 'explicit', model: 'fixture-model' } }] }) },
-      binding: async () => ({ ...(await base.service.repository.binding(base.use.ownerId, base.use.bindingId)), route }),
-    }
-    const service = new SubscriptionService(repo as never, () => ({
+    const { use, row, repository } = fixtureSubscriptionAccount(route)
+    Object.assign(row, { modelCatalog: catalog })
+    repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: { cliModelSelection: 'explicit', model: 'fixture-model' } }] })) as never
+    const service = new SubscriptionService(repository, () => ({
       forUse() { return this },
       nativeRequest: async (_rev: number, req: { body: Record<string, unknown> }) => {
         forwarded.push(req.body)
         return { body: new ReadableStream({ start(c) { c.close() } }), contentType: 'text/event-stream' }
       },
     }) as never, { ready: () => true, nativeIsolation: 'verified_runtime' }, undefined, async () => {}, async () => {})
-    return { service, use: { ...base.use, execution: 'native' as const, runId: id(9) } }
+    return { service, use: { ...use, runId: id(9) } }
   }
   const okNative = nativeFixture(withBlue)
   await okNative.service.nativeRequest(okNative.use, { path: '/responses', headers: {}, body: { model: 'fixture-model', access_programs: { cyber: 'daybreak_blue' } } })

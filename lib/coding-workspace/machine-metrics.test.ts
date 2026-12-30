@@ -18,8 +18,8 @@ class AuthorityFailure extends Error {
   code = 'review_binding_changed'
   status = 409
 }
-mock.module('./review-authority', { namedExports: {
-  ReviewAuthorityError: AuthorityFailure,
+mock.module('./review-authority', { namedExports: { ReviewAuthorityError: AuthorityFailure } })
+mock.module('./http', { namedExports: {
   taskReviewAuthority: async (_request: Request, id: string, expected?: object) => {
     assert.equal(id, fixture.taskId)
     if (expected) {
@@ -36,10 +36,6 @@ mock.module('../secrets/e2b-resource', { namedExports: {
 } })
 mock.module('../secrets/e2b-runtime', { namedExports: {
   environmentSnapshotScope: () => 'team:test',
-  e2bApiKey: async (ownerId: string) => {
-    assert.equal(ownerId, fixture.ownerId)
-    return LOCAL_E2B_KEY
-  },
   withE2BErrors: async (_owner: string, _creating: boolean, operation: () => Promise<unknown>) => operation(),
   computerTemplate: () => 'desktop', sandboxKeyOwner: async () => fixture.ownerId,
 } })

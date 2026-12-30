@@ -101,13 +101,12 @@ async function readBoundedStream(
   }
 }
 
-export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
+export const POST = defineRoute<'session', 'pat-scoped'>(
   {
     route: '/api/chat/attachments',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
-    write: true,
     onOriginFailure: () => attachmentErrorResponse('originNotAllowed', 403),
     onWorkspaceError: () => attachmentErrorResponse('notFound', 404),
   },

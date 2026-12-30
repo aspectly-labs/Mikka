@@ -4,7 +4,7 @@ import { pluginResponse } from '@/lib/plugins/http'
 import { mcpConnections } from '@/lib/plugins/runtime'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
-import { selectedWorkspaceId } from '@/lib/workspace-selection'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 const searchQuerySchema = z.strictObject({
   workspaceId: z.uuid().optional(),
@@ -12,19 +12,13 @@ const searchQuerySchema = z.strictObject({
   query: z.string().max(200).optional(),
 })
 
-function extractWorkspaceId({ request }: { request: Request }): string | undefined {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length !== 1) return undefined
-  return selectedWorkspaceId(all[0]) ?? undefined
-}
-
 export const GET = defineRoute<'session', 'pat-scoped'>(
   {
     route: '/api/integrations/mcp/search',
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
   },
   async ({ request, session, requestId }) => {
     const query = new URL(request.url).searchParams

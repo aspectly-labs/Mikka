@@ -1,8 +1,7 @@
 /** Automatic model routing was removed (decision 2026-11-15-1630): a task
  * takes the model someone names or the dispatching chat's own. What remains
- * is read by runs frozen before then, and the model effort catalogue. */
+ * describes frozen runs and the levels supported by the run protocol. */
 import type { OrderHarness } from './model-order-plan'
-import { catalogModelTier, catalogSupportedModelEfforts } from './model-catalog-metadata'
 
 export const MODEL_ROUTING_TIERS = ['light', 'standard', 'strongest'] as const
 /** Version-1 snapshots only: frozen runs from before the tier judgement. */
@@ -12,7 +11,7 @@ export const MODEL_SERVICE_TIERS = ['standard', 'fast', 'ultrafast'] as const
 const MODEL_SPEED_MODES = ['fast', 'ultrafast'] as const
 /** difficulty_fit keeps its frozen ID: in version 2 it means "fits the judged tier". */
 export const MODEL_ROUTING_REASONS = ['difficulty_fit', 'list_order', 'low_confidence', 'decision_unavailable', 'invalid_answer', 'no_selection', 'escalated'] as const
-export type ModelRoutingTier = typeof MODEL_ROUTING_TIERS[number]
+type ModelRoutingTier = typeof MODEL_ROUTING_TIERS[number]
 type ModelRoutingDifficulty = typeof MODEL_ROUTING_DIFFICULTIES[number]
 export type ModelRoutingEffort = typeof MODEL_ROUTING_EFFORTS[number]
 export type ModelServiceTier = typeof MODEL_SERVICE_TIERS[number]
@@ -31,21 +30,8 @@ interface FrozenRoutingFields {
 interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; difficulty: ModelRoutingDifficulty | 'unknown' }
 /** Frozen with the run. `required` is the judged model tier; an unavailable
  * or uncertain Decision records 'unknown', never an invented tier. */
-export interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
+interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
 export type FrozenModelRoutingSnapshot = ModelRoutingSnapshotV1 | ModelRoutingSnapshot
-
-/** Update exact IDs in `lib/model-catalog-metadata.ts` when models change. Unlisted models stay standard. */
-export function modelTier(model: string): ModelRoutingTier {
-  return catalogModelTier(model)
-}
-
-// The native catalogues are retained in packages/daemon/test/fixtures:
-// claude-code-2.1.309-initialize.json and codex-0.163.0-model-list.json.
-// Only their supported levels accepted by the current run protocol are offered;
-// Codex's ultra is deliberately absent until that protocol can carry it.
-export function supportedModelEfforts(model: string, harness: OrderHarness): readonly ModelRoutingEffort[] {
-  return catalogSupportedModelEfforts(model, harness)
-}
 
 const NO_SPEEDS = Object.freeze<ModelSpeedMode[]>([])
 
@@ -138,41 +124,4 @@ export function extractProviderSpeedModes(raw: unknown): readonly ModelSpeedMode
   }
 
   return hasSignal ? normalizeSpeedModes(found) : undefined
-}
-
-/**
- * Resolves speed modes strictly from server-reported evidence (subscription
- * `modelCatalog`, API-key `/models` capabilities, or live Gateway catalogue).
- * Never hardcodes or guesses capabilities from model names.
- */
-export function resolveSpeedModesFromEvidence(evidence: {
-  advertised?: readonly ModelSpeedMode[] | null
-  prioritySupported?: boolean
-  ultrafastSupported?: boolean
-  fastSupported?: boolean
-  catalogSpeedModes?: readonly ModelSpeedMode[] | null
-  catalogTags?: readonly string[] | null
-}): readonly ModelSpeedMode[] {
-  if (evidence.advertised !== undefined && evidence.advertised !== null) {
-    return normalizeSpeedModes(evidence.advertised)
-  }
-  const hasExplicitFlags = typeof evidence.prioritySupported === 'boolean'
-    || typeof evidence.ultrafastSupported === 'boolean'
-    || typeof evidence.fastSupported === 'boolean'
-  if (hasExplicitFlags) {
-    const modes: ModelSpeedMode[] = []
-    if (evidence.prioritySupported === true || evidence.fastSupported === true) modes.push('fast')
-    if (evidence.ultrafastSupported === true) modes.push('ultrafast')
-    return normalizeSpeedModes(modes)
-  }
-  if (evidence.catalogSpeedModes && evidence.catalogSpeedModes.length) {
-    return normalizeSpeedModes(evidence.catalogSpeedModes)
-  }
-  if (evidence.catalogTags && evidence.catalogTags.length) {
-    const modes: ModelSpeedMode[] = []
-    if (evidence.catalogTags.includes('fast')) modes.push('fast')
-    if (evidence.catalogTags.includes('ultrafast')) modes.push('ultrafast')
-    return normalizeSpeedModes(modes)
-  }
-  return NO_SPEEDS
 }

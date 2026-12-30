@@ -10,19 +10,18 @@ Implementation and acceptance evidence:
 
 ## What differs from the web client
 
-The renderer asks for capabilities, never for a platform name
-(`@mikka/protocol/platform`). The shell exposes `window.mikka`
-(`packages/protocol/src/bridge.ts`); the web has no bridge and therefore no
-desktop capability.
+The Electron preload exposes `window.mikka` to the app’s top-level page.
+The renderer uses the methods available on this bridge
+(`packages/protocol/src/bridge.ts`). Web pages have no native bridge.
 
 | Capability | v1 |
 | --- | --- |
 | `app` (version, flavor, runtime) | yes |
-| `device.localIdentity` — the daemon on this computer | yes |
-| `notifications.system`, `notifications.badge` | yes: 等你/失败 notifications and the waiting-run Dock badge |
-| `quota.snapshot` | yes |
+| `device.status` — the daemon on this computer | yes |
+| `notifications` | The native bridge can show system notifications and set the Dock badge. The renderer handles live and pending notification clicks. |
+| `quota.get` | yes |
 | `bundled` session, browser sign-in and live transport | yes; public identity only, credentials stay in main |
-| `telemetry.share` (usage and error reports, its Settings switch) | yes; sent by main, off without a PostHog key or on a self-hosted server |
+| `bundled.telemetry.setEnabled` (usage and error reports, its Settings switch) | yes, sent by main and off without a PostHog key or on a self-hosted server |
 | `device.pickRepo` | yes; native directory dialog, validated Git repository |
 | Additional authenticated app window | yes; File menu (Alt to show on Windows/Linux) / Ctrl+Shift+N (Cmd+Shift+N on macOS) |
 | Main-window saved tabs and per-tab back/forward history | yes |

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import { transpileModule, ModuleKind } from 'typescript'
+import { transpileModule, ModuleKind, ScriptTarget } from 'typescript'
 import * as mikkaProtocol from '@mikka/protocol'
 import * as codedErrorProtocol from '@mikka/protocol/coded-error'
 import * as daemonProtocol from '@mikka/protocol/daemon'
@@ -41,7 +42,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const projectLease={active:false,guards:0,releases:0}
   const resourceFenceChecks:boolean[]=[]
   const workspaceIds=['bot-workspace','task-workspace']
-  const run={id:'run',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
+  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
   const agent={id:'agent',userId:'owner',harness:'codex'},repo={id:'repo',userId:'owner',deviceId:'device',repoPath:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',verifyCommand:'mutable-repo-command'}
   const selections=[run,agent,repo]
   // This benchmark fixture has no Profile. Real Profile admission and native
@@ -54,6 +55,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const db={select:()=>{selectionsRead++;return {from:()=>({where:()=>({limit:async()=>[selections.shift()]})})}},update:()=>({set:(values:object)=>({where:()=>({returning:async()=>{calls.push('block');Object.assign(run,values);return [{id:run.id}]}})})})}
   const benchmark={harness:'codex',model:'actual-observed-model',verifyCommand:'git diff --exit-code HEAD --',policy:{readOnly:true,networkAllow:[],permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'}},benchmark:{caseId:'case',benchmarkDigest:'digest',sourceCommit:'frozen-sha'}}
   const modules:Record<string,unknown>={
+    'node:util':{ isDeepStrictEqual },
     '@mikka/protocol':mikkaProtocol,
     '@/lib/db/commit-effects':{captureDatabaseQuery:(tx:unknown)=>tx},
     '@/lib/plugins/contracts':pluginContracts,
@@ -81,7 +83,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/live/lists':{runListChanged:async(executor:unknown,runId:string)=>{
       assert.equal(executor,db);assert.equal(runId,run.id);assert.equal(run.status,'failed');calls.push('listChanged')
     }},
-    '@/lib/cloud-computer/e2b-task-workspace-archive':{portableTaskArchiveEnabled:()=>false},
+    '@/lib/cloud-computer/task-workspace-archive-store':{portableTaskArchiveEnabled:()=>false},
     '@/lib/cloud-computer-flag':{cloudComputerTasksEnabled:()=>true},
     '@/lib/background':{afterJob:()=>{calls.push('wakeScheduled')}},
     '@/lib/server-runtime/server':{RouteResponse:class extends Response {static json(body:unknown,init?:ResponseInit){return Response.json(body,init)}}},
@@ -205,7 +207,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       remoteRepositoryRef:()=>null,
     },
     '@/lib/secrets/task-access':{issueTaskSecretAccess},
-    '@/lib/threads/read':{readRunChain:async()=>null},
+    '@/lib/threads/read':{readThreadRootRunId:async()=>run.id},
     '@/lib/execution-identity':{executionMembersActive:async()=>{throw Error('This benchmark fixture has no frozen workspace Secret authority')}},
     '@/lib/personal-mailbox-config':{personalMailboxEnabled:()=>false},
     '@/lib/factory/questions/continuation-delivery-context':questionDeliveryContext,
@@ -223,10 +225,19 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const claims=modules['@/lib/computer/claim'] as {claimLocalRun:(...args:unknown[])=>Promise<string>;claimCloudRun?:unknown}
   claims.claimCloudRun=async(_pool:unknown,_scope:unknown,runId:unknown,deviceId:unknown,lease:unknown,binding:unknown,guard:unknown,after:unknown)=>
     await claims.claimLocalRun(_pool,runId,deviceId,lease,binding,guard,after)==='claimed'?{}:null
-  const source=await readFile(new URL('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts',import.meta.url),'utf8')
-  const exports:Record<string,unknown>={}
-  runInNewContext(transpileModule(source,{compilerOptions:{module:ModuleKind.CommonJS}}).outputText,
-    {exports,require:(name:string)=>{if(!Object.hasOwn(modules,name))throw Error(`Unexpected import ${name}`);return modules[name]},Response,URL,Date,process:{env}})
+  const evaluate = async (path: string) => {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8')
+    const exports: Record<string, unknown> = {}
+    const require = (name: string) => {
+      if (!Object.hasOwn(modules, name)) throw Error(`Unexpected import ${name}`)
+      return modules[name]
+    }
+    runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText,
+      { exports, require, Response, URL, Date, process: { env } })
+    return exports
+  }
+  modules['@/lib/computer/claim-admission'] = await evaluate('../computer/claim-admission.ts')
+  const exports = await evaluate('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts')
   return {calls,credentialChecks,admissionScopes,projectLease,resourceFenceChecks,run,benchmark,repositoryReads,selectCount:()=>selectionsRead,finalResponseCalls:()=>responseCalls,post:exports.POST as (request:Request,context:{params:Promise<{deviceId:string;runId:string}>})=>Promise<Response>}
 }
 

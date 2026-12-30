@@ -81,12 +81,11 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
   try {
     const { routes } = await import('../apps/api/generated/routes')
     const paths = new Set(['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace', '/api/workspace/switcher',
-      '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]', '/api/mobile/threads'])
+      '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]'])
     const selected = routes.filter(route => paths.has(route.template)).map(route => ({ ...route, path: withBasePath(route.template) }))
     assert.equal(selected.length, paths.size, 'the test loads the real generated route modules')
     application = createApiHandler(selected, undefined, createWebTransport({
       authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-      scope: (_identity, work) => work(),
     }))
     async function login(label: string): Promise<Session> {
       const userId = `web-workspace-${label}-${randomUUID()}`, email = `${userId}@example.invalid`, password = randomBytes(32).toString('base64url')
@@ -163,8 +162,9 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
         assert.equal(detail.result?.issue?.id, issueIds.get(workspaceId))
         const search = await request('/api/issues/search?q=Workspace%20HTTP', workspaceId)
         assert.equal(search.status, 200); assert.deepEqual((await search.json()).items.map((item: { id: string }) => item.id), [issueIds.get(workspaceId)])
-        const threads = await request('/api/mobile/threads', workspaceId)
-        assert.equal(threads.status, 200); assert.deepEqual((await threads.json()).threads.map((item: { id: string }) => item.id), [runIds.get(workspaceId)])
+        const threads = await rpc<{ items: { id: string }[] }>('task-runs.pollThreads', [], workspaceId)
+        assert.equal(threads.response.status, 200)
+        assert.deepEqual(threads.result?.items.map(item => item.id), [runIds.get(workspaceId)])
       }
       const mismatchedCache = await rpc<{ cacheWorkspace: null }>('desktop.bootstrap', [beta], alpha)
       assert.equal(mismatchedCache.response.status, 200)
@@ -225,6 +225,22 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       assert.equal((await submit(alpha, alpha))?.eventId, accepted.eventId)
       assert.equal(await submit(beta, beta, source.rows[0].botId), null, 'a matching expectation does not grant a same-owner foreign Bot')
       assert.deepEqual(await stored(), recorded, 'replays retain the original event and owned Bot')
+    })
+    await t.test('chat reload and in-memory polling share the current workspace authority', async () => {
+      const action = 'coordinator.syncCoordinatorChat'
+      const snapshot = await rpc<{ chat: { botId: string; version: string; continuation: object; items: unknown[] } }>(action, [null], alpha)
+      const chat = snapshot.result?.chat
+      assert.ok(chat?.continuation && Array.isArray(chat.items))
+      const proof = { ...chat.continuation, sourceIds: [], artifactIds: [] }
+      const args = [chat.botId, chat.version, proof]
+      const warm = await rpc<{ chat: { unchanged: boolean } }>(action, args, alpha)
+      assert.equal(warm.result?.chat.unchanged, true)
+      const stale = await rpc(action, [chat.botId, chat.version, { ...proof, restoreToolMetadata: true }], alpha)
+      assert.equal(stale.response.status, 400)
+      const denied = await rpc<{ error: string }>(action, args, beta)
+      assert.equal(denied.result?.error, 'botNotFound')
+      const reload = await rpc<{ chat: { items: unknown[] } }>(action, [chat.botId], alpha)
+      assert.deepEqual(reload.result?.chat.items, chat.items)
     })
     await t.test('invalid, foreign and foreign-Personal choices fail closed; a query target cannot hide an invalid selection', async () => {
       const before = await snapshot()

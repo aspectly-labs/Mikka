@@ -13,7 +13,6 @@ const intents: Record<string, unknown>[] = []
 
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, RouteResponse, after: () => {} } })
-stub('../../../../../../lib/request-log.ts', { noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../../lib/fresh-session.ts', { withFreshSession: (work: () => unknown) => work() })
 stub('../../../../../../lib/auth.ts', { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser }, session: { id: 'intent-session' } } : null } }, authBaseURL: 'https://example.test' })
 stub('../../../../../../lib/composio.ts', { getComposio: () => composio })
@@ -29,8 +28,8 @@ stub('../../../../../../lib/composio-connect-intent.ts', {
 let POST: typeof import('./route').POST
 before(async () => { POST = (await import('./route')).POST })
 const loopback = { returnTo: 'http://127.0.0.1:43123/return', returnState: 's'.repeat(43) }
-function post(body: unknown, origin = 'https://example.test') {
-  const headers: Record<string, string> = { 'content-type': 'application/json' }
+function post(body: unknown, origin: string | null = 'https://example.test', extra: Record<string, string> = {}, cookie = true) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...(cookie ? { cookie: 'session=synthetic' } : {}), ...extra }
   if (origin) headers.origin = origin
   return POST(new RouteRequest('https://example.test/api/integrations/composio/connect/intent', { method: 'POST', headers, body: JSON.stringify(body) }))
 }
@@ -42,10 +41,15 @@ function setup() {
 
 test('the intent route is a session-only, same-origin POST with a strict body and a real loopback', async () => {
   setup()
+  assert.equal((await post({ toolkit: 'gmail', loopback }, 'https://example.test', {}, false)).status, 401)
   sessionUser = null
   assert.equal((await post({ toolkit: 'gmail', loopback })).status, 401)
   setup()
+  const pat = `Bearer mkp_${'a'.repeat(43)}`
+  assert.equal((await post({ toolkit: 'gmail', loopback }, 'https://example.test', { authorization: pat }, false)).status, 403)
+  assert.equal((await post({}, 'https://example.test', { authorization: pat }, true)).status, 403)
   assert.equal((await post({ toolkit: 'gmail', loopback }, 'https://evil.test')).status, 403)
+  assert.equal((await post({}, null)).status, 403)
   for (const body of [null, {}, { toolkit: 'GMAIL', loopback }, { accountId: '', loopback }, { toolkit: 'gmail', loopback, extra: 1 }]) {
     assert.equal((await post(body)).status, 400, JSON.stringify(body))
   }

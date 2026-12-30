@@ -5,79 +5,85 @@ import { createAuthMiddleware } from 'better-auth/api'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { captureRunFailure } from '@mikka/protocol/run-failure'
 import {
-  MIKKA_ERROR_ACTION_KINDS,
-  MIKKA_ERROR_CATEGORIES,
-  MIKKA_ERROR_CODES,
-  MIKKA_ERROR_HTTP_STATUSES,
   attachErrorContract,
   isMikkaErrorContract,
-  normalizeLegacyRefusal,
-  normalizeResetAt,
   toMikkaErrorContract,
   type MikkaErrorContract,
 } from './error-contract'
 import { verifyTurnstile } from '../abuse/signup'
 import { createAuthEmail, type AuthMailContext } from '../auth-email'
 import { verificationNavigationResponse } from '../auth-verification-response'
-import { HOSTED_STATES, hostedRefusalErrorContract, type HostedUsage } from '../billing/hosted-usage'
-import { chatFailure, chatFailureErrorContract } from '../chat-failure'
-import { CLOUD_ERROR_CODES, CloudServiceError } from '../cloud-services/errors'
+import { HOSTED_STATES } from '../billing/hosted-usage'
+import { chatFailure } from '../chat-failure'
+import { CLOUD_ERROR_STATUS, CloudServiceError, type CloudErrorCode } from '../cloud-services/errors'
 import { GovernanceError } from '../governance/errors'
 import { PaidResourceError } from '../abuse/policy'
-import { subscriptionRefusalErrorContract } from '../subscription-refusal'
 import { WorkspaceError } from '../workspace-error'
 
 function assertSingleCtaContract(contract: MikkaErrorContract, label: string) {
   assert.equal(isMikkaErrorContract(contract), true, `${label}: passes runtime guard`)
-  assert.equal(
-    (MIKKA_ERROR_CODES as readonly string[]).includes(contract.code),
-    true,
-    `${label}: canonical code`,
-  )
-  assert.equal(
-    (MIKKA_ERROR_CATEGORIES as readonly string[]).includes(contract.category),
-    true,
-    `${label}: canonical category`,
-  )
-  assert.equal(
-    (MIKKA_ERROR_HTTP_STATUSES as readonly number[]).includes(contract.httpStatus),
-    true,
-    `${label}: canonical httpStatus`,
-  )
   assert.equal(typeof contract.retryable, 'boolean', `${label}: boolean retryable`)
   assert.equal(Array.isArray(contract.primaryAction), false, `${label}: primaryAction is never an array`)
-  assert.equal(
-    (MIKKA_ERROR_ACTION_KINDS as readonly string[]).includes(contract.primaryAction.kind),
-    true,
-    `${label}: canonical primaryAction.kind`,
-  )
   assert.equal('actions' in contract, false, `${label}: forbids multi-action array`)
   assert.equal('secondaryActions' in contract, false, `${label}: forbids secondaryActions`)
 }
 
-test('every canonical MikkaErrorCode round-trips cleanly and satisfies the single-CTA invariant', () => {
-  const seenCategories = new Set<string>()
-  const seenStatuses = new Set<number>()
-  for (const code of MIKKA_ERROR_CODES) {
-    const fromLegacy = normalizeLegacyRefusal(code)
-    assert.ok(fromLegacy, `normalizeLegacyRefusal(${code}) must recognize canonical code`)
-    assert.equal(fromLegacy.code, code)
-    assertSingleCtaContract(fromLegacy, `canonical:${code}`)
+test('the wire defaults for every canonical code survive a round trip', () => {
+  const expected = {
+    QUOTA_EXHAUSTED: ['quota', 429, false, 'switch_model'],
+    CREDITS_EXHAUSTED: ['quota', 429, false, 'add_credits'],
+    USAGE_BUDGET_EXHAUSTED: ['quota', 403, false, 'open_billing'],
+    RATE_LIMITED: ['rate_limit', 429, true, 'retry'],
+    MODEL_UNAVAILABLE: ['model', 503, false, 'switch_model'],
+    CONTEXT_WINDOW_EXCEEDED: ['model', 413, false, 'switch_model'],
+    SUBSCRIPTION_EXPIRED: ['auth', 401, false, 'connect_subscription'],
+    SUBSCRIPTION_REFUSED: ['permission', 403, false, 'switch_model'],
+    AUTH_REQUIRED: ['auth', 401, false, 'sign_in'],
+    SIGNUP_VERIFICATION_UNAVAILABLE: ['upstream', 503, true, 'retry'],
+    SIGNUP_VERIFICATION_FAILED: ['validation', 400, true, 'retry'],
+    AUTH_EMAIL_DELIVERY_UNAVAILABLE: ['upstream', 503, true, 'retry'],
+    WORKSPACE_ACCESS_DENIED: ['permission', 403, false, 'none'],
+    WORKSPACE_SUSPENDED: ['permission', 403, false, 'none'],
+    RESOURCE_NOT_FOUND: ['validation', 404, false, 'none'],
+    RESOURCE_CONFLICT: ['validation', 409, false, 'none'],
+    MESSAGE_TOO_LONG: ['validation', 413, false, 'none'],
+    VALIDATION_ERROR: ['validation', 400, false, 'none'],
+    UPSTREAM_UNAVAILABLE: ['upstream', 503, true, 'retry'],
+    RUN_EXECUTION_FAILED: ['internal', 500, true, 'retry'],
+    INTERNAL_ERROR: ['internal', 500, false, 'none'],
+  } satisfies Record<MikkaErrorContract['code'], [string, number, boolean, string]>
 
-    const fromTotal = toMikkaErrorContract(code)
-    assert.deepEqual(fromTotal, fromLegacy, `toMikkaErrorContract(${code}) matches normalizeLegacyRefusal`)
-
-    const idempotent = toMikkaErrorContract(fromTotal)
-    assert.deepEqual(idempotent, fromTotal, `idempotent round-trip for ${code}`)
-
-    seenCategories.add(fromTotal.category)
-    seenStatuses.add(fromTotal.httpStatus)
+  for (const [code, defaults] of Object.entries(expected)) {
+    const contract = toMikkaErrorContract(code)
+    assert.equal(contract.code, code)
+    assert.equal(contract.sourceCode, code)
+    assert.deepEqual([contract.category, contract.httpStatus, contract.retryable, contract.primaryAction.kind], defaults, code)
+    assertSingleCtaContract(contract, code)
+    assert.deepEqual(toMikkaErrorContract(contract), contract, code)
   }
-  for (const category of MIKKA_ERROR_CATEGORIES) {
-    assert.equal(seenCategories.has(category), true, `category ${category} is covered`)
+})
+
+test('explicit recovery and source statuses take priority over ambient HTTP and upgrade hints', () => {
+  const options = { personal: false, upgradeAvailable: true, status: 403 }
+  for (const [source, code, status, action] of [
+    ['workspace_member_usage_limit_reached', 'QUOTA_EXHAUSTED', 429, 'none'],
+    ['workspace_owner_usage_limit_reached', 'QUOTA_EXHAUSTED', 429, 'open_billing'],
+    ['workspace_member_credits_depleted', 'CREDITS_EXHAUSTED', 429, 'open_billing'],
+    ['insufficient_balance', 'CREDITS_EXHAUSTED', 429, 'switch_model'],
+    ['billing_owner_missing', 'WORKSPACE_ACCESS_DENIED', 403, 'open_billing'],
+    ['EMAIL_ALREADY_REGISTERED', 'RESOURCE_CONFLICT', 409, 'sign_in'],
+    ['run_network_error', 'UPSTREAM_UNAVAILABLE', 502, 'retry'],
+    ['model_not_found', 'MODEL_UNAVAILABLE', 404, 'switch_model'],
+  ] as const) {
+    const contract = toMikkaErrorContract({ body: { error: { code: source } } }, options)
+    assertSingleCtaContract(contract, source)
+    assert.deepEqual([contract.sourceCode, contract.code, contract.httpStatus, contract.primaryAction.kind], [source, code, status, action])
   }
-  assert.ok(seenStatuses.has(400) && seenStatuses.has(401) && seenStatuses.has(403) && seenStatuses.has(404))
-  assert.ok(seenStatuses.has(409) && seenStatuses.has(413) && seenStatuses.has(429) && seenStatuses.has(500) && seenStatuses.has(503))
+  const token = { code: 'invalid_token', detail: 'password_reset' }
+  assert.deepEqual(toMikkaErrorContract(token).primaryAction, { kind: 'retry', target: '/forgot-password' })
+  assert.equal(toMikkaErrorContract(token, { status: 401 }).code, 'AUTH_REQUIRED')
+  assert.equal(toMikkaErrorContract({ ok: false, error: 'unavailable' }).code, 'AUTH_EMAIL_DELIVERY_UNAVAILABLE')
+  assert.equal(toMikkaErrorContract('unavailable').code, 'SUBSCRIPTION_REFUSED')
 })
 
 test('single-CTA invariant is enforced at both type and runtime boundaries', () => {
@@ -114,42 +120,23 @@ test('single-CTA invariant is enforced at both type and runtime boundaries', () 
 test('preserves and normalizes resetAt from ISO strings, Dates, Codex epoch seconds, ms, and Retry-After', () => {
   const fixedNow = Date.parse('2026-11-24T20:00:00.000Z')
 
-  assert.equal(
-    normalizeResetAt('2026-11-24T21:30:00Z'),
-    '2026-11-24T21:30:00.000Z',
-  )
-  assert.equal(
-    normalizeResetAt('2026-11-24T17:30:00-04:00'),
-    '2026-11-24T21:30:00.000Z',
-  )
-  assert.equal(
-    normalizeResetAt(new Date('2026-11-24T21:30:00.000Z')),
-    '2026-11-24T21:30:00.000Z',
-  )
-  // Codex RateLimitWindow epoch seconds
-  assert.equal(
-    normalizeResetAt(Math.floor(Date.parse('2026-11-24T21:30:00.000Z') / 1000)),
-    '2026-11-24T21:30:00.000Z',
-  )
-  // Epoch milliseconds
-  assert.equal(
-    normalizeResetAt(Date.parse('2026-11-24T21:30:00.000Z')),
-    '2026-11-24T21:30:00.000Z',
-  )
-  // Retry-After seconds (number & string)
-  assert.equal(
-    normalizeResetAt(null, { retryAfter: 120, now: fixedNow }),
-    '2026-11-24T20:02:00.000Z',
-  )
-  assert.equal(
-    normalizeResetAt(undefined, { retryAfter: '45', now: fixedNow }),
-    '2026-11-24T20:00:45.000Z',
-  )
-  // IMF-fixdate
-  assert.equal(
-    normalizeResetAt(undefined, { retryAfter: 'Tue, 24 Nov 2026 21:30:00 GMT' }),
-    '2026-11-24T21:30:00.000Z',
-  )
+  const timestamp = '2026-11-24T21:30:00.000Z'
+  for (const resetAt of [
+    '2026-11-24T21:30:00Z',
+    '2026-11-24T17:30:00-04:00',
+    new Date(timestamp),
+    Date.parse(timestamp) / 1000,
+    Date.parse(timestamp),
+  ]) {
+    assert.equal(toMikkaErrorContract({ code: 'RATE_LIMITED', resetAt }).resetAt, timestamp)
+  }
+  for (const [retryAfter, expected] of [
+    [120, '2026-11-24T20:02:00.000Z'],
+    ['45', '2026-11-24T20:00:45.000Z'],
+    ['Tue, 24 Nov 2026 21:30:00 GMT', timestamp],
+  ] as const) {
+    assert.equal(toMikkaErrorContract('RATE_LIMITED', { retryAfter, now: fixedNow }).resetAt, expected)
+  }
 
   // Rejects arbitrary / secret strings
   for (const garbage of [
@@ -163,7 +150,8 @@ test('preserves and normalizes resetAt from ISO strings, Dates, Codex epoch seco
     NaN,
     '99999999999999999',
   ]) {
-    assert.equal(normalizeResetAt(garbage, { retryAfter: garbage, now: fixedNow }), null, String(garbage))
+    const input = { code: 'RATE_LIMITED', resetAt: garbage, retryAfter: garbage }
+    assert.equal(toMikkaErrorContract(input, { now: fixedNow }).resetAt, undefined, String(garbage))
   }
 
   // End-to-end preservation on RATE_LIMITED and QUOTA_EXHAUSTED
@@ -175,16 +163,31 @@ test('preserves and normalizes resetAt from ISO strings, Dates, Codex epoch seco
   assert.equal(rateLimited.retryable, true)
   assert.deepEqual(rateLimited.primaryAction, { kind: 'retry' })
 
-  const quotaPaused = normalizeLegacyRefusal({
+  const quotaPaused = toMikkaErrorContract({
     reason: 'quota_exhausted',
     provider: 'claude',
     resetsAt: '2026-11-24T22:15:00.000Z',
     why: 'noApiKey',
   })
-  assert.ok(quotaPaused)
   assert.equal(quotaPaused.code, 'QUOTA_EXHAUSTED')
   assert.equal(quotaPaused.resetAt, '2026-11-24T22:15:00.000Z')
   assertSingleCtaContract(quotaPaused, 'quotaPaused')
+})
+
+test('out-of-range reset hints preserve a valid rate limit contract', () => {
+  const now = Date.parse('2026-11-24T20:00:00Z')
+  const lastSecond = Date.parse('9999-12-31T23:59:59Z') / 1000
+  assert.equal(toMikkaErrorContract('RATE_LIMITED', { resetAt: lastSecond }).resetAt, '9999-12-31T23:59:59.000Z')
+  for (const resetAt of [lastSecond + 1, 999_999_999_999, new Date(8.64e15), '9999-12-31T23:59:59-01:00']) {
+    const omitted = toMikkaErrorContract('RATE_LIMITED', { resetAt })
+    assertSingleCtaContract(omitted, String(resetAt))
+    assert.equal(omitted.resetAt, undefined)
+    const relative = toMikkaErrorContract('RATE_LIMITED', { resetAt, now, retryAfter: 12 })
+    assert.equal(relative.resetAt, '2026-11-24T20:00:12.000Z')
+  }
+  const overflow = toMikkaErrorContract('RATE_LIMITED', { now: Number.MAX_VALUE, retryAfter: '12' })
+  assertSingleCtaContract(overflow, 'overflow')
+  assert.equal(overflow.resetAt, undefined)
 })
 
 test('zero raw stack traces, secrets, PII, URLs, or hostile getter payloads leak into MikkaErrorContract', () => {
@@ -255,65 +258,55 @@ test('zero raw stack traces, secrets, PII, URLs, or hostile getter payloads leak
 
 test('maps every hosted refusal state to one accurate single-CTA contract by workspace context', () => {
   const wsId = '11111111-1111-4111-8111-111111111111'
-  const personalUsage: HostedUsage = {
-    state: 'points_exhausted',
-    balance: { verified: false, free: 0, purchased: 0 },
-    personal: true,
-    subscribed: false,
-    workspaceId: wsId,
-  }
-  const teamUsage: HostedUsage = {
-    ...personalUsage,
-    personal: false,
-    subscribed: true,
-  }
+  const personalCtx = { personal: true, subscribed: false, workspaceId: wsId }
+  const teamCtx = { personal: false, subscribed: true, workspaceId: wsId }
 
   for (const state of HOSTED_STATES) {
     if (state === 'ready') {
-      assert.equal(normalizeLegacyRefusal(state), null)
-      assert.equal(normalizeLegacyRefusal({ state: 'ready' }), null)
+      assert.equal(toMikkaErrorContract(state).code, 'INTERNAL_ERROR')
+      assert.equal(toMikkaErrorContract({ state: 'ready' }).code, 'INTERNAL_ERROR')
       continue
     }
-    const personalContract = hostedRefusalErrorContract(state, personalUsage)
-    const teamContract = hostedRefusalErrorContract(state, teamUsage)
-    const unloadedContract = hostedRefusalErrorContract(state, null)
+    const personalContract = toMikkaErrorContract(state, personalCtx)
+    const teamContract = toMikkaErrorContract(state, teamCtx)
+    const unloadedContract = toMikkaErrorContract(state)
     assertSingleCtaContract(personalContract, `hosted:personal:${state}`)
     assertSingleCtaContract(teamContract, `hosted:team:${state}`)
     assertSingleCtaContract(unloadedContract, `hosted:null:${state}`)
     assert.equal(personalContract.sourceCode, state)
 
     // PaidResourceError instance maps identically
-    const fromErr = normalizeLegacyRefusal(new PaidResourceError(state as never), {
+    const fromErr = toMikkaErrorContract(new PaidResourceError(state as never), {
       personal: true,
       workspaceId: wsId,
     })
     assert.deepEqual(fromErr, personalContract, `PaidResourceError(${state})`)
   }
 
-  assert.deepEqual(hostedRefusalErrorContract('points_exhausted', personalUsage).primaryAction, {
+  assert.deepEqual(toMikkaErrorContract('points_exhausted', personalCtx).primaryAction, {
     kind: 'add_credits',
     target: `/settings?section=billing&workspace=${wsId}`,
   })
-  assert.deepEqual(hostedRefusalErrorContract('points_exhausted', teamUsage).primaryAction, {
+  assert.deepEqual(toMikkaErrorContract('points_exhausted', teamCtx).primaryAction, {
     kind: 'open_billing',
     target: `/settings?section=billing&workspace=${wsId}`,
   })
-  assert.deepEqual(hostedRefusalErrorContract('usage_budget_exhausted', personalUsage).primaryAction, {
+  assert.deepEqual(toMikkaErrorContract('usage_budget_exhausted', personalCtx).primaryAction, {
     kind: 'open_billing',
     target: `/settings?section=billing&workspace=${wsId}`,
   })
-  assert.deepEqual(hostedRefusalErrorContract('platform_paused', personalUsage).primaryAction, {
+  assert.deepEqual(toMikkaErrorContract('platform_paused', personalCtx).primaryAction, {
     kind: 'connect_subscription',
     target: `/settings?section=models&workspace=${wsId}`,
   })
-  assert.deepEqual(hostedRefusalErrorContract('platform_paused', teamUsage).primaryAction, {
+  assert.deepEqual(toMikkaErrorContract('platform_paused', teamCtx).primaryAction, {
     kind: 'switch_model',
     target: `/settings?section=models&workspace=${wsId}`,
   })
-  assert.equal(hostedRefusalErrorContract('usage_in_progress', personalUsage).code, 'RESOURCE_CONFLICT')
-  assert.equal(hostedRefusalErrorContract('usage_in_progress', personalUsage).retryable, true)
-  assert.equal(hostedRefusalErrorContract('usage_concurrency_limit', personalUsage).code, 'UPSTREAM_UNAVAILABLE')
-  assert.equal(hostedRefusalErrorContract('billing_authorization_revoked', personalUsage).code, 'WORKSPACE_ACCESS_DENIED')
+  assert.equal(toMikkaErrorContract('usage_in_progress', personalCtx).code, 'RESOURCE_CONFLICT')
+  assert.equal(toMikkaErrorContract('usage_in_progress', personalCtx).retryable, true)
+  assert.equal(toMikkaErrorContract('usage_concurrency_limit', personalCtx).code, 'UPSTREAM_UNAVAILABLE')
+  assert.equal(toMikkaErrorContract('billing_authorization_revoked', personalCtx).code, 'WORKSPACE_ACCESS_DENIED')
 })
 
 test('maps every subscription refusal code and wrapped step/hook envelope', () => {
@@ -346,21 +339,20 @@ test('maps every subscription refusal code and wrapped step/hook envelope', () =
   ]
 
   for (const [code, expectedCode, expectedAction] of cases) {
-    const direct = subscriptionRefusalErrorContract(code)
-    assert.ok(direct, code)
+    const direct = toMikkaErrorContract(code)
     assertSingleCtaContract(direct, `sub:${code}`)
     assert.equal(direct.code, expectedCode, code)
     assert.equal(direct.primaryAction.kind, expectedAction, code)
 
-    const wrapped = subscriptionRefusalErrorContract(
+    const wrapped = toMikkaErrorContract(
       `Step "step//./workflows/coordinator/agent-kit-steps//botRuntime" failed after 3 retries: ${code}`,
     )
     assert.deepEqual(wrapped, direct, `wrapped:${code}`)
   }
 
-  const hookWrapped = subscriptionRefusalErrorContract('Hook "turn.started" failed: subscription_model_unavailable')
-  assert.equal(hookWrapped?.code, 'MODEL_UNAVAILABLE')
-  assert.equal(subscriptionRefusalErrorContract('Client network socket disconnected before secure TLS connection was established'), null)
+  const hookWrapped = toMikkaErrorContract('Hook "turn.started" failed: subscription_model_unavailable')
+  assert.equal(hookWrapped.code, 'MODEL_UNAVAILABLE')
+  assert.equal(toMikkaErrorContract('Client network socket disconnected before secure TLS connection was established').code, 'INTERNAL_ERROR')
 })
 
 test('maps chatFailure, CloudServiceError, RunFailure, WorkspaceError, and anti-spoofing cases', () => {
@@ -368,11 +360,11 @@ test('maps chatFailure, CloudServiceError, RunFailure, WorkspaceError, and anti-
   const balanceError =
     'Step "step//@ai-sdk/workflow@2.0.80//doStreamStep" failed after 0 retries: Insufficient Balance (request_id: 11111111-1111-4111-8111-111111111111)'
   const balanceChat = chatFailure({ working: false, error: balanceError })!
-  const balanceContract = chatFailureErrorContract(balanceChat)
+  const balanceContract = toMikkaErrorContract(balanceChat)
   assertSingleCtaContract(balanceContract, 'chat:balance')
   assert.equal(balanceContract.code, 'CREDITS_EXHAUSTED')
   assert.equal(balanceContract.primaryAction.kind, 'switch_model')
-  assert.deepEqual(normalizeLegacyRefusal(balanceError), balanceContract)
+  assert.deepEqual(toMikkaErrorContract(balanceError), balanceContract)
 
   // Anti-spoofing: tool outputs quoting refusal words must NOT become billing/cloud refusals
   for (const spoof of [
@@ -381,24 +373,24 @@ test('maps chatFailure, CloudServiceError, RunFailure, WorkspaceError, and anti-
     'Step "step//tools//doStreamStep" failed after 0 retries: Insufficient Balance',
     'Step "step//@ai-sdk/workflow@2.0.80//runToolStep" failed after 0 retries: cloud_quota_exhausted',
   ]) {
-    assert.equal(normalizeLegacyRefusal(spoof), null, `must not spoof refusal: ${spoof}`)
+    assert.equal(toMikkaErrorContract(spoof).code, 'INTERNAL_ERROR', `must not spoof refusal: ${spoof}`)
   }
 
-  const modelReq = chatFailureErrorContract(chatFailure({ working: false, error: 'executionModelUnknown' })!)
+  const modelReq = toMikkaErrorContract(chatFailure({ working: false, error: 'executionModelUnknown' })!)
   assert.equal(modelReq.code, 'MODEL_UNAVAILABLE')
   assert.equal(modelReq.primaryAction.kind, 'switch_model')
 
-  const wakeExhausted = chatFailureErrorContract(chatFailure({ working: false, error: 'wake_exhausted' })!)
+  const wakeExhausted = toMikkaErrorContract(chatFailure({ working: false, error: 'wake_exhausted' })!)
   assert.equal(wakeExhausted.code, 'RUN_EXECUTION_FAILED')
   assert.equal(wakeExhausted.retryable, true)
   assert.equal(wakeExhausted.primaryAction.kind, 'retry')
 
-  const toolsFailed = chatFailureErrorContract(chatFailure({ working: false, error: 'model_tool_unavailable' })!)
+  const toolsFailed = toMikkaErrorContract(chatFailure({ working: false, error: 'model_tool_unavailable' })!)
   assert.equal(toolsFailed.code, 'RUN_EXECUTION_FAILED')
   assert.equal(toolsFailed.primaryAction.kind, 'retry')
 
   // All CloudServiceError codes
-  for (const cloudCode of CLOUD_ERROR_CODES) {
+  for (const cloudCode of Object.keys(CLOUD_ERROR_STATUS) as CloudErrorCode[]) {
     const contract = toMikkaErrorContract(new CloudServiceError(cloudCode))
     assertSingleCtaContract(contract, `cloud:${cloudCode}`)
     if (cloudCode === 'cloud_quota_exhausted') {
@@ -696,10 +688,10 @@ test('signup, sign-in, auth-recovery, lib/abuse/signup.ts, and lib/auth-email.ts
     if (savedResend !== undefined) process.env.RESEND_API_KEY = savedResend
   }
 
-  const signupRate = normalizeLegacyRefusal('SIGNUP_RATE_LIMITED', { status: 429, resetAt: '2026-11-24T21:00:00Z' })
-  assert.equal(signupRate?.code, 'RATE_LIMITED')
-  assert.equal(signupRate?.resetAt, '2026-11-24T21:00:00.000Z')
-  assert.equal(normalizeLegacyRefusal(undefined, { status: 500 }), null)
+  const signupRate = toMikkaErrorContract('SIGNUP_RATE_LIMITED', { status: 429, resetAt: '2026-11-24T21:00:00Z' })
+  assert.equal(signupRate.code, 'RATE_LIMITED')
+  assert.equal(signupRate.resetAt, '2026-11-24T21:00:00.000Z')
+  assert.equal(toMikkaErrorContract(undefined, { status: 500 }).code, 'INTERNAL_ERROR')
 
   const recoveryRate = toMikkaErrorContract({ ok: false, error: 'rate_limited', retryAfter: 30 }, {
     status: 429, now: Date.parse('2026-11-24T20:00:00.000Z'),

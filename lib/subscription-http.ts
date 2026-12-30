@@ -1,7 +1,7 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
-import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, subscriptionRouteSchema } from '@mikka/protocol/subscription'
+import { subscriptionModelId } from './hosted-model-selection'
 import type { SubscriptionService } from './subscription-service'
 import { WorkerRefusal } from './subscription-worker-client'
 import { noteLogUser } from './request-log'
@@ -11,20 +11,23 @@ import { ownerSettingsChanged } from './live/lists'
 import { expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 
 const id = z.uuid()
-const input = z.discriminatedUnion('action', [
+const oauthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+export const subscriptionActionBodySchema = z.discriminatedUnion('action', [
   // redirect 'code': Claude returns to Claude Code's code page (web, phones); without it, to localhost (the desktop app catches it).
   z.object({ action: z.literal('connect'), workspaceId: id, provider: z.enum(['codex', 'claude']), redirect: z.literal('code').optional() }).strict(),
   z.object({ action: z.literal('reconnect'), connectionId: id, revision: z.number().int().positive(), redirect: z.literal('code').optional() }).strict(),
   z.object({ action: z.literal('resume'), connectionId: id }).strict(),
-  z.object({ action: z.literal('poll'), connectionId: id, state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
-  z.object({ action: z.literal('callback'), connectionId: id, state: z.string().regex(/^[A-Za-z0-9_-]{43}$/), callbackUrl: z.string().min(1).max(8192) }).strict(),
+  z.object({ action: z.literal('poll'), connectionId: id, state: oauthState }).strict(),
+  z.object({ action: z.literal('callback'), connectionId: id, state: oauthState, callbackUrl: z.string().min(1).max(8192) }).strict(),
   z.object({ action: z.enum(['status', 'disconnect', 'recover']), connectionId: id, revision: z.number().int().positive().optional() }).strict(),
   z.object({ action: z.literal('remove'), connectionId: id, revision: z.number().int().positive() }).strict(),
   z.object({ action: z.literal('pause'), connectionId: id, paused: z.boolean() }).strict(),
-  z.object({ action: z.literal('clone'), connectionId: id, ownerId: z.string().min(1).max(128), workspaceId: id }).strict(),
-  z.object({ action: z.literal('bind'), connectionId: id, revision: z.number().int().positive(), consumerId: z.string().min(1).max(128), route: subscriptionRouteSchema.exclude(['openai_siwc']), modelId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/) }).strict()
+  z.object({ action: z.literal('bind'), connectionId: id, revision: z.number().int().positive(), consumerId: z.string().min(1).max(128), route: subscriptionRouteSchema.exclude(['openai_siwc']), modelId: subscriptionModelId }).strict()
 ])
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }
+export { headers as subscriptionHeaders }
+export const subscriptionAuthRequired = () => Response.json({ error: 'auth_required' }, { status: 401, headers })
+
 export interface SubscriptionHTTPDependencies {
   session(request: Request): Promise<{ userId: string; sessionId: string; tokenWorkspaceId?: string } | null>
   workspace(userId: string, workspaceId: string): Promise<void>
@@ -54,7 +57,7 @@ async function discardUnstarted(service: SubscriptionService, userId: string, co
   }
 }
 export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
-  return async (request: Request): Promise<Response> => {
+  return async (request: Request, body?: z.infer<typeof subscriptionActionBodySchema>): Promise<Response> => {
     const refused: { action?: string; provider?: string } = {}
     // The connection this request touched and what it looked like before, so any state change the worker made
     // (including on a refusal partway through, or a refresh that ended in reconnect_required) reaches open pages.
@@ -67,14 +70,17 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
     try {
       if (request.method !== 'POST' || request.headers.get('sec-fetch-site') === 'cross-site' || (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)) return Response.json({ error: 'request_refused' }, { status: 403, headers })
       const session = await deps.session(request)
-      if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+      if (!session) return subscriptionAuthRequired()
       noteLogUser(session.userId)
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers })
-      const bytes = request.body && await boundedBytes(request.body, 12000)
-      if (!bytes) throw new Error('invalid_request')
-      const parsed = input.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
-      if (!parsed.success) throw new Error('invalid_request')
-      const body = parsed.data
+      // defineRoute already validated the body. Standalone HTTP callers supply the raw stream.
+      if (body === undefined) {
+        const bytes = request.body && await boundedBytes(request.body, 12_000)
+        if (!bytes) throw new Error('invalid_request')
+        const parsed = subscriptionActionBodySchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
+        if (!parsed.success) throw new Error('invalid_request')
+        body = parsed.data
+      }
       refused.action = body.action
       if (body.action === 'connect') refused.provider = body.provider
       const service = deps.service(['status', 'resume', 'disconnect', 'recover', 'remove', 'pause'].includes(body.action))
@@ -126,16 +132,6 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
         await service.repository.setPaused(session.userId, row.id, body.paused)
         result = { id: row.id, paused: body.paused }
       }
-      else if (body.action === 'clone') {
-        // 复制连接: the worker re-binds custody + access bundles and writes the
-        // new connection, artifacts and catalogue bindings in one transaction.
-        if (session.tokenWorkspaceId && session.tokenWorkspaceId !== body.workspaceId) return Response.json({ error: 'workspaceAccessDenied' }, { status: 403, headers })
-        await deps.workspace(session.userId, body.workspaceId)
-        await deps.workspace(body.ownerId, body.workspaceId)
-        const connectionId = randomUUID()
-        result = await worker.call('clone', { target: { ownerId: body.ownerId, workspaceId: body.workspaceId, connectionId, provider: row.provider } }, acquisitionSignal())
-        if (body.ownerId !== session.userId) await ownerSettingsChanged(service.repository.pool, body.ownerId)
-      }
       else if (body.action === 'remove') {
         // 移除: fence and clean up like 断开连接 first, then hide the row for good.
         if (row.state !== 'disconnected') await worker.call('disconnect', { revision: body.revision }, request.signal)
@@ -168,7 +164,7 @@ const EXPECTED_LIST_RESUME_CODES = new Set(['stale_operation', 'credential_busy'
 
 export async function subscriptionList(request: Request, deps: SubscriptionHTTPDependencies) {
   const session = await deps.session(request)
-  if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+  if (!session) return subscriptionAuthRequired()
   try {
     const service = deps.service(true)
     const workspaceId = z.uuid().parse(new URL(request.url).searchParams.get('workspace'))
@@ -225,7 +221,7 @@ const cachedUsage = usageCache()
  * once a minute. Tokens stay in the worker; a read never changes a connection. */
 export async function subscriptionUsage(request: Request, deps: SubscriptionHTTPDependencies) {
   const session = await deps.session(request)
-  if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+  if (!session) return subscriptionAuthRequired()
   try {
     const service = deps.service(true)
     const workspaceId = z.uuid().parse(new URL(request.url).searchParams.get('workspace'))

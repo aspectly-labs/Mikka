@@ -8,8 +8,6 @@ import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { DEVICE_UNINSTALL_GRACE_MS, enqueueDeviceCommand } from '@/lib/device-management'
 import { ownerListChanged } from '@/lib/live/lists'
 
-export { DEVICE_NAME_MAX } from './device-name'
-
 /** Run states where the daemon may still be working on the device. */
 const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 

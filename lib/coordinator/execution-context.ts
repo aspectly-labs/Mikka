@@ -54,8 +54,8 @@ function defaultSource(userId: string, botId: string): ExecutionContextSource {
     },
     devices: async () => (await readDevices()).map(device => ({ name: device.name, online: device.online, enabled: device.enabled, agents: device.harnesses.filter(item => item.installed).map(item => agentName(item.harness)) })),
     order: async () => {
-      const [{ pool }, { displayModelOrder, orderView }] = await Promise.all([import('@/lib/db'), import('@/lib/model-order')])
-      const [view, devices] = await Promise.all([orderView(pool, await readScope(), readDevices, 'context'), readDevices()])
+      const [{ pool }, { displayModelOrder, orderView }, scope] = await Promise.all([import('@/lib/db'), import('@/lib/model-order'), readScope()])
+      const [view, devices] = await Promise.all([orderView(pool, scope, readDevices, 'context'), readDevices()])
       const credentials = new Map(view.candidates.map(candidate => [`${candidate.source.kind}:${candidate.provider}`, { kind: candidate.source.kind, provider: candidate.provider }]))
       // Where each model can run: the person's own E2B cloud when it takes runs, and each server or computer whose daemon
       // reported it (lib/model-order-plan.ts deviceSupport). Online and 参与调度 change from turn to turn, so they are left to the tail.
@@ -153,10 +153,6 @@ export function executionContextText(facts: ExecutionFacts): string {
   if (!lines.length) return ''
   lines.push('These are already known: do not ask the person about them; use them, and the tools, to act.')
   return lines.join('\n')
-}
-
-export async function executionContext(userId: string, botId: string, from?: ExecutionContextSource, timeoutMs = PART_TIMEOUT_MS): Promise<string> {
-  return executionContextText(await readExecutionFacts(userId, botId, from, timeoutMs))
 }
 
 /** The turn's execution facts split for the prompt cache: the allowed models list (cached prefix) and the rest (per turn). */

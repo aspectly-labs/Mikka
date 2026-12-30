@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify, stripVTControlCharacters } from 'node:util'
 import { loadEnvironment, assertDeploymentIdentity, EnvironmentError } from '../test-accounts/environment.mjs'
 import { runReadCacheAcceptance, publicFailure, ReadCacheAcceptanceError } from './read-cache.mjs'
-import { productionApplication } from '../../apps/desktop/test/production-application.mjs'
+import { productionApplication } from '@mikka/desktop/test/production-application'
 import { WRITTEN_LOCALE_COOKIES } from '@mikka/protocol/locale-cookie'
 
 const ownedFailures = new WeakMap()
@@ -284,10 +284,7 @@ export async function prepareAttestationRoute(environment, fetchImpl = fetch) {
 }
 
 export async function prepareLandingRoute(environment, fetchImpl = fetch) {
-  // Probe the built landing before leasing accounts. Keep the existing request
-  // budget and the session client's 30-second limit; compilation happens in
-  // next build, never during this request. Do not follow a guest-creation
-  // redirect: this anonymous document probe is not a login.
+  // Probe the anonymous landing page before leasing accounts. Never follow redirects.
   let response
   try {
     response = await fetchImpl(`${environment.origin}${environment.basePath}`, {
@@ -299,11 +296,9 @@ export async function prepareLandingRoute(environment, fetchImpl = fetch) {
   // (apps/api/runtime/http-policy.mjs). Discard that language preference;
   // refuse every other cookie, including auth.
   const locale = new RegExp(`^(?:${WRITTEN_LOCALE_COOKIES.join('|')})=(?:zh-CN|en)(?:;|$)`, 'u')
-  if (response.headers.getSetCookie().some(value => !locale.test(value))) throw new ReadCacheAcceptanceError('owned_landing_prepare_refused')
-  const destinations = ['/api/acceptance', `${environment.basePath}/api/acceptance`].flatMap(path => [path, `${environment.origin}${path}`])
-  // loading.tsx can make the redirect a 200 streamed document. No document or
-  // redirect is executed, and no request to any acceptance endpoint is made.
-  if (response.status !== 200 && !(response.status === 307 && destinations.includes(response.headers.get('location')))) throw new ReadCacheAcceptanceError('owned_landing_prepare_refused')
+  if (response.status !== 200 || response.headers.getSetCookie().some(value => !locale.test(value))) {
+    throw new ReadCacheAcceptanceError('owned_landing_prepare_refused')
+  }
 }
 
 async function stop(child) {

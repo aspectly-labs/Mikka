@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
-import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database'
 import { isolatedPostgresURL } from '../../tests/helpers/isolated-postgres.mjs'
 import { factoryTestLifecycle } from '../../tests/helpers/factory-test-authority'
 import assert from 'node:assert/strict'
@@ -22,8 +23,9 @@ import { createFactoryDispatch } from '../factory/dispatch'
 import { factoryCheckGates } from '../factory/checks'
 import { approvalGate,publishGate,createFactoryApprovals } from '../factory/approval'
 import { handleFactoryApproval } from '../factory/approval-http'
-import { insertRunOnce } from '../run-dispatch'
-import { assertFactoryTransaction, factoryDispatchDatabase } from '../factory/transaction'
+import { seedFactoryDevice } from '../../tests/helpers/factory-resource-boundary'
+import { queueFactoryRun } from '../agent-runs'
+import { overrideDeploymentSwitch } from '../deployment-switches'
 import { digest } from './contract'
 import { verifySkillAssignment } from '@mikka/protocol/node-skill-artifact'
 
@@ -43,34 +45,36 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   await admin.query(`CREATE SCHEMA "${schema}"`);target.searchParams.set('options',`-c search_path=${schema}`)
   const pool=new Pool({connectionString:target.toString(),max:12})
   const closeWorkspace=await bindFixtureWorkspaceDatabase(pool)
+  overrideDeploymentSwitch('byos',true)
+  t.after(()=>overrideDeploymentSwitch('byos',undefined))
+  t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
   t.after(async()=>{await closeWorkspace();await pool.end();await admin.end()})
+  await withFixtureAppDatabase(pool, async () => {
+  const runInAppDatabase=AsyncLocalStorage.snapshot()
   const dir=new URL('../../drizzle/',import.meta.url)
   for(const name of orderMigrations((await readdir(dir)).filter(n=>n.endsWith('.sql')))) await pool.query(await readFile(new URL(name,dir),'utf8'))
   await pool.query(await readFile(new URL('20261029044008_improvement_skill_assignments.sql',dir),'utf8'))
-  const userId=`synthetic-${randomUUID()}`,issueId=randomUUID(),agentId=randomUUID(),deviceId=randomUUID(),repoId=randomUUID()
-  await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority) VALUES($1,$2,$3,'Synthetic rehearsal','{}','todo','normal')`,[issueId,userId,await seedFixtureWorkspace(pool,userId)])
-  await pool.query(`INSERT INTO devices(id,"ownerId",name,enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES($1,$2,'Synthetic device',true,now(),'[{"harness":"codex","installed":true}]',now())`,[deviceId,userId])
-  await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,'Synthetic agent','codex',$3)`,[agentId,userId,deviceId])
-  await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","verifyCommand") VALUES($1,$2,$3,'/synthetic/mikka','node acceptance.mjs')`,[repoId,deviceId,userId])
+  const userId=`synthetic-${randomUUID()}`,issueId=randomUUID()
+  await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())`,[userId,`${userId}@example.invalid`])
+  const workspaceId=await seedFixtureWorkspace(pool,userId)
+  const {deviceId,agentId,repoId}=await seedFactoryDevice(pool,userId,workspaceId)
+  await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) VALUES($1,$2,$3,'bound','Synthetic rehearsal','{}','todo','normal')`,[issueId,userId,workspaceId])
   let allowed=true
   const authorize=async(u:string,i:string)=>allowed&&u===userId&&i===issueId
   // The Decision API is mocked to answer yes to `propose`: no network in tests.
   const proposeYes=async()=>new Map([['propose',{type:'predicate' as const,name:'propose',probability:0.9}]])
   const assignments=createSkillAssignments(pool,authorize),scores=createImprovementStore(pool,authorize,qualityProvider,proposeYes)
   const factory=createFactoryStore(pool,authorize,null,{...factoryTestLifecycle,gates:{...factoryCheckGates,approval:approvalGate,publish:publishGate}})
-  const dispatch=createFactoryDispatch(pool,factory,(tx,u,input)=>{
-    assertFactoryTransaction(tx)
-    return insertRunOnce(factoryDispatchDatabase(tx),u,input,{deviceId,baseBranch:'main',prompt:input.note??'Synthetic actual queue gate'})
-  })
+  const dispatch=createFactoryDispatch(pool,factory,queueFactoryRun)
   const bridge=createImprovementFactoryBridge(pool,factory,dispatch,assignments,qualityProvider)
-  const approvals=createFactoryApprovals(pool,authorize,factory,[])
+  const approvals=createFactoryApprovals(pool,authorize,factory)
   const binding=(task:FactoryTask)=>({taskId:task.id,issueId,attemptId:task.attemptId,revision:task.revision,candidateId:task.candidateId})
   async function route() {
     const sourceEventId=randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1,$2,'user_message',$3,'{}')`,[sourceEventId,userId,sourceEventId])
     return (await factory.route(userId,{issueId,sourceEventId,eventId:randomUUID(),rationale:'Explicit synthetic authorized request'})).task
   }
-  const server=createServer(async(req,res)=>{
+  const server=createServer((req,res)=>runInAppDatabase(async()=>{
     try {
       const origin=`http://${req.headers.host}`,chunks:Buffer[]=[]
       for await(const chunk of req) chunks.push(Buffer.from(chunk))
@@ -78,7 +82,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
       const result=await handleImprovement(scores,request,req.headers['x-test-user']==='owner'?userId:null,assignments,bridge)
       res.writeHead(result.status,Object.fromEntries(result.headers));res.end(await result.text())
     }catch{res.writeHead(500);res.end('unexpected')}
-  })
+  }))
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())))
   const address=server.address();assert.ok(address&&typeof address!=='string');const origin=`http://127.0.0.1:${address.port}`
@@ -160,7 +164,9 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   await t.test('atomic real queue/selection and immutable claim receipt; old worker denied',async()=>{
     const p=await prepare();firstRun=p.result.runId
     assert.equal((await pool.query('SELECT * FROM improvement_skill_receipts')).rowCount,0)
-    const replays=await Promise.all(Array.from({length:10},()=>post(p.req)))
+    const upper = { ...p.req.binding, taskId: p.req.binding.taskId.toUpperCase(), attemptId: p.req.binding.attemptId.toUpperCase() }
+    assert.equal((await post({ ...p.req, binding: { ...upper, role: 'owner' } })).status, 422)
+    const replays=await Promise.all(Array.from({length:10},()=>post({ ...p.req, binding: upper })))
     for(const response of replays){assert.equal(response.status,200);assert.equal((await response.json()).runId,firstRun)}
     await assert.rejects(assignments.preflight(userId,firstRun,false),/workerCapabilityRequired/)
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[firstRun])).rows[0].status,'queued')
@@ -217,6 +223,12 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
     assert.equal(proposal.proposal.candidate.diff,undefined)
     assert.equal((await factory.read(userId,task.id)).task.stage,'execute')
     const state=await bridge.status(userId,proposalId);assert.equal(state.productionEligible,false)
+    const replay = await post({ ...req, binding: { ...req.binding, issueId: issueId.toUpperCase() } })
+    assert.equal(replay.status, 200)
+    const receipt = await replay.json()
+    assert.equal(receipt.replayed, true)
+    assert.equal(receipt.runId, link.runId)
+    assert.deepEqual(receipt.binding, req.binding)
     // A lost response does not exempt replay from current source integrity or cancellation.
     await pool.query('UPDATE agent_runs SET report=$2 WHERE id=$1',[firstRun,JSON.stringify({...originalReport,summary:'mutated before replay'})])
     assert.equal((await post(req)).status,409)
@@ -253,8 +265,9 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   })
   await t.test('automatic retry cannot silently lose a selected Skill or evade capability checks',async()=>{
     const retry=randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"retryOf",attempt)
-      VALUES($1,$2,$3,$4,$5,$6,'queued',$7,2)`,[retry,userId,issueId,agentId,deviceId,repoId,firstRun])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId",thread_id,"issueId","agentId","deviceId","deviceRepoId",status,"retryOf",attempt)
+      SELECT $1,"userId","workspaceId",thread_id,"issueId","agentId","deviceId","deviceRepoId",'queued',id,2
+      FROM agent_runs WHERE id=$2 AND "userId"=$3 AND "workspaceId"=$4 AND thread_id IS NOT NULL`,[retry,firstRun,userId,workspaceId])
     await assert.rejects(assignments.preflight(userId,retry,false),/sourceRequired/)
     await assert.rejects(assignments.preflight(userId,retry,true),/sourceRequired/)
     assert.equal((await pool.query('SELECT * FROM improvement_skill_receipts WHERE "runId"=$1',[retry])).rowCount,0)
@@ -263,4 +276,5 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
     await assignments.preflight(userId,retry,true)
   })
   console.log(JSON.stringify({layer:'actual-PG17-HTTP-wiring',runReportsAndIdentity:'synthetic',modelCalls:0,activation:false,retainedSchema:schema}))
+  })
 })

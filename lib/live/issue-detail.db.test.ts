@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from './wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
-import { issueMemberTargets, issueRelationTargets } from './issue-detail'
+import { issueMembersChanged, issueRelationTargets } from './issue-detail'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { tokenWorkspace } from '../tokens/principal'
@@ -87,10 +87,12 @@ test('issue members and relations keys reach only the task audience, after the a
     const personal = await issue(null, { relatedIds: [child] })
 
     await t.test('members go to the task’s own audience only', async () => {
-      const targets = await issueMemberTargets(database, database, parent)
-      assert.deepEqual(new Set(targets.map(value => value.scope.ownerId)), new Set(['owner', 'peer']), 'a suspended member and an outsider get nothing')
-      assert.ok(targets.every(value => value.scope.workspaceId === team && value.events.every(event => event.kind === 'issue_members' && event.id === parent)))
-      assert.deepEqual(await issueMemberTargets(database, database, personal), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_members', id: personal }] }])
+      for (const [id, workspaceId, owners] of [[parent, team, ['owner', 'peer']], [personal, home, ['owner']]] as const) {
+        await scope.run(() => issueMembersChanged(db, id))
+        await drain()
+        assert.deepEqual(sent.splice(0).sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)),
+          owners.map(ownerId => ({ scope: { ownerId, workspaceId }, events: [{ kind: 'issue_members', id }] })))
+      }
     })
 
     await t.test('a task change reaches every connected task’s panel, each on its own audience', async () => {
@@ -140,21 +142,54 @@ test('issue members and relations keys reach only the task audience, after the a
       assert.ok(!delivered.some(key => key.startsWith('suspended') || key.startsWith('outsider') || key.endsWith(unrelated)))
     })
 
+    await t.test('deletion reaches only prior readers whose access is still valid at delivery', async () => {
+      const { actAs } = await import('../acting-user')
+      const { setIssueDeleted } = await import('../../app/actions/issue-operations')
+      for (const change of ['retained', 'expired', 'revoked', 'late grant', 'suspended']) {
+        sent.length = 0
+        const id = await issue(team)
+        await database.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [id])
+        const grant = () => database.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+          VALUES ('task',$1,'account','peer','{canReadContent}')`, [id])
+        if (change !== 'late grant') await grant()
+        const deleted = await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => setIssueDeleted({ id, revision: 1 })))
+        assert.ok('issue' in deleted, JSON.stringify(deleted))
+        if (change === 'late grant') await grant()
+        if (change === 'expired') await database.query(`UPDATE resource_access_grants SET "expiresAt"=now() WHERE "resourceKind"='task' AND "resourceId"=$1`, [id])
+        if (change === 'revoked') await database.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='task' AND "resourceId"=$1`, [id])
+        if (change === 'suspended') await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
+        await drain()
+        const expected = [`owner@${team}:${id}`]
+        if (change === 'retained') expected.push(`peer@${team}:${id}`)
+        assert.deepEqual(keys('issue_document'), expected, change)
+      }
+      await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
+    })
+
     await t.test('the actual member writers publish once after COMMIT and recheck membership when sent', async () => {
       const { actAs } = await import('../acting-user')
-      const { inviteMember, removeMember } = await import('../../app/actions/collaboration')
+      const { inviteMember, listMembers, removeMember, setMemberRole, setMemberSubscribed } = await import('../../app/actions/collaboration')
+      const asOwner = <T>(work: () => Promise<T>) => scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, work))
       sent.length = 0
-      const invited = await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => inviteMember(parent, 'outsider@detail.example.invalid')))
+      const invited = await asOwner(() => inviteMember(parent, 'outsider@detail.example.invalid'))
       assert.ok('success' in invited, JSON.stringify(invited))
       await drain()
       assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`, `peer@${team}:${parent}`], 'an invite to a team task never opens the team channel to the invitee')
+      for (const change of [() => setMemberRole(parent, 'outsider', 'owner'), () => setMemberSubscribed(parent, 'outsider', false)]) {
+        sent.length = 0
+        assert.ok('success' in await asOwner(change))
+        await drain()
+        assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`, `peer@${team}:${parent}`])
+      }
+      const roster = await asOwner(() => listMembers(parent))
+      assert.deepEqual(roster.members.map(row => [row.id, row.role, row.subscribed]), [['outsider', 'owner', false]])
       sent.length = 0
-      assert.ok('success' in await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => removeMember(parent, 'outsider'))))
+      assert.ok('success' in await asOwner(() => removeMember(parent, 'outsider')))
       await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
       await drain()
       assert.deepEqual(keys('issue_members'), [`owner@${team}:${parent}`], 'a member removed between COMMIT and delivery receives nothing')
       sent.length = 0
-      assert.ok('success' in await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => removeMember(parent, 'outsider'))))
+      assert.ok('success' in await asOwner(() => removeMember(parent, 'outsider')))
       await drain(); assert.deepEqual(keys('issue_members'), [], 'removing someone who is not a member is not a change')
       assert.deepEqual(unexpected, [])
     })

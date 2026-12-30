@@ -2,7 +2,7 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
-**[Native mobile](../design/mobile.md) is archived.** Its build and OTA workflows remain disabled.
+**[Native mobile](../design/mobile.md) is archived.** Its disabled build and OTA workflows have been removed.
 
 The product Web app at `/mikka/` and the Electron renderer share one interface. Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). See [shared frontend builds](../ui-overlay.md) for the checkout layout and local verification. The marketing site and documentation live separately in `mikka-web`.
 
@@ -20,7 +20,7 @@ Public and fork PRs can verify the server and headless shell independently. Neve
 
 ## Release inputs and build history
 
-The original official release workflow `.github/workflows/web-deploy.yml` used a **public-root** checkout, then obtained `HOSTED_UI_READ_KEY` through a trusted identity and installed the private UI under `.hosted-ui/`. Historical receipts from that workflow still refer to the former private renderer.
+Historical receipts from the retired `web-deploy.yml` workflow still refer to the former private renderer. Current builds use the pinned Mikka-frontend checkout.
 
 The temporary private-UI Cloudflare-native builder is retired. Its old `publication=none` receipts and historical OCI issuer instructions do not authorize a release.
 
@@ -32,25 +32,20 @@ A build keeps its original reviewed source pair when later main merges arrive. T
 
 For a shared World authority hotfix, `.github/workflows/cloudflare-world-deploy.yml` retrieves the successful original public build artifact on the GitHub runner, verifies its digest and source, and invokes the pinned private operations publisher. It uses prebuilt modules without compiling the product again. The deployment does not depend on a Codex workspace downloading a build artifact. The private operations release plan pins both previous World versions and preserves their signing identity and physical storage.
 
-Backend-only work (Eve / Task) should not import paid UI source unless a reviewed, independently testable build dependency truly requires it. Docker must send only required build context, not the entire dependency or Git-history tree.
+Keep paid source and proprietary assets (BoardUI Pro, affectUI, beUI Pro) out of both public repositories and their images. Docker must send only required build context, excluding unrelated dependencies and Git history.
 
 ## Service builds and release manifests
 
-`cloudflare-api-image.yml` is the public content-addressed producer for an actual
-`push` to `main` by the release owner or the pinned GitHub merge queue/Mergify
-bot identity. The bot's stable ID and login must match; a Mergify attempt may be
-re-run only by that bot or the release owner. Automatic staging verifies the
-same provenance and the complete original artifacts. An authorized promoter
-can promote a Mergify staging run through a separate manual dispatch. A source-only
-run with no release manifest remains unusable. It does not manufacture a manual-dispatch
-event. The existing `cloudflare-runtime-release` protection rejects PR merge
-refs, including the owner's same-repository PRs. That rule remains intact: PRs
-run the existing credential-free image qualifications, and Registry publication
-starts after merging into main. Pre-merge Registry publication is therefore
-blocked by the current environment policy, not verified acceptance. Forks
-receive no Registry, Cloudflare or private UI credentials. The old
-manual publishers remain available for release-owner operations already in
-progress; they are not the automatic build path.
+`cloudflare-source.yml` runs credential-free source checks on pushes and
+pull requests to `main`. Only a manual dispatch starts `cloudflare-api-image.yml`.
+It runs the same checks for rebuilds with an empty `overlay_sha`. A merge
+leaves the registry, hosted applications and databases untouched.
+To publish a manifest, a promoter explicitly requests a
+[build of the current main commit](#rebuild-main-with-the-current-overlay-pin).
+Staging requires a successful first attempt. A rerun cannot start staging.
+The build and staging workflows check the repository, branch and promoter.
+Release consumers still verify the original source and artifacts of any
+reused service, including older builds produced by a push.
 
 The producer reads `docs/operations/releases/deploy-build-inputs.json` from a
 fixed read-only operations checkout. Its exact schema is `version: 1` and
@@ -357,20 +352,18 @@ and promotion remain with #2897/#1954.
 
 ## Production promotion switch
 
-**Paused: production promotion, Desktop publication, the production mobile OTA
-and npm `latest` need an explicit promoter (Alex, 2026-11-27).** Staging still
-deploys every merge to `main`, and the daemon still publishes to npm `next`.
-Promotion is gated on evidence, not on who triggers it: the owner and agents may
-promote, but only through an explicit dispatch whose evidence holds. A merge
-never promotes by itself.
+For [development merges](../dev-workflow.md#5-ownership-and-merging), the
+application workflow stops after source checks. The production switch applies
+only after a promoter requests the build. The daemon’s npm `next` channel has
+a separate publication workflow. The mobile client is archived.
 
-Why: from about 18:00 UTC on 2026-11-26, every merge to `main` staged, then
+From about 18:00 UTC on 2026-11-26, every merge to `main` staged, then
 promoted production (`pipeline-production`), and that promotion started a
 Desktop release by itself; the overlay-sync bot also moved the hosted UI build
 pin off the frozen `2ca0b543`. The gates did not catch a broken Desktop: hosted
 CI became browser-free (hosted #385) and the Desktop route-allowlist guard skips
 when it has no hosted checkout. Desktop `2026.10000.1939` shipped broken to every
-user. Continuous deployment comes back once the gates listed below exist.
+user. The checks below apply to explicit releases.
 
 ### The policy
 
@@ -379,8 +372,8 @@ One reviewed file, private `mikka-cloud`
 
 | Field | Meaning |
 | --- | --- |
-| `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
+| `autoProduction` (`false` now) | When enabled, a successful staging run from a promoter’s build can promote production and chain Desktop. Otherwise the promoter must use `pipeline-promote` or a [one-button release](#one-button-release). |
+| `mobileProduction` | Historical OTA promotion setting. The native publication workflow has been removed. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -437,7 +430,7 @@ workflow as able to read the same secrets. The order of secrets is:
 
 Production (`pipeline-promote`): this run's real actor and re-run actor are
 promoters on current private `main`; the named staging run is a successful
-merge-triggered (`workflow_run`) run, or a `pipeline-stage` a promoter (actor and
+producer-triggered (`workflow_run`) run, or a `pipeline-stage` a promoter (actor and
 re-run actor) dispatched on `main` that staged the CI build of exactly the commit
 it was dispatched at, whose `pipeline` job deployed and uploaded
 receipts, passed, was not rolled back, and is **still the current staging
@@ -500,16 +493,17 @@ every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
+A merge to `main` never publishes the npm daemon. A promoter dispatches
+`publish-daemon.yml` on `main` with `channel=next` and an empty `staged_run`.
+For `channel=latest`, supply that successful run ID in `staged_run`.
+Both dispatches check the dispatcher and rerun actor against the private
+promoter list and require it to match the public copy. Promotion requires
+an actual `next` publication on main's history with unchanged package inputs
+(`scripts/release/daemon-promotion.mjs`). A skipped publish, a build tag or
+an old push run cannot qualify. Package checks run again before moving
+`latest` forward.
 
-npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
-only. A promoter dispatch with `staged_run` publishes current main to `latest`
-only if that run is a successful push run of this workflow that published, is in
-main's history, and no daemon input path changed since
-(`scripts/release/daemon-promotion.mjs`), and the dispatcher and re-run actor
-are promoters on the private `main` list (read with the read-only token, which
-must equal the public copy); the package checks run again, and `latest` never
-moves backwards. **`latest` must move before production:** a production
+**`latest` must move before production:** a production
 candidate whose `MIN_DAEMON_VERSION` (`packages/protocol/src/device.ts`) is above
 npm `latest` would refuse every installed daemon, so `pipeline-promote` refuses
 it (`pipeline_daemon_latest_behind`); promote the daemon to `latest` first. This applies to every promotion, automatic
@@ -545,20 +539,17 @@ by itself (not Desktop). Use them only for recovery, and record why.
 
 ### Rebuild main with the current overlay pin
 
-A build's UI overlay is fixed when it is built, and staging admits only a build
-whose overlay equals the current `deploy-build-inputs.json` `overlaySource`. To
-build current `main` with the current pin without waiting for a merge, a promoter
-or the release bot (`mikka-aspectly-labs[bot]`) dispatches the build workflow on
-`main` with no overlay input:
+A build fixes its frontend source at build time. Staging requires a match
+with `deploy-build-inputs.json` at the reviewed operations revision. To
+release current `main`, a promoter dispatches the build without an overlay input.
 
 ```sh
 gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main
 ```
 
-It builds `main` HEAD (it refuses if `main` moved before planning), and its
-completion starts staging like a merge. A promoter's rebuild then follows
-`autoProduction` (or, with `-f release=production`, is a [one-button release](#one-button-release)); the release bot's only stages (production waits for a
-promoter's `pipeline-promote`). Never re-run a build: a re-run deletes
+Planning stops if `main` moved. A successful build starts staging, which
+follows `autoProduction` unless the promoter explicitly requested a
+[one-button release](#one-button-release). Re-running a build deletes
 the earlier attempt's artifacts, and a re-run attempt of a rebuild is not
 accepted. Decision
 [2026-12-01-1200](../design/decisions/2026-12-01-1200-rebuild-main-with-current-pin.md).
@@ -580,7 +571,7 @@ with a `release-summary` job: what staging and production did, what
 `/mikka/api/version` serves, and whether Desktop starts. A candidate that is not ready
 yet is held back and stays promotable with `pipeline-promote`. Only a promoter, in the
 committed list and the private policy, as dispatcher and re-run actor, gets
-production; the release bot's rebuild only stages whatever it asks for. Decision
+production. Decision
 [2026-12-01-1500](../design/decisions/2026-12-01-1500-one-button-release-main.md).
 
 The Desktop workflow retains the verified, notarized installer candidate for
@@ -679,38 +670,6 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
 - a held-back automatic promotion (`not-ready`) opens, or updates, one
   "production held back" issue naming the run, the check and the recovery
   dispatch, so it is not visible only in a green run's step summary.
-
-### Archived mobile OTA
-
-**Historical reference only.** These were the three phases of `mobile-next-update.yml`.
-
-| Phase | Who | Needs | Publishes to |
-| --- | --- | --- | --- |
-| `stage` (default) | any repository writer | nothing from the policy | EAS branch `next-staging`, which neither the `next` nor the `production` channel may serve; uploads `mobile-ota-stage-<run>-<attempt>` |
-| `publish` | a promoter | `mobileProduction: true` | `next` users directly |
-| `promote` | a promoter | a readable policy and a promoter's successful `stage` run | republishes that run's exact update group to `next` |
-
-`publish` and `promote` read the policy before any other secret, then re-read it
-(the blob must not have changed) and run the listed mobile checks right before
-`EXPO_TOKEN`. `promote` requires a stage run of this workflow on `main`, started
-and not re-run by others than promoters, whose workflow commit is in main's
-history, whose receipt names the same `hosted_ui_ref`, runtime and platform, and
-whose update group `eas update:view` still shows on `next-staging`. It then
-re-verifies that app revision and runs `eas update:republish --group <staged
-group> --destination-branch <next branch>`.
-
-There is **no build today whose channel maps to `next-staging`**, so a staged OTA
-cannot be run on a device yet. Until one exists, checking a staged update means
-its stage run's own checks plus `eas update:view <group>`. The intended method is
-an EAS build profile (for example `next-staging`, `channel: next-staging`)
-installed through internal TestFlight.
-
-Before setting `mobileProduction` back to `true`, these items must pass:
-
-- an end-to-end mobile smoke test on the release build, run against the staged
-  update before it reaches `next`;
-- a staged OTA rollout channel (`--rollout-percentage` on `next`, or an
-  equivalent staged channel) with a documented stop/rollback step.
 
 ## What current docs are authoritative?
 

@@ -7,9 +7,11 @@ import { NodeRequest } from 'srvx/node'
 import { context as otelContext, propagation, trace } from '@opentelemetry/api'
 import { AlwaysOnSampler, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
+import { routes } from '../generated/routes'
 import { beginRequestTrace } from '../runtime/request-trace'
 import { createApiHandler } from './application'
 import { createRequestScope, currentRequestScope, requestCache, runRequestScope } from './context'
+import { BASE_PATH } from '@/lib/base-path'
 import { cookies, headers } from '@/lib/server-runtime/headers'
 // oxlint-disable-next-line no-restricted-imports -- this spec exercises the request lifetime itself
 import { after, RouteRequest, RouteResponse, RouteURL } from '@/lib/server-runtime/server'
@@ -47,7 +49,7 @@ test('official web bearer adaptation is installed before the API scope and strip
   } })], undefined, createWebTransport({ env: {}, authenticate: async incoming => {
     assert.deepEqual([...incoming], [['authorization', authorization]])
     return revoked ? null : { user: { id: 'owner' }, session: { id: 'session' } }
-  }, scope: (_, work) => work() }))
+  } }))
   const read = () => app.fetch(request('write', { method: 'POST', body: 'selected-server', headers: { origin, authorization, cookie: 'cloud=private' } }))
   const accepted = await read()
   assert.equal(accepted.status, 200); assert.deepEqual(await accepted.json(), { body: 'selected-server' })
@@ -103,6 +105,53 @@ test('exact routes, decoded parameters, HEAD and OPTIONS preserve method contrac
   assert.equal((await app.fetch(request('items/x/nested'))).status, 404)
   assert.equal((await app.fetch(request('items/%E0%A4%A'))).status, 400)
   assert.equal(writes, 0)
+})
+
+test('workspace bookmarks redirect valid slugs and return a private 404 for reserved paths', async () => {
+  const app = createApiHandler(routes)
+  for (const method of ['GET', 'HEAD']) {
+    const redirect = await app.fetch(new Request('https://example.test/mikka/w/acme', { method }))
+    assert.equal(redirect.status, 308)
+    assert.equal(redirect.headers.get('location'), `https://example.test${BASE_PATH}/acme`)
+    assert.equal(await redirect.text(), '')
+    const missing = await app.fetch(new Request('https://example.test/mikka/w/api', { method, headers: { 'x-mikka-locale': 'en' } }))
+    assert.equal(missing.status, 404)
+    assert.equal(missing.headers.has('location'), false)
+    assert.equal(await missing.text(), method === 'HEAD' ? '' : 'Workspace not found or you do not have access.')
+    for (const response of [redirect, missing]) {
+      assert.equal(response.headers.get('cache-control'), 'private, no-store')
+      assert.equal(response.headers.has('set-cookie'), false)
+    }
+  }
+})
+
+test('unexpected handler errors produce a safe 500 and retain the original trace cause', async t => {
+  const error = new Error('private-handler-detail')
+  const log = t.mock.method(console, 'error', () => {})
+  const finished = Promise.withResolvers<{ status: number; cause: unknown }>()
+  const app = createApiHandler([fixture('one', { GET: () => { throw error } })], () => ({
+    run: work => work(), finish: (status, cause) => finished.resolve({ status, cause }),
+  }))
+  const response = await app.fetch(request())
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { error: 'Request failed' })
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['api_route_failed', { name: 'Error', route: '/api/one' }]])
+  const { status, cause } = await finished.promise
+  assert.equal(status, 500)
+  assert.equal(cause, error)
+})
+
+test('preview sign-in routes are absent while test environment attestation remains registered', async () => {
+  const app = createApiHandler(routes)
+  assert.equal((await app.fetch(request('test-environment', { method: 'OPTIONS' }))).status, 204)
+  for (const path of ['acceptance', 'test-workspace']) {
+    for (const method of ['OPTIONS', 'GET', 'HEAD', 'POST']) {
+      const response = await app.fetch(request(path, { method }))
+      assert.equal(response.status, 404, `${method} /api/${path}`)
+      assert.equal(response.headers.has('set-cookie'), false)
+    }
+  }
 })
 
 test('API slash redirects preserve POST replay and never execute a handler or decode an encoded route', async () => {
@@ -257,7 +306,7 @@ for (const outcome of ['accepted', 'expired', 'unavailable', 'disabled', 'prefli
         lookup.end()
         if (outcome === 'unavailable') throw new Error('authentication_fixture_failed')
         return outcome === 'expired' ? null : { user: { id: 'owner' }, session: { id: 'session' } }
-      }, scope: (_identity, work) => work(),
+      },
     })
     const app = createApiHandler([fixture('write', { POST: async (adapted: Request) => {
       handlers++
@@ -346,7 +395,7 @@ for (const outcome of ['complete', 'cancel', 'error'] as const) test(`adapted We
   createWebTransport({ env: {}, authenticate: async () => {
     authenticationReads++; seen.push(active.getStore())
     return { user: { id: 'owner' }, session: { id: 'session' } }
-  }, scope: (_identity, work) => work() }))
+  } }))
   const input = Object.assign(request('one', { headers: { origin: 'https://app.aspectlylabs.com', authorization: `Bearer ${'s'.repeat(40)}` } }), { waitUntil: (work: Promise<unknown>) => lifetimes.push(work) })
   const response = await app.fetch(input)
   assert.equal(afterRuns, 0); assert.equal(finishes, 0)
@@ -360,4 +409,21 @@ for (const outcome of ['complete', 'cancel', 'error'] as const) test(`adapted We
   assert.equal(authenticationReads, 1); assert.equal(afterRuns, 1); assert.equal(finishes, 1)
   assert.deepEqual(seen, ['request', 'request', 'request'])
   assert.equal(currentRequestScope(), undefined)
+})
+
+test('mksvc_ service bearers are admitted only on /api/v1 interop routes and refused on retired service-identity project paths', async () => {
+  let interopCalls = 0, transportCalls = 0
+  const app = createApiHandler([
+    fixture('v1/bots', { GET: () => { interopCalls++; return Response.json({ bots: [] }) } }),
+    fixture('service-identity/projects', { GET: () => Response.json({ projects: [] }) }),
+  ], undefined, async () => { transportCalls++; return null })
+  const headers = { authorization: `Bearer mksvc_${'a'.repeat(43)}` }
+  const allowed = await app.fetch(request('v1/bots', { headers }))
+  assert.equal(allowed.status, 200)
+  assert.deepEqual(await allowed.json(), { bots: [] })
+  assert.equal(interopCalls, 1)
+  const retired = await app.fetch(request('service-identity/projects', { headers }))
+  assert.equal(retired.status, 401)
+  assert.equal(retired.headers.get('cache-control'), 'no-store')
+  assert.equal(transportCalls, 0)
 })

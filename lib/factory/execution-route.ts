@@ -24,7 +24,7 @@ export const EXECUTION_ROUTE_VERSION = 1 as const
  * (`devices.kind='local'`, the registered daemon); `cloud` is Mikka's
  * Cloudflare task machine (`devices.kind='cloud'`).
  */
-export type ExecutionPlace = 'cloud' | 'device'
+type ExecutionPlace = 'cloud' | 'device'
 
 /**
  * The executor that runs the run on a place: the native CLI inside the CF
@@ -87,15 +87,6 @@ export const EXECUTION_ROUTES = [
  * route: the model provider name, never a credential value. */
 const routeProviderSchema = z.string().trim().min(1).max(128)
   .regex(/^[a-z0-9][a-z0-9_.:/-]*$/i)
-
-/** An explicit selection a host adapter can ask the resolver to admit. */
-export const executionRouteSelectionSchema = z.strictObject({
-  place: z.enum(['cloud', 'device']),
-  harness: z.enum(ROUTE_HARNESSES).optional(),
-  provider: routeProviderSchema.optional(),
-}).refine(value => Boolean(value.harness) !== Boolean(value.provider), {
-  message: 'exactly one of harness or provider',
-})
 
 /** The frozen receipt shape persisted on `factory_attempts.output.executionRoute`. */
 export const executionRouteSchema = z.strictObject({

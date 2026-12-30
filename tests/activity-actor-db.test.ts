@@ -53,10 +53,9 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
   const { actAs } = await import('../lib/acting-user')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { agentActor } = await import('../lib/activity-actor')
-  const { saveIssue, listIssueVersions, setIssueScope, promoteIssueToTeam, previewIssuePersonalScope, confirmIssuePersonalScope } = await import('../app/actions/issues')
+  const { saveIssue, listIssueVersions, promoteIssueToTeam } = await import('../app/actions/issues')
   const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
   const { readIssueMetadata } = await import('../lib/issue-metadata')
-  const { deriveIssueActivity } = await import('../lib/issue-activity')
   const { createLinkedIssue, updateIssueRelation } = await import('../app/actions/issue-operations')
   const { removeMember } = await import('../app/actions/collaboration')
   const { handleTelegramDirectMessage } = await import('../lib/telegram/handler')
@@ -96,7 +95,6 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     // Keep the legacy invitation still required by nonowner write actions.
     const share = async (id: string) => {
       const revision = (await latest(id)).revision
-      assert.deepEqual(await actInWorkspace(owner, () => setIssueScope({ id, revision, scope: 'workspace' })), { error: 'issueScopeTeamRequired' })
       const result = await withActivitySession(owner, () => promoteIssueToTeam({ requestId: randomUUID(), issueId: id, revision, teamId: workspaceTeam, expectedTeamId: null }), workspace)
       const promoted = expectIssue(result)
       assert.equal(promoted.scope, 'workspace')
@@ -138,13 +136,8 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     assert.equal(readIssueMetadata((await latest(root.id)).content).assignee?.id, member)
     assert.deepEqual(await actInWorkspace(owner, () => removeMember(root.id, member)), { success: true })
     await history(root.id, 'user', owner)
-    // Scope changes only the Linear publication policy. History remains in the
-    // frozen workspace until authoritative workspace membership is revoked.
-    const personalPreview = await actInWorkspace(owner, () => previewIssuePersonalScope(root.id))
-    assert.ok('preview' in personalPreview && personalPreview.preview)
-    saved = expectIssue(await actInWorkspace(owner, async () => confirmIssuePersonalScope({ id: root.id, revision: (await latest(root.id)).revision, confirmation: personalPreview.preview.confirmation })))
-    await history(root.id, 'user', owner)
-    assert.equal(saved.workspaceId, workspace)
+    // Task history remains readable until workspace membership is revoked.
+    assert.equal((await latest(root.id)).workspaceId, workspace)
     assert.ok((await actInWorkspace(member, () => listIssueVersions(root.id))).length > 0)
     await pool.query(`UPDATE mikka_workspace_members SET status='removed' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, member])
     await assert.rejects(actAs(member, () => listIssueVersions(root.id)), { code: 'issueNotFound' })
@@ -186,17 +179,16 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     assert.equal(readIssueMetadata(editedLegacy.content).assignee, null)
     assert.deepEqual(readIssueMetadata(editedLegacy.content).delegate, legacyAssignee)
     assert.deepEqual((await db.select().from(issueVersions).where(eq(issueVersions.id, legacyVersionId)))[0], originalLegacyVersion, 'normalizing the current task never rewrites its historical Agent assignment')
-    const legacyEvents = deriveIssueActivity(await db.select().from(issueVersions).where(eq(issueVersions.issueId, legacy.id)), []).filter(event => event.assignmentTarget === 'delegate')
-    assert.deepEqual(legacyEvents.map(event => [event.kind, event.assigneeName]), [['assigned', 'Historical executor']], 'the old Agent event survives; its representation change adds no fake event')
-    assert.equal(legacyEvents[0].actorKey, null, 'old history is not attributed to the current editor')
+    assert.deepEqual([originalLegacyVersion.actorType, originalLegacyVersion.actorId], [null, null])
+    assert.deepEqual(readIssueMetadata(originalLegacyVersion.content).delegate, legacyAssignee)
     const clearedLegacy = expectIssue(await actInWorkspace(owner, () => updateIssueMetadata({ id: legacy.id, revision: editedLegacy.revision, patch: { delegate: null } })))
     assert.equal(readIssueMetadata(clearedLegacy.content).assignee, null)
     assert.equal(readIssueMetadata(clearedLegacy.content).delegate, null)
-    const clearedEvents = deriveIssueActivity(await db.select().from(issueVersions).where(eq(issueVersions.issueId, legacy.id)), [])
-    assert.deepEqual(clearedEvents.filter(event => event.assignmentTarget === 'delegate').map(event => [event.kind, event.assigneeName, event.actorKey]), [
-      ['assigned', 'Historical executor', null], ['unassigned', 'Historical executor', `user:${owner}`],
-    ])
-    assert.equal(clearedEvents.some(event => event.kind === 'unassigned' && event.assignmentTarget !== 'delegate'), false, 'clearing a Delegate never claims the human assignee was cleared')
+    await history(legacy.id, 'user', owner)
+    const [cleared] = await db.select().from(issueVersions).where(eq(issueVersions.issueId, legacy.id)).orderBy(desc(issueVersions.revision)).limit(1)
+    assert.equal(cleared.revision, clearedLegacy.revision)
+    assert.equal(readIssueMetadata(cleared.content).delegate, null)
+    assert.equal(readIssueMetadata(cleared.content).assignee, null)
     assert.deepEqual((await db.select().from(issueVersions).where(eq(issueVersions.id, legacyVersionId)))[0], originalLegacyVersion)
   } finally {
     const owned = await db.select({ id: issues.id }).from(issues).where(eq(issues.userId, owner))

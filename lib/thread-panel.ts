@@ -1,48 +1,25 @@
 import 'server-only'
-import { pool } from './db'
-import { workspacePool } from './workspace-db'
+import { and, eq, sql } from 'drizzle-orm'
+import { db, pool } from './db'
+import { agentRuns, issues } from './db/schema'
+import { issueVisibility } from './issue-visibility'
 import { readThreadRootRunId } from './threads/read'
 import type { RequestWorkspaceUser } from './request-workspace'
-import { namedOutsideToken } from './tokens/scope'
 import { threadPanelStateSchema, type ThreadPanelState } from './thread-panel-schema'
 
 export { threadPanelStateSchema, type ThreadPanelState }
 
-/**
- * The right column's per-thread layout ({tabs, active, open}) lives on the
- * server so a reload or another machine restores it (#2935). One row per
- * person and thread — the thread's identity is its chain's root run, not the
- * task, so two threads on one task keep their own layouts. The state is the
- * viewer's own: writes only ever touch the caller's row, and reads never
- * leave the caller's scope (a workspace-scoped token included).
- */
-
+// Layout belongs to the viewer and the thread's root run. Retries reuse it,
+// while independent threads on one task keep distinct tab sets (#2935).
 const DEFAULT_STATE: ThreadPanelState = { tabs: [], active: '', open: false }
 
-interface PanelUser extends RequestWorkspaceUser {}
-
-/** The caller may read a thread's surface on this task: its own thread in an
- * issue whose workspace still holds them — and, for a workspace-scoped token,
- * whose workspace is the token's. */
-export async function threadIssueAccess(user: PanelUser, issueId: string): Promise<boolean> {
-  const { rows: [issue] } = await pool.query<{ userId: string; workspaceId: string | null }>(
-    `SELECT "userId", "workspaceId" FROM issues WHERE id = $1`, [issueId])
-  if (!issue || await namedOutsideToken(user, [issue.workspaceId])) return false
-  if (!issue.workspaceId) return issue.userId === user.id
-  const { rows } = await workspacePool.query<{ userId: string }>(
-    `SELECT "userId" FROM mikka_workspace_members WHERE "workspaceId" = $1 AND "userId" = $2 AND status = 'active'`,
-    [issue.workspaceId, user.id])
-  return rows.length === 1
-}
-
-/** Same access plus the thread binding: the named run must belong to the
- * task. Returns the chain's root run id — the key every state row lives
- * under — or null. */
-export async function threadPanelAccess(user: PanelUser, issueId: string, runId: string): Promise<string | null> {
-  const { rows: [run] } = await pool.query<{ issueId: string | null; userId: string }>(
-    `SELECT "issueId", "userId" FROM agent_runs WHERE id = $1`, [runId])
-  if (!run || run.issueId !== issueId || !(await threadIssueAccess(user, issueId))) return null
-  return (await readThreadRootRunId(pool, run.userId, runId)) ?? runId
+// A visible task permits personal layout, never access to the owner's replies.
+export async function threadPanelAccess(user: RequestWorkspaceUser, issueId: string, runId: string): Promise<string | null> {
+  const { predicate } = await issueVisibility(user)
+  const [run] = await db.select({ userId: agentRuns.userId }).from(issues)
+    .innerJoin(agentRuns, and(eq(agentRuns.issueId, issues.id), eq(agentRuns.workspaceId, issues.workspaceId)))
+    .where(and(predicate, eq(agentRuns.id, runId), sql`${agentRuns.issueId}::text = ${issueId}`))
+  return run ? readThreadRootRunId(pool, run.userId, runId) : null
 }
 
 export async function readThreadPanelState(userId: string, rootRunId: string): Promise<ThreadPanelState> {

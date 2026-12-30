@@ -54,15 +54,30 @@ export async function readBoundedJsonResponse(
   }
 }
 
-export async function githubRequest(token: string, path: string, budget?: RequestBudget): Promise<{ data: unknown; next: boolean }> {
-  let response: Response
+export async function githubFetch(
+  token: string,
+  path: string,
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'PUT'; body?: unknown; budget?: RequestBudget; restVersion?: boolean } = {},
+): Promise<Response> {
   try {
-    response = await fetch(`${GITHUB_API}${path}`, {
-      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'Mikka' },
-      cache: 'no-store', redirect: 'error', signal: budget ? requestBudgetSignal(budget) : AbortSignal.timeout(10_000),
+    return await fetch(`${GITHUB_API}${path}`, {
+      ...(options.method ? { method: options.method } : {}),
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(options.restVersion !== false ? { 'x-github-api-version': '2022-11-28' } : {}),
+        'user-agent': 'Mikka',
+      },
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      cache: 'no-store', redirect: 'error', signal: options.budget ? requestBudgetSignal(options.budget) : AbortSignal.timeout(10_000),
     })
   // error-cause: transport errors may retain the bearer Authorization header.
   } catch { throw new GitHubAccessError('githubUnavailable', 502) }
+}
+
+export async function githubRequest(token: string, path: string, budget?: RequestBudget): Promise<{ data: unknown; next: boolean }> {
+  const response = await githubFetch(token, path, { budget })
   if (!response.ok) {
     await response.body?.cancel()
     if (response.status === 401) throw new GitHubAccessError('githubReconnectRequired', 401)

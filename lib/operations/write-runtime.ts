@@ -4,9 +4,6 @@ import { pool } from '@/lib/db'
 import { getComposio } from '@/lib/composio'
 import { createApprovedWrites } from './approved-writes'
 import { composioWriteProvider } from './write-provider'
-import { composioConditionalCalendarDelete } from './calendar-conditional'
-import { composioSlackConversationReader } from './slack-conversation-read'
-import { composioSlackDelivery } from './slack-delivery'
 import type { WriteRequestContext } from './write-transaction'
 import type { WriteActionName } from './write-contract'
 import { createApprovedWriteDiscovery } from './write-discovery'
@@ -46,18 +43,15 @@ export async function personalWriteFromRun(ownerId:string, botId:string | null, 
   return service.writeFromRun(call.input,personalWriteCallIntent(runId,call.toolCallId))
 }
 
-/** Reuses personal-account auth and the shared pool. Slack reads and
- * conditional Calendar writes use the account-pinned transport adapters below;
- * their real-provider behavior still requires acceptance testing. */
+/** Reuses personal-account auth and the shared pool. */
 export function personalWriteRuntime() {
   return {
     auth,
     discovery: createApprovedWriteDiscovery(pool),
     operations: (action: WriteActionName, context?: WriteRequestContext) => {
-      const client = getComposio()
       // A readback reads the provider only while the owner still holds the workspace and the connection.
       const readbackAuthority = createReadbackAuthority(pool, workspacePool, identity => guardForRun({ ownerId: identity.userId, workspaceId: identity.workspaceId })!)
-      return createApprovedWrites(pool, composioWriteProvider(client, action, composioConditionalCalendarDelete(client), undefined, composioSlackConversationReader(client), composioSlackDelivery(client)), action, { ...context, readbackAuthority })
+      return createApprovedWrites(pool, composioWriteProvider(getComposio(), action), action, { ...context, readbackAuthority })
     },
   }
 }

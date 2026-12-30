@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { factoryWriteOriginAllowed } from "./http";
 import type { FactoryHuman } from "./approval-contract";
 import type { createFactoryApprovals } from "./approval";
 import { PublicationDeferred } from "./publication-operation";
@@ -28,22 +29,14 @@ export async function handleFactoryApproval(
     return { status: 404, body: { error: "factoryNotFound" } };
   if (!["GET", "POST"].includes(req.method))
     return { status: 405, body: { error: "methodNotAllowed" } };
-  if (req.method === "POST") {
-    try {
-      if (new URL(req.origin ?? "").origin !== new URL(req.url).origin)
-        throw new Error("origin");
-    } catch {
-      return { status: 403, body: { error: "originRejected" } };
-    }
-  }
+  if (req.method === "POST" && !factoryWriteOriginAllowed(req))
+    return { status: 403, body: { error: "originRejected" } };
   try {
     if (req.method === "GET") {
-      if (new URL(req.url).searchParams.get("view") === "ledger")
-        return {
-          status: 200,
-          body: await service.ledger(req.actor, req.taskId),
-        };
-      const artifact = new URL(req.url).searchParams.get("artifact");
+      const query = new URL(req.url).searchParams;
+      if (query.get("view") === "ledger")
+        return { status: 200, body: await service.ledger(req.actor, req.taskId) };
+      const artifact = query.get("artifact");
       return {
         status: 200,
         body: artifact
@@ -51,24 +44,19 @@ export async function handleFactoryApproval(
           : await service.evidence(req.actor, req.taskId),
       };
     }
-    const parsed = z
-      .object({
-        operation: z.enum(["accept", "approve", "reject", "revoke", "publish", "reconcile"]),
-        input: z
-          .object({ binding: z.object({ taskId: z.uuid() }).passthrough() })
-          .passthrough(),
-      })
-      .strict()
-      .safeParse(req.body);
-    if (!parsed.success || parsed.data.input.binding.taskId !== req.taskId)
-      return { status: 422, body: { error: "factoryInvalid" } };
+    // The operation owns its strict payload. Bind the envelope to the validated path.
+    const parsed = z.strictObject({
+      operation: z.enum(["accept", "approve", "reject", "revoke", "publish", "reconcile"]),
+      input: z.looseObject({ binding: z.looseObject({ taskId: z.literal(req.taskId) }) }),
+    }).safeParse(req.body);
+    if (!parsed.success) return { status: 422, body: { error: "factoryInvalid" } };
     const { operation, input } = parsed.data;
     if (operation === "accept") {
       if (!merges) return { status: 409, body: { error: "factoryAcceptanceUnavailable" } };
       const result = await merges.accept(req.actor, input, async () => (await req.githubToken?.()) ?? null);
       return { status: result.status === "merging" ? 202 : 200, body: result };
     }
-    return { status: 200, body: await (operation === 'approve' ? service.approveAndPublish(req.actor, input) : service[operation](req.actor, input)) };
+    return { status: 200, body: await service[operation](req.actor, input) };
   } catch (error) {
     // GitHub refused the person's merge (or could not be asked): the task keeps waiting.
     if (error instanceof FactoryMergeRefused)

@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -5,6 +6,7 @@ import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
 import { cleanAllowedModels, seedAllowedModel } from '../../tests/support/allowed-model'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { createFactoryStore, type FactoryTask } from './store'
 import { factoryBinding } from './dispatch'
 import { FactoryError } from './contract'
@@ -111,6 +113,7 @@ test('handoff rejects malformed native result sets before recording evidence', a
 })
 
 test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl, timeout: 120000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }] = await Promise.all([import('../db'), import('../workspace-db')])
   const owner = await seedUser(pool, 'factory-continuity')
@@ -134,11 +137,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     await pool.query('DELETE FROM "user" WHERE id=$1', [owner])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
-  const transaction = async <T>(fn: (tx: PoolClient) => Promise<T>) => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const result = await fn(tx); await tx.query('COMMIT'); return result }
-    catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  }
   async function fixture() {
     const issueId = await seedIssue(pool, owner, workspace.id)
     const sourceEventId = randomUUID()
@@ -158,7 +156,7 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
       VALUES($1::uuid,$2,$3,'user_message',$1::text,$4,'background',now())`, [id, owner, task.issueId, JSON.stringify({ source: 'thread_continuation', previousRunId: task.runId, text })])
     return id
   }
-  const advance = (task: FactoryTask, id: string) => transaction(async tx => advanceFactoryRequest(tx, await store.lockTask(tx, owner, task.id), id))
+  const advance = (task: FactoryTask, id: string) => withPoolTransaction(pool, async tx => advanceFactoryRequest(tx, await store.lockTask(tx, owner, task.id), id))
 
   await t.test('forwarding the accepted dispatch source preserves the live executor, event and attempt', async () => {
     const original = await fixture()
@@ -361,18 +359,21 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     dispatch: async () => { dispatches++; throw new FactoryError('factoryCheckHarnessUnavailable') },
     wake: async () => { wakes++ },
   }
-  await t.test('online heartbeats do not count as progress; a stall emits one durable blocker', async () => {
+  await t.test('a native result resets the stall window but heartbeats do not', async () => {
     const task = await fixture()
     await pool.query(`UPDATE factory_tasks SET status='running',"updatedAt"='2000-01-01' WHERE id=$1`, [task.id])
     await pool.query(`UPDATE factory_attempts SET status='running',"createdAt"='2000-01-01',"finishedAt"=NULL WHERE id=$1`, [task.attemptId])
     await pool.query(`UPDATE agent_runs SET status='running',"updatedAt"=now(),"leaseExpiresAt"=now()+interval '1 hour' WHERE id=$1`, [task.runId])
-    const first = await sweepFactoryWatchdog(pool, dependencies)
-    assert.equal(first.failed, 0)
-    assert.ok(first.blocked >= 1)
+    const at = new Date()
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt") VALUES ($1,$2,1,$3,$4)',
+      [randomUUID(), task.runId, { type: 'tool-output-available', toolCallId: 'done', output: 'finished' }, at])
+    const sweep = (minutes: number) => sweepFactoryWatchdog(pool, dependencies,
+      new Date(at.getTime() + minutes * 60_000), undefined, { userId: owner, runId: task.runId })
+    assert.equal((await sweep(44)).blocked, 0)
+    assert.equal((await sweep(49)).blocked, 1)
     const current = (await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [task.id])).rows[0]
     assert.equal(current.status, 'blocked')
-    await sweepFactoryWatchdog(pool, dependencies)
-    await sweepFactoryWatchdog(pool, dependencies, new Date(Date.now() + 6 * 60_000))
+    await sweep(55)
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM coordinator_events WHERE "issueId"=$1 AND payload->>'source'='task_watchdog'`, [task.issueId])).rows[0].n, 1)
     assert.equal(wakes, 1)
     assert.equal(dispatches, 0)

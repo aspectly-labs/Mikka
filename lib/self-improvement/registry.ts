@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { z } from 'zod'
 import { skillArtifactRefSchema, type SkillArtifactRef } from '@mikka/protocol/skill'
-import { bindingSchema } from '../factory/contract'
+import type { FactoryBinding } from '../factory/contract'
 import { assignedSkillForRun } from './assignments'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { digest, ImprovementError } from './contract'
 import { SKILL_PATH } from './regression'
 import { canonicalSkill, githubRepository, readCommittedSkill, type SkillSourceReader } from './source'
-export { canonicalSkill } from './source'
 
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
 export interface SkillCandidateMetadata {
@@ -16,7 +16,6 @@ export interface SkillCandidateMetadata {
   proposalId: string; factoryTaskId: string; candidateId: string; repository: string;
   commitSha: string; path: string; baselineVersionId: string; createdAt: Date
 }
-const requestSchema = z.object({ proposalId: z.uuid(), binding: bindingSchema }).strict()
 
 /** Shared with selection/publication, without taking Factory task locks in claim paths. */
 export async function lockSkillScope(tx: PoolClient, userId: string, issueId: string, repoId: string) {
@@ -88,13 +87,7 @@ export async function currentSkillEligibility(tx: PoolClient, userId: string, ru
   } else throw new ImprovementError('sourceMismatch')
 }
 
-type RegistrationRequest = z.infer<typeof requestSchema>
-
-async function runRegistryTransaction<T>(pool: Pool, work: (tx: PoolClient) => Promise<T>) {
-  const tx = await pool.connect()
-  try { await tx.query('BEGIN'); const result = await work(tx); await tx.query('COMMIT'); return result }
-  catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-}
+type RegistrationRequest = { proposalId: string; binding: FactoryBinding }
 
 async function loadRegistrationContext(tx: PoolClient, authorize: Authorize, userId: string, input: RegistrationRequest) {
   const { binding } = input
@@ -192,10 +185,8 @@ async function readRegisteredCandidateImpl(authorize: Authorize, tx: PoolClient,
   return { ...resolved, metadata: resolved.metadata }
 }
 
-async function registerCandidateImpl(pool: Pool, authorize: Authorize, userId: string, input: RegistrationRequest, sourceReader: SkillSourceReader = readCommittedSkill) {
-  const parsed = requestSchema.safeParse(input)
-  if (!parsed.success) throw new ImprovementError('invalid')
-  const before = await runRegistryTransaction(pool, tx => loadRegistrationContext(tx, authorize, userId, parsed.data))
+async function registerCandidateImpl(pool: Pool, authorize: Authorize, userId: string, input: RegistrationRequest, sourceReader: SkillSourceReader) {
+  const before = await withPoolTransaction(pool, tx => loadRegistrationContext(tx, authorize, userId, input))
   // Source I/O never holds database locks. The second transaction rechecks every live binding.
   const markdown = await sourceReader(before.source)
   canonicalSkill(markdown)
@@ -205,8 +196,8 @@ async function registerCandidateImpl(pool: Pool, authorize: Authorize, userId: s
     sha256: createHash('sha256').update(markdown, 'utf8').digest('hex'),
   }
   if (artifact.versionId === BASELINE_ARTIFACT.versionId) throw new ImprovementError('conflict')
-  return runRegistryTransaction(pool, async tx => {
-    const after = await loadRegistrationContext(tx, authorize, userId, parsed.data)
+  return withPoolTransaction(pool, async tx => {
+    const after = await loadRegistrationContext(tx, authorize, userId, input)
     if (after.fingerprint !== before.fingerprint) throw new ImprovementError('conflict')
     await resolveSkillVersion(tx, userId, { issueId: after.metadata.issueId, agentId: after.metadata.agentId, deviceRepoId: after.metadata.repoId }, BASELINE_ARTIFACT.versionId)
     await tx.query('INSERT INTO improvement_skill_versions(id,artifact,markdown) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',

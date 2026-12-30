@@ -1,4 +1,5 @@
 import { runtimeEnv } from '@/lib/env/server'
+import { isCloudEdition } from '../edition'
 import { COORDINATOR_MODEL } from '../coordinator/model'
 
 /*
@@ -15,18 +16,16 @@ type Env = Readonly<Record<string, string | undefined>>
 export function gatewayLiteLlm(env: Env = runtimeEnv()): { url: string; masterKey: string } | null {
   const raw = env.MIKKA_LITELLM_URL?.trim(), masterKey = env.MIKKA_LITELLM_MASTER_KEY?.trim()
   if (!raw || !masterKey) return null
-  try {
-    const url = new URL(raw)
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null
-    return { url: url.href.replace(/\/+$/, '').replace(/\/v1$/, ''), masterKey }
-  } catch { return null }
+  const url = URL.parse(raw)
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null
+  return { url: url.href.replace(/\/+$/, '').replace(/\/v1$/, ''), masterKey }
 }
 
-// The self-hosted picker uses a catalogue-shaped ID for the configured default alias.
+// The administrator can advertise this alias in the self-hosted LiteLLM catalogue.
 export const SELF_HOSTED_DEFAULT_CATALOG_ID = 'mikka/default'
 
 export function managedLiteLlmModel(model: string): string {
-  if (model === SELF_HOSTED_DEFAULT_CATALOG_ID) return COORDINATOR_MODEL
+  if (model === SELF_HOSTED_DEFAULT_CATALOG_ID && !isCloudEdition()) return COORDINATOR_MODEL
   return model.includes('/') ? `mikka-credits/${model}` : model
 }
 

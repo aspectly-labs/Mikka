@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { measured } from './helpers/read-metrics'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** Tokens pin a workspace; browser requests select an active workspace. Both
  * must retain task/evidence isolation for one owner who belongs to multiple tenants. */
@@ -12,7 +13,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const personal = { id: await seedPersonalWorkspace(pool, owner) }
-  const ownBot = await seedBot(pool, ws.id, owner), otherBot = await seedBot(pool, other.id, owner)
+  const ownBot = await seedBoundBot(pool, ws.id, owner), otherBot = await seedBoundBot(pool, other.id, owner)
   const ownTeam = await seedTeam(pool, ws.id, owner), otherTeam = await seedTeam(pool, other.id, owner)
   const ownIssue = await seedIssue(pool, owner, ws.id), otherIssue = await seedIssue(pool, owner, other.id)
   for (const [issueId, workspaceId, teamId] of [[ownIssue, ws.id, ownTeam.id], [otherIssue, other.id, otherTeam.id]]) {
@@ -23,12 +24,13 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES ($1,$2,'Laptop','local',true,now(),now())`, [device, owner])
   await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/repo')`, [repo, device, owner])
   const run = async (botId: string | null, issueId: string | null, workspaceId?: string) => {
-    const id = await seedRun(pool, { userId: owner, agentId: agent, botId, issueId, workspaceId, status: 'succeeded', finishedAt: new Date() })
+    const input = { userId: owner, agentId: agent, botId, issueId, status: 'succeeded', finishedAt: new Date() }
+    const id = workspaceId && botId ? await seedWorkRun(pool, { ...input, workspaceId }) : await seedRun(pool, { ...input, workspaceId })
     await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"sessionId"='session' WHERE id=$1`, [id, device, repo])
     return id
   }
   // Another workspace's run: by its Bot, or (no Bot) by its task.
-  const ownRun = await run(ownBot, ownIssue), otherRun = await run(otherBot, otherIssue), otherTaskRun = await run(null, otherIssue)
+  const ownRun = await run(ownBot, ownIssue, ws.id), otherRun = await run(otherBot, otherIssue, other.id), otherTaskRun = await run(null, otherIssue)
   // Team grouping is optional. Each task still has one immutable tenant, so
   // runs in different workspaces never share a synthetic tenant-less task.
   const ownLooseIssue = await seedIssue(pool, owner, ws.id), otherLooseIssue = await seedIssue(pool, owner, other.id)
@@ -62,23 +64,68 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 
-  // Runs first: nothing has moved the owner's bot-less rows onto a Coordinator yet (lib/coordinator/coordinator-bot.ts backfill).
-  await t.test('personal task/run/artifact tenants and legacy Coordinator records retain their personal contract', async () => {
-    const list = await import('../app/api/mobile/threads/route')
+  const scopedRuns = async () => {
+    const [{ visibleRuns }, { getApiSession }, { effectiveRequestWorkspace }, { tokenWorkspace }] = await Promise.all([
+      import('../lib/agent-runs'), import('../lib/api-auth'), import('../lib/request-workspace'), import('../lib/tokens/principal'),
+    ])
+    currentHeaders = new Headers(bearer ? { authorization: `Bearer ${bearer}` } : {})
+    const session = await getApiSession({ headers: currentHeaders })
+    assert.ok(session)
+    const workspaceId = await effectiveRequestWorkspace(session.user)
+    assert.ok(workspaceId)
+    return visibleRuns({ id: session.user.id, [tokenWorkspace]: workspaceId }, { limit: 60, brief: true })
+  }
+  await t.test('the original tenant of a task, run and artifact cannot change or disagree', async () => {
+    const insert = (workspaceId: string) => pool.query(`INSERT INTO artifacts(id,"userId","workspaceId",kind,title,"issueId","runId")
+      VALUES ($1,$2,$3,'html','Tenant fixture',$4,$5)`, [randomUUID(), owner, workspaceId, ownIssue, ownRun])
+    await insert(ws.id)
+    const origins = async () => (await pool.query(`SELECT a."workspaceId" AS artifact,r."workspaceId" AS run,i."workspaceId" AS task
+      FROM artifacts a JOIN agent_runs r ON r.id=a."runId" JOIN issues i ON i.id=a."issueId"
+      WHERE a."runId"=$1`, [ownRun])).rows
+    const before = await origins()
+    assert.deepEqual(before, [{ artifact: ws.id, run: ws.id, task: ws.id }])
+    await assert.rejects(pool.query('UPDATE issues SET "workspaceId"=$2 WHERE id=$1', [ownIssue, other.id]), { code: '23514' })
+    await assert.rejects(seedRun(pool, { userId: owner, agentId: agent, workspaceId: other.id, botId: otherBot, issueId: ownIssue }), error => error instanceof Error && (error.cause as { code?: string })?.code === '23514')
+    await assert.rejects(insert(other.id), { code: '23514' })
+    assert.deepEqual(await origins(), before)
+  })
+
+  await t.test('personal suggestions stay in their Inbox and the direct start and dismissal routes are retired', async () => {
+    const { createApiHandler } = await import('../apps/api/src/application')
+    const { routes } = await import('../apps/api/generated/routes')
+    const api = createApiHandler(routes)
+    const id = randomUUID()
+    const coordinator = await seedBoundBot(pool, personal.id, owner)
+    await pool.query(`INSERT INTO suggestions(id,"userId","botId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
+      VALUES ($1,$2,$3,'github',$4,'read','Workspace fixture',true,'rule',now())`, [id, owner, coordinator, id])
+    const reject = (workspaceId: string) => call(async request => api.fetch(request), '/mikka/api/inbox', {}, { workspaceId, type: 'suggestion', id, action: 'reject' })
+    assert.deepEqual(await reject(personal.id), { status: 403, body: { error: 'workspaceAccessDenied' } })
+    assert.deepEqual(await reject(ws.id), { status: 404, body: { error: 'inboxNotFound' } })
+
+    const headers = { origin, authorization: `Bearer ${personalToken.token}` }
+    const path = `${origin}/mikka/api/suggestions/${id}`
+    const start = await api.fetch(new Request(`${path}/start`, { method: 'POST', headers }))
+    const dismiss = await api.fetch(new Request(path, { method: 'DELETE', headers }))
+    assert.deepEqual([start.status, dismiss.status], [404, 404])
+    const inbox = await api.fetch(new Request(`${origin}/mikka/api/inbox?workspaceId=${personal.id}&count=1`, { headers }))
+    assert.equal((await inbox.json()).suggestionCount, 1)
+    const executions = await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1', [id])
+    assert.equal(executions.rowCount, 0)
+  })
+
+  await t.test('personal tasks, runs and artifacts stay in their persisted tenant', async () => {
     const evidence = await import('../app/api/runs/[runId]/evidence/route')
     const download = await import('../app/api/artifacts/[artifactId]/versions/[version]/download/route')
-    const reactions = await import('../app/api/mobile/reactions/route')
     const personalIssue = await seedIssue(pool, owner, personal.id)
     const bare = await run(null, null, personal.id), personalTask = await run(null, personalIssue)
     // The cloud binding must agree with the run's previously recorded tenant.
     const bound = await run(null, null, ws.id)
     await pool.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [bound, ownBot, ws.id, owner])
-    const artifact = randomUUID(), message = randomUUID()
+    const artifact = randomUUID()
     await pool.query(`INSERT INTO artifacts (id,"userId","workspaceId",kind,title) VALUES ($1,$2,$3,'markdown','From a client')`, [artifact, owner, personal.id])
     await pool.query(`INSERT INTO artifact_versions (id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES ($1,$2,1,'inline','# Notes','sha',7,'Client')`, [randomUUID(), artifact])
-    await pool.query(`INSERT INTO coordinator_messages (id,"userId",position,message) VALUES ($1,$2,1,'{"role":"assistant"}')`, [message, owner])
     const reach = async () => {
-      const threads = (await call(list.GET, '/api/mobile/threads', {})).body.threads.map((item: { id: string }) => item.id)
+      const threads = (await scopedRuns()).map(item => item.id)
       return {
         threads: [bare, personalTask].map(id => threads.includes(id)),
         evidence: [(await call(evidence.GET, `/api/runs/${bare}/evidence`, { runId: bare })).status, (await call(evidence.GET, `/api/runs/${personalTask}/evidence`, { runId: personalTask })).status],
@@ -89,12 +136,9 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       assert.equal((await call(evidence.GET, `/api/runs/${bound}/evidence`, { runId: bound })).status, 200)
       // A team workspace's token: refused.
       assert.deepEqual(await reach(), { threads: [false, false], evidence: [404, 404], artifact: 404 })
-      assert.equal((await call(reactions.POST, '/api/mobile/reactions', {}, { messageId: message, emoji: '👍' })).status, 404)
-      assert.equal(Number((await pool.query('SELECT count(*) FROM message_reactions WHERE "messageId"=$1', [message])).rows[0].count), 0)
       // The personal workspace's token: allowed, and still refused another workspace's run.
       bearer = personalToken.token
       assert.deepEqual(await reach(), { threads: [true, true], evidence: [200, 200], artifact: 200 })
-      assert.equal((await call(reactions.POST, '/api/mobile/reactions', {}, { messageId: message, emoji: '👍' })).status, 200)
       assert.equal((await call(evidence.GET, `/api/runs/${otherRun}/evidence`, { runId: otherRun })).status, 404)
       assert.equal((await call(evidence.GET, `/api/runs/${ownRun}/evidence`, { runId: ownRun })).status, 404)
       assert.equal((await call(evidence.GET, `/api/runs/${bound}/evidence`, { runId: bound })).status, 404)
@@ -109,9 +153,32 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       bearer = token.token; browser = false; activeWorkspaceId = ws.id
       await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [[bare, personalTask, bound]])
       await pool.query('DELETE FROM issues WHERE id=$1', [personalIssue])
-      await pool.query('DELETE FROM message_reactions WHERE "messageId"=$1', [message])
-      await pool.query('DELETE FROM coordinator_messages WHERE id=$1', [message])
     }
+  })
+
+  await t.test('a browser selection checks MFA only for the requested workspace', async t => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { getApiSession } = await import('../lib/api-auth')
+    const { effectiveRequestWorkspace } = await import('../lib/request-workspace')
+    browser = true
+    t.after(async () => {
+      browser = false
+      await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=null WHERE id=$1', [other.id])
+    })
+    const session = await getApiSession({ headers: new Headers() })
+    assert.ok(session)
+    const resolve = (id: string) => {
+      const request = new Request(origin, { headers: { 'x-mikka-workspace-id': id } })
+      return measured(() => runRequestScope(createRequestScope(request), () => effectiveRequestWorkspace(session.user)))
+    }
+    await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=now() WHERE id=$1', [other.id])
+    const selected = await resolve(personal.id.toUpperCase())
+    const missing = await resolve(randomUUID())
+    assert.equal(selected.value, personal.id)
+    assert.equal(missing.value, null)
+    assert.equal((await resolve(other.id)).value, null, 'active membership cannot bypass MFA')
+    assert.equal(selected.statements, 1, 'selecting a personal workspace must skip unrelated MFA checks')
+    assert.equal(missing.resultBytes, 0, 'an unknown selection must not load unrelated memberships')
   })
 
   await t.test('cookie-less browser evidence defaults to a freshly authorized personal workspace even when teams were created first', async () => {
@@ -166,35 +233,40 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     }
   })
 
-  await t.test('threads: the list and a thread by id', async () => {
-    const list = await import('../app/api/mobile/threads/route')
-    const thread = await import('../app/api/mobile/threads/[id]/route')
-    const listed = await call(list.GET, '/api/mobile/threads', {})
-    assert.equal(listed.status, 200)
-    const ids = listed.body.threads.map((item: { id: string }) => item.id)
+  await t.test('the token can retrieve only runs belonging to its tenant', async () => {
+    const evidence = await import('../app/api/runs/[runId]/evidence/route')
+    const ids = (await scopedRuns()).map(item => item.id)
     assert.ok(ids.includes(ownRun))
     assert.ok(!ids.includes(otherRun) && !ids.includes(otherTaskRun))
-    assert.equal((await call(thread.GET, `/api/mobile/threads/${ownRun}`, { id: ownRun })).status, 200)
-    assert.equal((await call(thread.GET, `/api/mobile/threads/${otherRun}`, { id: otherRun })).status, 404)
-    // A working thread takes a message as it is.
-    await pool.query(`UPDATE agent_runs SET status='running' WHERE id=ANY($1::uuid[])`, [[otherRun, otherTaskRun]])
-    try {
-      assert.equal((await call(thread.POST, `/api/mobile/threads/${otherRun}`, { id: otherRun }, { text: 'must not arrive' })).status, 404)
-      assert.equal(Number((await pool.query('SELECT count(*) FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[otherRun, otherTaskRun]])).rows[0].count), 0)
-    } finally { await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=ANY($1::uuid[])`, [[otherRun, otherTaskRun]]) }
+    for (const [runId, status] of [[ownRun, 200], [otherRun, 404], [otherTaskRun, 404]] as const) {
+      assert.equal((await call(evidence.GET, `/api/runs/${runId}/evidence`, { runId })).status, status)
+    }
+  })
+
+  await t.test('saved tool output follows the selected attempt within the current thread', async t => {
+    const { GET } = await import('../app/api/threads/[runId]/steps/[stepId]/output/route')
+    const { rows: [{ thread_id: threadId }] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [ownRun])
+    const retry = await seedWorkRun(pool, { userId: owner, workspaceId: ws.id, agentId: agent,
+      botId: ownBot, issueId: ownIssue, threadId, retryOf: ownRun })
+    t.after(async () => { await pool.query('DELETE FROM agent_runs WHERE id=$1', [retry]) })
+    const output = (stepId: string) => call(GET, `/api/threads/${ownRun}/steps/${stepId}/output`, { runId: ownRun, stepId })
+    for (const id of [ownRun, retry, otherRun]) {
+      await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,1,$3)',
+        [randomUUID(), id, { type: 'tool-output-available', toolCallId: 'read:1', output: id }])
+    }
+    assert.equal((await output(`${retry.toUpperCase()}:read:1`)).body.output, retry)
+    assert.equal((await output('read:1')).body.output, ownRun)
+    assert.equal((await output(`${otherRun}:read:1`)).status, 404)
   })
 
   await t.test('thread selection applies workspace filtering before the result limit', async () => {
-    const list = await import('../app/api/mobile/threads/route')
     const { rows } = await pool.query<{ id: string }>(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","botId","issueId",status,"finishedAt")
       SELECT gen_random_uuid(),$1,$2,$3,$4,$5,'succeeded',now() FROM generate_series(1,65) RETURNING id`,
       [owner, agent, other.id, otherBot, otherIssue])
     try {
       for (const useBrowser of [false, true]) {
         browser = useBrowser; bearer = useBrowser ? null : token.token; activeWorkspaceId = ws.id
-        const result = await call(list.GET, '/api/mobile/threads', {})
-        assert.equal(result.status, 200)
-        const listed = result.body.threads.map((item: { id: string }) => item.id)
+        const listed = (await scopedRuns()).map(item => item.id)
         assert.ok(listed.includes(ownRun), 'newer foreign rows must not hide valid selected-workspace threads')
         assert.ok(rows.every(row => !listed.includes(row.id)))
       }
@@ -233,19 +305,15 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     } finally { bearer = token.token; browser = false; activeWorkspaceId = ws.id }
   })
 
-  await t.test('the home counts', async () => {
-    const home = await import('../app/api/mobile/home/route')
+  await t.test('only the current workspace contributes to running threads', async () => {
     await pool.query(`UPDATE agent_runs SET status='running' WHERE id=ANY($1::uuid[])`, [[ownRun, otherRun]])
     try {
-      const result = await call(home.GET, '/api/mobile/home', {})
-      assert.equal(result.status, 200)
-      assert.equal(result.body.threads.running, 1)
+      const running = async () => (await scopedRuns()).filter(row => row.status === 'running').map(row => row.id)
+      assert.deepEqual(await running(), [ownRun])
       bearer = null; browser = true
       for (const workspaceId of [ws.id, other.id]) {
         activeWorkspaceId = workspaceId
-        const selected = await call(home.GET, '/api/mobile/home', {})
-        assert.equal(selected.body.workspace.id, workspaceId)
-        assert.equal(selected.body.threads.running, 1, 'the same owner cannot count both tenants together')
+        assert.deepEqual(await running(), [workspaceId === ws.id ? ownRun : otherRun])
       }
     } finally {
       bearer = token.token; browser = false; activeWorkspaceId = ws.id
@@ -253,7 +321,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     }
   })
 
-  await t.test('pending proposals: nothing waits for approval, so the list is empty and a decision decides nothing', async () => {
+  await t.test('pending proposal reads return no legacy approvals and write no decisions', async () => {
     const listRoute = await import('../app/api/pending-actions/route')
     const [own, others] = [randomUUID(), randomUUID()]
     const input = { summary: 'Sign in', origin: 'https://example.invalid', operation: 'login' }
@@ -263,33 +331,9 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     const listed = await call(listRoute.GET, '/api/pending-actions', {})
     assert.equal(listed.status, 200)
     assert.deepEqual(listed.body, [])
-    // Older phone builds still post a decision: the one-release shim decides nothing.
-    const decide = await import('../app/api/mobile/pending-actions/[id]/route')
     for (const id of [own, others]) {
-      const answer = await call(decide.POST, `/api/mobile/pending-actions/${id}`, { id }, { approve: true })
-      assert.equal(answer.status, 409)
-      assert.deepEqual(answer.body, { error: 'pendingActionUnavailable' })
       assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1', [id])).rows[0].status, 'pending')
     }
-  })
-
-  await t.test('chat reactions and a Bot chat preference', async () => {
-    const reactions = await import('../app/api/mobile/reactions/route')
-    const botRoute = await import('../app/api/mobile/bots/[id]/route')
-    const groups = [randomUUID(), randomUUID()], messages = [randomUUID(), randomUUID()]
-    for (const [index, workspaceId] of [ws.id, other.id].entries()) {
-      await pool.query(`INSERT INTO conversations (id,"workspaceId",kind,title,"createdBy") VALUES ($1,$2,'group','Scope group',$3)`, [groups[index], workspaceId, owner])
-      await pool.query(`INSERT INTO conversation_members ("conversationId","memberType","memberId",role) VALUES ($1,'user',$2,'owner')`, [groups[index], owner])
-      await pool.query(`INSERT INTO conversation_messages (id,"conversationId",position,"authorType","authorId",body) VALUES ($1,$2,1,'user',$3,'hello')`, [messages[index], groups[index], owner])
-      await pool.query(`INSERT INTO message_reactions ("userId","messageId",emoji) VALUES ($1,$2,'👍')`, [owner, messages[index]])
-    }
-    const read = await call(reactions.GET, `/api/mobile/reactions?ids=${messages.join(',')}`, {})
-    assert.equal(read.status, 200)
-    assert.deepEqual(Object.keys(read.body.reactions), [messages[0]])
-    assert.equal((await call(reactions.POST, '/api/mobile/reactions', {}, { messageId: messages[1], emoji: null })).status, 404)
-    assert.equal(Number((await pool.query('SELECT count(*) FROM message_reactions WHERE "messageId"=$1', [messages[1]])).rows[0].count), 1)
-    assert.equal((await call(botRoute.PATCH, `/api/mobile/bots/${otherBot}`, { id: otherBot }, { pinned: true }, 'PATCH')).status, 404)
-    assert.equal(Number((await pool.query('SELECT count(*) FROM chat_preferences WHERE "userId"=$1 AND "chatKey"=$2', [owner, otherBot])).rows[0].count), 0)
   })
 
   await t.test('actAs with the token user keeps its scope in task actions', async () => {
@@ -307,7 +351,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   })
   await t.test('task lists, search and actions use the effective tenant even when a historical scope label differs', async () => {
     const [{ actAs }, { requireIssueAccess }, { getApiSession }] = await Promise.all([import('../lib/acting-user'), import('../lib/issue-access'), import('../lib/api-auth')])
-    const tasks = await import('../app/api/mobile/tasks/route')
+    const { listIssues } = await import('../app/actions/issues')
     const search = await import('../app/api/issues/search/route')
     const personalTask = await seedIssue(pool, owner, personal.id)
     const unlinkedTask = randomUUID()
@@ -315,10 +359,10 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       VALUES ($1,$2,$3,'bound','Loose','{"type":"doc"}','todo','normal','workspace')`, [unlinkedTask, owner, personal.id])
     const ids = [ownIssue, personalTask, unlinkedTask]
     const reach = async () => {
-      const listed = (await call(tasks.GET, '/api/mobile/tasks', {})).body.tasks.map((item: { id: string }) => item.id)
       const found = (await call(search.GET, '/api/issues/search?q=', {})).body.items.map((item: { id: string }) => item.id)
       const session = await getApiSession({ headers: currentHeaders })
       assert.ok(session)
+      const listed = (await actAs(session.user, () => listIssues())).map(item => item.id)
       const acted = await Promise.all(ids.map(id => actAs(session.user, () => requireIssueAccess(id)).then(() => true, () => false)))
       return { listed: ids.map(id => listed.includes(id)), searched: ids.map(id => found.includes(id)), acted }
     }
@@ -431,7 +475,6 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   await t.test('browser evidence and self-improvement use the selected workspace and reject broken provenance without side effects', async () => {
     const route = await import('../app/api/self-improvement/route')
     const evidence = await import('../app/api/runs/[runId]/evidence/route')
-    const thread = await import('../app/api/mobile/threads/[id]/route')
     const unknownRun = randomUUID()
     const read = async (runId: string) => (await call(route.GET, `/api/self-improvement?runId=${runId}`, {})).status
     const proposalStatus = async (id: string) => (await call(route.GET, `/api/self-improvement?proposalId=${id}`, {})).status
@@ -444,7 +487,6 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       for (const runId of [otherBotLooseRun, otherRun, unknownRun]) {
         assert.equal(await read(runId), 404)
         assert.equal((await call(evidence.GET, `/api/runs/${runId}/evidence`, { runId })).status, 404)
-        assert.equal((await call(thread.GET, `/api/mobile/threads/${runId}`, { id: runId })).status, 404)
         assert.equal((await call(route.POST, '/api/self-improvement', {}, { action: 'propose', runId })).status, 404)
         assert.equal((await call(route.POST, '/api/self-improvement', {}, { action: 'feedback', eventId: randomUUID(), runId, verdict: 'negative' })).status, 404)
       }
@@ -458,7 +500,6 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       assert.equal(await read(otherRun), 200)
       assert.equal(await proposalStatus(otherProposal.id), 200)
       assert.equal((await call(evidence.GET, `/api/runs/${otherRun}/evidence`, { runId: otherRun })).status, 200)
-      assert.equal((await call(thread.GET, `/api/mobile/threads/${otherRun}`, { id: otherRun })).status, 200)
       assert.equal(await read(ownRun), 404)
       assert.equal(await proposalStatus(ownProposal.id), 404)
       for (const id of [sourcelessProposal.id, danglingProposal.id, mixedProposal.id, mismatchedProposal.id]) assert.equal(await proposalStatus(id), 404)

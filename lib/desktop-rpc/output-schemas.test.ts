@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
 import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
-import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
+import { CONTEXT_SEGMENT_KEYS, contextUsageFromCounts, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 import { desktopActionSchemas } from './schemas'
@@ -27,6 +27,14 @@ test('thread commands reject execution aliases and require a stop precondition',
   assert.ok(schema('agents.replyToThread').safeParse({ sent: true, continued: true, runId: run }).success)
   assert.ok(schema('agents.stopThread').safeParse({ stoppedRunIds: [run] }).success)
   assert.equal(schema('agents.stopThread').safeParse({ stoppedRunIds: [run, capture] }).success, false)
+})
+
+test('thread lifecycle receipts reject extra data, wrong outcomes and invalid share links', () => {
+  assert.equal(schema('task-runs.restoreThread').safeParse({ restored: true, deletedAt: null }).success, false)
+  assert.equal(schema('task-runs.updateThread').safeParse({ updated: false }).success, false)
+  assert.equal(schema('task-runs.shareThread').safeParse({ shareId: run, url: '/threads/shared/invalid' }).success, false)
+  assert.equal(schema('task-runs.revokeThreadShare').safeParse({ revoked: -1 }).success, false)
+  assert.equal(schema('task-runs.restoreThread').safeParse({ error: 'runNotFound', userId: owner }).success, false)
 })
 
 test('startThread binds a workspace and replay key and returns only a durable Thread receipt', () => {
@@ -420,16 +428,22 @@ test('frozen output schemas prove wire values without normalization', () => {
   assert.ok(schemaNormalizationProblems(z.strictObject({ nested: z.string().trim() })).some(problem => problem.includes('shape.nested')))
 })
 
+const noText = { ascii: 0, other: 0 }
+const emptyThread = { prompt: noText, task: noText, messages: noText, conversation: noText }
+const threadCounts = {
+  prompt: { ascii: 33, other: 0 },
+  task: { ascii: 12, other: 0 },
+  messages: { ascii: 17, other: 0 },
+  conversation: { ascii: 13, other: 0 },
+  model: 'gpt-5.4',
+}
+
 test('thread context usage output fixtures pass frozen schemas', () => {
-  const populated = contextUsage({
-    prompt: '# Fix parser\n\nHost guidance rules',
-    task: '# Fix parser',
-    messages: ['Please check tabs'],
-    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
-    model: 'gpt-5.4',
+  const populated = contextUsageFromCounts({
+    ...threadCounts,
     composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4-2026-01-01' },
   })
-  const empty = contextUsage({ prompt: '', task: '', messages: [], chunks: [] })
+  const empty = contextUsageFromCounts(emptyThread)
   const selectedOnly = { ...empty, composerModel: { selected: 'claude-sonnet-4-6', served: null } }
   const servedOnly = { ...empty, composerModel: { selected: null, served: 'claude-sonnet-4-6' } }
 
@@ -440,12 +454,8 @@ test('thread context usage output fixtures pass frozen schemas', () => {
 })
 
 test('thread context usage output schemas reject additive, unpartitioned, or malformed fields', () => {
-  const valid = contextUsage({
-    prompt: '# Fix parser\n\nHost guidance rules',
-    task: '# Fix parser',
-    messages: ['Please check tabs'],
-    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
-    model: 'gpt-5.4',
+  const valid = contextUsageFromCounts({
+    ...threadCounts,
     composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4' },
   })
   const invalidPayloads = [
@@ -473,12 +483,8 @@ test('thread context usage output schemas reject additive, unpartitioned, or mal
 })
 
 test('thread summary, name, instructions, and compact output fixtures pass frozen schemas', () => {
-  const usage = contextUsage({
-    prompt: '# Fix parser\n\nHost guidance rules',
-    task: '# Fix parser',
-    messages: ['Please check tabs'],
-    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
-    model: 'gpt-5.4',
+  const usage = contextUsageFromCounts({
+    ...threadCounts,
     composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4' },
   })
   const totals = {
@@ -537,7 +543,8 @@ test('thread summary, name, instructions, and compact output fixtures pass froze
 })
 
 test('thread summary, name, instructions, and compact output schemas reject additive or malformed fields', () => {
-  const usage = contextUsage({ prompt: '# Task', task: '# Task', messages: [], chunks: [] })
+  const task = { ascii: 6, other: 0 }
+  const usage = contextUsageFromCounts({ ...emptyThread, prompt: task, task })
   const baseSummary = {
     cost: {
       credits: { microUsd: 0, unpricedReceipts: 0 },

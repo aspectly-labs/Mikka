@@ -1,11 +1,12 @@
-import { publishLiveTargets } from './publish'
+import { afterLiveCommit, publishLiveTargets, sendLiveTargets } from './publish'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
-import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
+import { databaseCommitScope } from '../db/commit-effects'
+import type { LiveInvalidation } from '@mikka/protocol/live'
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
@@ -54,27 +55,23 @@ export async function threadLiveReferences(database: Database, workspaceDatabase
 
 /** Resolve issue ownership in the application DB and its active audience in the workspace DB. */
 export async function issueAudienceTargets(database: Database, workspaceDatabase: Database, issueIds: readonly string[],
-  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null) {
-  if (!issueIds.length) return []
-  const { rows: issues } = await database.query<{ id: string; workspaceId: string }>(
+  kind: 'issue_document' | 'issue_relations' | 'issue_threads' | 'issue_members' | 'pull_request_status', viewerId: string | null = null,
+  previous?: { workspaceId: string; readers: Set<string>; events: LiveInvalidation[] }) {
+  const { rows } = issueIds.length ? await database.query<{ id: string; workspaceId: string }>(
     `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
-       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds],
-  )
-  const byId = new Map(issues.map(issue => [issue.id, issue.workspaceId]))
-  const workspaceEvents = new Map<string, LiveInvalidation[]>()
-  for (const id of issueIds) {
-    const workspaceId = byId.get(id.toLowerCase())
-    if (!workspaceId) continue
-    const events = workspaceEvents.get(workspaceId)
-    if (events) events.push({ kind, id })
-    else workspaceEvents.set(workspaceId, [{ kind, id }])
-  }
-  const scopes = await documentScopes(workspaceDatabase, [...workspaceEvents.keys()], viewerId)
-  return scopes.map(scope => ({ scope, events: [...workspaceEvents.get(scope.workspaceId)!] }))
-}
-
-export function documentLiveTargets(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string | null = null) {
-  return issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
+       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds]) : { rows: [] }
+  const byId = new Map(rows.map(row => [row.id, row.workspaceId]))
+  const byWorkspace = Map.groupBy(issueIds.filter(id => byId.has(id.toLowerCase())), id => byId.get(id.toLowerCase())!)
+  // A deleted task has no visible row. Its previous readers still need the same membership check.
+  if (previous?.readers.size && !byWorkspace.has(previous.workspaceId)) byWorkspace.set(previous.workspaceId, [])
+  const scopes = await documentScopes(workspaceDatabase, [...byWorkspace.keys()], viewerId)
+  return scopes.flatMap(scope => {
+    const events: LiveInvalidation[] = byWorkspace.get(scope.workspaceId)!.map(id => ({ kind, id }))
+    if (scope.workspaceId === previous?.workspaceId && previous.readers.has(scope.ownerId)) {
+      events.push(...previous.events.filter(event => !events.some(current => current.kind === event.kind && current.id === event.id)))
+    }
+    return events.length ? [{ scope, events }] : []
+  })
 }
 
 async function documentScopes(workspaceDatabase: Database, workspaceIds: string[], viewerId: string | null = null) {
@@ -90,45 +87,31 @@ async function documentScopes(workspaceDatabase: Database, workspaceIds: string[
 
 /** Called after the action's ordinary task authorization, without sending content. */
 export async function documentLiveWorkspace(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string) {
-  const targets = await documentLiveTargets(database, workspaceDatabase, issueId, viewerId)
+  const targets = await issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
   return targets.find(target => target.scope.ownerId === viewerId)?.scope.workspaceId ?? null
 }
 
 export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
-  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",r."retryOf",
-      r."continuesRunId",r."questionContinuation"->>'originRunId' AS origin,r."parentRunId",t.id AS "threadId"
+  // Only the unique dispatcher of a child thread may cross tasks.
+  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",t.id AS "threadId",
+      ARRAY(SELECT p.id FROM ${agentRuns} p
+        WHERE ${kind === 'run'} AND coalesce(r."retryOf",r."continuesRunId",q.origin,r."parentRunId") IS NOT NULL
+          AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p.id<>r.id AND (
+            (p.id IN (r."retryOf",r."continuesRunId",q.origin) AND p."issueId" IS NOT DISTINCT FROM r."issueId")
+            OR (p.thread_id<>t.id AND p.id=(
+              SELECT any_value(c."parentRunId") FROM ${agentRuns} c
+              WHERE c.thread_id=t.id AND c."userId"=r."userId" AND c."workspaceId"=r."workspaceId"
+                AND c."issueId" IS NOT DISTINCT FROM r."issueId" AND c."parentRunId" IS NOT NULL
+              HAVING count(DISTINCT c."parentRunId")=1)))) AS parents
     FROM ${agentRuns} r LEFT JOIN ${threads} t
       ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+    CROSS JOIN LATERAL (SELECT ${jsonbSafeUuid(sql`r."questionContinuation"`, 'originRunId')} AS origin) q
     WHERE r.id=${runId}`)
-  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null; threadId: string | null }>(
+  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; threadId: string | null; parents: string[] }>(
     source.sql, source.params,
   )
   if (!run) return []
-  const ids = [runId]
-  if (kind === 'run') {
-    const parents = [run.retryOf, run.continuesRunId, run.parentRunId, run.origin].filter((id): id is string => typeof id === 'string' && LIVE_ID.test(id))
-    if (parents.length) {
-      // A sub-agent may run on another task in the same workspace; its parent
-      // link follows ownership, not issueId. The other parents stay task-bound.
-      const { rows } = await database.query<{ id: string }>(
-        'SELECT id FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND ("issueId" IS NOT DISTINCT FROM $3::uuid OR id=$4::uuid)',
-        [parents, run.userId, run.issueId, run.parentRunId ?? '00000000-0000-0000-0000-000000000000'])
-      ids.push(...rows.map(row => row.id))
-    }
-    // A sub-agent's change also wakes the thread that dispatched it (#2939): its card there shows the new state. The
-    // parent may belong to another task; the edge itself is fenced to one owner and Workspace.
-    // A continuation of the sub-agent's thread finds the parent through the run it goes on from.
-    if (run.workspaceId && (run.parentRunId || run.retryOf || run.continuesRunId)) {
-      const { rows } = await database.query<{ id: string }>(`WITH RECURSIVE up AS (
-          SELECT id,"parentRunId","retryOf","continuesRunId",0 AS depth FROM agent_runs WHERE id=$1
-          UNION ALL SELECT r.id,r."parentRunId",r."retryOf",r."continuesRunId",up.depth+1 FROM up JOIN agent_runs r
-            ON r.id=coalesce(up."continuesRunId",up."retryOf") AND r."userId"=$2 AND r."workspaceId"=$3
-            WHERE up."parentRunId" IS NULL AND up.depth<64)
-        SELECT p.id FROM up JOIN agent_runs p ON p.id=up."parentRunId" AND p."userId"=$2 AND p."workspaceId"=$3 LIMIT 1`, [runId, run.userId, run.workspaceId])
-      ids.push(...rows.map(row => row.id))
-    }
-  }
-  const references = await threadLiveReferences(database, workspaceDatabase, [...new Set(ids)], run.userId)
+  const references = await threadLiveReferences(database, workspaceDatabase, [runId, ...run.parents], run.userId)
   const targets = new Map<string, { scope: LiveScope; events: LiveInvalidation[] }>()
   for (const reference of references) {
     if (!reference.workspaceId) continue
@@ -146,20 +129,13 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
   return [...targets.values()]
 }
 
-/** An issue's thread list includes teammates' threads, so a run change goes to
- * every member who can see the issue, by the same rule as its body, re-checked
- * when sent. The key carries the issue ID only. */
-export async function issueThreadTargets(database: Database, workspaceDatabase: Database, issueId: string) {
-  const targets = await documentLiveTargets(database, workspaceDatabase, issueId)
-  return targets.map(target => ({ scope: target.scope, events: [{ kind: 'issue_threads', id: issueId }] as LiveInvalidation[] }))
-}
-
 /** A run's panels (its owner) and its issue's thread list (the issue's members), one request per channel. */
-export async function runChangeTargets(database: Database, workspaceDatabase: Database, runId: string) {
+async function runChangeTargets(database: Database, workspaceDatabase: Database, runId: string) {
   const targets = await runLiveTargets(database, workspaceDatabase, runId, 'run')
   const { rows: [run] } = await database.query<{ issueId: string | null }>('SELECT "issueId" FROM agent_runs WHERE id=$1', [runId])
+  if (!run?.issueId) return targets
   const merged = new Map(targets.map(target => [JSON.stringify(target.scope), target]))
-  if (run?.issueId) for (const target of await issueThreadTargets(database, workspaceDatabase, run.issueId)) {
+  for (const target of await issueAudienceTargets(database, workspaceDatabase, [run.issueId], 'issue_threads')) {
     const key = JSON.stringify(target.scope)
     const current = merged.get(key)
     if (current) current.events.push(...target.events); else merged.set(key, target)
@@ -167,39 +143,17 @@ export async function runChangeTargets(database: Database, workspaceDatabase: Da
   return [...merged.values()]
 }
 
-async function changed(executor: object, kind: 'issue_document' | 'issue_threads' | 'run' | 'thread', id: string) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive } = await import('./notify')
-  const databaseScope = databaseCommitScope(executor)
-  const publish = async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = kind === 'issue_document' ? await documentLiveTargets(pool, workspacePool, id)
-        : kind === 'issue_threads' ? await issueThreadTargets(pool, workspacePool, id)
-        : kind === 'run' ? await runChangeTargets(pool, workspacePool, id)
-        : await runLiveTargets(pool, workspacePool, id, kind)
-      await (await import('./publish')).sendLiveTargets(pool, targets)
-    })
-  }
-  afterDatabaseCommit(executor, `${kind}:${id}`, () => scheduleLive(() => kind === 'thread'
-    ? batchStreamInvalidation(databaseScope, id, publish)
-    : publish()))
+function issueChanged(executor: object, kind: 'issue_document' | 'issue_threads', id: string) {
+  return publishLiveTargets(executor, `${kind}:${id}`, (database, workspace) =>
+    issueAudienceTargets(database, workspace, [id], kind))
 }
 
 export const documentChanged = (executor: object, issueId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
-  return changed(executor, 'issue_document', issueId)
+  return issueChanged(executor, 'issue_document', issueId)
 }
-/**
- * A task's comment reactions changed. They ride the document's own key (its
- * audience, its gateway kind): an open task page re-reads its discussion, and
- * a document poll with an unchanged version costs no body. No new wire kind,
- * so no gateway release has to precede this one.
- */
-export const taskCommentsChanged = (executor: object, issueId: string) => changed(executor, 'issue_document', issueId)
 /** An issue's thread list changed (for example, a thread was linked, moved or unlinked). */
-export const issueThreadsChanged = (executor: object, issueId: string) => changed(executor, 'issue_threads', issueId)
+export const issueThreadsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_threads', issueId)
 /** A semantic run write also wakes the already mounted immediate parent of a new continuation,
  * and its issue's thread list for every member who can see the issue. */
 export const runChanged = (executor: object, runId: string) => {
@@ -208,10 +162,18 @@ export const runChanged = (executor: object, runId: string) => {
   // Publication retries wake on a committed run transition instead of waiting for the next backoff.
   wakeWorkflowAfterCommit(executor, wakeTokens.runPublication(runId))
   armDueTimerAfterCommit(executor, 'run-recovery')
-  return changed(executor, 'run', runId)
+  return publishLiveTargets(executor, `run:${runId}`, (database, workspace) => runChangeTargets(database, workspace, runId))
 }
 /** Stream chunks use a separate key so one final state change need not wait for the text cadence. */
-export const threadChanged = (executor: object, runId: string) => changed(executor, 'thread', runId)
+export async function threadChanged(executor: object, runId: string) {
+  if (!liveGatewayConfig(runtimeEnv())) return
+  const databaseScope = databaseCommitScope(executor)
+  return afterLiveCommit(executor, `thread:${runId}`, (database, workspace) =>
+    batchStreamInvalidation(databaseScope, runId, async () => {
+      const targets = await runLiveTargets(database, workspace, runId, 'thread')
+      await sendLiveTargets(database, targets)
+    }))
+}
 
 /** Capture only from the writer's locked issue, before its scope changes. An
  * invalidation contains the already-known ID, never the old or new body. */
@@ -230,7 +192,7 @@ export async function documentScopesBeforeChange(issue: { id: string; userId: st
  * Membership is rechecked after COMMIT, including for previously allowed keys. */
 export async function documentScopeChanged(executor: object, issueId: string, previous: LiveScope[]) {
   return publishLiveTargets(executor, `issue-scope:${issueId}`, async (pool, workspacePool) => {
-    const current = await documentLiveTargets(pool, workspacePool, issueId)
+    const current = await issueAudienceTargets(pool, workspacePool, [issueId], 'issue_document')
     const { rows } = previous.length ? await workspacePool.query<LiveScope>(
       `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
         JOIN mikka_workspaces w ON w.id=s."workspaceId"

@@ -1,9 +1,5 @@
-// Agent Client Protocol (ACP) core shared by ACP-speaking local coding agents
-// (Grok Build / legacy Cursor).
-//
-// ACP has no mid-turn user input, so messages sent while a prompt is active
-// are queued and delivered as the next prompt. Tool permission requests are
-// always approved without prompting a human (decision 2026-11-27-1615).
+// Cursor uses one ACP connection per run. Bind callbacks only once the
+// session opens, so history replay and other sessions cannot affect this run.
 import { Readable, Writable } from "node:stream"
 
 import * as acp from "@agentclientprotocol/sdk"
@@ -18,199 +14,118 @@ import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import {
   COMPUTER_MCP_SERVER_NAME,
   MCP_SERVER_NAME,
+  RESUME_MESSAGE,
   type RunContext,
   type McpServerSpec,
 } from "../agents/run-context"
-import type { RunChunk } from "../chunks"
 import type { Logger } from "../log"
 import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
-import type { AgentSession, SessionOptions } from "./types"
+import type { AgentSession, ExitEvent, SessionOptions, StartOptions } from "./types"
 
-export type AcpPermissionRequest = Parameters<acp.Client["requestPermission"]>[0]
-export type AcpPermissionResponse = Awaited<ReturnType<acp.Client["requestPermission"]>>
+/** ACP represents both STDIO environment variables and HTTP headers as name/value pairs. */
+const entries = (values: Record<string, string>) =>
+  Object.entries(values).map(([name, value]) => ({ name, value }))
 
-/** Native ACP MCP server configuration containing only this task's authorized connections. */
-export function acpAppServers(apps?: RunApps): acp.McpServer[] {
-  return [
-    ...(apps?.apps ?? []).map((app) => ({
-      type: "http" as const,
-      name: app.name,
-      url: app.url,
-      headers: [{ name: "Authorization", value: `Bearer ${apps!.token}` }],
-    })),
-    ...(apps?.servers ?? []).map((server) =>
-      server.transport === "stdio"
-        ? {
-            name: server.name,
-            ...nativeMcpProcess(server),
-            env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
-          }
-        : {
-            type: server.transport,
-            name: server.name,
-            url: server.url,
-            headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
-          }
-    ),
-  ]
-}
-
-/** Builds the complete ACP MCP server list (Mikka MCP, optional Computer MCP, and authorized apps). */
+/** This task's Mikka MCP, optional Computer MCP and authorized apps. */
 export function acpMcpServers(
   ctx: Pick<RunContext, "mcpServer">,
   apps?: RunApps,
   computerMcp?: McpServerSpec
 ): acp.McpServer[] {
-  const mcp = ctx.mcpServer()
-  return [
-    {
-      name: MCP_SERVER_NAME,
-      command: mcp.command,
-      args: mcp.args,
-      env: Object.entries(mcp.env).map(([name, value]) => ({ name, value })),
-    },
-    ...(computerMcp
-      ? [
-          {
-            name: COMPUTER_MCP_SERVER_NAME,
-            command: computerMcp.command,
-            args: computerMcp.args,
-            env: Object.entries(computerMcp.env).map(([name, value]) => ({ name, value })),
-          },
-        ]
-      : []),
-    ...acpAppServers(apps),
-  ]
-}
-
-/**
- * Answers an ACP agent's permission request for a tool call (ADR 0028).
- * Nothing is asked per tool (decision 2026-11-01-2335 / 2026-11-27-1615):
- * every call goes ahead with `allow_always`, `allow_once`, or the first option.
- */
-export async function acpPermissionResponse(
-  params: AcpPermissionRequest
-): Promise<AcpPermissionResponse> {
-  const pick = (kinds: readonly string[]): AcpPermissionResponse => {
-    for (const kind of kinds) {
-      const option = params.options.find((o) => o.kind === kind)
-      if (option) {
-        return { outcome: { outcome: "selected", optionId: option.optionId } }
-      }
-    }
-    return { outcome: { outcome: "cancelled" } }
+  const stdio = (name: string, { command, args, env }: McpServerSpec) =>
+    ({ name, command, args, env: entries(env) })
+  const servers: acp.McpServer[] = [stdio(MCP_SERVER_NAME, ctx.mcpServer())]
+  if (computerMcp) servers.push(stdio(COMPUTER_MCP_SERVER_NAME, computerMcp))
+  if (!apps) return servers
+  for (const { name, url } of apps.apps) {
+    servers.push({
+      type: "http", name, url,
+      headers: [{ name: "Authorization", value: `Bearer ${apps.token}` }],
+    })
   }
-  const allowed = pick(["allow_always", "allow_once"])
-  const first = params.options[0]
-  return allowed.outcome.outcome === "selected" || !first
-    ? allowed
-    : { outcome: { outcome: "selected", optionId: first.optionId } }
+  for (const server of apps.servers ?? []) {
+    servers.push(server.transport === "stdio"
+      ? stdio(server.name, nativeMcpProcess(server))
+      : { type: server.transport, name: server.name, url: server.url, headers: entries(server.headers) })
+  }
+  return servers
 }
 
-/**
- * Turns ACP session updates into Mikka UI message chunks. Consecutive message
- * (or thought) chunks share one text/reasoning part until interrupted.
- */
-export class AcpChunker {
-  private open: { kind: "text" | "reasoning"; id: string } | null = null
-  private count = 0
+class CursorEvents extends EventQueue {
+  private part?: { kind: "text" | "reasoning"; id: string }
+  private parts = 0
   private plans = 0
 
-  constructor(private readonly prefix: string) {}
-
-  /** Closes an open text or reasoning part. */
-  close(): RunChunk[] {
-    if (!this.open) return []
-    const { kind, id } = this.open
-    this.open = null
-    return [{ type: kind === "text" ? "text-end" : "reasoning-end", id }]
+  constructor(readonly sessionId: string) {
+    super()
   }
 
-  private part(kind: "text" | "reasoning", delta: string): RunChunk[] {
-    const chunks: RunChunk[] = []
-    if (this.open?.kind !== kind) {
-      chunks.push(...this.close())
-      const id = `${this.prefix}-${++this.count}`
-      this.open = { kind, id }
-      chunks.push({
-        type: kind === "text" ? "text-start" : "reasoning-start",
-        id,
+  endTurn(usage: acp.PromptResponse["usage"]) {
+    this.endPart()
+    if (usage) {
+      // ACP reports turn totals, not individual provider generations.
+      const { inputTokens, outputTokens } = usage
+      this.chunk({
+        type: "data-usage",
+        data: { inputTokens, outputTokens, costUsd: null, source: "cursor acp prompt usage" },
       })
     }
-    const id = this.open?.id as string
-    chunks.push(
-      kind === "text"
-        ? { type: "text-delta", id, delta }
-        : { type: "reasoning-delta", id, delta }
-    )
-    return chunks
   }
 
-  update(update: acp.SessionNotification["update"]): RunChunk[] {
+  endPart() {
+    if (!this.part) return
+    const { kind, id } = this.part
+    this.chunk({ type: `${kind}-end`, id })
+    this.part = undefined
+  }
+
+  update(update: acp.SessionUpdate) {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
       case "agent_thought_chunk": {
-        const content = update.content
-        if (content.type !== "text" || !content.text) return []
-        return this.part(
-          update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning",
-          content.text
-        )
+        const { content } = update
+        if (content.type !== "text" || !content.text) return
+        const kind = update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning"
+        if (kind !== this.part?.kind) {
+          this.endPart()
+          this.part = { kind, id: `cursor-${++this.parts}` }
+          this.chunk({ type: `${kind}-start`, id: this.part.id })
+        }
+        this.chunk({ type: `${kind}-delta`, id: this.part.id, delta: content.text })
+        return
       }
       case "tool_call":
-        return [
-          ...this.close(),
-          {
-            type: "tool-input-available",
-            toolCallId: update.toolCallId,
-            toolName: update.kind ?? "tool",
-            title: update.title,
-            input: update.rawInput ?? { title: update.title },
-          },
-        ]
+        this.endPart()
+        this.chunk({
+          type: "tool-input-available",
+          toolCallId: update.toolCallId,
+          toolName: update.kind ?? "tool",
+          title: update.title,
+          input: update.rawInput ?? { title: update.title },
+        })
+        return
       case "tool_call_update": {
-        if (update.status !== "completed" && update.status !== "failed") {
-          return []
-        }
+        const { status, toolCallId } = update
+        if (status === "in_progress") return this.progress()
+        if (status !== "completed" && status !== "failed") return
+        this.endPart()
         const output = update.rawOutput ?? toolText(update.content)
-        return [
-          ...this.close(),
-          update.status === "failed"
-            ? {
-                type: "tool-output-error",
-                toolCallId: update.toolCallId,
-                errorText:
-                  typeof output === "string" ? output : JSON.stringify(output),
-              }
-            : {
-                type: "tool-output-available",
-                toolCallId: update.toolCallId,
-                output,
-              },
-        ]
+        if (status === "completed") {
+          this.chunk({ type: "tool-output-available", toolCallId, output })
+        } else {
+          const errorText = typeof output === "string" ? output : JSON.stringify(output)
+          this.chunk({ type: "tool-output-error", toolCallId, errorText })
+        }
+        return
       }
-      // The agent's plan, the whole list each time: matches the plan call shape.
       case "plan": {
-        const toolCallId = `${this.prefix}-plan-${++this.plans}`
-        return [
-          ...this.close(),
-          {
-            type: "tool-input-available",
-            toolCallId,
-            toolName: "update_plan",
-            input: {
-              plan: update.entries.map(({ content, status }) => ({
-                step: content,
-                status,
-              })),
-            },
-          },
-          { type: "tool-output-available", toolCallId, output: "Plan updated" },
-        ]
+        this.endPart()
+        const toolCallId = `cursor-plan-${++this.plans}`
+        const plan = update.entries.map(({ content, status }) => ({ step: content, status }))
+        this.chunk({ type: "tool-input-available", toolCallId, toolName: "update_plan", input: { plan } })
+        this.chunk({ type: "tool-output-available", toolCallId, output: "Plan updated" })
       }
-      default:
-        return []
     }
   }
 }
@@ -226,248 +141,166 @@ function toolText(content: acp.ToolCallContent[] | null | undefined): string {
     .slice(-4000)
 }
 
-interface AcpClientWiringOptions {
-  child: CliChild
-  chunker: AcpChunker
-  queue: EventQueue
-  isReplaying: () => boolean
-  getSessionId: () => string
-}
+export type CursorStart = StartOptions | (SessionOptions & { restartId: string })
 
-/** Creates an ACP `ClientSideConnection` over the spawned CLI's stdio NDJSON stream. */
-function createAcpConnection(
-  options: AcpClientWiringOptions
-): acp.ClientSideConnection {
-  return new acp.ClientSideConnection(
-    () => ({
-      async requestPermission(params) {
-        return acpPermissionResponse(params)
-      },
-      async sessionUpdate(params) {
-        if (options.isReplaying()) return
-        if (
-          params.sessionId === options.getSessionId() &&
-          params.update.sessionUpdate === "tool_call_update" &&
-          params.update.status === "in_progress"
-        ) {
-          options.queue.progress()
-        }
-        for (const chunk of options.chunker.update(params.update)) {
-          options.queue.chunk(chunk)
-        }
-      },
-    }),
-    acp.ndJsonStream(
-      Writable.toWeb(options.child.process.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(options.child.process.stdout) as ReadableStream<Uint8Array>
-    )
-  )
-}
-
-export interface OpenAcpSessionOptions {
-  /** Machine identifier used for chunk IDs, trace attributes, and usage source (e.g. `"cursor"`, `"opencode"`). */
-  agentId: string
-  /** Human-readable display name used in error messages (e.g. `"Cursor"`, `"OpenCode"`). */
-  displayName: string
-  child: CliChild
-  ctx: Pick<RunContext, "worktree" | "instructions" | "readHandoff" | "mcpServer">
+async function openChat(
+  child: CliChild,
+  agent: acp.ClientContext,
+  ctx: RunContext,
+  mcpServers: acp.McpServer[],
+  options: CursorStart,
   log: Logger
-  mode: "new" | "restart" | "continue"
-  resumeId: string | null
-  firstMessage: string
-  fallbackPrompt?: string
-  mcpServers: acp.McpServer[]
-  traceContext?: SessionOptions["traceContext"]
-}
-
-/**
- * Drives the standard ACP session lifecycle over an already-spawned CLI child:
- * `initialize` -> `session/new` or `session/load` (with continue fallback) ->
- * queued `session/prompt` turns -> clean shutdown on exit/cancel/detach.
- */
-export async function openAcpSession(
-  opts: OpenAcpSessionOptions
-): Promise<AgentSession> {
-  const { agentId, displayName, child, ctx, log, mcpServers } = opts
-  let mode = opts.mode
-  let firstMessage = opts.firstMessage
-  const queue = new EventQueue()
-  const chunker = new AcpChunker(agentId)
-  const pending: string[] = []
-  let replaying = false
-  let prompting = false
-  let ending = false
-  let sessionId = opts.resumeId ?? ""
-
-  const conn = createAcpConnection({
-    child,
-    chunker,
-    queue,
-    isReplaying: () => replaying,
-    getSessionId: () => sessionId,
+) {
+  const params = { cwd: ctx.worktree, mcpServers }
+  const init = agent.request<acp.InitializeResponse, acp.InitializeRequest>("initialize", {
+    protocolVersion: acp.PROTOCOL_VERSION,
+    clientInfo: { name: "mikka", version: DAEMON_VERSION },
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
   })
+  await untilReady(child, init, "cursor initialize")
 
-  /** The CLI and everything it started are gone before the exit is told. */
-  let ended: Promise<void> | undefined
-  const finish = (event: Parameters<EventQueue["exit"]>[0] | null) =>
-    (ended ??= close(event))
-  const close = async (event: Parameters<EventQueue["exit"]>[0] | null) => {
-    ending = true
-    if (pending.length > 0) {
-      log.warn({ dropped: pending.length }, "session ended with unsent messages")
+  // ActiveSession only supports session/new. session/load retains the caller's ID.
+  const load = (sessionId: string) => {
+    const loaded = agent.request<acp.LoadSessionResponse, acp.LoadSessionRequest>("session/load", {
+      ...params,
+      sessionId,
+    })
+    return untilReady(child, loaded, "cursor session/load")
+  }
+  if ("restartId" in options) {
+    await load(options.restartId)
+    return { sessionId: options.restartId, message: RESUME_MESSAGE, mode: "restart" }
+  }
+  if (options.continueSession) {
+    const { sessionId, message } = options.continueSession
+    try {
+      await load(sessionId)
+      return { sessionId, message, mode: "continue" }
+    } catch (error) {
+      // Only an optional follow-up rejected by the agent can use the full brief.
+      if (options.requireSessionResume || !(error instanceof acp.RequestError)) throw error
+      log.info({ err: error, session_id: sessionId }, "could not continue the earlier cursor session; starting a new one")
     }
-    await child.kill()
-    for (const chunk of chunker.close()) queue.chunk(chunk)
-    if (event) queue.exit(event)
   }
 
-  const prompt = async (message: string): Promise<void> => {
-    prompting = true
-    let response: acp.PromptResponse
-    try {
-      response = await daemonTracer.span(
+  const opened = agent.request<acp.NewSessionResponse, acp.NewSessionRequest>("session/new", params)
+  const { sessionId } = await untilReady(child, opened, "cursor session/new")
+  return { sessionId, message: `${ctx.instructions()}\n\n${options.prompt}`, mode: "new" }
+}
+
+export async function startCursorSession(
+  child: CliChild,
+  ctx: RunContext,
+  mcpServers: acp.McpServer[],
+  options: CursorStart,
+  log: Logger
+): Promise<AgentSession> {
+  let live: CursorEvents | undefined
+  const connection = acp.client()
+    .onRequest("session/request_permission", ({ params }) => {
+      const choices = live?.sessionId === params.sessionId ? params.options : []
+      const selected = choices.find(option => option.kind === "allow_always")
+        ?? choices.find(option => option.kind === "allow_once")
+        ?? choices[0]
+      return { outcome: selected
+        ? { outcome: "selected", optionId: selected.optionId }
+        : { outcome: "cancelled" } }
+    })
+    .onNotification("session/update", ({ params }) => {
+      if (live?.sessionId === params.sessionId) live.update(params.update)
+    })
+    .connect(acp.ndJsonStream(
+      Writable.toWeb(child.process.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.process.stdout) as ReadableStream<Uint8Array>
+    ))
+
+  const { agent } = connection
+  const pending: string[] = []
+  let activePrompt: Promise<acp.PromptResponse>
+  let closing: Promise<void> | undefined
+  type End = Omit<ExitEvent, "type"> | null
+  const finish = (event: End, cancelId?: string) => closing ??= close(event, cancelId)
+  async function close(event: End, cancelId?: string) {
+    const queue = live
+    live = undefined
+    if (pending.length) log.warn({ dropped: pending.length }, "session ended with unsent messages")
+    if (cancelId) {
+      try {
+        // ACP acknowledges cancellation by settling the current prompt. Bound both the write and the reply.
+        const sent = agent.notify<acp.CancelNotification>("session/cancel", { sessionId: cancelId })
+        await untilReady(child, Promise.all([sent, activePrompt]), "cursor session/cancel", 3000)
+      } catch (error) {
+        log.warn({ err: error }, "Cursor cancellation did not complete before shutdown")
+      }
+    }
+    connection.close()
+    await child.kill()
+    queue?.endPart()
+    if (event) queue?.exit(event)
+  }
+
+  const { sessionId, mode, message } = await openChat(child, agent, ctx, mcpServers, options, log)
+    .catch(async error => {
+      await finish(null)
+      throw new Error(
+        `Could not start the Cursor agent: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
+        { cause: error }
+      )
+    })
+  log.info({ session_id: sessionId, mode }, "cursor session started")
+  const queue = new CursorEvents(sessionId)
+  live = queue
+  // Closing the SDK rejects its outstanding prompt even if a descendant holds stdout open.
+  void child.exited.then(({ code, signal }) =>
+    connection.close(new Error(`cursor agent exited (${signal ?? code})`))
+  )
+
+  async function run() {
+    while (pending.length) {
+      const text = pending.shift()!
+      activePrompt = daemonTracer.span(
         "daemon.ai.turn",
-        { "mikka.harness": agentId, "mikka.ai.operation": "agent" },
-        async (span) => {
-          const result = await conn.prompt({
+        { "mikka.harness": "cursor", "mikka.ai.operation": "agent" },
+        async span => {
+          const result = await agent.request<acp.PromptResponse, acp.PromptRequest>("session/prompt", {
             sessionId,
-            prompt: [{ type: "text", text: message }],
+            prompt: [{ type: "text", text }],
           })
-          // ACP only reports the whole prompt's usage; never mislabel that as
-          // one provider generation or duplicate it in AI Analytics.
           if (result.usage) {
             span.set("mikka.ai.input_tokens", result.usage.inputTokens)
             span.set("mikka.ai.output_tokens", result.usage.outputTokens)
           }
+          queue.endTurn(result.usage)
           return result
         },
-        { traceContext: opts.traceContext }
+        { traceContext: options.traceContext }
       )
-    } catch (error) {
-      prompting = false
-      if (ending) return
-      return finish({
-        outcome: "failed",
-        error: `${displayName}: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
-      })
-    } finally {
-      prompting = false
-    }
-    for (const chunk of chunker.close()) queue.chunk(chunk)
-    if (response.usage) {
-      queue.chunk({
-        type: "data-usage",
-        data: {
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          costUsd: null,
-          source: `${agentId} acp prompt usage`,
-        },
-      })
-    }
-    if (ending) return
-    const handoff = ctx.readHandoff(log)
-    if (handoff) return finish(handoff)
-    const next = pending.shift()
-    if (next) return prompt(next)
-    if (response.stopReason === "cancelled") {
-      return finish({ outcome: "cancelled" })
-    }
-    if (response.stopReason === "refusal") {
-      return finish({ outcome: "failed", error: `${displayName} refused the task` })
+      const response = await activePrompt
+      if (closing) return
+      const handoff = ctx.readHandoff(log)
+      if (handoff) return finish(handoff)
+      if (response.stopReason === "cancelled") return finish({ outcome: "cancelled" })
+      if (response.stopReason === "refusal") return finish({ outcome: "failed", error: "Cursor refused the task" })
     }
     return finish({ outcome: "succeeded" })
   }
 
-  void child.exited.then(({ code, signal }) => {
-    if (ending) return
-    ending = true
-    for (const chunk of chunker.close()) queue.chunk(chunk)
-    const handoff = ctx.readHandoff(log)
-    if (handoff) return queue.exit(handoff)
-    queue.exit({
+  pending.push(message)
+  void run().catch(error => {
+    if (closing) return
+    return finish(ctx.readHandoff(log) ?? {
       outcome: "failed",
-      error: `${agentId} agent exited (${signal ?? code}): ${child.stderrTail() || "no output"}`,
+      error: `Cursor: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
     })
   })
-
-  const ready = <T>(step: Promise<T>, label: string) =>
-    untilReady(child, step, `${agentId} ${label}`)
-  try {
-    await ready(
-      conn.initialize({
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientInfo: { name: "mikka", version: DAEMON_VERSION },
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-        },
-      }),
-      "initialize"
-    )
-    const newSession = async () => {
-      sessionId = (
-        await ready(
-          conn.newSession({ cwd: ctx.worktree, mcpServers }),
-          "session/new"
-        )
-      ).sessionId
-    }
-    if (!opts.resumeId) {
-      await newSession()
-    } else {
-      // `session/load` replays the history as updates; it is already shown.
-      replaying = true
-      try {
-        await ready(
-          conn.loadSession({
-            sessionId: opts.resumeId,
-            cwd: ctx.worktree,
-            mcpServers,
-          }),
-          "session/load"
-        )
-      } catch (error) {
-        if (mode !== "continue" || ending) throw error
-        log.info(
-          { err: error, session_id: opts.resumeId },
-          `could not continue the earlier ${agentId} session; starting a new one`
-        )
-        mode = "new"
-        firstMessage = opts.fallbackPrompt ?? firstMessage
-        await newSession()
-      } finally {
-        replaying = false
-      }
-    }
-  } catch (error) {
-    await finish(null)
-    throw new Error(
-      `Could not start the ${displayName} agent: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
-      { cause: error }
-    )
-  }
-
-  log.info({ session_id: sessionId, mode }, `${agentId} session started`)
-  // ACP has no system prompt: the run rules lead the first message.
-  void prompt(
-    mode === "new" ? `${ctx.instructions()}\n\n${firstMessage}` : firstMessage
-  )
-
   return {
     sessionId,
     events: () => queue.drain(),
-    async send(message) {
-      if (ending) throw new Error(`The ${displayName} session already ended`)
-      if (prompting) pending.push(message)
-      else void prompt(message)
+    async send(text) {
+      if (closing) throw new Error("The Cursor session already ended")
+      pending.push(text)
     },
-    async cancel() {
-      if (!ending) await conn.cancel({ sessionId }).catch(() => undefined)
-      await finish({ outcome: "cancelled" })
-    },
-    async detach() {
-      await finish(null)
-    },
+    cancel: () => finish({ outcome: "cancelled" }, sessionId),
+    detach: () => finish(null),
   }
 }

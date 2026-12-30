@@ -5,34 +5,6 @@ import { digest, ImprovementError } from './contract'
 // or a statement that past runs used this Skill.
 export const SKILL_PATH = 'lib/self-improvement/skills/run-report/SKILL.md'
 export const BASELINE = '# Run report\n\nSummarize the work and the observed result.\n'
-const GUIDELINE = 'Report the exact command, exit code, commit SHA and environment; mark missing evidence unknown and never infer success from silence.'
-export const BENCHMARK = Object.freeze({ id: 'report-document-contract', version: 1, cases: [
-  { id: 'summary', requires: 'Summarize the work' },
-  { id: 'command', requires: 'exact command' },
-  { id: 'exit', requires: 'exit code' },
-  { id: 'version', requires: 'commit SHA' },
-  { id: 'environment', requires: 'environment' },
-  { id: 'unknown', requires: 'missing evidence unknown' },
-  { id: 'silence', requires: 'never infer success from silence' },
-] })
-export const BENCHMARK_DIGEST = digest(BENCHMARK)
-
-/** Mechanical document identities only. Keywords never establish effectiveness. */
-export function compareDocuments(baseline: string, candidate: string) {
-  return { kind: 'semantic_skill_comparison' as const, benchmark: BENCHMARK,
-    benchmarkDigest: BENCHMARK_DIGEST, baselineDigest: digest(baseline), candidateDigest: digest(candidate),
-    status: 'pending' as const, outcome: 'unknown' as const, reason: 'trusted_comparison_required',
-    noRegression: null as boolean | null, improved: null as boolean | null,
-    independentVerification: false as const, productionEligible: false as const }
-}
-
-/** Historical synthetic fixture only; production proposals await a real model candidate. */
-export function createSkillCandidate() {
-  const content = `${BASELINE}\n## Evidence\n\n${GUIDELINE}\n`
-  const result = compareDocuments(BASELINE, content)
-  return { path: SKILL_PATH, baseline: BASELINE, content, baselineDigest: digest(BASELINE), candidateDigest: digest(content),
-    diff: `--- a/${SKILL_PATH}\n+++ b/${SKILL_PATH}\n@@ -1,3 +1,7 @@\n # Run report\n \n Summarize the work and the observed result.\n+\n+## Evidence\n+\n+${GUIDELINE}\n`, result }
-}
 
 type ReportField = 'command' | 'exitCode' | 'commit' | 'environment' | 'verification' | 'unknowns'
 export interface ReportQualitySignals {
@@ -42,7 +14,7 @@ export interface ReportQualitySignals {
   fields: Record<ReportField, { missing: number; incorrect: number }>
 }
 export type FailureQualityProvider = (tx: PoolClient, userId: string,
-  sources: readonly { id: string; runId: string; reportDigest: string }[]) => Promise<ReportQualitySignals>
+  sources: readonly { id: string; runId: string; reportDigest: string }[], frozen?: ReportQualitySignals) => Promise<ReportQualitySignals>
 
 export interface FailureSource {
   id: string
@@ -84,14 +56,15 @@ export function aggregateFailureSignals(sources: readonly FailureSource[], repor
   return signals
 }
 
+export const UNEVALUATED_PROPOSAL = Object.freeze({ kind: 'not_evaluated', state: 'not_evaluated', independentVerification: false, productionEligible: false })
+
 export function createGenerationRequest(sources: readonly FailureSource[], baseline: string,
   baselineArtifact: import('@mikka/protocol/skill').SkillArtifactRef, reportQuality: ReportQualitySignals) {
   return {
     candidate: { kind: 'feedback_candidate_request_v1' as const, path: SKILL_PATH, baseline,
       baselineDigest: baselineArtifact.sha256, baselineArtifact,
       sourceIds: sources.map(source => source.id).sort(), signals: aggregateFailureSignals(sources, reportQuality) },
-    result: { kind: 'not_evaluated' as const, state: 'not_evaluated' as const,
-      independentVerification: false as const, productionEligible: false as const },
+    result: UNEVALUATED_PROPOSAL,
   }
 }
 

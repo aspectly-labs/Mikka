@@ -26,6 +26,7 @@ async function close(server: Server) {
 test('a transient missing decision must remain recoverable through the same authenticated webhook delivery', { timeout: 90_000 }, async t => {
   let answerLevel: 'high' | 'low' | null = null
   let attentionCalls = 0
+  let claimDuringTitle = false
   let mixedCommit: Promise<void> | null = null
   let mixedCalls = 0
   const boundaryErrors: unknown[] = []
@@ -54,6 +55,10 @@ test('a transient missing decision must remain recoverable through the same auth
       } else {
         assert.equal(request.url, '/v1/chat/completions')
         const prompt = JSON.parse(body.messages.find((message: { role: string }) => message.role === 'user').content)
+        if (claimDuringTitle) {
+          const { claimSuggestion } = await import('./store')
+          assert.ok(await claimSuggestion(userId!, prompt.notifications[0].id, db))
+        }
         const content = JSON.stringify({ titles: prompt.notifications.map((item: { id: string }) => ({ id: item.id, title: '处理测试通知' })) })
         response.writeHead(200, { 'content-type': 'application/json', 'x-litellm-call-id': 'synthetic-' + randomUUID(), 'x-litellm-response-cost': '0.000001' })
         response.end(JSON.stringify({ id: 'synthetic-title', object: 'chat.completion', model: body.model,
@@ -88,7 +93,7 @@ test('a transient missing decision must remain recoverable through the same auth
   }
   const old = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
   Object.assign(process.env, overrides)
-  const [{ pool }, { workspacePool }, { sealSecret }, { POST }, { failedDeliveries }] = await Promise.all([
+  const [{ db, pool }, { workspacePool }, { sealSecret }, { POST }, { failedDeliveries }] = await Promise.all([
     import('../../lib/db'),
     import('../../lib/workspace-db'),
     import('../../lib/secrets/crypto'),
@@ -161,7 +166,11 @@ test('a transient missing decision must remain recoverable through the same auth
   assert.equal(initial.suggestions, 0)
 
   answerLevel = 'high'
+  claimDuringTitle = true
   const retryStatus = await send(deliveries[1])
+  claimDuringTitle = false
+  const { rows: [claimed] } = await pool.query('SELECT "actionTitle" FROM suggestions WHERE "userId"=$1 AND "dismissedAt" IS NOT NULL', [userId])
+  assert.equal(claimed?.actionTitle, null, 'a late title cannot change the card after its claim')
   const retried = await state(deliveries[1]), retryAttentionCalls = attentionCalls - firstAttentionCalls
   const now = new Date()
   const eligible = failedDeliveries([{ id: '1', guid: deliveries[1], delivered_at: now.toISOString(), redelivery: false, status_code: firstStatus, event: 'issues' }], new Date(now.getTime() - 60_000))
@@ -212,10 +221,9 @@ test('a transient missing decision must remain recoverable through the same auth
   const partialRetryCalls = attentionCalls - beforePartialRetry
   assert.equal((await state(deliveries[5])).suggestions, 2, 'the first owner retains its own rows')
 
-  const [{ writeSuggestionSource }, { ingestNotifications }] = await Promise.all([
-    import('../../lib/suggestions/source-settings'), import('../../lib/suggestions/store'),
-  ])
-  await writeSuggestionSource(userId, 'gmail', false)
+  const { userPreferences } = await import('../../lib/db/schema')
+  const { ingestNotifications } = await import('../../lib/suggestions/store')
+  await db.insert(userPreferences).values({ userId, suggestionSources: { gmail: false } })
   const beforeDisabled = attentionCalls
   answerLevel = null
   await ingestNotifications([{ userId, source: 'gmail', externalId: randomUUID(), matterKey: 'synthetic-disabled-mail', action: 'read',

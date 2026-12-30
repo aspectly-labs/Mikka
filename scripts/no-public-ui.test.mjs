@@ -28,7 +28,7 @@ test('the retired @ui-slot/ seam is not imported again', () => {
 
 test('the backend has no runtime imports of the frontend workspace', () => {
   // Runtime code here must work without the checkout; only the code that builds or tests the official UI may reach it.
-  const glue = /^(?:apps\/(?:frontend|desktop)\/scripts\/|packages\/config\/eslint\.test\.mjs$|lib\/ui-overlay\.|tests\/byos-application\.test\.mjs$|scripts\/no-public-ui\.test\.mjs$)/
+  const glue = /^(?:apps\/(?:frontend|desktop)\/scripts\/|packages\/config\/eslint\.test\.mjs$|lib\/ui-overlay\.|scripts\/no-public-ui\.test\.mjs$)/
   assert.deepEqual(sources.filter(file => !glue.test(file) && imports('(?:@hosted/|@mikka/(?:patterns|ui|client)\\b)', readFileSync(file, 'utf8'))), [])
 })
 

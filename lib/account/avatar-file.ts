@@ -1,5 +1,3 @@
-// No Node imports: lib/default-avatar.ts (client components) reads UPLOADED_AVATAR_PATH.
-
 /**
  * Uploaded profile pictures. The client shrinks the picture to at most 256 px
  * before sending it, so 200 KB is generous for PNG/JPEG/WebP at that size and
@@ -15,9 +13,6 @@ export function isAvatarContentType(value: string): value is AvatarContentType {
 }
 
 export const AVATAR_EXTENSIONS: Record<AvatarContentType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
-
-/** `/api/avatars/<userId>/<sha256>`: content-addressed, so a new picture is a new URL. */
-export const UPLOADED_AVATAR_PATH = /^\/api\/avatars\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64}$/
 
 export function avatarPath(userId: string, sha256: string): string {
   return `/api/avatars/${userId}/${sha256}`
@@ -43,9 +38,8 @@ export type AvatarCheck =
 /** Checks an uploaded file: one of the three image types (declared and actual agree) and at most 200 KB. */
 export function checkAvatarFile(declaredType: string, bytes: Uint8Array): AvatarCheck {
   if (!isAvatarContentType(declaredType)) return { ok: false, reason: 'type' }
-  if (bytes.length === 0) return { ok: false, reason: 'type' }
   if (bytes.length > AVATAR_MAX_BYTES) return { ok: false, reason: 'size' }
   const actual = sniffAvatarType(bytes)
-  if (!actual || actual !== declaredType) return { ok: false, reason: 'type' }
+  if (actual !== declaredType) return { ok: false, reason: 'type' }
   return { ok: true, contentType: actual, bytes }
 }

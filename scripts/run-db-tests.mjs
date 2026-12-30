@@ -54,7 +54,6 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/account/passkeys.ts', file: 'tests/passkey-security.db.test.ts', script: 'test:enterprise-db' },
   { marker: 'lib/enterprise/sso-plugin.ts', file: 'lib/enterprise/http.db.test.ts', script: 'test:enterprise-db' },
   { marker: 'lib/governance/organizations.ts', file: 'lib/enterprise/governance.db.test.ts', script: 'test:enterprise-db' },
-  { marker: 'lib/mobile-push.ts', file: 'tests/mobile-push-workspace.db.test.ts', script: 'test:visibility-db' },
   { marker: 'app/api/workspaces/[workspaceId]/governance/route.ts', file: 'tests/team-governance-api.db.test.ts', script: 'test:visibility-db' },
   { marker: 'lib/governance/entitlements.ts', file: 'tests/governance-seats.db.test.ts', script: 'test:visibility-db' },
   { marker: 'lib/task-workspace.ts', file: 'tests/task-workspace-governance.db.test.ts', script: 'test:visibility-db' },
@@ -69,7 +68,6 @@ export const REQUIRED_SUITES = [
   { marker: 'app/api/runs/[runId]/workspace/files/route.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'packages/daemon/src/main.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'app/api/web/exchange/route.ts', file: 'tests/web-auth-handoff.db.test.ts', script: 'test:web-auth-db' },
-  { marker: 'lib/auth-mobile-refresh.ts', file: 'tests/mobile-refresh.db.test.ts', script: 'test:desktop-auth' },
   { marker: 'lib/workspace-selection.ts', file: 'tests/web-workspace-selection.db.test.ts', script: 'test:web-auth-db' },
   { marker: 'lib/project-map/decisions.ts', file: 'lib/project-map/decisions.db.test.ts', script: 'test:project-decisions-db' },
   { marker: 'lib/chat-attachments/store.ts', file: 'lib/chat-attachments/store.db.test.ts', script: 'test:chat-attachments-db' },
@@ -131,7 +129,6 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/factory/agent-profile.ts', file: 'lib/factory/agent-profile.db.test.ts', script: 'test:factory-routing-db' },
   { marker: 'lib/factory/request-epoch.ts', file: 'lib/factory/continuity.db.test.ts', script: 'test:factory-checks-db' },
   { marker: 'lib/factory/watchdog.ts', file: 'lib/factory/continuity.db.test.ts', script: 'test:factory-checks-db' },
-  { marker: 'lib/factory/monitor-v2-binding.ts', file: 'lib/factory/monitor-v2-binding.db.test.ts', script: 'test:factory-monitor-db' },
   { marker: 'lib/factory/check-independence.ts', file: 'lib/factory/check-independence.db.test.ts', script: 'test:factory-check-independence-db' },
   { marker: 'lib/operations/approved-writes.ts', file: 'lib/operations/write-legacy-schema.db.test.ts', script: 'test:approved-writes-db' },
   { marker: 'scripts/migration-steps.mjs', file: 'tests/migration-steps.db.test.mjs', script: 'test:migration-steps-db' },
@@ -162,7 +159,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/session-mailbox.ts', file: 'tests/session-mailbox.db.test.ts', script: 'test:session-mailbox-db' },
   { marker: 'lib/suggestions/time-zone.ts', file: 'tests/settings-preferences.db.test.ts', script: 'test:settings-prefs-db' },
   { marker: 'lib/code-review/repositories.ts', file: 'lib/code-review/settings.db.test.ts', script: 'test:settings-prefs-db' },
-  { marker: 'lib/settings/notification-preferences.ts', file: 'tests/settings-memory-notify.db.test.ts', script: 'test:settings-prefs-db' },
+  { marker: 'lib/settings/registry.ts', file: 'tests/settings-memory-notify.db.test.ts', script: 'test:settings-prefs-db' },
   { marker: 'lib/tokens/store.ts', file: 'tests/personal-access-tokens.db.test.ts', script: 'test:pat-db' },
   { marker: 'lib/api-auth.ts', file: 'tests/personal-access-token-api.db.test.ts', script: 'test:pat-api-db' },
   { marker: 'lib/coordinator/bot-instructions.ts', file: 'lib/coordinator/bot-chats.db.test.ts', script: 'test:bot-chats-db' },
@@ -183,8 +180,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/model-api-keys.ts', file: 'tests/model-api-keys.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/usage/read.ts', file: 'tests/usage.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/thread-cost.ts', file: 'tests/thread-cost.db.test.ts', script: 'test:workspace-admin-db' },
-  { marker: 'lib/coordinator/tool-call-read.ts', file: 'tests/coordinator-tool-call.db.test.ts', script: 'test:workspace-admin-db' },
-  { marker: 'lib/coordinator/turn-revisions.ts', file: 'tests/bot-chat-revisions.db.test.ts', script: 'test:activity-actor-db' },
+  { marker: 'lib/eve/history.ts', file: 'tests/bot-chat-revisions.db.test.ts', script: 'test:activity-actor-db' },
   { marker: 'lib/thread-plan-read.ts', file: 'tests/thread-plan.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/message-references.ts', file: 'tests/message-references.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/usage-limits.ts', file: 'tests/usage-limits.db.test.ts', script: 'test:workspace-admin-db' },
@@ -249,7 +245,8 @@ export const OFFLINE_GUARDED = [
 ]
 // This destructive empty-database bootstrap must stay BEFORE test:e2e:setup.
 // Its workflow invocation is independently checked, not silently omitted.
-export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts']
+export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts',
+  'tests/factory-check-api-http.test.ts', 'tests/factory-execution-claim-http.test.ts']
 export const BOOTSTRAP = 'tests/migrate-empty-db.test.mjs'
 
 const SUMMARY_LINE = /^(?:# |ℹ )(tests|pass|fail|skipped|todo|cancelled) (\d+)\s*$/gm
@@ -501,11 +498,9 @@ export function selectScripts(scripts, selection) {
 export const TEMPLATE_BOUND = [
   { script: 'test:personal-mailbox-default-off-db', reason: 'loads MIKKA_TEST_ENVIRONMENT_FILE, whose descriptor and identity marker name the bootstrapped database' },
   { script: 'test:test-accounts-db', reason: 'loads MIKKA_TEST_ENVIRONMENT_FILE, whose descriptor and identity marker name the bootstrapped database' },
-  { script: 'test:execution-settings-db', reason: 'asserts its connection is the database /mikka_e2e' },
   { script: 'test:approved-writes-db', reason: 'asserts every connection is 127.0.0.1:5432/mikka_e2e' },
   { script: 'test:factory-checks-db', reason: 'asserts its database is /mikka_e2e' },
   { script: 'test:ops-db', reason: 'asserts its database is /mikka_e2e or /mikka_transport_e2e' },
-  { script: 'test:run-dispatch', reason: 'asserts its database is /mikka_e2e' },
 ]
 
 /** The per-suite clone of `template` (a loopback *_e2e URL); <= 63 bytes and *_e2e itself. */

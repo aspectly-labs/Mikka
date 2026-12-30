@@ -1,16 +1,13 @@
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
-import { auth } from '@/lib/auth'
 import { pool } from '@/lib/db'
-import { desktopHumanSessionId } from '@/lib/desktop-rpc/session'
 import { FactoryError } from '@/lib/factory/contract'
-import { headers } from '@/lib/server-runtime/headers'
 import { sendThreadMessage } from '@/lib/thread-continue'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import {
   readableThread, requireThreadHumanSession, threadColumns,
-  type ChainSummary, type GoalActionTarget, type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
+  type GoalActionTarget, type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
 } from './agents-auth'
 
 export type OriginalSessionQuestion = {
@@ -30,7 +27,7 @@ export type OriginalSessionQuestion = {
 type AssertWritableFn = (
   userId: string,
   row: { id: string; issueId: string | null; kind?: string | null; threadRelation?: string | null },
-) => Promise<{ nativeGoal?: boolean } | undefined>
+) => Promise<import('@/lib/threads/read').RunChain>
 
 function originalSessionRetryAvailable(question: OriginalSessionQuestion | undefined, runId: string) {
   return !!question && (!!question.recoveryRequest || (question.questionStatus === 'blocked' && question.taskStatus === 'blocked' && question.runStatus === 'failed' && question.continuationRunId === runId))
@@ -101,8 +98,7 @@ export async function executeSendIssueThreadMessage(
   const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  const controlTarget = await deps.assertWritable(user.id, row)
+  const controlTarget = (await deps.assertWritable(user.id, row)).attempts.at(-1)
   if (input.goal !== undefined) {
     const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
     if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
@@ -154,7 +150,6 @@ export async function executeSendIssueThreadMessage(
 
 export async function executeBtwThreadMessage(
   assertWritable: AssertWritableFn,
-  readChain: (userId: string, runId: string) => Promise<ChainSummary>,
   input: { issueId: string | null; runId: string; text: string; fromMessageId?: string | null },
 ) {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
@@ -163,22 +158,18 @@ export async function executeBtwThreadMessage(
     throw new ActionFailureError('validationGeneric')
   }
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  await assertWritable(user.id, row)
+  const { latestRunId } = await assertWritable(user.id, row)
   const { spawnThread } = await import('@/lib/thread-lifecycle')
   const { appendThreadSystemEvent } = await import('@/lib/thread-commands')
-  const chain = await readChain(user.id, row.id)
-  const targetRunId = chain?.latestRunId ?? row.id
   const sideRun = await spawnThread(user, row.id, { relation: 'side', fromMessageId: input.fromMessageId ?? null, question: text.data })
   if (!sideRun) throw new ActionFailureError('threadCannotContinue')
-  await appendThreadSystemEvent(targetRunId, user.id, { kind: 'side_note', question: text.data, sideRunId: String(sideRun.id), status: 'pending' })
+  await appendThreadSystemEvent(latestRunId, user.id, { kind: 'side_note', question: text.data, sideRunId: String(sideRun.id), status: 'pending' })
   return { stored: true, sideRunId: String(sideRun.id) }
 }
 
 export async function executeCompactThread(assertWritable: AssertWritableFn, input: { issueId: string | null; runId: string; instructions?: string }) {
   const instructions = input.instructions?.trim().slice(0, 4_000) || undefined
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertWritable(user.id, row)
   const display = instructions ? `/compact ${instructions}` : '/compact'
   const result = await sendThreadMessage(user.id, row.id, display, 'user', undefined, undefined, undefined, { kind: 'compact', ...(instructions ? { instructions } : {}) })
@@ -188,7 +179,6 @@ export async function executeCompactThread(assertWritable: AssertWritableFn, inp
 export async function executeSetThreadCodexPlan(assertWritable: AssertWritableFn, input: { issueId: string | null; runId: string; enabled: boolean }) {
   if (typeof input.enabled !== 'boolean') throw new ActionFailureError('validationGeneric')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertWritable(user.id, row)
   const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
   if (!row.issueId) return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
@@ -200,7 +190,7 @@ async function requireHumanGoalTarget(assertWritable: AssertWritableFn, input: G
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
-  if (row.userId !== user.id || !row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
+  if (!row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
   if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
     throw new ActionFailureError('workspaceAccessDenied')
   await assertWritable(user.id, row)
@@ -236,30 +226,28 @@ export async function executeClearThreadGoal(assertWritable: AssertWritableFn, i
   })
 }
 
+async function ownedReplyThread(input: { issueId: string | null; runId: string }) {
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  await requireThreadHumanSession(user.id, 'runNotFound')
+  return { row, user }
+}
+
 export async function executeCreateThreadReplyVersion(
   assertWritable: AssertWritableFn,
   input: { issueId: string | null; runId: string; change: import('@/lib/thread-reply-versions').ReplyVersionInput },
 ) {
   return runAction(async () => {
-    const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-    const requestHeaders = await headers()
-    if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie'))) throw new ActionFailureError('authRequired')
-    const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
-    if (!session?.session?.id || session.user.id !== user.id || row.userId !== user.id) throw new ActionFailureError('runNotFound')
+    const { row, user } = await ownedReplyThread(input)
     await assertWritable(user.id, row)
     return (await import('@/lib/thread-reply-versions')).createReplyVersion(pool, user.id, row.id, input.change)
   })
 }
 
-export async function executeChangeQueuedThreadReply(input: { issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
+export async function changeQueuedThreadReply(input: { issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
   return runAction(async () => {
     if (!z.uuid().safeParse(input.messageId).success || !['cancel', 'sendNow', 'edit'].includes(input.action)
       || (input.action === 'edit' && !z.string().min(1).max(10_000).safeParse(input.text).success)) throw new ActionFailureError('validationGeneric')
-    const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-    const requestHeaders = await headers()
-    if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie'))) throw new ActionFailureError('authRequired')
-    const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
-    if (!session?.session?.id || session.user.id !== user.id || row.userId !== user.id) throw new ActionFailureError('runNotFound')
+    const { row, user } = await ownedReplyThread(input)
     const { cancelQueuedThreadReply, deliverQueuedThreadReply, editQueuedThreadReply } = await import('@/lib/thread-delivery-queue')
     if (input.action === 'cancel') return { status: await cancelQueuedThreadReply(pool, user.id, row.id, input.messageId) }
     if (input.action === 'edit') {

@@ -13,8 +13,7 @@ import { writePersonalArchiveSetting } from '@/lib/settings/archive-preferences'
  * The app's 通知, 偏好 and 记忆 settings (docs/design/mobile.md, "Settings";
  * docs/settings-backend/prefs.md). `proactive` (主动消息) is lib/attention's
  * switch, kept in attention_settings; the rest live in user_preferences.
- * user_preferences."suggestionSources" is not part of this shape; it has its
- * own reader (lib/suggestions/source-settings.ts).
+ * Only suggestion ingestion and bootstrap apply historical source opt-outs.
  */
 export interface Preferences {
   archiveIdleAfterDays: number
@@ -38,12 +37,12 @@ export const DEFAULT_PREFERENCES: Preferences = {
 }
 
 /** Longest the personal instructions may be, in characters (code points). */
-export const PERSONAL_INSTRUCTIONS_MAX = 2000
+const PERSONAL_INSTRUCTIONS_MAX = 2000
 
-export const personalInstructionsSchema = z.string().transform(text => text.trim())
+const personalInstructionsSchema = z.string().transform(text => text.trim())
   .refine(text => [...text].length <= PERSONAL_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
 
-export const preferencesPatch = z.object({
+const preferencesPatch = z.object({
   archiveIdleAfterDays: z.literal(archiveIdleDays),
   proactive: z.boolean(), pushDecide: z.boolean(), pushReview: z.boolean(), pushFinished: z.boolean(), pushBriefing: z.boolean(),
   organizationInvitationEmails: z.boolean(), pushWhen: z.enum(PUSH_WHEN), memoryEnabled: z.boolean(),

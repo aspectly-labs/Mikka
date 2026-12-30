@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import {createHash} from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { before, beforeEach, after, mock, test } from 'node:test'
+import { before, beforeEach, after, mock, test, type TestContext } from 'node:test'
 import { DECISION_MODEL, decisionRequestInput, validatedAnswers } from './decision'
 import { triageDecisionReceipt } from './triage-batch'
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='
@@ -23,11 +24,8 @@ stub('../abuse/alerts.ts',{checkAbuseAlerts:async()=>{}})
 stub('../credit-shares.ts',{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)})
 stub('../model-admission/runtime.ts',{assertLiteLLMModelTransport:async()=>{}})
 stub('./run-completion-delivery.ts',{deliverRunCompletion:async()=>false})
-stub('../abuse/context.ts',{hostedBillingScope:{
- getStore:()=>({workspaceId:'fixture-workspace',ownerId:'synthetic'}),
- run:(scope:unknown,work:()=>unknown)=>{assert.deepEqual(scope,{workspaceId:'fixture-workspace',ownerId:'synthetic'});return work()},
-}})
-stub('./store.ts',{
+mock.method(hostedBillingScope, 'getStore', () => ({ workspaceId: 'fixture-workspace', ownerId: 'synthetic' }))
+stub('./triage-store.ts',{
  untriagedEvents:async(_userId:string,botId:string|null,priorityEventId?:string)=>events.filter(e=>e.tier===null&&(e.botId??null)===botId).sort((a,b)=>Number(b.id===priorityEventId)-Number(a.id===priorityEventId)).slice(0,50),
  claimTriageAttempt:async(event:typeof events[number],scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.lastTriageAttemptAt=new Date();return event.lastTriageAttemptAt},
  completeTriageAttempt:async(event:typeof events[number],scope:unknown,attemptedAt:Date,judgment:import('./triage-batch').TriageCompletion)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);event.triageDecision=triageDecisionReceipt(event,attemptedAt,judgment);event.tier=judgment.tier;return true},
@@ -118,61 +116,43 @@ test('outer cancellation still reaches the actual decision transport with a conf
   else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
  }
 })
-test('the bounded sweep defers inference that cannot fit its remaining handler budget', async () => {
- const timeout = process.env.MIKKA_DECISION_TIMEOUT_MS
- try {
-  dueScopes = [{ userId: 'synthetic', botId: null! }]
-  events = [{ id: 'deferred', kind: 'run_blocked', payload: {}, tier: null }]
-  process.env.MIKKA_DECISION_TIMEOUT_MS = '45000'
-  const result = await wake.retryCoordinatorWakes()
-  assert.equal(result.due, 1)
-  assert.equal(result.deferred, 1)
-  assert.equal(requests.length, 0)
-  assert.equal(events[0].lastTriageAttemptAt, undefined)
- } finally {
-  if (timeout === undefined) delete process.env.MIKKA_DECISION_TIMEOUT_MS
-  else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
- }
+
+function setUpBoundedSweep(t: TestContext) {
+ const now = Date.now()
+ t.mock.method(Date, 'now', () => now)
+ t.mock.property(process, 'env', { ...process.env, MIKKA_DECISION_TIMEOUT_MS: '45000' })
+}
+
+test('the bounded sweep defers inference when one millisecond short and still delivers tiered events', async t => {
+ setUpBoundedSweep(t)
+ dueScopes = ['deferred-bot', 'delivery-bot'].map(botId => ({ userId: 'synthetic', botId }))
+ events = [
+  { id: 'deferred', botId: 'deferred-bot', kind: 'run_blocked', payload: {}, tier: null },
+  { id: 'tiered', botId: 'delivery-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
+  { id: 'unclassified', botId: 'delivery-bot', kind: 'run_blocked', payload: {}, tier: null },
+ ]
+ const result = await wake.retryCoordinatorWakes(Date.now() + 44_999)
+ assert.equal(result.due, 2)
+ assert.equal(result.deferred, 1)
+ assert.equal(result.started, 1)
+ assert.deepEqual(sentEvents, ['tiered'])
+ assert.equal(requests.length, 0)
+ assert.ok(events.every(event => event.lastTriageAttemptAt === undefined))
 })
-test('a long decision timeout does not block sweep delivery of already-tiered events', async () => {
- const timeout = process.env.MIKKA_DECISION_TIMEOUT_MS
- try {
-  process.env.MIKKA_DECISION_TIMEOUT_MS = '45000'
-  dueScopes = [{ userId: 'synthetic', botId: 'delivery-bot' }]
-  events = [
-   { id: 'tiered', botId: 'delivery-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
-   { id: 'unclassified', botId: 'delivery-bot', kind: 'run_blocked', payload: {}, tier: null },
-  ]
-  const result = await wake.retryCoordinatorWakes()
-  assert.equal(result.started, 1)
-  assert.equal(result.deferred, 0)
-  assert.equal(starts, 1)
-  assert.equal(requests.length, 0)
-  assert.equal(events[1].lastTriageAttemptAt, undefined)
- } finally {
-  if (timeout === undefined) delete process.env.MIKKA_DECISION_TIMEOUT_MS
-  else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
- }
-})
-test('the bounded sweep processes multiple distinct fast chats, and handles an empty outbox', async () => {
- const timeout = process.env.MIKKA_DECISION_TIMEOUT_MS
- try {
-  process.env.MIKKA_DECISION_TIMEOUT_MS = '30000'
-  assert.equal((await wake.retryCoordinatorWakes()).due, 0)
-  dueScopes = ['bot-one', 'bot-two', 'bot-three'].map(botId => ({ userId: 'synthetic', botId }))
-  events = dueScopes.map(({ botId }) => ({ id: `sweep-${botId}`, botId, kind: 'run_blocked', payload: {}, tier: null }))
-  const result = await wake.retryCoordinatorWakes()
-  assert.equal(result.due, 3)
-  assert.equal(result.started, 3)
-  assert.equal(result.deferred, 0)
-  assert.equal(result.failed, 0)
-  assert.ok(events.every(event => event.tier === 'result'))
-  assert.equal(requests.length, 3)
-  assert.equal(starts, 3)
- } finally {
-  if (timeout === undefined) delete process.env.MIKKA_DECISION_TIMEOUT_MS
-  else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
- }
+
+test('the bounded sweep handles an empty outbox and admits distinct chats when the decision timeout fits exactly', async t => {
+ setUpBoundedSweep(t)
+ assert.equal((await wake.retryCoordinatorWakes()).due, 0)
+ dueScopes = ['bot-one', 'bot-two', 'bot-three'].map(botId => ({ userId: 'synthetic', botId }))
+ events = dueScopes.map(({ botId }) => ({ id: `sweep-${botId}`, botId, kind: 'run_blocked', payload: {}, tier: null }))
+ const result = await wake.retryCoordinatorWakes()
+ assert.equal(result.due, 3)
+ assert.equal(result.started, 3)
+ assert.equal(result.deferred, 0)
+ assert.equal(result.failed, 0)
+ assert.ok(events.every(event => event.tier === 'result'))
+ assert.equal(requests.length, 3)
+ assert.equal(starts, 3)
 })
 
 test('a stalled first chat consumes only its own bounded signal and later scopes remain deferred for recovery', async () => {
@@ -319,14 +299,6 @@ test('classification retries are bounded; transport receipts bind actual pixels 
  assert.equal(await transport.invokeDecision('test','x',questions),null)
 })
 
-test('existing monitor-shaped consumer receives provider invocation ID, actual image input and host receipt',async()=>{
- response={answers:[{type:'choice',name:'monitorHealth',choice:'unhealthy'}]}
- const result=await transport.callDecisionRequest({model:DECISION_MODEL,input:[{type:'input_text',text:'synthetic host probe: HTTP200'},{type:'input_image',image_url:png}],questions:[{type:'choice',name:'monitorHealth',instructions:'Judge actual business health',choices:[{value:'healthy'},{value:'unhealthy'},{value:'inconclusive'}]}]})
- assert.ok(result);assert.equal(result.invocationId,'synthetic-generation');assert.equal(result.execution.vision,'image-input-submitted');assert.equal(result.answers[0].type,'choice')
- const parts=(requests[0].input as Array<{content:Array<{type:string;image_url?:string}>}>)[0].content
- assert.equal(parts[1].image_url,png)
-})
-
 test('receipt binds submitted image bytes even when the caller mutates its image during fetch',async()=>{
  const originalFetch=globalThis.fetch
  const context={text:'observed screenshot',images:[{dataUrl:png}],requiresVisual:true}
@@ -370,3 +342,29 @@ test('a previously queued Coordinator deadline delivers its pending event throug
   assert.equal(await wake.recoverWakeDeadline(ticket), null)
   assert.equal(starts, 1, 'a retired deadline with no pending product event starts no Eve delivery')
 })
+
+test('legacy null-bot backfill failure does not starve already-addressed team bots', async () => {
+  events = [
+    { id: 'legacy-null', kind: 'user_message', payload: {}, tier: null },
+    { id: 'team-event', botId: 'team-bot', kind: 'user_message', payload: {}, tier: null },
+  ]
+  backfill = () => { throw Object.assign(new Error('sensitive db text'), { code: 'workspaceAccessDenied' }) }
+  const logged: unknown[][] = []
+  const prevError = console.error
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    await wake.wakeCoordinator('synthetic')
+  } finally {
+    console.error = prevError
+  }
+  assert.deepEqual(sentEvents, ['team-event'], 'team bot must still wake when personal null-bot backfill fails')
+  assert.equal(events[0].tier, null, 'unbackfilled legacy null-bot event remains untriaged')
+  assert.equal(events[1].tier, 'attention')
+  assert.ok(logged.some(([msg, meta]) =>
+    msg === 'Failed to backfill legacy personal Coordinator bot'
+    && (meta as { name?: string; code?: string })?.name === 'Error'
+    && (meta as { name?: string; code?: string })?.code === 'workspaceAccessDenied',
+  ))
+  assert.ok(!JSON.stringify(logged).includes('sensitive db text'), 'backfill error log must not leak raw error messages')
+})
+

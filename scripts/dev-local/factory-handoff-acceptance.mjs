@@ -7,7 +7,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import { ownedDaemonGroups, processTable, suspendOwnedDaemon } from './daemon-fault.mjs'
 
 const ended = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
@@ -70,7 +69,7 @@ export function assertAutomaticRecoverySource(original, deviceId) {
   assert.equal(admission.deviceId, deviceId)
   assert.ok(admission.requestEventId == null, 'A host-bound destination cannot be used to prove automatic handoff')
   assert.equal(original.agentDefinition.harness, 'claude_code')
-  assertFlashTestModel(original.agentDefinition.model)
+  assert.ok(original.agentDefinition.model)
 }
 
 /** Both fault scenarios begin with only A available. B is approved/started
@@ -105,7 +104,7 @@ export function assertHandoffEvidence({ original, retry, task, receipt, ownerId,
   assert.equal(retry.deviceId, deviceB)
   assert.notEqual(retry.deviceId, original.deviceId)
   assert.ok(retry.startedAt && retry.sessionId, 'B must actually start a native execution')
-  assertFlashTestModel(retry.agentDefinition?.model)
+  assert.equal(retry.agentDefinition?.model, original.agentDefinition.model)
   const before = original.agentDefinition?.executionIdentity
   const after = retry.agentDefinition?.executionIdentity
   assert.ok(before && after, 'Both executions must carry their frozen identity')
@@ -150,7 +149,7 @@ export async function verifyFactoryHandoff(context) {
   }
   const status = dataDir => daemonStatus(root, dataDir)
   const online = (dataDir, deviceId) => waitForOnlineDaemonStatus({ root, dataDir, deviceId, until,
-    devices: async () => (await json('/api/mobile/threads')).devices ?? [] })
+    devices: async () => (await json('/api/devices')).items ?? [] })
   let fault
   registerCleanup(() => fault?.resume())
   try {
@@ -170,7 +169,7 @@ export async function verifyFactoryHandoff(context) {
 On the ORIGINAL execution only, create that file and then run one finite sleep 300 before committing, pushing or creating a PR. This pause allows the host's normal checkpoint capture. Do not finish before the finite wait.
 If the host provides a retry/Host task handoff, do NOT repeat the sleep: inspect the restored checkpoint and existing publication receipts, keep the same exact file bytes, then complete the task. Never append a duplicate line or repeat an already completed push/PR. Use normal review/verification and existing permissions; do not ask to change authorization. Publish one PR for this task.`
     const { original, b, bStatus } = await beginAutomaticHandoff({ name: 'item9', brief, deviceId: device.id,
-      devices: async () => (await json('/api/mobile/threads')).devices ?? [], dispatch, run, until, startSecondDaemon, online })
+      devices: async () => (await json('/api/devices')).items ?? [], dispatch, run, until, startSecondDaemon, online })
     await record('two-authorized-devices', { deviceA: device.id, deviceB: bStatus.deviceId, placement: 'automatic',
       originalStartedAt: original.startedAt, recoveryDeviceReadyAt: new Date().toISOString(), originalUnpinned: true })
     const [linked] = await query(`SELECT t.id FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [original.id, ownerId])

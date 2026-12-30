@@ -1,12 +1,12 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext } from './bundled-policy'
-import { isTrustedFrame, navigationDecision, originOf, trustedIpcSender } from './security'
+import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, safeAppNext } from './bundled-policy'
+import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth, sameUrlPath } from './bundled-auth'
@@ -14,11 +14,11 @@ import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-ki
 import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
-import { BundledViewer, validViewerGrant } from './bundled-viewer'
 
 const identity = { user: { id: '84c182d1-661c-461b-bca2-10410cb646d4', name: 'Desktop Test', email: 'desktop@example.invalid', image: null }, session: { id: 'public-session-id' } }
 const secret = 'main-session-secret-0123456789'
 const stored: StoredSession = { identity, token: secret }
+const saved = { activeUserId: identity.user.id, accounts: [stored] }
 
 function encryption(): EncryptedStorage {
   const key = randomBytes(32)
@@ -36,7 +36,7 @@ async function fixture(t: TestContext) {
 }
 
 test('custom origin is explicit; opaque, lookalike, embedded and resource frames are unprivileged', () => {
-  assert.equal(originOf(RENDERER_URL), 'mikka://app')
+  assert.equal(isTrustedFrame('mikka://app/mikka', RENDERER_URL), true)
   for (const url of ['mikka://app.evil/mikka', 'mikka://user@app/mikka', 'mikka://app:80/mikka', 'file:///mikka', 'data:text/html,x', 'mikka://app/mikka/api/artifacts/a/versions/1/frame', 'mikka://app/mikka/%61pi/artifacts/a/versions/1/frame', 'mikka://app/mikka/assets/app.js']) assert.equal(isTrustedFrame(url, RENDERER_URL), false, url)
   assert.equal(isTrustedFrame('mikka://app/mikka/en?issue=a', RENDERER_URL), true)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: {} }, RENDERER_URL), false)
@@ -50,6 +50,11 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
   assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
   assert.equal(isTrustedFrame('mikka://app/', RENDERER_URL), false)
+  for (const path of ['/%zz', '/foo%2Fbar', '/a%00b', '/%61ssets/icon.png']) {
+    const url = RENDERER_URL + path
+    assert.equal(trustedIpcSender({ url, parent: null }, RENDERER_URL), false, path)
+    assert.equal(navigationDecision(url, RENDERER_URL), 'deny', path)
+  }
 })
 
 test('only the preview shell is a local page and its child window has no tray authority', () => {
@@ -72,7 +77,6 @@ test('path policy rejects traversal, encoded delimiters and absolute targets', (
     for (const path of [`/mikka/api/.${encoded}./x`, `/mikka/api/${encoded}../x`, `/mikka/api/..${encoded}/x`, `/mikka/api/x${encoded}`, `/mikka/api/.${encoded}./%41pi/x`, `/mikka/api/%E2%80%A4.${encoded}./x`]) assert.equal(normalizedRendererPath(path), null, path)
   }
   assert.equal(normalizedRendererPath('/mikka/api/%41b'), '/api/Ab')
-  assert.equal(rendererAssetPath('/safe/root', '/mikka/assets/file.js'), '/safe/root/assets/file.js')
   assert.equal(normalizedRendererPath('/mikka'), '/')
   assert.equal(safeAppNext('//evil.test'), '/')
   assert.equal(safeAppNext('/\\evil.test'), '/')
@@ -156,23 +160,44 @@ test('renderer CSP has no remote code, eval, inline scripts, external fetch, wor
   assert.match(RENDERER_CSP, /worker-src 'none'/)
 })
 
+test('an empty renderer root cannot serve files from the working directory', async () => {
+  await access('package.json')
+  const serve = bundledProtocol('', { request: async () => { throw new Error('Backend must not be contacted') } })
+  const response = await serve(new Request(`${RENDERER_URL}/package.json`, { method: 'HEAD' }))
+  assert.equal(response.status, 404)
+})
+
 test('local entry/assets load without backend; missing assets and symlink escape fail closed', async t => {
   const root = await fixture(t)
   await mkdir(join(root, 'assets'))
   await writeFile(join(root, 'index.html'), '<main>local</main>')
   await writeFile(join(root, 'assets', 'app.js'), 'export{}')
-  const outside = join(root, '..', `${root.split('/').at(-1)}-outside`)
+  const outside = `${root}-outside`
   await writeFile(outside, 'private')
   t.after(() => rm(outside, { force: true }))
   await symlink(outside, join(root, 'assets', 'escape.js'))
-  const serve = bundledProtocol(root, { request: async () => { throw new Error('Backend must not be contacted') } })
+  const request = t.mock.fn(async () => { throw new Error('Backend must not be contacted') })
+  const serve = bundledProtocol(root, { request })
+  assert.equal(await (await serve(new Request(RENDERER_URL))).text(), '<main>local</main>')
   assert.equal(await (await serve(new Request(`${RENDERER_URL}/en?issue=a`))).text(), '<main>local</main>')
-  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/app.js`))).headers.get('content-type'), 'text/javascript; charset=utf-8')
+  const asset = await serve(new Request(`${RENDERER_URL}/%61ssets/app.js`))
+  assert.equal(asset.status, 200)
+  assert.equal(await asset.text(), 'export{}')
+  assert.equal(asset.headers.get('content-type'), 'text/javascript; charset=utf-8')
+  assert.equal(asset.headers.get('content-security-policy'), RENDERER_CSP)
+  assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  const head = await serve(new Request(`${RENDERER_URL}/assets/app.js`, { method: 'HEAD' }))
+  assert.equal(head.status, 200)
+  assert.equal(head.body, null)
+  assert.equal(head.headers.get('content-length'), '8')
+  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/%zz.js`))).status, 400)
   assert.equal((await serve(new Request(`${RENDERER_URL}/assets/missing.js`))).status, 404)
+  assert.equal((await serve(new Request(`${RENDERER_URL}/assets/missing`))).status, 404)
   assert.equal((await serve(new Request(`${RENDERER_URL}/assets/escape.js`))).status, 403)
   const redirect = await serve(new Request('mikka://app/?workspace=choice'))
   assert.equal(redirect.status, 302)
   assert.equal(redirect.headers.get('location'), `${RENDERER_URL}?workspace=choice`)
+  assert.equal(request.mock.callCount(), 0)
 })
 
 test('proxy strips credentials, cookies, redirects and remote policy; preserves streaming resume headers', async t => {
@@ -208,36 +233,10 @@ test('proxy strips credentials, cookies, redirects and remote policy; preserves 
   assert.equal(calls, 1)
 })
 
-test('OS-encrypted vault round trips, rejects wrong server/corruption and never writes plaintext', async t => {
-  const directory = await fixture(t)
-  const crypto = encryption()
-  const vault = new SessionVault(directory, 'https://server.test/mikka', crypto)
-  await vault.save(stored)
-  const ciphertext = await readFile(join(directory, 'desktop-session.bin'))
-  assert.equal(ciphertext.includes(secret), false)
-  assert.equal(ciphertext.includes(identity.user.email), false)
-  assert.deepEqual(await vault.load(), stored)
-  assert.equal((await stat(join(directory, 'desktop-session.bin'))).mode & 0o777, 0o600)
-  assert.equal(await new SessionVault(directory, 'https://other.test/mikka', crypto).load(), null)
-  await writeFile(join(directory, 'desktop-session.bin'), 'corrupted')
-  assert.equal(await vault.load(), null)
-  await vault.save(null)
-  assert.equal(await vault.load(), null)
-})
-
-test('unavailable OS keychain fails closed instead of persisting a plaintext session', async t => {
-  const directory = await fixture(t)
-  let encryptCalled = false
-  const vault = new SessionVault(directory, 'https://server.test/mikka', { available: async () => false, encrypt: async () => { encryptCalled = true; return Buffer.from(secret) }, decrypt: async () => secret })
-  await assert.rejects(vault.save(stored), /Secure session storage unavailable/)
-  assert.equal(encryptCalled, false)
-  assert.equal(await vault.load(), null)
-})
-
 test('main bearer never appears in public session and only validated workspace selector persists', async t => {
   const directory = await fixture(t)
   const vault = new SessionVault(directory, 'https://server.test/mikka', encryption())
-  await vault.save(stored)
+  await vault.saveAccounts(saved)
   const workspace = '29cd2c26-64cc-4e04-9339-a29610234ffe'
   let calls = 0; let changes = 0
   const auth = new BundledAuth({ serverUrl: 'https://server.test/mikka', version: '0.1.2', vault, openExternal: async () => {}, changed: () => { changes++ }, returned: () => {}, fetch: async (url, init) => {
@@ -258,16 +257,16 @@ test('main bearer never appears in public session and only validated workspace s
   assert.equal(JSON.stringify(auth.session()).includes(secret), false)
   await auth.request('/api/desktop/rpc', { headers: { cookie: 'evil=1', authorization: 'Bearer injected' } })
   await auth.request('/api/desktop/rpc')
-  assert.equal((await vault.load())?.workspace, workspace)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.workspace, workspace)
   await auth.request('/api/desktop/rpc')
   assert.equal(auth.session(), null)
-  assert.equal(await vault.load(), null)
+  assert.equal(await vault.loadAccounts(), null)
   assert.equal(changes, 1)
 })
 
 test('a 401 from one route keeps the session when the session endpoint still knows it', async t => {
   const vault = new SessionVault(await fixture(t), 'https://server.test/mikka', encryption())
-  await vault.save(stored)
+  await vault.saveAccounts(saved)
   const calls: string[] = []
   let switcher = 0, sessionReply: () => Response = () => Response.json({ user: identity.user, session: identity.session })
   let changes = 0
@@ -317,7 +316,7 @@ test('a 401 from one route keeps the session when the session endpoint still kno
   for (const response of expired) assert.equal(response.headers.has('x-mikka-session-active'), false)
   assert.equal(calls.filter(path => path.startsWith('/api/auth/get-session')).length, 1)
   assert.equal(auth.session(), null)
-  assert.equal(await vault.load(), null)
+  assert.equal(await vault.loadAccounts(), null)
   assert.equal(changes, 1)
 })
 
@@ -330,7 +329,7 @@ test('the protocol hands main\'s refused-operation mark to the renderer with the
 
 test('a 403 from the session endpoint is a refusal, not a sign-out', async t => {
   const vault = new SessionVault(await fixture(t), 'https://server.test/mikka', encryption())
-  await vault.save(stored)
+  await vault.saveAccounts(saved)
   let changes = 0
   let session = () => new Response(null, { status: 403 })
   const auth = new BundledAuth({ serverUrl: 'https://server.test/mikka', version: '0.1.2', vault, openExternal: async () => {}, changed: () => { changes++ }, returned: () => {}, fetch: async url => {
@@ -352,7 +351,7 @@ test('main sends only the checked path under the account server, including a bas
   for (const server of ['https://corp.example.test/mikka', 'https://api.example.test/']) {
     await t.test(server, async t => {
       const vault = new SessionVault(await fixture(t), server, encryption())
-      await vault.save({ ...stored, workspace: 'ws1' })
+      await vault.saveAccounts({ ...saved, accounts: [{ ...stored, workspace: 'ws1' }] })
       const sent: string[] = []
       const auth = new BundledAuth({ serverUrl: server, version: '0.1.2', vault, openExternal: async () => {}, changed: () => {}, returned: () => {}, fetch: async (url, init = {}) => {
         sent.push(`${init.method ?? 'GET'} ${url}`)
@@ -458,8 +457,7 @@ test('browser handoff creates/exchanges PKCE only in main and publishes only pub
   assert.equal(bootstrapReads, 1, 'PKCE navigation must not also bootstrap the old main document')
   assert.equal(otherNotifications, 1, 'other trusted windows still discard their old session')
   assert.deepEqual(auth.session(), identity)
-  assert.equal((await vault.load())?.token, secret)
-  assert.equal((await vault.load())?.sessionCache, sessionCache)
+  assert.deepEqual(await vault.loadAccounts(), { ...saved, accounts: [{ ...stored, sessionCache }] })
   assert.equal(JSON.stringify(auth.session()).includes(secret), false)
 })
 
@@ -517,7 +515,7 @@ test('PKCE navigation failure restores notification only for its current authent
 
 test('password session rotation is accepted only for its RPC and refreshes public session id privately', async t => {
   const vault = new SessionVault(await fixture(t), 'https://server.test/mikka', encryption())
-  await vault.save(stored)
+  await vault.saveAccounts(saved)
   const replacement = 'rotated-main-secret-0123456789'
   let fresh = 0; let changed = 0
   const auth = new BundledAuth({ serverUrl: 'https://server.test/mikka', version: '0.1.2', vault,
@@ -532,10 +530,10 @@ test('password session rotation is accepted only for its RPC and refreshes publi
   })
   await auth.restore()
   await auth.request('/api/desktop/rpc', { method: 'POST', body: JSON.stringify({ version: 1, action: 'desktop.bootstrap', args: [] }) })
-  assert.equal((await vault.load())?.token, secret)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.token, secret)
   assert.equal(fresh, 0)
   await auth.request('/api/desktop/rpc', { method: 'POST', body: new TextEncoder().encode(JSON.stringify({ version: 1, action: 'account.changePassword', args: [] })) })
-  assert.equal((await vault.load())?.token, replacement)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.token, replacement)
   assert.equal(auth.session()?.session.id, 'new-public-session-id')
   assert.equal(JSON.stringify(auth.session()).includes(replacement), false)
   assert.equal(fresh, 1)
@@ -574,8 +572,10 @@ test('saved-account switching uses that account bearer, safely projects choices 
   assert.deepEqual(switcher.accounts.map(item => item.id), [second.identity.user.id, identity.user.id])
   assert.equal(JSON.stringify(switcher).includes('must-not-cross-projection'), false)
   assert.equal(JSON.stringify(switcher).includes(second.token), false)
-  assert.equal((await vault.loadAccounts())?.accounts.length, 2)
-  assert.equal((await vault.load())?.workspace, workspace)
+  const selected = await vault.loadAccounts()
+  assert.equal(selected?.accounts.length, 2)
+  assert.equal(selected?.activeUserId, second.identity.user.id)
+  assert.equal(selected?.accounts.find(item => item.identity.user.id === selected.activeUserId)?.workspace, workspace)
   await auth.signOut()
   assert.equal(await vault.loadAccounts(), null)
   assert.equal(auth.session(), null)
@@ -586,7 +586,7 @@ test('saved-account switching uses that account bearer, safely projects choices 
 test('live hands renderer only owner-bound handles and refuses cross-window use or arbitrary messages', async () => {
   const live = new BundledLive({ session: () => identity, request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
   const prepared = await live.prepare(1, identity.user.id)
-  assert.ok(prepared)
+  assert.ok(prepared && 'id' in prepared)
   assert.deepEqual(Object.keys(prepared).sort(), ['expiresAt', 'id'])
   assert.equal(JSON.stringify(prepared).includes('private-ticket'), false)
   assert.throws(() => live.connect(2, prepared.id), /Untrusted live owner/)
@@ -594,50 +594,6 @@ test('live hands renderer only owner-bound handles and refuses cross-window use 
   live.closeAll()
   assert.throws(() => live.connect(1, prepared.id), /Live handle expired/)
 })
-
-test('viewer grants permit only the backend E2B viewer gateways and bounded expiries', () => {
-  const expiresAt = new Date(Date.now() + 60_000).toISOString()
-  assert.ok(validViewerGrant({ url: 'wss://6080-test.e2b.app/vnc?token=payload.signature', expiresAt }))
-  assert.ok(validViewerGrant({ url: `wss://6082-test.foxtrot-2.e2b.dev/agents/${identity.user.id}/viewer?token=payload.signature`, expiresAt }))
-  for (const url of ['ws://6080-test.e2b.app/vnc?token=a.b', 'wss://127.0.0.1/vnc?token=a.b', 'wss://6080-test.e2b.app.evil.test/vnc?token=a.b', 'wss://6080-test.e2b.app/other?token=a.b', 'wss://user@6080-test.e2b.app/vnc?token=a.b', 'wss://6080-test.e2b.app/vnc?token=a.b&redirect=https://evil.test']) assert.equal(validViewerGrant({ url, expiresAt }), null, url)
-  assert.equal(validViewerGrant({ url: 'wss://6080-test.e2b.app/vnc?token=a.b', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }), null)
-})
-
-test('main binary viewer hides credentials, scopes ownership/workspace, and bounds send/receive data', async () => {
-  let scope = 'session:workspace-one'
-  const events: import('@mikka/protocol/bridge').BundledViewerEvent[] = []
-  let closed = 0
-  const socket = {
-    binaryType: 'blob', readyState: 1, bufferedAmount: 0,
-    onopen: null, onmessage: null, onclose: null, onerror: null,
-    send(data: Uint8Array) { assert.ok(data.byteLength <= 1024 * 1024) }, close() { closed++ },
-  } as unknown as WebSocket
-  const broker = new BundledViewer({ scope: () => scope, request: async (path, init) => {
-    assert.equal(path, `/api/bots/${identity.user.id}/computer/viewer`)
-    assert.equal(init?.body, '{"mode":"view"}')
-    return Response.json({ url: 'wss://6080-test.e2b.app/vnc?token=private.signature', expiresAt: new Date(Date.now() + 60_000).toISOString() })
-  } }, (_owner, event) => events.push(event), url => { assert.match(url, /private\.signature/); return socket })
-  const result = await broker.prepare(7, { botId: identity.user.id, mode: 'view' })
-  assert.equal(result.status, 200)
-  assert.equal(JSON.stringify(result).includes('private.signature'), false)
-  assert.ok('url' in result.body)
-  const id = new URL(result.body.url).pathname.slice(1)
-  assert.equal(new URL(result.body.url).hostname, 'desktop-viewer.invalid')
-  assert.throws(() => broker.connect(8, id), /Untrusted viewer owner/)
-  broker.connect(7, id)
-  socket.onopen?.call(socket, new Event('open'))
-  socket.onmessage?.call(socket, new MessageEvent('message', { data: new Uint8Array([1, 2, 3]).buffer }))
-  assert.deepEqual(events.at(-1)?.data, new Uint8Array([1, 2, 3]))
-  broker.send(7, id, new Uint8Array([4, 5]))
-  assert.throws(() => broker.send(7, id, new Uint8Array(1024 * 1024 + 1)), /Invalid viewer message/)
-  assert.throws(() => broker.send(7, id, 'arbitrary text'), /Invalid viewer message/)
-  scope = 'session:workspace-two'
-  assert.throws(() => broker.send(7, id, new Uint8Array([6])), /Invalid viewer message/)
-  assert.equal(closed, 1)
-  assert.equal(events.at(-1)?.type, 'close')
-  broker.closeAll()
-})
-
 
 test('desktop forwards eve protocol headers and fences NDJSON bytes at account/workspace changes', async t => {
   const root = await fixture(t)

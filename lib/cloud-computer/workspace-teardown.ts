@@ -1,4 +1,5 @@
 import 'server-only'
+import { withPoolTransaction } from '../db/pool-transaction'
 import type { Pool } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { threadMachineProvider } from './thread-machines'
@@ -27,10 +28,7 @@ export const teardownKill: KillSandbox = (ownerId, sandboxId) => threadMachinePr
  */
 export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: { exceptOwner?: string; kill?: KillSandbox } = {}) {
   const except = options.exceptOwner ?? null
-  const client = await database.connect()
-  let pending: Pending[]
-  try {
-    await client.query('BEGIN')
+  const pending = await withPoolTransaction(database, async client => {
     const threads = (await client.query<{ runId: string; ownerId: string; sandboxId: string | null; deviceId: string | null }>(
       'SELECT "runId","ownerId","sandboxId","deviceId" FROM thread_machines WHERE "workspaceId"=$1 AND ($2::text IS NULL OR "ownerId"<>$2) FOR UPDATE', [workspaceId, except])).rows
     const computers = (await client.query<{ ownerId: string; sandboxId: string | null; deviceId: string | null }>(
@@ -42,12 +40,12 @@ export async function teardownWorkspaceMachines(database: Pool, workspaceId: str
     // device_tokens are keyed by boundWorkspaceId, not "workspaceId": deleting the workspace's rows would leave them valid.
     await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=ANY($1::uuid[])', [devices])
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=ANY($1::uuid[]) AND kind=\'cloud\'', [devices])
-    pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
+    const pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
     if (pending.length) await client.query(`INSERT INTO sandbox_kill_retries ("sandboxId","ownerId") SELECT * FROM unnest($1::text[],$2::text[]) ON CONFLICT ("sandboxId") DO NOTHING`,
       [pending.map(row => row.sandboxId), pending.map(row => row.ownerId)])
     if (pending.length) armDueTimerAfterCommit(client, 'run-recovery')
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    return pending
+  })
   const results = await Promise.all(pending.map(row => attemptSandboxKill(database, options.kill ?? teardownKill, row)))
   const killed = results.filter(result => result.completed).length
   return { killed, pending: pending.length - killed }

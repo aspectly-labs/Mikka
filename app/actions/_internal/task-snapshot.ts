@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
-import type { JSONContent } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 import { ActionFailureError } from '@/lib/action-error'
 import { actingContext } from '@/lib/activity-actor'
 import { db } from '@/lib/db'

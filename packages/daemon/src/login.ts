@@ -149,7 +149,7 @@ export async function deviceLogin(
   throw new LoginError("expired_token", "The code expired; try again.")
 }
 
-/** Desktop SSH enrollment exchanges a one-use grant, never a browser session. */
+/** Desktop enrollment exchanges a one-use grant, never a browser session. */
 export async function registrationLogin(options: { serverUrl: string; token: string; fetchImpl?: typeof fetch }): Promise<string> {
   if (!/^orv_[A-Za-z0-9_-]{43}$/.test(options.token)) throw new LoginError('failed', 'Invalid registration token.')
   const response = await (options.fetchImpl ?? fetch)(serverUrl(options.serverUrl, '/v1/devices/enroll'), {

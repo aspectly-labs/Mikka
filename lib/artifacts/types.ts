@@ -20,7 +20,7 @@ export interface ArtifactSummary {
   acceptanceTaskId?: string | null
 }
 
-export interface ArtifactVersionInfo {
+interface ArtifactVersionInfo {
   version: number
   authorName: string
   /** The author bot's bloub colour and shape; null when no bot by that name, so the reader derives a colour from the name. */

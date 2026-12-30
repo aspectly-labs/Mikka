@@ -90,14 +90,18 @@ test('activity document versions follow the actual submitting run and pinned pla
       assert.ok(!JSON.stringify(documents).includes(`"${key}":`))
   })
   await t.test('plan classification requires the complete immutable ref, including numeric version, producer and SHA',async()=>{
-    for(const changed of [{...ref,version:'1'},{...ref,version:2},{...ref,runId:attempts[2].runId},{...ref,sha256:'f'.repeat(64)}]){
+    for (const changed of [
+      null, [], {}, { ...ref, version: 0 }, { ...ref, version: 1.5 }, { ...ref, version: '1' }, { ...ref, version: 2 },
+      { ...ref, artifactId: '../other' }, { ...ref, runId: attempts[2].runId }, { ...ref, runId: 'other' },
+      { ...ref, sha256: 'no-digest' }, { ...ref, sha256: 'f'.repeat(64) },
+    ]) {
       await pool.query('UPDATE factory_attempts SET output=$2 WHERE id=$1',[attempts[0].id,JSON.stringify({specArtifact:changed})])
       assert.ok(!(await readFactoryActivityDocuments(pool,task)).some(document=>document.kind==='plan'))
     }
     await pool.query('UPDATE factory_attempts SET output=$2 WHERE id=$1',[attempts[0].id,JSON.stringify({specArtifact:ref})])
     await pool.query('DELETE FROM coordinator_events WHERE "dedupeKey"=$1',[`artifact_submitted:${plan}:1`])
     assert.equal((await readFactoryActivityDocuments(pool,task)).find(document=>document.artifactId===plan&&document.version===1)?.kind,'plan',
-      'historical plan backfill intentionally emits no new submission event')
+      'reading a saved plan does not depend on a notification still being present')
     await receipt(plan,1,attempts[0].runId,'Original plan')
   })
   await t.test('acceptance classification rejects stale candidates, mismatched producers and changed hashes',async()=>{

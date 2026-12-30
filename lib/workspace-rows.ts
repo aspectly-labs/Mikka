@@ -6,6 +6,7 @@ import * as teamSchema from '@/lib/db/team-schema'
 import * as teamEntitlementsSchema from '@/lib/db/team-entitlements-schema'
 import * as governanceSchema from '@/lib/db/governance-schema'
 import { runToFixpoint } from '@/lib/account/delete'
+import { queryOwnedTablesAndFkChildren, quoteIdent, type DeleteStatement } from '@/lib/account/delete-helpers'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 
 /**
@@ -51,30 +52,15 @@ export const KEPT_WITH_WORKSPACE = new Map<string, string>([
 ])
 
 type Query = Parameters<typeof runToFixpoint>[0]
-const ident = (name: string) => `"${name.replaceAll('"', '""')}"`
 
 /** Every delete the workspace needs in the main database, in no particular order. */
 export async function workspaceDeletionStatements(client: Query, workspaceId: string) {
-  const { rows: keyed } = await client.query<{ table: string; column: string; type: string }>(
-    `select c.table_name as "table", c.column_name as "column", c.data_type as type from information_schema.columns c
-     join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
-     where c.table_schema = current_schema() and t.table_type = 'BASE TABLE' and c.column_name = any($1::text[])
-     order by 1, 2`, [WORKSPACE_COLUMNS])
+  const { owned: keyed, references } = await queryOwnedTablesAndFkChildren(client, WORKSPACE_COLUMNS)
   const tables = keyed.filter(row => !KEPT_WITH_WORKSPACE.has(row.table))
   // Some tables keep the id as text.
-  const keyColumn = new Map(tables.map(row => [row.table, `${ident(row.column)} = $1${row.type === 'uuid' ? '::uuid' : ''}`]))
-  const nullableKey = new Map(tables.map(row => [row.table, `${ident(row.column)} IS NULL`]))
-  // Rows elsewhere that point at the workspace's rows without ON DELETE CASCADE
-  // (agent_runs → session_mailboxes, suggestion_executions → bot_subagents…) go first.
-  const { rows: references } = await client.query<{ child: string; childColumn: string; parent: string; parentColumn: string }>(
-    `select ch.relname as child, ca.attname as "childColumn", pa.relname as parent, pc.attname as "parentColumn"
-     from pg_constraint k
-     join pg_class ch on ch.oid = k.conrelid join pg_namespace n on n.oid = ch.relnamespace
-     join pg_class pa on pa.oid = k.confrelid
-     join pg_attribute ca on ca.attrelid = k.conrelid and ca.attnum = k.conkey[1]
-     join pg_attribute pc on pc.attrelid = k.confrelid and pc.attnum = k.confkey[1]
-     where k.contype = 'f' and k.confdeltype in ('a', 'r') and array_length(k.conkey, 1) = 1 and n.nspname = current_schema()`)
-  const statements: { table: string; text: string; values: unknown[] }[] = []
+  const keyColumn = new Map(tables.map(row => [row.table, `${quoteIdent(row.column)} = $1${row.type === 'uuid' ? '::uuid' : ''}`]))
+  const nullableKey = new Map(tables.map(row => [row.table, `${quoteIdent(row.column)} IS NULL`]))
+  const statements: DeleteStatement[] = []
   for (const ref of references) {
     const parentKey = keyColumn.get(ref.parent)
     if (!parentKey || KEPT_WITH_WORKSPACE.has(ref.child)) continue
@@ -83,9 +69,9 @@ export async function workspaceDeletionStatements(client: Query, workspaceId: st
     // a contradictory bound child must block deletion, never be swept away.
     const unresolved = nullableKey.get(ref.child)
     statements.push({ table: ref.child, values: [workspaceId],
-      text: `delete from ${ident(ref.child)} where ${ident(ref.childColumn)} in (select ${ident(ref.parentColumn)} from ${ident(ref.parent)} where ${parentKey})${unresolved ? ` AND ${unresolved}` : ''}` })
+      text: `delete from ${quoteIdent(ref.child)} where ${quoteIdent(ref.childColumn)} in (select ${quoteIdent(ref.parentColumn)} from ${quoteIdent(ref.parent)} where ${parentKey})${unresolved ? ` AND ${unresolved}` : ''}` })
   }
-  for (const [table, key] of keyColumn) statements.push({ table, values: [workspaceId], text: `delete from ${ident(table)} where ${key}` })
+  for (const [table, key] of keyColumn) statements.push({ table, values: [workspaceId], text: `delete from ${quoteIdent(table)} where ${key}` })
   return statements
 }
 

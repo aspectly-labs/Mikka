@@ -1,7 +1,3 @@
-import { extractLegacyOpenUIText } from './legacy-chat-content'
-
-export type SavedAgentSession = { id: string; title: string; updatedAt: string; preview?: string }
-
 /** Markdown's own punctuation, moved out of the way of the syntax passes and back afterwards (escapes, code, addresses). */
 const shield = (text: string) => text.replace(/[!-/:-@[-`{-~]/g, char => String.fromCharCode(0xE000 + char.charCodeAt(0)))
 const unshield = (text: string) => text.replace(/[\uE021-\uE07E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xE000))
@@ -39,12 +35,6 @@ export function markdownLine(text: string): string {
     .trim())
 }
 
-/** At most `max` characters (never half of one), ending in an ellipsis when cut. */
-function clip(text: string, max = 120): string {
-  const chars = Array.from(text)
-  return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`
-}
-
 /**
  * One line of plain text for the conversation list: the first sentence-sized
  * string in the reply (OpenUI Lang keeps prose in quoted arguments), else
@@ -61,25 +51,3 @@ export function sessionPreview(completion: string | null | undefined, prompt: st
   if (reply && !/^\w+\s*=/.test(reply)) return reply.replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120)
   return (prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
 }
-
-/**
- * A chat message as the one plain line a bot or group row shows, on the web
- * and on the phone. Markdown reads as its text. Historical OpenUI replies read
- * as the first words they show (their prose, then their cards' text), never
- * their raw source; null when they show no words (charts/forms only), and the
- * row shows its card placeholder instead.
- */
-export function chatPreview(text: string): string | null {
-  const legacy = extractLegacyOpenUIText(text, { omitCharts: true })
-  if (legacy === null) return clip(markdownLine(text))
-  for (const line of legacy.split('\n')) {
-    const plain = markdownLine(line)
-    if (plain) return clip(plain)
-  }
-  return null
-}
-
-type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
-/** Optional while clients and servers roll forward independently. The current GET
- * returns the selected owner's title even when it is outside the recent list. */
-export type AgentHistory = { sessions: SavedAgentSession[]; sessionId: string | null; selectedSession?: { id: string; title: string } | null; turns: SavedAgentTurn[] }

@@ -1,13 +1,13 @@
 # Where a thread runs, and reviewing its PR
 
-This page preserves the accepted 2026-11-06 run-location and Artifact frames.
+This page records the 2026-11-06 decisions on run location and Artifacts.
+For Web and Electron, see [Thread tools and review in the frontend design guide](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma).
 Later decisions govern navigation and task state presentation. Lists contain
 [tasks only](decisions/2026-11-07-2045-tasks-only-threads-inside.md). A task has
 [one conversation across attempts](decisions/2026-11-07-2300-one-conversation-per-task.md),
 with chronological activity and an attempt link scrolling to its section.
 Task rows use their own [state icons](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-07-2230-one-icon-per-task-state.md)
 and [semantic colours](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-08-0130-task-state-icon-colours.md).
-The older thread-list and iOS subtitle frames below are historical layout references.
 The [2026-11-08 coding-review decision](decisions/2026-11-08-1230-coding-workspace.md)
 also supersedes Part 2's PR-review layout with one dedicated review page,
 a final whole-PR diff and a separate 发给 Agent action. That is an accepted
@@ -23,11 +23,8 @@ the later task-title/current-Agent header. The SwiftUI popover described by
 the original frame is not an implementation instruction.
 
 - **Status:** accepted with two changes (Alex, 2026-11-06): icons only in the title bar; an Artifact button that is always there
-- **Figma:** file `zPe5LKycb2XuT1ivCLRw07`, 「线程运行位置与 PR 验收」评审页 `1052:6875`
 - **Owner thread:** run-location mark and hover card (web, desktop, iOS) in this
   thread; the PR review view goes to the Factory delivery thread once confirmed.
-
-Screenshots of the key frames are in [`thread-run-location/`](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/thread-run-location).
 
 ## What the user does
 
@@ -38,15 +35,6 @@ Screenshots of the key frames are in [`thread-run-location/`](https://github.com
    and merges as themselves.
 
 ## Part 1 · Run location
-
-| Frame | Node |
-| --- | --- |
-| L1 Web, right-column thread, cloud mark hovered, light / dark | `1054:247` / `1055:220` |
-| L2 Every location and state: header strip + hover card, plus the full-screen thread header, light / dark | `1055:334` / `1055:664` |
-| I1 iOS thread page, subtitle with location, light / dark | `1056:1057` / `1056:1365` |
-| I2 iOS tap on subtitle: cloud popover, light / dark | `1056:1142` / `1056:1450` |
-| I3 iOS tap on subtitle: offline computer, light / dark | `1056:1262` / `1056:1570` |
-| Parts: mark variants (`1054:77`), hover cards, icons | `1053:2` |
 
 - **Icons only** (Alex, 2026-11-06: 「这些都只留图标，文字必须要 hover 上去才能看得见」).
   After the title come two icons and no text: the device type icon (`Cloud`,
@@ -76,8 +64,7 @@ Screenshots of the key frames are in [`thread-run-location/`](https://github.com
 
 ### Data
 
-`getThreadMachine` in `app/actions/agents.ts` and
-`GET /api/mobile/threads/:id/machine` use `lib/thread-machine-view.ts`.
+The `agents.getThreadMachine` RPC uses `lib/thread-machine-view.ts`.
 The owner-only reader joins `agent_runs.deviceId` to `devices` and
 `thread_machines` in a separate indexed read. It selects the newest run with
 machine information, falling back to an earlier run while the newest has none.
@@ -96,26 +83,10 @@ existing Artifact window, the report on the left, the thread on the right.
 The entry is called **Artifact** everywhere (Alex, 2026-11-06), the same
 Artifact the product already has; a PR a thread delivers opens as its Artifact.
 
-| Frame | Node |
-| --- | --- |
-| E1 Artifact button in the thread header, seven states with their tooltips, light / dark | `1058:1785` / `1058:1962` |
-| L3 Thread finished: Artifact card under its last message, light / dark | `1067:4874` / `1067:5144` |
-| C1 Bot chat: the completion notice carries the Artifact card, light / dark | `1067:5261` / `1067:5433` |
-| E2 Entry on the task page (「需要你」 block → 查看 PR #1288), light / dark | `1060:4925` / `1060:5107` |
-| P1 Waiting for review, light / dark | `1058:1115` / `1060:3115` |
-| P1b 「查看改动」: the whole change set (`ThreadChangesPane`) | `1060:4332` |
-| P2 「要求修改」: focus the thread composer with a 要求修改 chip | `1059:1528` |
-| P3 Changes requested, fix run going on the same PR | `1059:2155` |
-| P4 「批准并合并」: confirmation bar (`ApprovalBar`), light / dark | `1059:2796` / `1060:3516` |
-| P5 Merging | `1059:3427` |
-| P6 Merged | `1059:4049` |
-| P7 Failed: merge refused (conflict), retry, light / dark | `1059:4682` / `1060:3924` |
-| P7b Failed: checks did not pass, rerun | `1059:5314` |
-
 - **Entry.** The thread header always has one Artifact icon button
   (`icon-sm`, `ArtifactIcon`), left of stop. Before there is anything it is
   disabled, tooltip 「Artifact · 线程完成后生成」; while the PR is prepared,
-  「Artifact · 正在准备 PR」. Once there is one it opens the window (P1); a
+  「Artifact · 正在准备 PR」. Once there is one it opens the review window; a
   status dot on its corner says the state: amber 待你审 (on a subtle fill),
   grey 修复中 / 合并中, purple 已合并, red 受阻, each named in the tooltip
   (「Artifact · PR #1288 待你审」). It replaces 「Artifact · N」; several
@@ -129,8 +100,8 @@ Artifact the product already has; a PR a thread delivers opens as its Artifact.
   the commit; 改动 with the agent's one-paragraph summary and per-file rows
   (`FileDiff`, one open); 证据 thumbnails that open in the window; then the
   existing criteria and review findings.
-- **Actions.** 要求修改 (focuses the composer on the right with a chip, as the
-  earlier frame 9c; sending starts a fix run on the same PR), 批准并合并
+- **Actions.** 要求修改 (focuses the composer on the right with a chip and
+  starts a fix run on the same PR when sent), 批准并合并
   (confirmation bar with unverified items and 「以 @<login> 合并到 main」).
   Failure states name the reason and offer retry.
 
@@ -139,11 +110,6 @@ Artifact the product already has; a PR a thread delivers opens as its Artifact.
 The shield button's 「执行身份与费用归属」 dialog (#1199,
 `ThreadExecutionIdentity`) showed raw IDs. Redrawn with the same parts as the
 hover card.
-
-| Frame | Node |
-| --- | --- |
-| D1 Personal: everyone is you, one row; light / dark | `1065:3890` / `1065:4176` |
-| D2 Team: someone else started it, a shared computer; light / dark | `1065:4344` / `1065:4633` |
 
 - Agent, 模型 (with the routing reason in grey), 运行在 (the run-location
   mark, which opens the same hover card), 工作区 by name.

@@ -7,7 +7,6 @@ import { featureFlagReport } from './feature-flags-policy.mjs'
 
 
 const EXPECTED_GENERATED = {
-  'docs/hosted-models.md': ['hosted-models'],
   'docs/operations/config-contracts.md': ['config-contracts'],
   'docs/operations/feature-flags.md': ['feature-flags'],
   'docs/operations/machine-sizes.md': ['machine-sizes'],

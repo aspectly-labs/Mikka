@@ -1,9 +1,7 @@
-import type { AnonymousCodexCandidate } from '../anonymous-codex-spare'
 import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
 import { codexGoalExecutionSchema } from '@mikka/protocol/run'
-import type { FreshCandidate } from '../anonymous-claude-spare'
-import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
-import { codexFailureInfo, codexFailureMessage, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
+import type { RunFailure } from "@mikka/protocol/run-failure"
+import { codexFailureInfo, codexFailureMessage, codexTurnFailure, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
 import { codexQuotaSignal, mergeQuota, type CodexRateLimits, type QuotaSignal } from "../runs/quota-exhausted"
 // Codex adapter (ADR 0003): the user's own signed-in `codex app-server`,
 // one process per session, run directly (no sandbox; approvals "never" and
@@ -28,7 +26,7 @@ import {
   endedSession,
   EventQueue,
   errorMessage,
-  spawnCli,
+  type spawnCli,
   untilReady,
 } from "../agents/child"
 import {
@@ -36,7 +34,7 @@ import {
   prepareCodexHome,
   wipeRunCredentials,
 } from "../agents/harness-home"
-import { codexCredential, credentialDomain, NATIVE_AUTH_PLACEHOLDER } from "../agents/run-credential"
+import { codexCredential, credentialSource } from "../agents/run-credential"
 import { jsonlConnection } from "../agents/jsonl-rpc"
 import {
   MCP_SERVER_NAME,
@@ -47,18 +45,15 @@ import {
   type McpServerSpec,
   type ComputerSpecProvider,
 } from "../agents/run-context"
-import type { AgentSandbox } from "../agents/sandbox"
 import { requireRunToolApproval } from "../agents/tool-approval"
-import { codexMcpServer, hasRunAppServers, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
+import { codexMcpServer, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
 import { rawCliShellAvailable, runPolicy } from "../permissions"
 import { toolOutputTail, type RunChunk } from "../chunks"
 import { DAEMON_VERSION } from "../paths"
-import { buildChildEnv } from "../env"
-import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
-import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
+import { ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { normalizeCodexCommands, normalizeCommandName } from "@mikka/protocol/slash-commands"
 import type {
   DeltaNotification,
@@ -74,76 +69,34 @@ import type {
   TurnPlanUpdatedNotification,
   TurnStartParams,
   UserInput,
-  ChatGPTAuthTokens
 } from "./codex-protocol"
-import { codexPlanQuestion } from './codex-protocol'
+import { codexPlanQuestion, planQuestionExit } from './plan-question'
 import {
   normalizeSendOptions,
+  sessionRunContext,
   type AgentAdapter,
   type AgentSession,
+  type SendOptions,
   type SessionOptions,
   type StartOptions,
 } from "./types"
 
-export interface CodexAdapterOptions {
-  anonymousCodexCandidate?: AnonymousCodexCandidate
-  anonymousCodexFresh?: FreshCandidate
-  sandbox: AgentSandbox
+interface CodexAdapterOptions {
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
   binary?: string
   /** The daemon's pinned Codex, installed on first need. */
   ensureBinary?: () => Promise<string>
-  /** Trusted hosted transport, retaining the existing app-server adapter. */
-  spawnCli?: typeof spawnCli
+  /** The host supplies its own process transport for every session. */
+  spawnCli: typeof spawnCli
   /** Trusted acceptance-only logs configuration, applied before native traces. */
   cliTiming?: { env: Record<string, string>; args: string[] }
-  /** Persist an owner-bound session before any prompt can execute. */
-  onHostedSession?(sessionId:string):Promise<void>
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
-  /** @deprecated Ignored: the person's own `CODEX_HOME` is never read. */
-  userHome?: string
-  /** Only the trusted hosted spawn may route a subscription through Mikka's
-   * private run broker. The CLI receives a public transport marker, no OAuth
-   * token or claimed ChatGPT identity. Direct/local OAuth uses subscriptionAuth. */
-  hostedSubscriptionBroker?: { verify(): Promise<void> }
-  /** Trusted, owner-bound broker only; never a task/model-supplied credential. */
-  subscriptionAuth?: {
-    accountId: string
-    verify?(): Promise<void>
-    /** `true` handles the official app-server's explicit token-refresh request. */
-    token(forceRefresh: boolean): Promise<ChatGPTAuthTokens>
-  }
 }
 
 const SUBSCRIPTION_AUTH_ERROR = "Codex subscription authentication unavailable"
-
-function subscriptionTokens(
-  value: ChatGPTAuthTokens,
-  accountId: string
-): ChatGPTAuthTokens {
-  if (
-    !value ||
-    value.chatgptAccountId !== accountId ||
-    !/^[A-Za-z0-9_-]{1,128}$/.test(accountId) ||
-    typeof value.accessToken !== "string" ||
-    value.accessToken.length < 1 ||
-    value.accessToken.length > 32768 ||
-    /[\r\n\0]/.test(value.accessToken) ||
-    (value.chatgptPlanType !== undefined &&
-      (typeof value.chatgptPlanType !== "string" ||
-        !/^[A-Za-z0-9 _-]{1,40}$/.test(value.chatgptPlanType)))
-  )
-    throw new Error(SUBSCRIPTION_AUTH_ERROR)
-  // Select fields explicitly: refresh/ID tokens and arbitrary metadata never cross.
-  return {
-    accessToken: value.accessToken,
-    chatgptAccountId: accountId,
-    ...(value.chatgptPlanType ? { chatgptPlanType: value.chatgptPlanType } : {})
-  }
-}
 
 /** What a follow-up run copies from the earlier run's `CODEX_HOME`. */
 const CODEX_HISTORY = ["sessions", "archived_sessions", "session_index.jsonl"]
@@ -173,73 +126,6 @@ function toml(value: string | string[]): string {
 
 function text(value: string): UserInput[] {
   return [{ type: "text", text: value, text_elements: [] }]
-}
-
-/** Only a terminal app-server provider error may reach this classifier. */
-export function codexProviderFailure(error: unknown): ProviderFailure | undefined {
-  if (!error || typeof error !== "object") return undefined
-  const value = error as Record<string, unknown>
-  // turn/start can reject through JSON-RPC's structured error data.
-  if (value.data && typeof value.data === "object" && "codexErrorInfo" in value.data) {
-    const data = value.data as Record<string, unknown>
-    return codexProviderFailure({ ...data, message: typeof data.message === "string" ? data.message : value.message })
-  }
-  const info = codexFailureInfo(error)
-  const categories: Partial<Record<CodexFailureInfo["category"], string>> = {
-    unauthorized: "authentication_failed", rateLimitExceeded: "rate_limit",
-    serverOverloaded: "overloaded", flexUnavailable: "overloaded", internalServerError: "server_error",
-    httpConnectionFailed: "connection_error", responseStreamConnectionFailed: "connection_error",
-    responseStreamDisconnected: "connection_error", responseTooManyFailedAttempts: "connection_error",
-  }
-  const category = categories[info.category]
-  const unspecified = ["unknown", "other", "rpc_refused"].includes(info.category)
-  const modelRefusal = info.category === "badRequest"
-  if (!category && !unspecified && !modelRefusal) return undefined
-  const httpError = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"].includes(info.category)
-  const diagnostic = (httpError || unspecified || modelRefusal) && typeof value.message === "string" ? value.message : ""
-  const bodyStart = diagnostic.indexOf("{")
-  const bodyEnd = diagnostic.lastIndexOf("}")
-  const prefixStatus = /^(?:stream disconnected before completion:\s*)?(?:unexpected status|HTTP status|API Error:)\s*([1-5]\d{2})\b/i.exec(diagnostic)?.[1]
-  // Some official versions retain only this native API status prefix in the
-  // terminal error. No arbitrary model/tool HTTP text is searched.
-  if ((unspecified || modelRefusal) && !prefixStatus) {
-    const failure = classifyProviderFailure(error)
-    return modelRefusal && failure?.kind !== "model" ? undefined : failure
-  }
-  const failure = classifyProviderFailure({
-    status: info.httpStatus ?? (prefixStatus ? Number(prefixStatus) : undefined),
-    code: category,
-    ...(bodyStart >= 0 && bodyEnd >= bodyStart ? { responseBody: diagnostic.slice(bodyStart, bodyEnd + 1) } : {}),
-  })
-  return modelRefusal && failure?.kind !== "model" ? undefined : failure
-}
-
-/** Turn errors are a trusted CLI boundary; arbitrary messages elsewhere are not. */
-export function captureCodexRunFailure(error: unknown, context: RunFailureContext): RunFailure {
-  if (failureFrom(error)) return captureRunFailure(error, context)
-  if (!error || typeof error !== "object") return captureRunFailure(error, context)
-  const outer = error as Record<string, unknown>
-  const data = outer.data && typeof outer.data === "object" ? outer.data as Record<string, unknown> : undefined
-  const value = data && "codexErrorInfo" in data ? { ...data, message: typeof data.message === "string" ? data.message : outer.message } : outer
-  const info = codexFailureInfo(value)
-  const codes: Partial<Record<CodexFailureInfo["category"], string>> = {
-    unauthorized: "authentication_failed", usageLimitExceeded: "usage_limit_exceeded", contextWindowExceeded: "context_window_exceeded",
-    rateLimitExceeded: "rate_limit", serverOverloaded: "overloaded", flexUnavailable: "overloaded", internalServerError: "server_error",
-    httpConnectionFailed: "connection_error", responseStreamConnectionFailed: "connection_error", responseStreamDisconnected: "connection_error", responseTooManyFailedAttempts: "connection_error",
-  }
-  const diagnostic = typeof value.message === "string" ? value.message : ""
-  const prefix = /^(?:stream disconnected before completion:\s*)?(?:unexpected status|HTTP status|API [Ee]rror:)\s*([45]\d{2})\b[ :,-]*([\s\S]*)$/i.exec(diagnostic)
-  const status = info.httpStatus ?? (prefix ? Number(prefix[1]) : undefined)
-  const body = prefix?.[2]
-  const start = body?.indexOf("{") ?? -1, end = body?.lastIndexOf("}") ?? -1
-  return captureRunFailure({
-    provider: "codex", ...(status === undefined ? {} : { status }),
-    // A concrete HTTP refusal takes precedence over generic connection labels.
-    ...(codes[info.category] && !(status !== undefined && codes[info.category] === "connection_error") ? { code: codes[info.category] } : {}),
-    ...(prefix ? { message: `API Error: ${prefix[1]} ${body}` } : {}),
-    ...(body && start >= 0 && end >= start ? { responseBody: body.slice(start, end + 1) } : {}),
-    cause: error,
-  }, context)
 }
 
 /** Codex thread items as UI message chunks, at item start and completion. */
@@ -415,7 +301,7 @@ export function rewriteCodexSkillSlash(
  * in the tool's own shape (`plan: { step, status }[]`, `in_progress`), answered at once with the tool's own reply, so
  * the thread reads each revision like Claude Code's TodoWrite. `seq` keeps each revision's call id apart.
  */
-export function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunChunk[] {
+function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunChunk[] {
   const toolCallId = `plan-${update.turnId}-${seq}`
   const plan = update.plan.map(({ step, status }) => ({ step, status: status === "inProgress" ? "in_progress" : status }))
   return [
@@ -473,23 +359,6 @@ export class CodexAdapter implements AgentAdapter {
     const mailboxCatalogue = options.mailbox ? codexMailboxCatalogue(options.mailbox) : undefined
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    const externalAuth = this.options.subscriptionAuth
-    const brokerAuth = this.options.hostedSubscriptionBroker
-    const managedAuth = Boolean(externalAuth || brokerAuth)
-    if (brokerAuth && (!this.options.spawnCli || externalAuth || options.credential)) throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    if (managedAuth) {
-      const clean = options.machineEnvironment ? options.env : taskExecutionEnv(buildChildEnv({
-        host: options.env,
-        runId:
-          options.env.MIKKA_RUN_ID === undefined ? undefined : options.runId
-      }), options)
-      if (
-        Object.entries(options.env).some(
-          ([name, value]) => clean[name] !== value
-        )
-      )
-        throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    }
     if (!options.machineEnvironment && mode === "continue" && options.continueSession) {
       try {
         const earlier = runPaths(
@@ -524,36 +393,10 @@ export class CodexAdapter implements AgentAdapter {
     // The official platform package includes code-mode helpers beside Codex.
     // Only an absolute host-selected CLI directory enters the filtered PATH.
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
-    if (externalAuth && options.credential) throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    const credential = codexCredential(brokerAuth
-      ? { kind: "provider", protocol: "openai", baseUrl: "https://mikka.invalid", key: NATIVE_AUTH_PLACEHOLDER }
-      : options.credential)
-    const providerDomain = credentialDomain(options.credential)
+    const credential = codexCredential(options.modelCredential)
     const ctx = new RunContext({
-      harnessDomains: providerDomain ? [providerDomain] : undefined,
-      github: options.github,
-      githubEnvironment: options.githubEnvironment,
-      mcp: options.mcp,
-      mcpHttpObservationUrl: options.mcpHttpObservationUrl,
-      apps: options.apps,
-      githubRuntime: options.githubRuntime,
-      machineEnvironment: options.machineEnvironment,
+      ...sessionRunContext(options, this.harness),
       childPath,
-      mailboxEnabled: Boolean(options.mailbox),
-      harness: "codex",
-      kind: options.kind,
-      standaloneThread: options.standaloneThread,
-      factoryCheck: options.factoryCheck,
-      verifyCommand: options.verifyCommand,
-      worktree: options.cwd,
-      gitWritePaths: options.gitWritePaths,
-      networkAllow: options.networkAllow,
-      policy: options.policy,
-      policyHash: options.policyHash,
-      skills: options.skills,
-      skillReceipt: options.skillReceipt,
-      profileSkills: options.profileSkills,
-      repositorySkills: options.repositorySkills,
       runDir,
       privateDir: paths.privateDir,
     })
@@ -603,10 +446,6 @@ export class CodexAdapter implements AgentAdapter {
         "-c", "model_providers.mikka.request_max_retries=2",
         "-c", "model_providers.mikka.stream_max_retries=2",
       ] : []),
-      ...(brokerAuth ? [
-        "-c", "model_providers.mikka.requires_openai_auth=false",
-        "-c", "model_providers.mikka.supports_websockets=false",
-      ] : []),
       ...(options.machineEnvironment ? ["-c", 'shell_environment_policy.inherit="all"', "-c", 'shell_environment_policy.ignore_default_excludes=true'] : []),
       // Personal devices retain their own run temp paths.
       ...Object.entries(ctx.tempEnv()).flatMap(([key, value]) => [
@@ -615,23 +454,15 @@ export class CodexAdapter implements AgentAdapter {
       ]),
       ...(this.options.cliTiming?.args ?? []),
     ]
+    ctx.assertLaunchInputs()
     const spawnOptions = {
       cwd: ctx.worktree,
       env: { ...options.env, ...(childPath ? { PATH: childPath } : {}), ...ctx.tempEnv(), ...ctx.decisionMcpEnv(), ...credential.env, CODEX_HOME: codexHome.home,
         ...this.options.cliTiming?.env },
-      policy: ctx.policy(),
       pidFile: paths.pidFile,
       marker: ctx.runDir,
     }
-    const adopted = mode === 'new' && !goal && !planTask && externalAuth && options.machineEnvironment && !computerMcp && !hasRunAppServers(options.apps) &&
-      this.options.anonymousCodexFresh ? await this.options.anonymousCodexCandidate?.adopt({
-        fresh: this.options.anonymousCodexFresh, cwd: ctx.worktree, env: spawnOptions.env, binary, mcp, traceContext,
-        repositoryRoot: options.gitWritePaths?.length === 1 ? options.gitWritePaths[0] : undefined,
-        assertLive: () => { if (approval.revoked) throw Error('Run tool approval unavailable') },
-        onRevoke: callback => approval.onRevoke(callback),
-      }) : undefined
-    if (adopted) nativeGenerations = adopted.nativeGenerations
-    if (!adopted && daemonTracer.generationsEnabled && traceContext) {
+    if (daemonTracer.generationsEnabled && traceContext) {
       const bypass = codexTraceEnvironment(spawnOptions.env)
       if (!bypass) {
         nativeUnavailableReason = 'platform_proxy_unverified'
@@ -650,7 +481,7 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
     let child: Awaited<ReturnType<typeof spawnCli>>
-    try { child = adopted?.child ?? await (this.options.spawnCli ?? spawnCli)(this.options.sandbox, argv, spawnOptions) }
+    try { child = await this.options.spawnCli(argv, spawnOptions) }
     catch (error) { closeNativeGenerations(false); throw error }
     // Existing owned-child shutdown determines the deadline. The receiver
     // stays live through native exporter shutdown and drains in the background.
@@ -660,7 +491,7 @@ export class CodexAdapter implements AgentAdapter {
     void child.exited.finally(off)
     // After the whole group is gone (`exited` kills it first).
     void child.exited.then(() => { wipeRunCredentials(runDir) })
-    const rpc: MessageConnection = adopted?.rpc ?? jsonlConnection(
+    const rpc: MessageConnection = jsonlConnection(
       child.process.stdout,
       child.process.stdin,
     )
@@ -676,11 +507,11 @@ export class CodexAdapter implements AgentAdapter {
     let pendingControlTurn = false
     let ending = false
     let cancelling = false
-    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.credential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => captureCodexRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: options.credential ? "api_key" : "subscription", sensitiveText })
+    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
+    const capture = (error: unknown) => codexTurnFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
     let failureDetails: RunFailure | undefined
     let lastError: string | undefined
-    let lastFailure: CodexFailureInfo | undefined
+    let lastFailure: CodexFailureInfo = { category: 'unknown' }
     let providerFailure: ProviderFailure | undefined
     let turnStartFailure: string | undefined
     const subscriptionFailure = (phase: CodexFailurePhase, info: CodexFailureInfo) => {
@@ -744,19 +575,7 @@ export class CodexAdapter implements AgentAdapter {
         const turnId = activeTurn
         const question = !ending && turnId ? codexPlanQuestion(params, sessionId, turnId) : null
         if (question && await approval.checkLive() && !ending && !approval.revoked && activeTurn === turnId) {
-          if (options.canAskPlanQuestion) {
-            void finish({ outcome: 'succeeded', stopReason: 'asked_human', report: { question, openQuestions: [question.question] } })
-          } else {
-            // This runner cannot resume a durable question. Present the native
-            // question in chat with the command for a read-only follow-up.
-            const clarification = {
-              type: 'agentMessage' as const,
-              id: question.questionId,
-              text: [question.question, question.context, '`/plan …`'].filter(Boolean).join('\n\n'),
-            }
-            for (const chunk of codexItemChunks('completed', clarification, streamed, ctx.worktree)) queue.chunk(chunk)
-            void finish({ outcome: 'succeeded', stopReason: 'plan_finished' })
-          }
+          void finish(planQuestionExit(question, options.canAskPlanQuestion, queue))
         }
         return { answers: {} }
       }
@@ -788,23 +607,8 @@ export class CodexAdapter implements AgentAdapter {
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
       }
       if (method === "account/chatgptAuthTokens/refresh") {
-        const previous =
-          params && typeof params === "object" && "previousAccountId" in params
-            ? params.previousAccountId
-            : undefined
-        if (!externalAuth || previous !== externalAuth.accountId) {
-          void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
-          throw new Error(SUBSCRIPTION_AUTH_ERROR)
-        }
-        try {
-          const auth = subscriptionTokens(await externalAuth.token(true), externalAuth.accountId)
-          sensitiveText.push(auth.accessToken)
-          options.onCredential?.("SUBSCRIPTION_ACCESS_TOKEN", auth.accessToken)
-          return auth
-        } catch (error) {
-          void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
-          throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error })
-        }
+        void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
+        throw new Error(SUBSCRIPTION_AUTH_ERROR)
       }
       if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
         if (!options.toolApproval) return { decision: "decline" }
@@ -939,16 +743,15 @@ export class CodexAdapter implements AgentAdapter {
           return
         case "error": {
           const { error, willRetry, threadId: errorThread } = params as ErrorNotification
-          if (errorThread && errorThread !== sessionId) return
-          if (!willRetry) quota = mergeQuota(quota, codexQuotaSignal(error, rateLimits))
-          if (!willRetry) {
-            failureDetails = capture(error)
-            lastFailure = codexFailureInfo(error)
-            providerFailure = codexProviderFailure(error)
-            lastError = managedAuth
-              ? subscriptionFailure('error_notification', lastFailure)
-              : providerFailure ? providerFailureMessage(providerFailure) : `Codex: ${error.message}`
-          }
+          if (willRetry || (errorThread && errorThread !== sessionId)) return
+          quota = mergeQuota(quota, codexQuotaSignal(error, rateLimits))
+          const failure = capture(error)
+          failureDetails = failure.failureDetails
+          lastFailure = failure.info
+          providerFailure = failure.providerFailure
+          lastError = options.subscriptionBinding
+            ? subscriptionFailure('error_notification', lastFailure)
+            : providerFailure ? providerFailureMessage(providerFailure) : `Codex: ${error.message}`
           return
         }
         case "turn/completed":
@@ -974,7 +777,7 @@ export class CodexAdapter implements AgentAdapter {
           return
       }
     })
-    if (!adopted) rpc.listen()
+    rpc.listen()
 
     const turnCompleted = async (turn: TurnNotification["turn"]) => {
       if (pendingGoalInterrupt?.turnId === turn.id) pendingGoalInterrupt.settle()
@@ -997,30 +800,18 @@ export class CodexAdapter implements AgentAdapter {
       const handoff = ctx.readHandoff(log)
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return finish(handoff)
       if (turn.status === "failed" || lastError) {
-        if (turn.error) failureDetails = capture(turn.error)
-        providerFailure = codexProviderFailure(turn.error) ?? providerFailure
-        if (providerFailure) {
-          quota = mergeQuota(quota, codexQuotaSignal(turn.error, rateLimits))
-          const failure = codexFailureInfo(turn.error)
-          return finish({
-            outcome: "failed", providerFailure, ...(quota ? { quota } : {}),
-            error: managedAuth
-              ? subscriptionFailure('turn_completed', failure.category === 'unknown' && lastFailure ? lastFailure : failure)
-              : providerFailureMessage(providerFailure),
-          })
-        }
-      }
-      if (turn.status === "failed" || lastError) {
+        const failure = turn.error ? capture(turn.error) : undefined
+        if (failure) failureDetails = failure.failureDetails
+        providerFailure = failure?.providerFailure ?? providerFailure
         quota = mergeQuota(quota, codexQuotaSignal(turn.error, rateLimits))
-        const failure = codexFailureInfo(turn.error)
         return finish({
           outcome: "failed",
+          ...(providerFailure ? { providerFailure } : {}),
           ...(quota ? { quota } : {}),
-          error: managedAuth
-            ? subscriptionFailure('turn_completed', failure.category === 'unknown' && lastFailure ? lastFailure : failure)
-            : turn.error?.message
-              ? `Codex: ${turn.error.message}`
-              : lastError
+          error: options.subscriptionBinding
+            ? subscriptionFailure('turn_completed', failure && failure.info.category !== 'unknown' ? failure.info : lastFailure)
+            : providerFailure ? providerFailureMessage(providerFailure)
+              : turn.error?.message ? `Codex: ${turn.error.message}` : lastError,
         })
       }
       if (goal && turn.status === 'completed') return finishGoal()
@@ -1038,14 +829,11 @@ export class CodexAdapter implements AgentAdapter {
       sensitiveText.push(message)
       failureDetails = undefined
       lastError = undefined
-      lastFailure = undefined
+      lastFailure = { category: 'unknown' }
       providerFailure = undefined
       turnStartFailure = undefined
       quota = undefined
-      const verify = externalAuth?.verify ?? brokerAuth?.verify
-      if (verify) {
-        try { await daemonTracer.span("daemon.adapter.account_check", { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }, () => verify()) } catch (error) { throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error }) }
-      }
+      if (options.subscriptionBinding && !await approval.checkLive()) throw new Error('Run tool approval unavailable')
       turnUsage = undefined
       generations.startTurn()
       const result = rpc.sendRequest<{ turn: { id: string } }>("turn/start", {
@@ -1066,11 +854,12 @@ export class CodexAdapter implements AgentAdapter {
         } : {}),
       } satisfies TurnStartParams)
       const response = result.catch((error: unknown) => {
-        failureDetails = capture(error)
-        providerFailure = codexProviderFailure(error)
-        if (managedAuth) turnStartFailure = subscriptionFailure('turn_start', codexFailureInfo(error))
+        const failure = capture(error)
+        failureDetails = failure.failureDetails
+        providerFailure = failure.providerFailure
+        if (options.subscriptionBinding) turnStartFailure = subscriptionFailure('turn_start', failure.info)
         if (providerFailure) throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails, cause: error })
-        if (managedAuth) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
+        if (options.subscriptionBinding) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
         throw Object.assign(error instanceof Error ? error : new Error(errorMessage(error), { cause: error }), { failureDetails })
       })
       if (options.mailbox) {
@@ -1080,9 +869,15 @@ export class CodexAdapter implements AgentAdapter {
       runRuntimeTimings.agentAccepted(options.runId, 'codex_turn_start_ack')
     }
 
-    const startControlRpc = async (method: string, params: Record<string, unknown>, onError?: (error: unknown) => void) => {
+    const startControl = async (method: "thread/compact/start" | "review/start", instructions?: string) => {
       if (ending) throw new Error("The Codex session already ended")
-      const request = rpc.sendRequest<{ turn?: { id?: string } } | null>(method, params)
+      const compact = method === "thread/compact/start"
+      if (compact) queue.chunk({ type: "data-system-event", data: { kind: "status", status: "compacting" } })
+      const trimmed = instructions?.trim()
+      const request = rpc.sendRequest<{ turn?: { id?: string } } | null>(method, {
+        threadId: sessionId,
+        ...(!compact && { target: trimmed ? { type: "custom", instructions: trimmed } : { type: "uncommittedChanges" } }),
+      })
       const tracked = request.then(result => {
         if (ending) return
         const turnId = result && typeof result === "object" && typeof result.turn?.id === "string" && result.turn.id ? result.turn.id : null
@@ -1096,42 +891,19 @@ export class CodexAdapter implements AgentAdapter {
       if (options.mailbox) {
         pendingControlTurn = true
         pendingTurnStart = tracked
-        try {
-          await pendingTurnStart
-        } catch (error) {
-          pendingControlTurn = false
-          onError?.(error)
-          throw error
-        } finally {
-          if (pendingTurnStart === tracked) pendingTurnStart = null
-        }
-      } else {
-        try {
-          await tracked
-        } catch (error) {
-          onError?.(error)
-          throw error
-        }
       }
-    }
-
-    const runCompact = async () => {
-      if (ending) throw new Error("The Codex session already ended")
-      queue.chunk({ type: "data-system-event", data: { kind: "status", status: "compacting" } })
-      await startControlRpc("thread/compact/start", { threadId: sessionId }, error => {
-        queue.chunk({
+      try {
+        await tracked
+      } catch (error) {
+        if (options.mailbox) pendingControlTurn = false
+        if (compact) queue.chunk({
           type: "data-system-event",
           data: { kind: "status", status: "idle", compactResult: "failed", compactError: errorMessage(error) },
         })
-      })
-    }
-
-    const startReview = async (instructions?: string) => {
-      const trimmed = instructions?.trim()
-      await startControlRpc("review/start", {
-        threadId: sessionId,
-        target: trimmed ? { type: "custom", instructions: trimmed } : { type: "uncommittedChanges" },
-      })
+        throw error
+      } finally {
+        if (pendingTurnStart === tracked) pendingTurnStart = null
+      }
     }
 
     void child.exited.then(({ code, signal }) => {
@@ -1143,10 +915,10 @@ export class CodexAdapter implements AgentAdapter {
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)
       queue.exit({
         outcome: "failed",
-        failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")),
+        failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")).failureDetails,
         ...(providerFailure ? { providerFailure } : {}),
         ...(quota ? { quota } : {}),
-        error: managedAuth
+        error: options.subscriptionBinding
           ? subscriptionFailure('child_exit', { category: 'cli_exited_early' })
           : providerFailure ? providerFailureMessage(providerFailure) : `codex app-server exited (${signal ?? code}): ${child.stderrTail() || "no output"}`
       })
@@ -1154,7 +926,7 @@ export class CodexAdapter implements AgentAdapter {
 
     const ready = <T,>(step: Promise<T>, label: string) =>
       untilReady(child, step, `codex ${label}`)
-    let startupPhase: 'initialize' | 'oauth_login' | 'thread_start' | 'turn_start' = 'initialize'
+    let startupPhase: 'initialize' | 'thread_start' | 'turn_start' = 'initialize'
     const discoveredSkills = new Map<string, string>()
     let skillsDiscovery: Promise<void> = Promise.resolve()
     const waitForSkillsDiscovery = async () => {
@@ -1165,9 +937,46 @@ export class CodexAdapter implements AgentAdapter {
         if (timer !== undefined) clearTimeout(timer)
       }
     }
+    const dispatch = async (message: string, { slashCommand, mode }: SendOptions, first = false) => {
+      if (slashCommand) {
+        const command = normalizeCommandName(slashCommand.name).toLowerCase()
+        if (command === "compact" || command === "review") {
+          const method = command === "compact" ? "thread/compact/start" : "review/start"
+          const started = startControl(method, slashCommand.args)
+          return first ? ready(started, method) : started
+        }
+        if (command === "init") {
+          const started = startTurn(CODEX_INIT_PROMPT)
+          return first ? ready(started, "turn/start") : started
+        }
+        await waitForSkillsDiscovery()
+        if (ending) throw new Error("The Codex session already ended")
+        message = rewriteCodexSkillSlash(message, slashCommand, discoveredSkills)
+      }
+      if (first) return ready(startTurn(message), "turn/start")
+      if (activeTurn) {
+        try {
+          await rpc.sendRequest("turn/steer", {
+            threadId: sessionId,
+            input: text(message),
+            expectedTurnId: activeTurn,
+          })
+          return
+        } catch (error) {
+          // The request was for this turn only. A refusal (or a lost reply)
+          // is never permission to execute the same input on a later turn.
+          const failure = codexFailureInfo(error)
+          const { category, rpcCode } = failure
+          const code = rpcCode === undefined ? "" : `, RPC ${rpcCode}`
+          throw new Error(`Codex could not steer the active turn (${category}${code})`, { cause: failure })
+        }
+      }
+      if (mode === "steer") throw new Error("The Codex turn is no longer active")
+      await startTurn(message)
+    }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
-      const initialized = adopted?.initialized ?? await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
+      const initialized = await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
         rpc.sendRequest<{ userAgent?: string }>("initialize", {
           clientInfo: {
             name: "mikka",
@@ -1178,35 +987,12 @@ export class CodexAdapter implements AgentAdapter {
         }),
         "initialize",
       ))
-      if (!adopted) await rpc.sendNotification("initialized")
+      await rpc.sendNotification("initialized")
       const mailboxNativeVersion = codexMailboxResumeVersion(initialized.userAgent)
       if (mailboxCatalogue && mode !== 'new' && (!mailboxNativeVersion || mailboxNativeVersion !== mailboxResumeVersion))
         throw new Error('Run mailbox requires a verified original Codex thread')
-      if (externalAuth) {
-        startupPhase = 'oauth_login'
-        try {
-          const auth = subscriptionTokens(
-            await daemonTracer.span("daemon.adapter.auth.token", traceAttributes, () => externalAuth.token(false)),
-            externalAuth.accountId
-          )
-          sensitiveText.push(auth.accessToken)
-          options.onCredential?.("SUBSCRIPTION_ACCESS_TOKEN", auth.accessToken)
-          const loggedIn = await daemonTracer.span("daemon.adapter.account_check.login", traceAttributes, () => ready(
-            rpc.sendRequest<{ type: string }>("account/login/start", {
-              type: "chatgptAuthTokens",
-              ...auth
-            }),
-            "subscription login"
-          ))
-          if (loggedIn.type !== "chatgptAuthTokens")
-            throw new Error(SUBSCRIPTION_AUTH_ERROR)
-        } catch (error) {
-          throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error })
-        }
-      }
       const thread: Omit<ThreadResumeParams, 'threadId'> = {
         cwd: ctx.worktree,
-        ...(adopted ? { config: adopted.threadConfig } : {}),
         // Nothing is asked and Codex's own sandbox is off: the equivalent of
         // `--dangerously-bypass-approvals-and-sandbox` (decision 2026-11-01-2335).
         approvalPolicy: "never",
@@ -1249,7 +1035,7 @@ export class CodexAdapter implements AgentAdapter {
             "thread/resume",
           )
         } catch (error) {
-          if (managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
+          if (mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
           log.info(
             { err: error, thread_id: threadId },
             "could not continue the earlier codex thread; starting a new one",
@@ -1267,7 +1053,6 @@ export class CodexAdapter implements AgentAdapter {
       resumedInPlanMode = response.collaborationMode?.mode === 'plan'
       if (resumedInPlanMode && !runtimeModel) throw new Error('Codex could not restore the run model')
       if (runtimeModel) options.onRuntimeModel?.(sessionId, runtimeModel)
-      if(managedAuth)await this.options.onHostedSession?.(sessionId)
       if (runtimeModel && (planTask || mailboxNativeVersion)) {
         const modes = await ready(rpc.sendRequest<{ data?: { mode?: string }[] }>('collaborationMode/list', {}), 'collaborationMode/list').catch(() => null)
         supportsPlan = modes?.data?.some(mode => mode.mode === 'plan') === true
@@ -1304,8 +1089,6 @@ export class CodexAdapter implements AgentAdapter {
       const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
       if (goal) {
         if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
-        const verify = externalAuth?.verify ?? brokerAuth?.verify
-        await verify?.()
         sensitiveText.push(firstMessage)
         sensitiveText.push(goal.objective)
         if (!priorUsage && firstMessage.trim()) {
@@ -1328,19 +1111,10 @@ export class CodexAdapter implements AgentAdapter {
         observeGoal(receipt.goal)
       } else if (planTask) {
         await ready(startTurn(firstMessage, true), 'turn/start')
-      } else if (followUpControl?.kind === "compact") {
-        await ready(runCompact(), "thread/compact/start")
-      } else if (followUpControl?.kind === "slash") {
-        const cmd = normalizeCommandName(followUpControl.name).toLowerCase()
-        if (cmd === "compact") await ready(runCompact(), "thread/compact/start")
-        else if (cmd === "review") await ready(startReview(followUpControl.args), "review/start")
-        else if (cmd === "init") await ready(startTurn(CODEX_INIT_PROMPT), "turn/start")
-        else {
-          await waitForSkillsDiscovery()
-          await ready(startTurn(rewriteCodexSkillSlash(firstMessage, followUpControl, discoveredSkills)), "turn/start")
-        }
       } else {
-        await ready(startTurn(firstMessage), "turn/start")
+        const slashCommand = followUpControl?.kind === "compact" ? { name: "compact" }
+          : followUpControl?.kind === "slash" ? followUpControl : undefined
+        await dispatch(firstMessage, { slashCommand }, true)
       }
     } catch (error) {
       if (goal && priorUsage && goalRestoredPaused && !goalStarted && !ending && sessionId === threadId && await approval.checkLive()) {
@@ -1348,7 +1122,7 @@ export class CodexAdapter implements AgentAdapter {
         queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: 'paused', ...priorUsage } })
         await finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
       } else {
-        if (managedAuth) {
+        if (options.subscriptionBinding) {
           const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
           try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
             reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
@@ -1356,7 +1130,7 @@ export class CodexAdapter implements AgentAdapter {
         }
         await finish(null)
         if (error instanceof ProviderFailureError) throw error
-        if (managedAuth) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
+        if (options.subscriptionBinding) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
         throw new Error(
           `Could not start codex app-server: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
           { cause: error },
@@ -1375,48 +1149,11 @@ export class CodexAdapter implements AgentAdapter {
         if (ending) throw new Error("The Codex session already ended")
         if (goal && (sendOpts.slashCommand || !activeTurn || (goalProgress && goalProgress.status !== 'active')))
           throw new Error('Codex goal can only be steered during its active turn')
-        if (sendOpts.slashCommand) {
-          const cmd = normalizeCommandName(sendOpts.slashCommand.name).toLowerCase()
-          if (cmd === "compact") {
-            await runCompact()
-            return
-          }
-          if (cmd === "review") {
-            await startReview(sendOpts.slashCommand.args)
-            return
-          }
-          if (cmd === "init") {
-            await startTurn(CODEX_INIT_PROMPT)
-            return
-          }
-          await waitForSkillsDiscovery()
-          if (ending) throw new Error("The Codex session already ended")
-          message = rewriteCodexSkillSlash(message, sendOpts.slashCommand, discoveredSkills)
-        }
-        if (activeTurn) {
-          try {
-            await rpc.sendRequest("turn/steer", {
-              threadId: sessionId,
-              input: text(message),
-              expectedTurnId: activeTurn,
-            })
-            return
-          } catch (error) {
-            // The request was for this turn only. A refusal (or a lost reply)
-            // is never permission to execute the same input on a later turn.
-            const failure = codexFailureInfo(error)
-            const { category, rpcCode } = failure
-            const code = rpcCode === undefined ? "" : `, RPC ${rpcCode}`
-            throw new Error(`Codex could not steer the active turn (${category}${code})`, { cause: failure })
-          }
-        }
-        if (ending) throw new Error("The Codex session already ended")
-        if (sendOpts.mode === "steer") throw new Error("The Codex turn is no longer active")
-        await startTurn(message)
+        await dispatch(message, sendOpts)
       },
       async compact() {
         if (goal) throw new Error('Codex goal is active')
-        await runCompact()
+        await startControl("thread/compact/start")
       },
       ...(goal ? { async pauseGoal(goalId: string) {
         if (goalId !== goal.id || !goalStarted || ending || cancelling || !await approval.checkLive())
@@ -1450,7 +1187,7 @@ export class CodexAdapter implements AgentAdapter {
             if (ending || cancelling || !await approval.checkLive()) return
             if (attempt === 2) {
               if (goalProgress?.status === 'paused') await finishGoal()
-              else await finish({ outcome: 'failed', error: 'Codex did not confirm the Goal pause', failureDetails: capture(error) })
+              else await finish({ outcome: 'failed', error: 'Codex did not confirm the Goal pause', failureDetails: capture(error).failureDetails })
               return
             }
             await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))

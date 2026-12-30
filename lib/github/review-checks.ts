@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { PublicationError } from '@/lib/run-publication-result'
 
 export type ReviewCheckState = 'passed' | 'failed' | 'pending' | 'skipped'
-export type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
+type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
 export type ReviewChecks = { headSha: string; complete: boolean; updatedAt: string; entries: Record<string, ReviewCheck> }
 export type ReviewCheckCounts = Record<ReviewCheckState, number>
 const sha = z.string().regex(/^[a-f0-9]{40,64}$/i)
@@ -110,18 +110,22 @@ export function reviewCheckDetails(value: unknown, headSha: string | null, limit
   return { headSha: result.headSha, complete: result.complete, updatedAt: result.updatedAt, counts, entries }
 }
 
+const repository = z.object({ full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/) })
+const runEvent = z.object({ action: z.enum(['created', 'completed']), repository, check_run: run })
+const statusEvent = status.extend({ repository, sha })
+export type ReviewCheckEvent = NonNullable<ReturnType<typeof reviewCheckEvent>>
+
 /** Called only after signature verification; metadata admits no token or URL. */
 export function reviewCheckEvent(event: string, payload: unknown) {
-  const repository = z.object({ full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/) })
   if (event === 'check_run') {
-    const parsed = z.object({ action: z.enum(['created', 'completed']), repository, check_run: run }).safeParse(payload)
+    const parsed = runEvent.safeParse(payload)
     if (!parsed.success) return null
     const item = parsed.data.check_run, at = item.completed_at ?? item.started_at ?? new Date().toISOString()
     return { repository: parsed.data.repository.full_name, headSha: item.head_sha.toLowerCase(), key: checkKey(item),
       check: { id: item.id, state: checkState(item), at: new Date(at).toISOString() } }
   }
   if (event === 'status') {
-    const parsed = status.extend({ repository, sha }).safeParse(payload)
+    const parsed = statusEvent.safeParse(payload)
     if (!parsed.success) return null
     return { repository: parsed.data.repository.full_name, headSha: parsed.data.sha.toLowerCase(), key: statusKey(parsed.data),
       check: { id: parsed.data.id, state: statusState(parsed.data), at: new Date(parsed.data.updated_at).toISOString() } }

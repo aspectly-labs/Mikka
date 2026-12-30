@@ -10,6 +10,8 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedUser, seedWorkspace, seedBot, seedAgent, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createFactoryStore } from './store'
 import { readFactoryActivity } from './activity'
+import { readFactoryTaskView } from './public-task'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { handleFactoryTaskView } from './http'
 import { observePoolCommits } from '../db/commit-effects'
 import { createRequestDatabaseScope } from '../db'
@@ -20,17 +22,16 @@ import { createCaptureDownloads } from '../captures/private-download'
 import { readArtifactContent } from '../artifacts/store'
 import { tokenWorkspace } from '../tokens/principal'
 import { loadIssueDocument, readIssueThreads } from '../task-comments/issue-document'
-import { captureArtifact, readFactoryArtifact, runCaptureEvidence } from './evidence'
-import type { FactoryEvidence } from './contract'
+import { approvalEvidence, captureArtifact, runCaptureEvidence } from './evidence'
+import type { FactoryEvidence, FactoryOutcome } from './contract'
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from './dispatch'
 import { factoryCheckGates } from './checks'
 import { factoryCheckIndependent } from './check-independence'
 import { createFactoryReconciler } from './reconcile'
 import { reconcileFactoryCheck } from './reconcile-check'
-import { createFactoryApprovalGates, createFactoryApprovals, deferPublication } from './approval'
-import { PublicationDeferred } from './publication-operation'
+import { createFactoryApprovalGates, createFactoryApprovals } from './approval'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
-import { prepareFactoryPublicationEvidence, withFactoryPublicationEvidence } from '../captures/publication'
+import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } from '../captures/publication'
 
 const base = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(base && disposableDatabase(), 'isolated database is required')
@@ -60,11 +61,11 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
     const authorize = async (userId: string, issueId: string, tx: { query: Pool['query'] }) =>
       (await tx.query(`SELECT id FROM issues WHERE id=$1 AND "userId"=$2 AND content #>> '{attrs,mikka,deletedAt}' IS NULL`, [issueId, userId])).rowCount === 1
     const store = createFactoryStore(pool, authorize, bot)
-    const fixture = async () => {
+    const fixture = async (outcome?: FactoryOutcome) => {
       const issueId = await seedIssue(pool, owner, workspace.id), source = randomUUID()
       await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
         VALUES($1::uuid,$2,$3,'user_message',$1::text,'{"text":"Synthetic sidebar task"}')`, [source, owner, bot])
-      const task = (await store.route(owner, { issueId, sourceEventId: source, eventId: randomUUID(),
+      const task = (await store.route(owner, { issueId, sourceEventId: source, eventId: randomUUID(), outcome,
         rationale: 'Synthetic task', missingInformation: [], missingPermissions: [], needsSpec: false })).task
       return { task, issueId, source }
     }
@@ -92,17 +93,61 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
       return { runId, attemptId, start, finish }
     }
-    const capture = async (issueId: string, runId: string, userId = owner) => {
+    const capture = async (issueId: string, runId: string, createdAt = new Date()) => {
       const id = randomUUID()
-      await pool.query(`INSERT INTO run_captures(id,"userId","runId","issueId",kind,"contentType",source,status,title,"storageKey","inlineContent",size,sha256)
-        VALUES($1,$2,$3,$4,'image','image/png','local','ready','Unreferenced screenshot',$5,$6,$7,$8)`,
-        [id,userId,runId,issueId,`fixture/${id}.png`,png,png.length,createHash('sha256').update(png).digest('hex')])
+      await pool.query(`INSERT INTO run_captures(id,"userId","runId","issueId",kind,"contentType",source,status,title,"storageKey","inlineContent",size,sha256,"createdAt")
+        VALUES($1,$2,$3,$4,'image','image/png','local','ready','Unreferenced screenshot',$5,$6,$7,$8,$9)`,
+        [id,owner,runId,issueId,`fixture/${id}.png`,png,png.length,createHash('sha256').update(png).digest('hex'),createdAt])
       return id
     }
+    await t.test('answer progress stays in triage until answered and a follow-up only shows its own attempts', async () => application.run(async () => {
+      const question = await fixture('answer'), { id } = question.task
+      const present = () => withPoolTransaction(pool, async tx => syncFactoryPresentation(tx, await store.lockTask(tx, owner, id)))
+      const detail = () => readFactoryTaskView(pool, store, owner, id)
+      const [pending] = (await store.listPublicForIssue(owner, question.issueId)).tasks
+      assert.equal(pending.stage, 'triage')
+      await present()
+      const answer = await run(question, 1)
+      await present()
+      const view = await detail()
+      if (view.contractVersion !== 2) assert.fail('expected a public v2 answer')
+      assert.deepEqual(view.task.stages, ['triage', 'completed'])
+      assert.equal(view.task.completion, 'answered')
+      assert.deepEqual([view.task.review, view.task.acceptance, view.task.pullRequest], [null, null, null])
+      assert.equal(view.task.workStatus, 'done')
+      assert.deepEqual(view.attempts.map(item => [item.runId, item.stage]), [[answer.runId, 'triage']])
+      const image = await capture(question.issueId, answer.runId)
+      const activity = await readFactoryActivity(pool, store, owner, id)
+      assert.equal(activity.task.endedAt, answer.finish.toISOString())
+      assert.deepEqual(activity.agents.map(agent => [agent.stage, agent.role]), [['triage', null]])
+      assert.deepEqual(activity.events.filter(event => event.kind === 'factory_gate').map(event => event.stage), ['triage'])
+      assert.deepEqual(activity.artifacts.map(artifact => artifact.id), [image])
+      const { rows: [saved] } = await pool.query('SELECT state FROM issue_documents WHERE "issueId"=$1', [question.issueId])
+      const doc = loadIssueDocument(saved.state, { type: 'doc', content: [] })
+      try {
+        assert.deepEqual(readIssueThreads(doc).flatMap(thread => thread.messages.map(message => message.body)), ['分诊', '已回答'])
+      } finally { doc.destroy() }
+
+      const next = randomUUID()
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [next, owner, bot, question.issueId,
+        { source: 'thread_continuation', previousRunId: answer.runId, text: 'A follow-up question' }])
+      const followUp = await store.route(owner, { issueId: question.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'Follow up' })
+      const current = await detail()
+      if (current.contractVersion !== 2) assert.fail('expected a public v2 follow-up')
+      assert.deepEqual(current.task.stages, ['triage'])
+      assert.deepEqual(current.attempts, [])
+      assert.equal(current.history.total, 0)
+      const resumed = await readFactoryActivity(pool, store, owner, id)
+      assert.deepEqual(resumed.timeline.attempts.map(item => item.id), [followUp.task.attemptId])
+      assert.ok(!JSON.stringify(resumed).includes(answer.runId))
+    }))
+
     const f = await fixture(), first = await run(f, 1), review = await run(f, 2, 'review', 'advance')
     const fix = await run(f, 3, 'execute', 'repair'), retry = await run(f, 4, 'execute', 'adopt_retry')
     for (let i = 5; i <= 24; i++) await run(f, i, 'execute', 'retry')
-    const oldCapture = await capture(f.issueId, first.runId), reviewCapture = await capture(f.issueId, review.runId)
+    const oldCapture = await capture(f.issueId, first.runId, first.start)
+    const reviewCapture = await capture(f.issueId, review.runId, review.start)
     const another = await fixture(), anotherRun = await run(another, 1)
     const foreignCapture = await capture(another.issueId, anotherRun.runId)
     const misboundCapture = await capture(another.issueId, first.runId)
@@ -247,7 +292,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       await pool.query(`UPDATE factory_candidates SET kind='deliverable',sha=NULL WHERE id=$1`,[candidate])
       assert.equal((await readFactoryActivity(pool,store,owner,done.task.id)).task.endedAt,'2026-11-05T12:00:00.000Z')
     })
-    await t.test('canonical publication retry refuses missing producer media after a real approval and failed publication', async () => application.run(async () => {
+    await t.test('a historical failed publication cannot retry after the producer media disappears', async () => application.run(async () => {
       const f = await fixture(), localDevice = randomUUID(), localAgent = randomUUID(), repo = randomUUID(), sha = 'e'.repeat(40)
       const repository = 'https://github.com/acme/visual-retry-fixture.git'
       await pool.query(`INSERT INTO devices(id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt")
@@ -286,8 +331,9 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         {userId:owner,issueId:f.issueId,runId:producer.runId,sha},'https://evidence.example.invalid')
       // GitHub acknowledgement is the external fixture boundary. The current
       // capture, share locks, receipt digest and all Factory transitions are real.
-      await withFactoryPublicationEvidence(pool,publicReceipt,async()=>{
-        await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+      await withPoolTransaction(pool, async tx => {
+        await lockFactoryPublicationEvidence(tx, publicReceipt)
+        await tx.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
           VALUES($1,$2,$3,$4,'acme/visual-retry-fixture','published',$5)`,[producer.runId,owner,f.issueId,repository,
           JSON.stringify({url:'https://github.com/acme/visual-retry-fixture/pull/1',state:'open',evidenceDigest:publicReceipt.digest})])
       })
@@ -305,22 +351,30 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       const sessionId = randomUUID()
       await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
         VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`,[sessionId,owner,randomUUID()])
-      await pool.query(`INSERT INTO account(id,"accountId","providerId","userId","createdAt","updatedAt")
-        VALUES($1,$2,'github',$3,now(),now())`,[randomUUID(),randomUUID(),owner])
-      const actor = {userId:owner,sessionId}, approvals = createFactoryApprovals(pool,authorize,canonical)
-      const proof = await approvals.evidence(actor,f.task.id)
-      const approval = await approvals.approve(actor,{binding:proof.binding,eventId:randomUUID(),candidate:proof.manifest.candidate,
-        action:'deploy_preview',target:'synthetic-preview',targetEnvironment:'preview'})
-      const publication = (await pool.query('SELECT * FROM factory_publications WHERE "approvalId"=$1',[approval.approvalId])).rows[0]
-      assert.equal(publication.status,'reserved')
-      assert.equal((await canonical.read(owner,f.task.id)).task.stage,'publish')
-      await assert.rejects(()=>deferPublication(pool,publication.id,new PublicationDeferred(publication.id,'failed')),
-        (error:unknown)=>error instanceof PublicationDeferred && error.state==='failed')
+      const actor = {userId:owner,sessionId}
+      const proof = await createFactoryApprovals(pool,authorize,canonical).evidence(actor,f.task.id)
+      // Recreate the committed state left by the retired deployment publisher.
+      const approvalId = randomUUID(), publicationId = randomUUID(), attemptId = randomUUID()
+      const publish = {...proof.binding,attemptId,revision:proof.binding.revision+2}
+      await pool.query(`UPDATE factory_attempts SET status='passed',output=$2,"finishedAt"=clock_timestamp() WHERE id=$1`,
+        [ready.task.attemptId,{approvalId}])
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason)
+        SELECT $1,$2,'publish',1,max(position)+1,'pending',$3,'Historical publication' FROM factory_attempts WHERE "taskId"=$2`,
+        [attemptId,f.task.id,ready.task.candidateId])
+      await pool.query(`UPDATE factory_tasks SET stage='publish',"attemptId"=$2,revision=$3 WHERE id=$1`,[f.task.id,attemptId,publish.revision])
+      await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId",
+          "eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'{"targetEnvironment":"preview"}',$9,'deploy_preview','preview',$10,$11,$12,$13,now())`,
+        [approvalId,f.task.id,ready.task.candidateId,ready.task.attemptId,owner,`session:${sessionId}`,sessionId,randomUUID(),
+          proof.manifest.candidate,proof.manifest,ready.task.revision,attemptId,publish.revision])
+      await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status)
+        VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,$6,'failed')`,
+        [publicationId,approvalId,f.task.id,ready.task.candidateId,randomUUID(),{binding:publish}])
       await pool.query('DELETE FROM run_captures WHERE id=$1',[captureId])
       const before = await canonical.read(owner,f.task.id)
-      const previous = (await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publication.id])).rows[0].value
+      const previous = (await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publicationId])).rows[0].value
       const eventId = randomUUID(), binding = factoryBinding(before.task)
-      const change = {action:'retry_publication' as const,publicationId:publication.id,reason:'Retry the failed publication after media loss'}
+      const change = {action:'retry_publication' as const,publicationId,reason:'Retry the failed publication after media loss'}
       const blocked = await canonical.apply(owner,binding,eventId,change)
       assert.equal(blocked.task.stage,'publish')
       assert.equal(blocked.task.status,'blocked')
@@ -329,7 +383,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       assert.equal(blocked.refusal?.code,'factory_visual_evidence_required')
       assert.equal(blocked.attempts.length,before.attempts.length,'the retry creates no new approval attempt')
       assert.deepEqual(blocked.attempts.filter(a=>a.id!==before.task.attemptId),before.attempts.filter(a=>a.id!==before.task.attemptId))
-      assert.deepEqual((await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publication.id])).rows[0].value,previous)
+      assert.deepEqual((await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publicationId])).rows[0].value,previous)
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_approvals WHERE "taskId"=$1',[f.task.id])).rows[0].n,1)
       assert.deepEqual(await canonical.apply(owner,binding,eventId,change),blocked,'the failed retry receipt is immutable and idempotent')
     }))
@@ -366,7 +420,8 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       try {
         await tx.query('BEGIN')
         const task = await evidenceStore.lockTask(tx,owner,evidenceTask.task.id)
-        await assert.rejects(()=>readFactoryArtifact(tx,task,evidence),{code:'factoryArtifactMissing'},
+        await tx.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify([evidence])])
+        await assert.rejects(()=>approvalEvidence(tx,task),{code:'factoryArtifactMissing'},
           'the evidence reader refuses a capture that names another issue')
         assert.deepEqual(await runCaptureEvidence(tx,{id:producer.runId,userId:owner},evidence),[],
           'automatic completion collection cannot introduce a misbound capture')
@@ -388,11 +443,21 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       assert.equal(resumed?.task.status,'pending')
       const reader = await pool.connect()
       try {
-        assert.deepEqual((await runCaptureEvidence(reader,{id:producer.runId,userId:owner},evidence)).map(item=>item.artifact).sort(),
+        await reader.query('BEGIN')
+        const captures = await runCaptureEvidence(reader,{id:producer.runId,userId:owner},evidence)
+        assert.deepEqual(captures.map(item=>item.artifact).sort(),
           [captureArtifact(screenshotId),captureArtifact(videoId)].sort())
-        const source = await readFactoryArtifact(reader,resumed!.task,{...evidence,artifact:captureArtifact(screenshotId),recordedAt:new Date().toISOString()})
-        assert.equal(source.capture?.captureId,screenshotId)
-      } finally {reader.release()}
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify([null,...captures])])
+        await assert.rejects(approvalEvidence(reader,resumed!.task),{code:'factoryEvidenceMismatch'})
+        await pool.query('SELECT id FROM run_captures WHERE id=$1 FOR UPDATE NOWAIT',[screenshotId])
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify(captures)])
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[reviewer.attemptId,JSON.stringify([{
+          ...evidence,kind:'report',artifact:`run-report:${reviewer.runId}`,runId:reviewer.runId,
+          sessionId:`activity-review-${reviewer.runId}`,recordedAt:reviewer.finish.toISOString(),
+        }])])
+        const source = await approvalEvidence(reader,resumed!.task)
+        assert.deepEqual(source.captures.map(c=>c.captureId).sort(),[screenshotId,videoId].sort())
+      } finally {await reader.query('ROLLBACK');reader.release()}
       assert.equal(await evidenceStore.resumeEvidenceHandoff(owner,producer.runId),null,'the same evidence event cannot repeat handoff')
       const response = await handleFactoryTaskView(readFactoryActivity, pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
       assert.equal(response.status,200)

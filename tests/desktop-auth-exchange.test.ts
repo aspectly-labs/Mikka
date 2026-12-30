@@ -18,7 +18,6 @@ test('desktop exchange consumes its pending request in one database operation an
   const database = drizzle({ client: { query: async () => { databaseCalls++; return { rows } } } as unknown as Pool })
   const mocks = [
     mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { db: database } }),
-    mock.module(new URL('../lib/request-log.ts', import.meta.url).href, { namedExports: { withRequestLog: (_path: string, handler: unknown) => handler } }),
     mock.module(new URL('../lib/auth.ts', import.meta.url).href, { namedExports: { auth: {
       $context: Promise.resolve({ authCookies: { sessionData: { name: 'better-auth.session_data' } } }),
       api: { verifyOneTimeToken: async (input: { body: { token: string }; headers: Headers; returnHeaders: boolean }) => {

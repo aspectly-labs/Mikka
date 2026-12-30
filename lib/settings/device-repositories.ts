@@ -1,7 +1,9 @@
 import 'server-only'
 import { z } from 'zod'
-import { daemonTestMode, normalizeRepository, remoteKey } from '@mikka/protocol/repository'
+import { daemonTestMode, normalizeRepository, remoteKey, type Repository } from '@mikka/protocol/repository'
+import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
+import type { deviceRepos } from '@/lib/db/schema'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { WorkspaceError } from '@/lib/workspace-access'
 import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
@@ -11,6 +13,7 @@ import { runtimeEnv } from '@/lib/env/server'
 import {
   patchDeviceRepositoryInput,
   upsertDeviceRepositoryInput,
+  type PatchDeviceRepositoryInput,
   type DeviceRepositoryItem,
   type DeviceRepositoryListView,
   type DeviceRepositorySetupInput,
@@ -22,22 +25,9 @@ export interface DevicePolicyActor {
   principal?: EnterprisePrincipal
 }
 
-interface StoredSetupRecipe {
-  command?: string
-  copyFiles?: string[]
-  approved?: boolean
-}
-
-interface DeviceRepoRow {
-  id: string
-  deviceId: string
-  repoPath: string
-  remoteUrl: string | null
-  localPath: string | null
-  baseBranch: string | null
-  verifyCommand: string | null
+type StoredSetupRecipe = Partial<DeviceRepositorySetupInput>
+type DeviceRepoRow = Omit<typeof deviceRepos.$inferSelect, 'userId'> & {
   setup?: StoredSetupRecipe | null
-  createdAt: Date
 }
 
 export function parseDeviceUuid(deviceId: string): string {
@@ -46,7 +36,7 @@ export function parseDeviceUuid(deviceId: string): string {
   return parsed.data
 }
 
-export function normalizeRepositoryInput(raw: string) {
+function normalizeRepositoryInput(raw: string) {
   const trimmed = raw.trim()
   const canonicalGithub = /^v2\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(trimmed)
   try {
@@ -58,8 +48,8 @@ export function normalizeRepositoryInput(raw: string) {
   }
 }
 
-export async function assertDeviceOwner(
-  client: { query: <T>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }> },
+async function assertDeviceOwner(
+  client: PoolClient,
   actor: DevicePolicyActor,
   deviceId: string,
   lockMode: 'SHARE' | 'UPDATE',
@@ -81,7 +71,7 @@ function toDeviceRepositorySetup(raw: StoredSetupRecipe | null | undefined): Dev
   return { command, copyFiles, approved: raw.approved === true }
 }
 
-function normalizeSetupForStorage(input: DeviceRepositorySetupInput | null): { copyFiles: string[]; command?: string; approved: boolean } | null {
+function normalizeSetupForStorage(input: DeviceRepositorySetupInput | null): DeviceRepositorySetupInput | null {
   if (!input) return null
   const command = input.command?.trim() || undefined
   const copyFiles = [...new Set(input.copyFiles)]
@@ -101,7 +91,7 @@ function resolveRepositorySetupKey(repoPath: string, remoteUrl: string | null): 
 }
 
 async function persistRepositorySetup(
-  client: { query: <T>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }> },
+  client: PoolClient,
   userId: string,
   setupRemoteKey: string,
   setupInput: DeviceRepositorySetupInput | null,
@@ -141,7 +131,7 @@ async function persistRepositorySetup(
 }
 
 async function readRepositorySetup(
-  client: { query: <T>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }> },
+  client: PoolClient,
   userId: string,
   setupRemoteKey: string,
 ): Promise<StoredSetupRecipe | null> {
@@ -219,65 +209,36 @@ export async function listDeviceRepositories(
   }
 }
 
-export async function upsertDeviceRepository(
+type RepositoryTarget = Pick<PatchDeviceRepositoryInput, 'id' | 'repository' | 'repoKey'> | Repository
+
+export async function writeDeviceRepository<T>(
   actor: DevicePolicyActor,
-  rawDeviceId: string,
-  rawInput: unknown,
-): Promise<DeviceRepositoryItem> {
-  const deviceId = parseDeviceUuid(rawDeviceId)
-  const parsed = upsertDeviceRepositoryInput.parse(rawInput)
-  const repository = normalizeRepositoryInput((parsed.repository ?? parsed.repoKey)!)
+  deviceId: string,
+  target: RepositoryTarget,
+  write: (client: PoolClient, existing: DeviceRepoRow | undefined) => Promise<T>,
+): Promise<T> {
+  // Only PUT has a clone URL. PATCH and DELETE prefer the row ID over an alias.
+  const upsert = 'key' in target
+  const id = upsert ? undefined : target.id
+  const lookup = upsert ? target.key : id ?? normalizeRepositoryInput((target.repository ?? target.repoKey)!).key
   const client = await connectForCommitEffects(pool)
   try {
     await client.query('BEGIN')
     await assertDeviceOwner(client, actor, deviceId, 'UPDATE')
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`device-repo:${deviceId}:${repository.key}`])
+    if (upsert) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`device-repo:${deviceId}:${target.key}`])
+    }
     const { rows: [existing] } = await client.query<DeviceRepoRow>(
       `SELECT id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"
        FROM device_repos
-       WHERE "deviceId"=$1 AND "userId"=$2 AND "repoPath"=$3
+       WHERE ${id ? 'id' : '"repoPath"'}=$1 AND "deviceId"=$2 AND "userId"=$3
        FOR UPDATE`,
-      [deviceId, actor.userId, repository.key],
+      [lookup, deviceId, actor.userId],
     )
-    let saved: DeviceRepoRow
-    if (existing) {
-      const nextLocalPath = parsed.localPath === undefined ? existing.localPath : parsed.localPath
-      const nextBaseBranch = parsed.baseBranch === undefined ? existing.baseBranch : parsed.baseBranch
-      const nextVerifyCommand = parsed.verifyCommand === undefined ? existing.verifyCommand : parsed.verifyCommand
-      const nextRemoteUrl = existing.remoteUrl ?? repository.remoteUrl
-      const { rows: [row] } = await client.query<DeviceRepoRow>(
-        `UPDATE device_repos
-         SET "remoteUrl"=$4, "localPath"=$5, "baseBranch"=$6, "verifyCommand"=$7
-         WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3
-         RETURNING id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"`,
-        [existing.id, deviceId, actor.userId, nextRemoteUrl, nextLocalPath, nextBaseBranch, nextVerifyCommand],
-      )
-      saved = row!
-    } else {
-      const { rows: [row] } = await client.query<DeviceRepoRow>(
-        `INSERT INTO device_repos (id, "deviceId", "userId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"`,
-        [
-          crypto.randomUUID(),
-          deviceId,
-          actor.userId,
-          repository.key,
-          repository.remoteUrl,
-          parsed.localPath ?? null,
-          parsed.baseBranch === undefined ? 'main' : parsed.baseBranch,
-          parsed.verifyCommand ?? null,
-        ],
-      )
-      saved = row!
-    }
-    const setupKey = resolveRepositorySetupKey(saved.repoPath, saved.remoteUrl)
-    const nextSetup = parsed.setup !== undefined
-      ? await persistRepositorySetup(client, actor.userId, setupKey, parsed.setup, saved.verifyCommand)
-      : await readRepositorySetup(client, actor.userId, setupKey)
+    const result = await write(client, existing)
     await ownerListChanged(client, actor.userId, ['device_list'])
     await client.query('COMMIT')
-    return toDeviceRepositoryItem({ ...saved, setup: nextSetup })
+    return result
   } catch (error) {
     await client.query('ROLLBACK')
     throw error
@@ -286,57 +247,63 @@ export async function upsertDeviceRepository(
   }
 }
 
+async function saveRepository(
+  actor: DevicePolicyActor,
+  deviceId: string,
+  input: PatchDeviceRepositoryInput,
+  repository?: Repository,
+): Promise<DeviceRepositoryItem> {
+  const row = await writeDeviceRepository(actor, deviceId, repository ?? input, async (client, existing) => {
+    let saved: DeviceRepoRow
+    if (existing) {
+      const { rows: [updated] } = await client.query<DeviceRepoRow>(
+        `UPDATE device_repos
+         SET "localPath"=$4, "baseBranch"=$5, "verifyCommand"=$6, "remoteUrl"=COALESCE("remoteUrl",$7)
+         WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3
+         RETURNING id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"`,
+        [existing.id, deviceId, actor.userId,
+          input.localPath === undefined ? existing.localPath : input.localPath,
+          input.baseBranch === undefined ? existing.baseBranch : input.baseBranch,
+          input.verifyCommand === undefined ? existing.verifyCommand : input.verifyCommand,
+          repository?.remoteUrl ?? null],
+      )
+      saved = updated!
+    } else {
+      if (!repository) throw new ActionFailureError('repoNotFound')
+      const { rows: [inserted] } = await client.query<DeviceRepoRow>(
+        `INSERT INTO device_repos (id, "deviceId", "userId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"`,
+        [crypto.randomUUID(), deviceId, actor.userId, repository.key, repository.remoteUrl, input.localPath ?? null,
+          input.baseBranch === undefined ? 'main' : input.baseBranch, input.verifyCommand ?? null],
+      )
+      saved = inserted!
+    }
+    const key = resolveRepositorySetupKey(saved.repoPath, saved.remoteUrl)
+    const setup = input.setup !== undefined
+      ? await persistRepositorySetup(client, actor.userId, key, input.setup, saved.verifyCommand)
+      : await readRepositorySetup(client, actor.userId, key)
+    return { ...saved, setup }
+  })
+  return toDeviceRepositoryItem(row)
+}
+
+export async function upsertDeviceRepository(
+  actor: DevicePolicyActor,
+  rawDeviceId: string,
+  rawInput: unknown,
+): Promise<DeviceRepositoryItem> {
+  const deviceId = parseDeviceUuid(rawDeviceId)
+  const input = upsertDeviceRepositoryInput.parse(rawInput)
+  return saveRepository(actor, deviceId, input, normalizeRepositoryInput((input.repository ?? input.repoKey)!))
+}
+
 export async function patchDeviceRepository(
   actor: DevicePolicyActor,
   rawDeviceId: string,
   rawInput: unknown,
 ): Promise<DeviceRepositoryItem> {
   const deviceId = parseDeviceUuid(rawDeviceId)
-  const parsed = patchDeviceRepositoryInput.parse(rawInput)
-  const lookupKey = parsed.id
-    ? null
-    : normalizeRepositoryInput((parsed.repository ?? parsed.repoKey)!).key
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
-    await assertDeviceOwner(client, actor, deviceId, 'UPDATE')
-    const { rows: [existing] } = parsed.id
-      ? await client.query<DeviceRepoRow>(
-          `SELECT id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"
-           FROM device_repos
-           WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3
-           FOR UPDATE`,
-          [parsed.id, deviceId, actor.userId],
-        )
-      : await client.query<DeviceRepoRow>(
-          `SELECT id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"
-           FROM device_repos
-           WHERE "repoPath"=$1 AND "deviceId"=$2 AND "userId"=$3
-           FOR UPDATE`,
-          [lookupKey, deviceId, actor.userId],
-        )
-    if (!existing) throw new ActionFailureError('repoNotFound')
-    const nextLocalPath = parsed.localPath === undefined ? existing.localPath : parsed.localPath
-    const nextBaseBranch = parsed.baseBranch === undefined ? existing.baseBranch : parsed.baseBranch
-    const nextVerifyCommand = parsed.verifyCommand === undefined ? existing.verifyCommand : parsed.verifyCommand
-    const { rows: [updated] } = await client.query<DeviceRepoRow>(
-      `UPDATE device_repos
-       SET "localPath"=$4, "baseBranch"=$5, "verifyCommand"=$6
-       WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3
-       RETURNING id, "deviceId", "repoPath", "remoteUrl", "localPath", "baseBranch", "verifyCommand", "createdAt"`,
-      [existing.id, deviceId, actor.userId, nextLocalPath, nextBaseBranch, nextVerifyCommand],
-    )
-    const setupKey = resolveRepositorySetupKey(updated!.repoPath, updated!.remoteUrl)
-    const nextSetup = parsed.setup !== undefined
-      ? await persistRepositorySetup(client, actor.userId, setupKey, parsed.setup, updated!.verifyCommand)
-      : await readRepositorySetup(client, actor.userId, setupKey)
-    await ownerListChanged(client, actor.userId, ['device_list'])
-    await client.query('COMMIT')
-    return toDeviceRepositoryItem({ ...updated!, setup: nextSetup })
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  const input = patchDeviceRepositoryInput.parse(rawInput)
+  return saveRepository(actor, deviceId, input)
 }

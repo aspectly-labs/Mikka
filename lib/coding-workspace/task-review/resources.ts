@@ -5,7 +5,8 @@ import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
 import type { ReviewResources } from '../../code-review/contract'
 import { hostedTaskEnabled } from '../../cloud-computer/sponsored-task'
-import { ReviewAuthorityError, taskReviewAuthority } from '../review-authority'
+import { ReviewAuthorityError } from '../review-authority'
+import { taskReviewAuthority } from '../http'
 import { readExecutionThreadId } from '../../thread-lifecycle-owner'
 import { assertCurrentTaskReview, currentTaskReview } from './context'
 import type { TaskReviewHttpInput, TaskReviewHttpResult } from './http'
@@ -61,7 +62,7 @@ export async function readTaskReviewResources(input: TaskReviewHttpInput): Promi
     const threadId = await readExecutionThreadId(tx, { ownerId, workspaceId, runId })
     const body: ReviewResources = { taskId: input.taskId,
       workspace: { runId, repoId, workspaceId },
-      run: { id: runId, threadId: threadId ?? runId, status: scope.status },
+      run: threadId ? { id: runId, threadId, status: scope.status } : null,
       previewUrl: selected ? await previewForRun(tx, { taskId: input.taskId, ownerId, runId, repositoryKey }) : null,
       interactiveTerminalAvailable, live: { workspaceId },
     }

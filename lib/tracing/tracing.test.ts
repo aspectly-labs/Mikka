@@ -14,9 +14,10 @@ import { describeSample, withDatabaseOperation } from '@/lib/db/egress-sample'
 import { manageDatabasePool } from '@/lib/db/pool-lifecycle'
 import { currentRoute, routeScope } from './labels'
 import { traceEnvironment, traceSampleRate, traceSettings } from './config'
-import { EXPORT_PAUSE_MS, SafeExporter, createPgInstrumentation, createTracerProvider } from './node'
-import { normalizeStatement, sanitizeAttributes, scrubString, statementId } from './sanitize'
-import { approximateBytes, clientKindFor, pgResponseHook } from './spans'
+import { SafeExporter, createPgInstrumentation, createTracerProvider } from './node'
+import { scrubString } from '@mikka/protocol/tracing'
+import { sanitizeAttributes, statementId } from './sanitize'
+import { clientKindFor, pgResponseHook } from './spans'
 
 // A minimal Postgres wire-protocol server, so the real `pg` driver and the real
 // pg instrumentation run without a database. It answers every statement with
@@ -324,7 +325,7 @@ describe('export failures', () => {
     const results: number[] = []
     exporter.export([], result => results.push(result.code))
     exporter.export([], result => results.push(result.code))
-    now = EXPORT_PAUSE_MS + 1
+    now = 60_001
     exporter.export([], result => results.push(result.code))
     assert.deepEqual(results, [ExportResultCode.SUCCESS, ExportResultCode.SUCCESS, ExportResultCode.SUCCESS])
     assert.equal(calls, 2)
@@ -356,9 +357,10 @@ describe('helpers', () => {
   })
 
   test('statements keep placeholders and lose literals', () => {
-    assert.equal(normalizeStatement(`select * from t where a = $1 and b = 'x''y' and c = E'z' and d = 12.5 and "col2" = $10`), 'select * from t where a = $1 and b = ? and c = ? and d = ? and "col2" = $10')
-    assert.equal(normalizeStatement('select $$secret body$$, $tag$more$tag$'), 'select ?, ?')
-    assert.equal(normalizeStatement(`select ${'x, '.repeat(200)}1`).length, 200)
+    const statement = (text: string) => sanitizeAttributes({ 'db.statement': text })['db.statement']
+    assert.equal(statement(`select * from t where a = $1 and b = 'x''y' and c = E'z' and d = 12.5 and "col2" = $10`), 'select * from t where a = $1 and b = ? and c = ? and d = ? and "col2" = $10')
+    assert.equal(statement('select $$secret body$$, $tag$more$tag$'), 'select ?, ?')
+    assert.equal(String(statement(`select ${'x, '.repeat(200)}1`)).length, 200)
   })
 
   test('strings lose query strings, emails and IPs', () => {
@@ -377,9 +379,11 @@ describe('helpers', () => {
   })
 
   test('response size is estimated from a sample of rows', () => {
-    assert.equal(approximateBytes([]), 0)
     const rows = Array.from({ length: 500 }, () => ({ a: 'xxxx' }))
-    assert.equal(approximateBytes(rows), Buffer.byteLength(JSON.stringify(rows.slice(0, 50))) * 10)
+    const attributes: Attributes = {}
+    const span = { isRecording: () => true, setAttribute: (key: string, value: number) => { attributes[key] = value } }
+    pgResponseHook(span as never, { data: { rows } as never })
+    assert.equal(attributes['mikka.db.response_bytes_approx'], Buffer.byteLength(JSON.stringify(rows.slice(0, 50))) * 10)
   })
 })
 
@@ -420,7 +424,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
   const prefix = 'mikka.cron.suggestions_reconcile.'
   const enums = {
     result: ['ok', 'deferred', 'failed', 'unconfigured'],
-    suggestions_settlement: ['fulfilled', 'rejected'], factory_settlement: ['fulfilled', 'rejected'], relay_settlement: ['fulfilled', 'rejected'],
+    suggestions_settlement: ['fulfilled', 'rejected'], relay_settlement: ['fulfilled', 'rejected'],
   }
   for (const [field, values] of Object.entries(enums)) {
     const key = prefix + field
@@ -429,7 +433,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
       assert.equal(sanitizeAttributes({ [key]: value })[key], undefined, `${field} rejects ${typeof value}`)
     }
   }
-  for (const field of ['suggestions_failed', 'github_configured', 'factory_enabled', 'relay_enabled', 'other_source_failed']) {
+  for (const field of ['suggestions_failed', 'github_configured', 'relay_enabled', 'other_source_failed']) {
     const key = prefix + field
     for (const value of [true, false]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
     for (const value of ['PRIVATE_VALUE', 'false', 0, 1, [true], undefined]) assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
@@ -442,7 +446,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
       assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
     }
   }
-  for (const field of ['github_errors', 'factory_failed', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
+  for (const field of ['github_errors', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
     const key = prefix + field
     for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
     for (const value of [-1, 0.1, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 'PRIVATE_VALUE', '2', true, [1], undefined]) {
@@ -454,7 +458,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
 test('cron outcome export drops unknown fields and malformed values without exporting content', () => {
   const prefix = 'mikka.cron.suggestions_reconcile.'
   const fields = ['result', 'suggestions_settlement', 'suggestions_failed', 'github_configured', 'github_errors',
-    'factory_settlement', 'factory_enabled', 'factory_failed', 'relay_settlement', 'relay_enabled', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']
+    'relay_settlement', 'relay_enabled', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']
   for (const field of fields) for (const value of [null, { token: 'PRIVATE_TOKEN', user: 'alice@example.test' }]) {
     const invalid = { [prefix + field]: value } as unknown as Attributes
     assert.deepEqual(sanitizeAttributes(invalid), {})
@@ -464,6 +468,7 @@ test('cron outcome export drops unknown fields and malformed values without expo
     [prefix + 'owner']: 'user-private-account', [prefix + 'url']: 'https://private.test/?token=PRIVATE_TOKEN',
     [prefix + 'message']: 'alice@example.test PRIVATE_ERROR_BODY', [prefix.slice(0, -1)]: 'PRIVATE_TOKEN',
     [prefix + 'relay_receipt_id']: 'PRIVATE_RECEIPT', [prefix + 'relay_target']: 'https://private.test/?token=PRIVATE_TOKEN',
+    [prefix + 'factory_settlement']: 'fulfilled', [prefix + 'factory_enabled']: true, [prefix + 'factory_failed']: 1,
     [prefix + 'relay_error']: 'PRIVATE_RELAY_ERROR',
     [prefix + 'gmail_ingest_PRIVATE_ACCOUNT']: true, [prefix + 'gmail_ingest_failure_reason']: 'PRIVATE_ERROR_BODY',
     [prefix + 'gmail_ingest_billing_code_PRIVATE_ERROR_CODE']: true, [prefix + 'gmail_ingest_billing_code_23505']: true,

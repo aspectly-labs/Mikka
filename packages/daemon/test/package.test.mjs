@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { execFile, execFileSync } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
+import { tsImport } from 'tsx/esm/api'
+import { serveDaemonRun } from './daemon-http.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-test('registry-installed tarball runs its CLI and a real mock-daemon git task without workspace dependencies', { timeout: 240_000 }, async () => {
+test('registry-installed tarball runs its CLI and a real mock-daemon git task without workspace dependencies', { timeout: 240_000 }, async t => {
   const buildDirectory = process.env.MIKKA_DAEMON_DIST_DIR
   if (!buildDirectory || !isAbsolute(buildDirectory)) throw new Error('MIKKA_DAEMON_DIST_DIR must name the exact absolute build directory')
   const buildPath = await realpath(buildDirectory)
@@ -75,7 +78,7 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
   execFileSync(installedCommand, ['daemon', 'login', '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
   assert.equal(JSON.parse(await readFile(join(data, 'device.json'), 'utf8')).credential, token)
   // These child scripts are resolved relative to bundled entries at runtime.
-  for (const asset of ['mikka-mcp.mjs', 'agents/native-container.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
+  for (const asset of ['mikka-mcp.mjs', 'mcp-stdio-launcher.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
     assert.ok((await readFile(join(installed, asset))).length > 0)
   }
   execFileSync(process.execPath, [join(root, 'scripts/build-cloud-worker.mjs')], { cwd: root, env: runtimeEnv, timeout: 30_000, killSignal: 'SIGKILL' })
@@ -95,8 +98,39 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
     assert.equal(submitted.kind, 'submit')
     assert.equal(submitted.summary, 'Packaged MCP submission')
   }
-  const output = execFileSync(process.execPath, [join(root, 'test/package-runtime.mjs'), installed, temporary], { cwd: installation, env: runtimeEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL' })
-  assert.match(output, /PACKAGED_DAEMON_STDIO_MCP_CHECK_PASSED/)
+  // Only the parent owns the fixture and TypeScript loader. The plain Node
+  // child uses the installed transport, logged in by the packaged CLI above.
+  const { MemoryServer } = await tsImport('./memory-server.ts', import.meta.url)
+  const server = new MemoryServer('package-device')
+  const bare = join(temporary, 'origin.git')
+  const runId = server.queueRun(server.deviceId, {
+    issueId: 'package-issue', repoId: 'package-record-only', remoteUrl: pathToFileURL(bare).href,
+    harness: 'mock', prompt: 'Add the mock usage note', fixture: 'success-edit',
+    verifyCommand: 'git diff --check', pushBranch: 'mikka/package-1',
+    policyRevision: 'a'.repeat(64),
+    policy: { permissions: { install_dependency: 'deny', write_outside_repo: 'deny', git_push: 'allow', network: 'deny' }, networkAllow: [] },
+  })
+  const mcpScript = join(temporary, 'mcp-settings.mjs'), mcpCalls = join(temporary, 'mcp-calls')
+  await copyFile(new URL('./fakes/mcp-settings.mjs', import.meta.url), mcpScript)
+  const mcpCommand = { id: randomUUID(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    server: { name: 'mcp_packaged_fixture', transport: 'stdio', command: process.execPath, args: [mcpScript], cwd: temporary,
+      env: { SERVICE_TOKEN: 'synthetic-packaged-mcp-credential', MCP_TEST_RECORD: mcpCalls } } }
+  const api = await serveDaemonRun(server.link(), server.deviceId, runId, token, [mcpCommand])
+  t.after(api.close)
+  const { stdout: output } = await promisify(execFile)(process.execPath,
+    [join(root, 'test/package-runtime.mjs'), installed, temporary, api.origin, runId],
+    { cwd: installation, env: runtimeEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL' })
+  assert.deepEqual(server.reports.flatMap(report => report.mcpChecks ?? []),
+    [{ id: mcpCommand.id, status: 'connected', tools: [{ name: 'read_docs', description: 'Read [redacted]' }] }])
+  assert.deepEqual((await readFile(mcpCalls, 'utf8')).trim().split('\n'), ['initialize', 'notifications/initialized', 'tools/list'])
+  console.log('PACKAGED_DAEMON_STDIO_MCP_CHECK_PASSED')
+  const report = server.runs.get(runId).completion.report
+  assert.equal(report.verify.status, 'passed')
+  assert.equal(report.publish.pushed, true)
+  assert.equal(report.publish.branch, 'mikka/package-1')
+  assert.match(report.publish.commit, /^[a-f0-9]{40}$/)
+  assert.equal(execFileSync('git', ['rev-parse', 'refs/heads/mikka/package-1'], { cwd: bare, env: runtimeEnv, encoding: 'utf8' }).trim(), report.publish.commit)
+  assert.equal(server.repos.size, 0)
   assert.match(output, /PACKAGED_MOCK_DAEMON_GIT_TASK_PASSED/)
   assert.ok(!output.includes(token))
   console.log(JSON.stringify({ package: manifest.name, version: manifest.version,

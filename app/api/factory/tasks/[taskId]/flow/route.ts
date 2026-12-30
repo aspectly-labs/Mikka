@@ -1,6 +1,6 @@
 import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { RouteResponse } from '@/lib/server-runtime/server';
-import { auth } from '@/lib/api-auth';
+import { getApiSession } from '@/lib/api-auth';
 import { pool } from '@/lib/db';
 import { noteLogUser } from '@/lib/request-log';
 import { factoryBrowserSession } from '@/lib/factory/browser-human';
@@ -8,7 +8,7 @@ import { factoryHumanStore, factorySpecApproval } from '@/lib/factory/server';
 import { handleFactoryFlow } from '@/lib/factory/flow-http';
 import { defineRoute } from '@/lib/primitives/define-route'
 async function respond(request: Request, taskId: string) {
-  const session = await factoryBrowserSession(request,headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }));
+  const session = await factoryBrowserSession(request,headers => getApiSession({ headers, query: { disableCookieCache: true } }));
   const actor = session ? { userId: session.user.id, sessionId: session.session.id } : null;
   noteLogUser(actor?.userId);
   return factoryHumanWorkspaceResponse(session?.user, async () => {

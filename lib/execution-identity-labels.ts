@@ -2,7 +2,16 @@ import 'server-only'
 import type { Pool } from 'pg'
 import type { ExecutionIdentity } from '@/lib/execution-identity'
 import { deviceMachineKind } from '@/lib/thread-machine'
-import type { ExecutionIdentityLabels } from '@/lib/execution-identity-label-view'
+
+type ExecutionIdentityLabels = {
+  workspace: { name: string } | null
+  people: Record<string, { name: string; image: string | null; you: boolean }>
+  devices: Record<string, { name: string; kind: 'cloud' | 'laptop' | 'server' }>
+  subscriptions: Record<string, { provider: 'claude' | 'codex'; account: string | null; mine: boolean }>
+  apiKeys: Record<string, { provider: string; name: string | null; last4: string | null; mine: boolean }>
+  mcp: Record<string, { name: string }>
+  e2b: { last4: string } | null
+}
 
 const uniq = (values: readonly (string | null | undefined)[]) => [...new Set(values.filter((value): value is string => !!value))]
 const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)

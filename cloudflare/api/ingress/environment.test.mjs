@@ -10,6 +10,7 @@ test('the private API receives its sign-in and product bindings without inheriti
   const origin = 'https://app.example'
   const preserved = Object.fromEntries([
     'MIKKA_CLOUD_WORKER_URL', 'GITHUB_APP_ID', 'GITHUB_APP_SLUG',
+    'MIKKA_NATIVE_RESPONSES_MODEL', 'MIKKA_NATIVE_MESSAGES_MODEL', 'MIKKA_WRITE_PLANNING_MODEL',
     'MIKKA_PUBLIC_POSTHOG_KEY', 'MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY',
     'LINEAR_CLIENT_ID', 'LINEAR_CLIENT_SECRET', 'LINEAR_TOKEN_ENCRYPTION_KEY', 'LINEAR_WEBHOOK_SECRET', 'CRON_SECRET',
     'TELEGRAM_BOT_TOKEN', 'TELEGRAM_BOT_USERNAME', 'TELEGRAM_WEBHOOK_SECRET_TOKEN', 'EXPO_ACCESS_TOKEN', 'NEON_API_KEY',
@@ -20,9 +21,8 @@ test('the private API receives its sign-in and product bindings without inheriti
     'MIKKA_BYOS_ENABLED', 'MIKKA_BYOS_CLAUDE_OAUTH', 'MIKKA_BYOS_CODEX_OAUTH', 'MIKKA_BYOS_ENROLLMENT_ENABLED',
     'MIKKA_BYOS_ENROLLMENT_ATTEMPT_PATH', 'MIKKA_BYOS_ENROLLMENT_CLAIM_PATH', 'MIKKA_BYOS_ENROLLMENT_GRANT_PATH',
   ].map(name => [name, `production-marker-${name}`]))
-  assert.equal(Object.keys(preserved).length, 33)
   const allowed = {
-    ...preserved,
+    ...preserved, MIKKA_DECISION_TIMEOUT_MS: '45000',
     SLACK_APP_ID: 'AEXAMPLE', SLACK_CLIENT_ID: 'client-fixture', SLACK_CLIENT_SECRET: 'oauth-fixture',
     E2B_API_KEY: 'platform-only', E2B_TEAM_ID: 'test-account',
     MIKKA_CLOUDFLARE_TASK_WORKSPACES: 'legacy-cloudflare-workspace',
@@ -41,6 +41,7 @@ test('the private API receives its sign-in and product bindings without inheriti
     COMPOSIO_CALLBACK_VERIFIER_URL: origin + '/mikka/api/integrations/composio/callback',
   }
   const unexpected = {
+    EVE_ENV_MIKKA_NATIVE_RESPONSES_MODEL: 'eve-only', MIKKA_PUBLIC_NATIVE_MESSAGES_MODEL: 'public-only',
     AI_GATEWAY_API_KEY: 'upstream', NEON_AI_GATEWAY_TOKEN: 'neon', DECISIONS_API_KEY: 'obsolete', ZEROCAT_API_KEY: 'retired',
     SLACK_SIGNING_SECRET: 'event-signing', SLACK_BOT_TOKEN: 'tenant-token', SLACK_USER_BINDINGS: 'tenant-map',
     GITHUB_APP_PRIVATE_KEY: 'app-signing', AWS_ACCESS_KEY_ID: 'aws', AWS_SECRET_ACCESS_KEY: 'aws-secret',

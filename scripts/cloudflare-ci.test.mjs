@@ -104,18 +104,14 @@ test('API workflow keeps source qualification unprivileged and publication on th
   const sections = Object.fromEntries(jobs.map(job => [job[1], job[2]]))
   const { source, publish } = sections
   for (const [name, text] of Object.entries(sections)) assert.equal((text.match(/runs-on: ubuntu-latest/g) ?? []).length, 1, name)
-  assert.ok(source.includes("if: github.event_name == 'pull_request' || github.event_name == 'push'"))
   assert.ok(!source.includes('secrets.'))
   assert.ok(!source.includes('id-token: write'))
   assert.ok(!source.includes('environment:'))
   assert.ok(!source.includes('cloudflare-native-oci.mjs prepare'))
   assert.ok(!workflow.includes('self-hosted'))
   assert.ok(!workflow.includes('pull_request_target'))
-  const triggers = workflow.slice(0, workflow.indexOf('\npermissions:'))
-  assert.ok(triggers.includes('  push:\n    branches: [main]'))
-  assert.ok(triggers.includes('  pull_request:\n    branches: [main]'))
-  assert.ok(!triggers.includes('paths:'))
   assert.ok(publish.includes("github.event_name == 'workflow_dispatch'"))
+  assert.ok(publish.includes("inputs.overlay_sha != ''"))
   assert.ok(publish.includes("github.ref == 'refs/heads/main'"))
   assert.ok(publish.includes("github.actor_id == '183887963'"))
   assert.ok(publish.includes('environment: cloudflare-runtime-release'))
@@ -130,8 +126,8 @@ test('API workflow keeps source qualification unprivileged and publication on th
   assert.ok(publish.includes('include-hidden-files: true'))
   assert.ok(!workflow.includes('WORKERS_CI'))
   const plan = sections['service-plan']
-  for (const condition of ["github.repository_id == '1427517699'", "github.actor_id == '183887963'",
-    "github.triggering_actor == 'alexj11324'", "github.event_name == 'push'", "github.ref == 'refs/heads/main'"])
+  for (const condition of ["github.repository_id == '1427517699'", "github.event_name == 'workflow_dispatch'",
+    "github.run_attempt == '1'", "inputs.overlay_sha == ''", "github.ref == 'refs/heads/main'"])
     assert.ok(plan.split('\n').find(line => line.trim().startsWith('if:')).includes(condition), condition)
   assert.ok(!plan.includes("github.event_name == 'pull_request'"), 'the protected environment rejects every PR ref, including the owner\'s')
   assert.ok(plan.includes('needs: source'))
@@ -225,14 +221,11 @@ test('a transferred public workflow retains the repository and actor pins while 
   assert.throws(() => sourceContext({ ...transferred, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }, publicSha, privateSha), /CI_WORKFLOW_REQUIRED/)
 })
 
-test('private UI ownership can move independently of operations during the staged transfer', () => {
-  for (const privateOwner of ['', 'alexj11324', 'aspectly-labs']) {
-    for (const uiOwner of ['', 'alexj11324', 'aspectly-labs']) {
-      const env = { MIKKA_PRIVATE_GITHUB_OWNER: privateOwner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-      assert.equal(privateMikkaRepository('mikka-hosted-ui', env), `${uiOwner || privateOwner || 'alexj11324'}/mikka-hosted-ui`)
-      assert.equal(privateMikkaRepository('mikka-cloud', env), `${privateOwner || 'alexj11324'}/mikka-cloud`)
-    }
+test('only the operations repository can be selected for private checkout', () => {
+  for (const owner of ['', 'alexj11324', 'aspectly-labs']) {
+    const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner }
+    assert.equal(privateMikkaRepository('mikka-cloud', env), `${owner || 'alexj11324'}/mikka-cloud`)
+    assert.throws(() => privateMikkaRepository('mikka-hosted-ui', env), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
   }
-  assert.throws(() => privateMikkaRepository('mikka-hosted-ui', { MIKKA_HOSTED_UI_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
+  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
 })

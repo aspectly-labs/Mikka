@@ -2,9 +2,8 @@ import type { DynamicModelContext } from 'eve'
 import { defineState } from 'eve/context'
 import { scopeFromAuth } from './scope'
 import { subscriptionCommand, subscriptionCommandModel } from './subscription-command'
-import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort } from '../model-routing'
 import type { DefinitionSnapshot } from '../agent-kit/definition'
-import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
+import { matchesSelectionScope, type HostedRuntimeSnapshot } from '../hosted-model-selection'
 import type { ScheduledRead } from '../schedules/contract'
 
 // The turn.started hook selects the person's model and Bot capabilities.
@@ -23,10 +22,9 @@ export const turnRequest = defineState<{
  * — hosted model-gateway metering only, never the person's subscription or
  * API key — and skips Bot-runtime/policy resolution entirely. Called from the
  * turn.started hook. */
-export function eveFactoryTurnStarted(factory: { model: string; effort: string | null }, startIndex?: number) {
-  const effort = factory.effort && (MODEL_ROUTING_EFFORTS as readonly string[]).includes(factory.effort)
-    ? factory.effort as ModelRoutingEffort : undefined
-  turnModel.update(() => ({ harness: 'ai_sdk', model: factory.model, ...(effort ? { effort } : {}) }))
+export function eveFactoryTurnStarted(factory: { model: string }, startIndex?: number) {
+  // A Factory plan has no provider capability evidence for its requested effort.
+  turnModel.update(() => ({ harness: 'ai_sdk', model: factory.model }))
   turnRequest.update(() => ({ scheduledRead: null, ...(startIndex !== undefined ? { startIndex } : {}) }))
 }
 
@@ -41,44 +39,30 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const scope = scopeFromAuth(ctx.session.auth.current)
   const runtime = turnModel.get()
   if (!runtime || runtime.harness !== 'ai_sdk' || !runtime.model) throw new Error('subscription_model_unavailable')
+  if (runtime.modelSelection !== undefined && runtime.modelSelection?.modelId !== runtime.model) throw new Error('subscription_model_unavailable')
+  if (runtime.modelSelection?.type === 'subscription' && !matchesSelectionScope(scope, runtime.modelSelection)) throw new Error('subscription_model_unavailable')
+  if (runtime.pro && (runtime.effort || (runtime.serviceTier && runtime.serviceTier !== 'standard') || runtime.modelSelection?.type === 'subscription'))
+    throw new Error('model_pro_unavailable')
   if (turnRequest.get().goal && ctx.turn) {
     const { assertEveGoalCanExecute } = await import('./goal-store')
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
   }
-  const { withModelEffort, withModelServiceTier } = await import('../model-effort')
+  const tier = ctx.session.parent || turnRequest.get().scheduledRead ? 'standard' : runtime.serviceTier
   if (!runtime.modelSelection) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    let hostedModel = withModelEffort(new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro), runtime.pro ? undefined : runtime.effort)
-    // Hosted Credits speed capability is verified server-side when freezing HostedRuntimeSnapshot.
-    if (runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast') {
-      hostedModel = withModelServiceTier(hostedModel, runtime.serviceTier)
-    }
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, tier === 'fast' || tier === 'ultrafast' ? tier : undefined, runtime.effort, runtime.pro)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
   }
-  const [{ SubscriptionWorkflowModel }, { streamingModel }] = await Promise.all([
-    import('../subscription-workflow-model'), import('./streaming-model'),
+  const [{ SubscriptionWorkflowModel }, { streamingModel }, { withModelOptions }, { modelRequestPolicy }] = await Promise.all([
+    import('../subscription-workflow-model'), import('./streaming-model'), import('../model-effort'), import('../subscription-service-tier'),
   ])
-  const basePolicy = runtime.pro && runtime.modelSelection.type === 'api_key' ? { apiKeyPro: true as const } : ctx.session.parent || turnRequest.get().scheduledRead || runtime.serviceTier === 'standard'
-    ? undefined
-    : runtime.serviceTier === 'ultrafast'
-      ? { codexServiceTier: 'ultrafast' as const, apiKeyServiceTier: 'ultrafast' as const }
-      : runtime.serviceTier === 'fast'
-        ? { codexServiceTier: 'priority' as const, claudeSpeed: 'fast' as const, apiKeyServiceTier: 'fast' as const }
-        : { codexServiceTier: 'priority' as const }
-  const daybreakPolicy = !runtime.cyberAccessProgram
-    ? undefined
-    : runtime.modelSelection.type === 'api_key'
-      ? { apiKeyCyberAccessProgram: runtime.cyberAccessProgram }
-      : runtime.modelSelection.route === 'codex_cpa'
-        ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
-        : undefined
-  const requestPolicy = basePolicy || daybreakPolicy ? { ...basePolicy, ...daybreakPolicy } : undefined
-  const model = withModelEffort(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), runtime.pro ? undefined : runtime.effort)
-  return runtime.nativeWebSearchBackend && typeof model !== 'string'
+  const requestPolicy = modelRequestPolicy(runtime.modelSelection, tier, runtime.cyberAccessProgram, runtime.pro)
+  const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.effort })
+  return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
     : model
 }

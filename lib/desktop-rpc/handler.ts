@@ -1,9 +1,8 @@
-import { boundedBytes } from '@mikka/protocol/bounded-json'
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { noteLogRpcAction } from '../request-log'
 import { decode, encode, DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION, UPDATE_REQUIRED } from './wire'
 import { desktopSameOriginRequest } from '../desktop-auth'
-import { RpcConflictError } from './conflict'
 
 export type DesktopAction = { args: z.ZodType; result?: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
 export type DesktopActions = Readonly<Record<string, DesktopAction>>
@@ -47,18 +46,6 @@ export function humanSessionHeaders(request: Request): Headers | null {
   return request.headers.has('authorization') ? desktopBearerHeaders(request) : request.headers.get('cookie') ? request.headers : null
 }
 
-async function body(request: Request): Promise<unknown> {
-  if (Number(request.headers.get('content-length')) > maxBytes) return null
-  if (!request.body) return null
-  try {
-    const bytes = await boundedBytes(request.body, maxBytes)
-    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
-  } catch {
-    // boundary-fallback: malformed JSON or aborted HTTP body maps to 400 desktop_rpc_request_invalid via requestSchema
-    return null
-  }
-}
-
 /** The transport calls only this closed registry; it never imports a caller
  * supplied module or uses Next's deploy-specific Server Action identifiers. */
 export type RpcDispatchOptions<Session> = {
@@ -72,14 +59,16 @@ export type RpcDispatchOptions<Session> = {
 export async function dispatchRpc<Session>(options: RpcDispatchOptions<Session>, request: Request, session: Session, vary = 'Authorization'): Promise<Response> {
     const failure = (status: number, code: string, version?: number) => rpcFailure(status, code, version, vary)
     if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return failure(415, 'desktop_rpc_request_invalid')
-    const parsed = requestSchema.safeParse(await body(request))
+    let rawBody: unknown
+    try { rawBody = await boundedJson(request, maxBytes) } catch { return failure(400, 'desktop_rpc_request_invalid') }
+    const parsed = requestSchema.safeParse(rawBody)
     if (!parsed.success) return failure(400, 'desktop_rpc_request_invalid')
     const input = parsed.data
     const headerVersion = request.headers.get('x-mikka-desktop-protocol')
     if (![DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION].includes(input.version as 0 | 1)
       || (headerVersion !== null && headerVersion !== String(input.version))) return failure(426, UPDATE_REQUIRED)
     if (!Object.hasOwn(options.actions, input.action)) {
-      // An action this build no longer has: the page is older than the server (lib/app-build.ts ACTION_NOT_FOUND_HEADER).
+      // The web fetch handler retires requests from a page that still calls this removed action.
       const response = failure(404, 'desktop_rpc_action_unknown', input.version)
       response.headers.set('x-mikka-action-not-found', '1')
       return response
@@ -95,7 +84,6 @@ export async function dispatchRpc<Session>(options: RpcDispatchOptions<Session>,
         const result = await invokeDesktopAction(action, validated.data as never[])
         return Response.json({ version: input.version, ok: true, result: encode(result) }, { headers: { ...noStore, Vary: vary } })
       } catch (error) {
-        if (error instanceof RpcConflictError) return failure(409, error.code, input.version)
         const response = options.error?.(error) ?? { status: 500, code: 'desktop_rpc_failed' }
         return failure(response.status, response.code, input.version)
       }

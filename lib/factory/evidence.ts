@@ -1,14 +1,20 @@
 import { factoryFlowVersion } from './contract'
-import { repositoryExecutionMatches } from './execution-receipt'
+import { executionMatchesCandidate } from './execution-receipt'
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture';
+import type { RunReport } from '@mikka/protocol/run';
 import {
   evidenceSchema,
   FactoryError,
   type FactoryEvidence,
 } from "./approval-contract";
 import type { FactoryApprovalStore, FactoryCandidate, FactoryTask } from "./approval-dependencies";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { agentRuns as runs, runCaptures, runCaptureSteps, runChunks } from "../db/schema";
+import type { FactoryAttempt } from "./store";
+import { JSONB_UUID_PATTERN } from "../primitives/jsonb-predicates";
 import { maskCredentials } from "../secrets/mask";
 import { completedRecoveryEvidence, readDeliverableSnapshotReceipt } from './deliverable-snapshot';
 
@@ -21,8 +27,8 @@ export const factoryEvidenceBlockReason = (code: string) => code === FACTORY_PUB
 /** The producer's stored media, never a reviewer capture, text claim or an old
  * candidate's evidence. Upload completion owns byte validation and storage. */
 export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'candidateId'>,
-  /** Only the store's private completed-run recovery authority supplies this,
-   * before its immutable owner receipt is written in the same transaction. */
+  /** The store supplies the locked producer before recording its finish or
+   * immutable recovery receipt in the same transaction. */
   completedProducer?: { runId: string; sessionId: string }): Promise<boolean> {
   if (!task.candidateId) return false;
   const { rows: [producer] } = await tx.query(`SELECT c.*,r.report,r."sessionId",
@@ -34,11 +40,7 @@ export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<Factor
       AND r."startedAt" IS NOT NULL AND r."finishedAt" IS NOT NULL
       AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id AND a.stage='execute') FOR SHARE OF c,r`,
   [task.candidateId, task.id, task.userId, task.issueId]);
-  if (!producer || (producer.kind === 'report'
-    ? !/^[a-f0-9]{40}$/.test(producer.sha ?? '') || producer.report?.sourceCommit !== producer.sha
-    : producer.kind === 'deliverable'
-      ? producer.sha !== null || !/^[a-f0-9]{40}$/.test(producer.report?.sourceCommit ?? '')
-      : !repositoryExecutionMatches(producer.report, producer.sha))) return false;
+  if (!producer || !executionMatchesCandidate(producer.report, producer)) return false;
   if (!producer.sessionMatches && !(completedProducer && completedProducer.runId === producer.runId && completedProducer.sessionId === producer.sessionId)) {
     const recovered = await recoveredExecutionEvidence(tx, task, producer);
     if (!recovered || recovered.sessionId !== producer.sessionId) return false;
@@ -142,96 +144,89 @@ export function redactArtifact(value: unknown): unknown {
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/g, "$1[REDACTED]@");
 }
 
-/** Access only existing artifacts. A URL/model claim cannot create evidence. */
-export async function readFactoryArtifact(
-  tx: PoolClient,
-  task: FactoryTask,
-  ref: FactoryEvidence,
-) {
-  const {
-    rows: [run],
-  } = await tx.query(
-    'SELECT id,"sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE',
-    [ref.runId, task.userId, task.issueId],
-  );
-  if (
-    !run ||
-    run.status !== "succeeded" ||
-    run.stopRequestedAt ||
-    !run.sessionId ||
-    run.sessionId !== ref.sessionId ||
-    !run.startedAt ||
-    !run.finishedAt
-  )
+const artifactId = new RegExp(JSONB_UUID_PATTERN);
+
+/** Lock only the referenced sources of this attempt. Resolve them in receipt
+ * order so duplicates and the first failing reference survive batching. */
+async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: FactoryCandidate,
+  attempt: Pick<FactoryAttempt, "stage" | "evidence"> & Pick<FactoryEvidence, "runId" | "sessionId">) {
+  if (!attempt.evidence.length) throw new FactoryError("factoryEvidenceRequired");
+  const db = drizzle(tx);
+  const [run] = await db.select({
+    id: runs.id, report: sql<RunReport | null>`${runs.report}`, stopReason: runs.stopReason, sessionId: runs.sessionId,
+    status: runs.status, stopRequestedAt: runs.stopRequestedAt, startedAt: runs.startedAt, finishedAt: runs.finishedAt,
+  }).from(runs).where(and(eq(runs.id, attempt.runId), eq(runs.userId, task.userId), eq(runs.issueId, task.issueId))).for("share");
+  if (!run || run.status !== "succeeded" || run.stopRequestedAt || !run.sessionId ||
+      run.sessionId !== attempt.sessionId || !run.startedAt || !run.finishedAt)
     throw new FactoryError("factoryEvidenceMismatch");
-  let raw: unknown;
-  let sourceTime: Date = run.finishedAt;
-  let capture: FactoryCaptureEvidence | undefined;
-  if (
-    ref.kind === "report" &&
-    ref.artifact === `run-report:${run.id}` &&
-    run.report
-  )
-    raw = run.report;
-  else if (
-    ref.kind === "log" &&
-    /^run-chunk:[a-f0-9-]{36}$/.test(ref.artifact)
-  ) {
-    const {
-      rows: [chunk],
-    } = await tx.query(
-      'SELECT chunk,"createdAt" FROM run_chunks WHERE id=$1 AND "runId"=$2 FOR SHARE',
-      [ref.artifact.slice(10), run.id],
-    );
-    if (!chunk) throw new FactoryError("factoryArtifactMissing");
-    raw = chunk.chunk;
-    sourceTime = chunk.createdAt;
-  } else if (
-    (ref.kind === "screenshot" || ref.kind === "video") &&
-    CAPTURE_ARTIFACT.test(ref.artifact)
-  ) {
-    // Screenshots and recordings are the run's own captures (run_captures),
-    // never a second copy and never a URL.
-    const {
-      rows: [row],
-    } = await tx.query(
-      `SELECT id,kind,"contentType",title,size,"durationMs","updatedAt" FROM run_captures
-        WHERE id=$1 AND "runId"=$2 AND "userId"=$3 AND ("issueId" IS NULL OR "issueId"=$4) AND status='ready' FOR SHARE`,
-      [ref.artifact.slice(CAPTURE_PREFIX.length), run.id, task.userId, task.issueId],
-    );
-    if (!row)
-      throw new FactoryError("factoryArtifactMissing");
-    if (row.kind !== (ref.kind === "screenshot" ? "image" : "video"))
-      throw new FactoryError("factoryEvidenceMismatch");
-    capture = {
-      captureId: row.id as string,
-      contentType: row.contentType as string,
-      title: row.title as string,
-      size: (row.size as number | null) ?? 0,
-      durationMs: (row.durationMs as number | null) ?? null,
-    };
-    raw = { ...capture };
-    if (row.kind === "video") {
-      const { rows: steps } = await tx.query(
-        `SELECT "atMs",label FROM run_capture_steps WHERE "captureId"=$1 AND "userId"=$2 ORDER BY "atMs","createdAt" LIMIT 200`,
-        [row.id, task.userId],
-      );
-      capture.steps = steps.map((step) => ({ atMs: step.atMs as number, label: step.label as string }));
+  if (attempt.stage === "execute" && (run.stopReason !== "submitted" ||
+      (candidate.kind === "deliverable" ? candidate.sha !== null : !executionMatchesCandidate(run.report, candidate))))
+    throw new FactoryError("factoryEvidenceMismatch");
+
+  const chunkIds: string[] = [], captureIds: string[] = [];
+  const refs: FactoryEvidence[] = [];
+  let failure: "factoryEvidenceMismatch" | "factoryArtifactMissing" | undefined;
+  // Don't wait on a later writer after a known error. Earlier sources still take precedence.
+  for (const value of attempt.evidence) {
+    const ref = evidenceSchema.safeParse(value).data;
+    if (!ref || ref.candidateId !== candidate.id || ref.sha !== candidate.sha || ref.environment !== candidate.environment ||
+        ref.runId !== attempt.runId || ref.sessionId !== attempt.sessionId) {
+      failure = "factoryEvidenceMismatch";
+      break;
     }
-    sourceTime = row.updatedAt;
-  } else {
-    // Only existing, access controlled artifacts. Arbitrary URLs never count.
-    throw new FactoryError("factoryArtifactMissing");
+    if (ref.kind === "report" && ref.artifact === `run-report:${run.id}` && run.report) {
+      if (Date.parse(ref.recordedAt) < run.finishedAt.getTime()) failure = "factoryEvidenceMismatch";
+    } else {
+      const id = ref.kind === "log" && ref.artifact.startsWith("run-chunk:") ? ref.artifact.slice("run-chunk:".length)
+        : ref.kind === "screenshot" || ref.kind === "video" ? captureIdOf(ref.artifact) : null;
+      if (!id || !artifactId.test(id)) failure = "factoryArtifactMissing";
+      else (ref.kind === "log" ? chunkIds : captureIds).push(id);
+    }
+    if (failure) break;
+    refs.push(ref);
   }
-  if (new Date(ref.recordedAt).getTime() < sourceTime.getTime())
-    throw new FactoryError("factoryEvidenceMismatch");
-  return {
-    raw,
-    capture,
-    sourceTime: sourceTime.toISOString(),
-    startedAt: run.startedAt.toISOString(),
-    finishedAt: run.finishedAt.toISOString(),
-  };
+
+  const chunks = chunkIds.length ? await db.select({
+    id: runChunks.id, chunk: sql<unknown>`${runChunks.chunk}`, createdAt: runChunks.createdAt,
+  }).from(runChunks).where(and(inArray(runChunks.id, chunkIds), eq(runChunks.runId, run.id))).for("share") : [];
+  const logs = new Map(chunks.map(row => [`run-chunk:${row.id}`, row]));
+  const captures = captureIds.length ? await db.select({
+    captureId: runCaptures.id, kind: runCaptures.kind, contentType: runCaptures.contentType, title: runCaptures.title,
+    size: sql<number>`COALESCE(${runCaptures.size},0)`, durationMs: runCaptures.durationMs, updatedAt: runCaptures.updatedAt,
+    steps: sql<FactoryCaptureEvidence["steps"]>`ARRAY(
+      SELECT json_build_object('atMs',s."atMs",'label',s.label) FROM ${runCaptureSteps} s
+      WHERE ${runCaptures}.kind='video' AND s."captureId"=${runCaptures}.id AND s."userId"=${task.userId}
+      ORDER BY s."atMs",s."createdAt" LIMIT 200)`,
+  }).from(runCaptures).where(and(inArray(runCaptures.id, captureIds), eq(runCaptures.runId, run.id),
+    eq(runCaptures.userId, task.userId), or(isNull(runCaptures.issueId), eq(runCaptures.issueId, task.issueId)),
+    eq(runCaptures.status, "ready"))).for("share") : [];
+  const media = new Map(captures.map(row => [captureArtifact(row.captureId), row]));
+
+  const { startedAt, finishedAt } = run;
+  const sources = refs.map(ref => {
+    let raw: unknown = run.report, sourceTime = finishedAt;
+    let capture: FactoryCaptureEvidence | undefined;
+    if (ref.kind === "log") {
+      const chunk = logs.get(ref.artifact);
+      if (!chunk) throw new FactoryError("factoryArtifactMissing");
+      raw = chunk.chunk;
+      sourceTime = chunk.createdAt;
+    } else if (ref.kind === "screenshot" || ref.kind === "video") {
+      const row = media.get(ref.artifact);
+      if (!row) throw new FactoryError("factoryArtifactMissing");
+      const { kind, updatedAt, steps, ...metadata } = row;
+      if (kind !== (ref.kind === "screenshot" ? "image" : "video"))
+        throw new FactoryError("factoryEvidenceMismatch");
+      raw = metadata;
+      capture = kind === "video" ? { ...metadata, steps } : metadata;
+      sourceTime = updatedAt;
+    }
+    if (ref.kind !== "report" && Date.parse(ref.recordedAt) < sourceTime.getTime()) throw new FactoryError("factoryEvidenceMismatch");
+    return { ref, raw, capture, sourceTime: sourceTime.toISOString(),
+      startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString() };
+  });
+  if (failure) throw new FactoryError(failure);
+  return sources;
 }
 
 const CAPTURE_PREFIX = "run-capture:";
@@ -294,7 +289,7 @@ async function recoveredExecutionEvidence(tx: PoolClient, task: Pick<FactoryTask
     deliverableSnapshotSha: retained.snapshot.head, deliverableSnapshotTree: retained.snapshot.tree };
 }
 
-export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
+export async function approvalEvidence(tx: PoolClient, task: FactoryTask, requestedArtifact?: string) {
   const {
     rows: [candidate],
   } = await tx.query<FactoryCandidate & { runId: string }>(
@@ -338,46 +333,17 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
   )
     throw new FactoryError("factoryIndependentEvidenceRequired");
   const artifacts = [];
+  const evidence: FactoryEvidence[] = [];
   // Screenshots and recordings, shown to the reviewer. Approval binds the
   // candidate commit (a new commit voids it); like Factory.ai, Warp, Devin
   // and Codex, it does not bind capture files, so these stay out of the
   // manifest the evidence digest covers.
   const captures = [];
   const shown = [];
+  let selected;
   for (const attempt of latest) {
-    if (!attempt.evidence.length)
-      throw new FactoryError("factoryEvidenceRequired");
-    for (const value of attempt.evidence) {
-      const parsed = evidenceSchema.safeParse(value);
-      if (!parsed.success) throw new FactoryError("factoryEvidenceMismatch");
-      const ref = parsed.data;
-      if (
-        ref.candidateId !== candidate.id ||
-        ref.sha !== candidate.sha ||
-        ref.environment !== candidate.environment ||
-        ref.runId !== attempt.runId ||
-        ref.sessionId !== attempt.sessionId
-      )
-        throw new FactoryError("factoryEvidenceMismatch");
-      const source = await readFactoryArtifact(tx, task, ref);
-      if (attempt.stage === "execute") {
-        const {
-          rows: [run],
-        } = await tx.query(
-          'SELECT report,"stopReason" FROM agent_runs WHERE id=$1',
-          [ref.runId],
-        );
-        if (
-          run.stopReason !== "submitted" ||
-          (candidate.kind === 'report'
-            ? run.report?.sourceCommit !== candidate.sha
-            : candidate.kind === 'deliverable'
-              ? candidate.sha !== null
-              : !repositoryExecutionMatches(run.report,candidate.sha))
-        )
-          throw new FactoryError("factoryEvidenceMismatch");
-      }
-      const { raw, capture, ...timestamps } = source;
+    const sources = await attemptArtifacts(tx, task, candidate, attempt);
+    for (const { ref, raw, capture, ...timestamps } of sources) {
       // `sha256` is the digest of the record read back, as for every entry;
       // for a capture that is its metadata, never the file.
       const entry = {
@@ -397,7 +363,10 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
         shown.push(shownCapture);
         continue;
       }
+      if (!selected && ref.artifact === requestedArtifact)
+        selected = { ...ref, raw: redactArtifact(raw), capture, ...timestamps, sourceSha256: entry.sha256 };
       artifacts.push(entry);
+      evidence.push(ref);
       shown.push(entry);
     }
   }
@@ -413,26 +382,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
     /** What the reviewer sees: the manifest's entries plus the run-capture ones, in order. */
     view: { ...manifest, artifacts: shown },
     captures,
-    evidence: artifacts.map(
-      ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }) => ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }),
-    ),
+    evidence,
+    selected,
   };
 }

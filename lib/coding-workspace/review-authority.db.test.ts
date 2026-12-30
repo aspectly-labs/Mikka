@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
@@ -40,7 +40,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   const checkout = async (userId: string, workspaceId: string, taskId: string, sponsored = false) => {
     const botId = await seedBot(pool, workspaceId, userId), agentId = await seedAgent(pool, userId)
     const deviceId = randomUUID(), repoId = randomUUID(), deviceTokenId = randomUUID(), runId = randomUUID()
-    const remoteKey = 'v2/github.com/mikka-ci/review-fixture', sandboxId = sponsored ? 'a'.repeat(64) : `synthetic-${randomUUID()}`, worktreePath = sponsored ? `/workspace/worktrees/${runId}` : `/home/user/.mikka/worktrees/${runId}`
+    const remoteKey = 'v2/github.com/mikka-ci/review-fixture', sandboxId = sponsored ? randomBytes(32).toString('hex') : `synthetic-${randomUUID()}`, worktreePath = sponsored ? `/workspace/worktrees/${runId}` : `/home/user/.mikka/worktrees/${runId}`
     await pool.query('INSERT INTO devices(id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES($1,$2,\'Review fixture\',\'cloud\',true,now(),now())', [deviceId, userId])
     await pool.query('INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl") VALUES($1,$2,$3,$4,\'https://github.com/mikka-ci/review-fixture.git\')', [repoId, deviceId, userId, remoteKey])
     await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") VALUES($1::uuid,$2,$1::text,$3,$4,now()+interval \'1 hour\')', [deviceTokenId, userId, deviceId, workspaceId])
@@ -340,7 +340,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   })
 
   const { beginReviewSession, readReviewSession, closeReviewSession, revokeReviewSession,
-    revokeReviewSessions, reconcileReviewSessions, expireReviewSessions, reviewSessionTransport } = await import('./review-sessions')
+    drainRevokedReviewSessions, revokeReviewSessions, reconcileReviewSessions, expireReviewSessions, reviewSessionTransport } = await import('./review-sessions')
   const { resumeReviewMachine } = await import('./review-machine')
   const { TerminalError } = await import('@mikka/protocol/coding-terminal')
   type Kind = 'terminal' | 'preview'
@@ -354,6 +354,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
     await beforeClose?.()
     closeCalls.push({ kind, ids, sandboxId: target.sandboxId, expiresAt })
     if (failingKinds.has(kind)) throw new Error('synthetic close acknowledgement unavailable')
+    if (target.sponsored) return { checkpoint: { id: randomUUID(), instanceId: target.sandboxId, sha256: 'a'.repeat(64) } }
   })
   const grant = (f: Fixture, kind: Kind = 'terminal', session = f.session, expiresAt?: string) =>
     resolve(pool, pool, session, f.taskId, {}, async (authority, client) => ({ authority,
@@ -508,7 +509,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.equal(reviewJobs.length, 1, 'one exact-run wake follows the committed binding')
     await reviewJobs.shift()!()
   }
-  const checkerBinding = async (f: Fixture, stage: 'review' | 'verify' | 'monitor') => {
+  const checkerBinding = async (f: Fixture, stage: 'review' | 'verify') => {
     const taskId = randomUUID(), attemptId = randomUUID(), eventId = randomUUID(), client = await pool.connect()
     try {
       await client.query('BEGIN')
@@ -640,7 +641,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('a reader waiting on Run SHARE rechecks a committed late checker binding after the lock', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const binding = await checkerBinding(f, 'monitor'), writer = await pool.connect()
+    const binding = await checkerBinding(f, 'review'), writer = await pool.connect()
     let pending: Promise<PromiseSettledResult<Awaited<ReturnType<typeof read>>>[]> | undefined
     reviewJobs.length = 0
     try {
@@ -856,6 +857,37 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.deepEqual(closeCalls.map(call => call.kind), ['terminal'])
     assert.equal((await leaseRow(preview.lease.id)).expiresAt.toISOString(), preview.lease.expiresAt)
   })
+  await leaseTest('an old sponsored review cannot clear a replacement or a later recovery claim', async () => {
+    const saved = process.env
+    process.env = { ...saved, MIKKA_TASK_MACHINE_BRIDGE_TOKEN: 'synthetic-fixture-only' }
+    delete process.env.MIKKA_CLOUDFLARE_TASKS_DISABLED
+    try {
+      const f = await fixture(true), { lease } = await grant(f)
+      const claim = { reconcileId: randomUUID(), reconcileUntil: Date.now() + 60_000 }
+      const machine = async () => (await pool.query('SELECT state,lifecycle FROM thread_machines WHERE "runId"=$1', [f.runId])).rows[0]
+      beforeClose = async () => {
+        beforeClose = undefined
+        await drainRevokedReviewSessions(pool, [lease.id])
+        const current = await machine()
+        assert.equal(current.state, 'paused')
+        assert.equal(current.lifecycle.sponsoredPreparedCheckpoint.instanceId, f.sandboxId)
+        await pool.query('UPDATE thread_machines SET lifecycle=$2 WHERE "runId"=$1', [f.runId, claim])
+      }
+      assert.equal((await revokeReviewSessions(pool, { leaseIds: [lease.id] }, 'run_control')).pending, 0)
+      assert.deepEqual((await machine()).lifecycle, claim)
+      assert.equal(await leaseRow(lease.id), undefined)
+
+      const other = await fixture(true), old = await grant(other)
+      await pool.query(`UPDATE thread_machines SET epoch=epoch+1,"operationId"=$2,lifecycle=$3 WHERE "runId"=$1`,
+        [other.runId, randomUUID(), claim])
+      await pool.query('DELETE FROM "session" WHERE id=$1', [other.session.session.id])
+      await revokeReviewSessions(pool, { leaseIds: [old.lease.id] }, 'run_control')
+      assert.equal(await leaseRow(old.lease.id), undefined)
+      const { rows: [replacement] } = await pool.query('SELECT state,lifecycle FROM thread_machines WHERE "runId"=$1', [other.runId])
+      assert.deepEqual(replacement, { state: 'running', lifecycle: claim })
+    } finally { process.env = saved }
+  })
+
   await leaseTest('deleting a source preserves its remote-close target until acknowledged', async () => {
     const f = await fixture(), current = await grant(f)
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [f.runId])
@@ -900,6 +932,58 @@ test('task review: current owner, session, tenant and immutable physical checkou
     await closeReviewSession(terminal.authority, { kind: 'terminal', id: terminal.lease.id }, pool)
     assert.equal(await leaseRow(terminal.lease.id), undefined)
     assert.ok(await leaseRow(preview.lease.id))
+  })
+  await t.test('read-only membership tx rolls back without committing or masking committed result / ReviewAuthorityError', async () => {
+    const f = await fixture()
+    const statements: string[] = []
+    const releasedWith: unknown[] = []
+    let failRollback = false
+    const membershipProxy = {
+      connect: async () => {
+        const client = await pool.connect()
+        const origQuery = client.query.bind(client)
+        const origRelease = client.release.bind(client)
+        return new Proxy(client, {
+          get(target, prop) {
+            if (prop === 'query') return (...args: unknown[]) => {
+              const sqlText = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text ?? ''
+              statements.push(sqlText.trim().toUpperCase())
+              if (failRollback && sqlText.trim().toUpperCase() === 'ROLLBACK') {
+                return Promise.reject(new Error('synthetic membership rollback failure'))
+              }
+              return Reflect.apply(origQuery, target, args)
+            }
+            if (prop === 'release') return (err?: Error | boolean) => {
+              releasedWith.push(err)
+              return origRelease(err)
+            }
+            const value = Reflect.get(target, prop, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      },
+    } as unknown as Pool
+
+    // Happy path: membership runs BEGIN ... ROLLBACK and never COMMIT.
+    const ok = await resolve(pool, membershipProxy, f.session, f.taskId, {})
+    assert.equal(ok.runId, f.runId)
+    assert.ok(statements.includes('BEGIN'))
+    assert.ok(statements.includes('ROLLBACK'))
+    assert.equal(statements.includes('COMMIT'), false, 'read-only membership tx must never COMMIT')
+    assert.equal(releasedWith.at(-1), undefined)
+
+    // Rollback failure after database commits: committed result still returns and dirty membership connection is discarded.
+    failRollback = true
+    const committed = await resolve(pool, membershipProxy, f.session, f.taskId, {}, async authority => ({ committedRunId: authority.runId }))
+    assert.deepEqual(committed, { committedRunId: f.runId })
+    assert.ok(releasedWith.at(-1) instanceof Error, 'failed rollback must discard the membership connection')
+
+    // Rollback failure after ReviewAuthorityError: original ReviewAuthorityError is preserved, not masked.
+    await assert.rejects(
+      () => resolve(pool, membershipProxy, f.session, f.taskId, { bindingId: '0'.repeat(64) }),
+      (error: unknown) => error instanceof ReviewAuthorityError && error.code === 'review_binding_changed',
+    )
+    assert.ok(releasedWith.at(-1) instanceof Error)
   })
   assert.equal(external, 0)
 })

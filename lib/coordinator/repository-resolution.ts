@@ -45,7 +45,7 @@ async function listFor(userId: string, list: RepositoryLister): Promise<Awaited<
 }
 
 /** One repository a name could mean, with what it says it is, for the Coordinator to judge against the person's words. */
-export type RepositoryCandidate = { fullName: string; description: string | null; homepage: string | null; usedByThisWorkspace: boolean }
+type RepositoryCandidate = { fullName: string; description: string | null; homepage: string | null; usedByThisWorkspace: boolean }
 
 type Resolution =
   | { repo: string }
@@ -57,8 +57,8 @@ type Resolution =
  * The repositories (owner/repo) the person's threads in this task's workspace already work in. It only
  * orders the candidates and marks them; it never chooses one, and never adds an unauthorized repository.
  */
-export type RepositoryContext = { used: readonly string[] }
-export type RepositoryContextSource = (userId: string, issueId: string) => Promise<RepositoryContext>
+type RepositoryContext = { used: readonly string[] }
+type RepositoryContextSource = (userId: string, issueId: string) => Promise<RepositoryContext>
 
 /** Candidates in the order to show them: those this workspace already uses first, else as matched. */
 function candidatesOf(repositories: readonly Repository[], context: RepositoryContext | null): RepositoryCandidate[] {

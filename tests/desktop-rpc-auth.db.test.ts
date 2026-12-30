@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { encode, decode } from '../lib/desktop-rpc/wire'
-import { withDesktopSession, safeDesktopSession } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession, safeDesktopSession } from '../lib/desktop-rpc/session'
 import { withBasePath } from '../lib/base-path'
 import { DESKTOP_SESSION_CACHE_HEADER, validDesktopSessionCache } from '../lib/desktop-rpc/session-cache'
 
@@ -52,7 +52,7 @@ test('native RPC verifies real bearer sessions, tenant membership, expiry and on
     }
     const rpc = createDesktopRpc({
       authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-      scope: withDesktopSession,
+      scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
       actions: {
         'desktop.session': { args: z.tuple([]), invoke: async () => safeDesktopSession((await auth.api.getSession({ headers: new Headers() }))!) },
         // Uses the same real membership row/active-status boundary as workspace actions.
@@ -92,7 +92,6 @@ test('native RPC verifies real bearer sessions, tenant membership, expiry and on
     await t.test('the bundled exchange consumes PKCE and OTT once, returning the actual session bearer', async () => {
       mocks.push(mock.module(new URL('../lib/auth.ts', import.meta.url).href, { namedExports: { auth } }))
       mocks.push(mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: database, db: drizzle(database, { schema }) } }))
-      mocks.push(mock.module(new URL('../lib/request-log.ts', import.meta.url).href, { namedExports: { noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler } }))
       const { POST } = await import('../app/api/desktop/exchange/route')
       const create = async () => {
         const state = randomBytes(24).toString('base64url'), verifier = randomBytes(32).toString('base64url'), code = randomBytes(32).toString('base64url')

@@ -13,6 +13,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { modelId, ownRunIdentity, ownSubscription, subscriptionOptions } from './model-order-cases.mjs'
 import { readRuntimeTiming, runtimeEvidence } from './cloud-startup-evidence.mjs'
 import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
 import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalFallbackPolicy } from './personal-workspace.mjs'
@@ -20,7 +21,6 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { OWNED_CODEX_ACTOR, isOwnedCodexEmail, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MODELS = { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' }
 const ROUTES = { claude_code: 'claude_code_cli', codex: 'codex_cli' }
 const REPOSITORY = 'alexj11324/Mikka-handoff'
 const TERMINAL = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled'])
@@ -34,14 +34,14 @@ const PREPARATION_PHASES = new Set([...STARTUP_PHASES, 'daemon.adapter.cli_init.
 const sha = value => createHash('sha256').update(value).digest('hex')
 const fail = (code, cause) => { throw new Error(`startup_${code}`, cause ? { cause } : undefined) }
 export const STARTUP_FAILURE_PHASES = Object.freeze(['unknown', 'build_pin', 'sign_in', 'session_identity', 'workspace_identity',
-  'team_selection', 'workspace_selection', 'personal_selection', 'personal_readiness', 'bot_create', 'bot_identity', 'timing_configuration', 'profile_selection', 'model_order', 'profile_create', 'profile_validation',
+  'team_selection', 'workspace_selection', 'personal_selection', 'personal_readiness', 'bot_create', 'bot_identity', 'timing_configuration', 'profile_selection', 'profile_create', 'profile_validation',
   'chat_model_selection', 'issue_create', 'coordinator_submit', 'coordinator_stream', 'thread_lookup', 'coordinator_stop',
-  'subscription_proof', 'bootstrap_publication', 'execution_watch', 'execution_receipt', 'task_review', 'cleanup'])
+  'subscription_proof', 'execution_watch', 'execution_receipt', 'task_review', 'cleanup'])
 // These are driver-owned codes, never a prefix rule accepting arbitrary error
 // messages. The candidate validator independently projects this same contract.
 export const STARTUP_FAILURE_CODES = Object.freeze([
   'aborted', 'action_refused', 'api_refused', 'bot_create_failed', 'bot_invalid', 'build_changed', 'build_mismatch', 'build_missing',
-  'bootstrap_publication_failed', 'candidate_target_invalid', 'cleanup_machine_unconfirmed', 'cleanup_scope_mismatch', 'cleanup_terminal_timeout', 'client_required',
+  'candidate_target_invalid', 'cleanup_machine_unconfirmed', 'cleanup_scope_mismatch', 'cleanup_terminal_timeout', 'client_required',
   'coordinator_stream_invalid', 'coordinator_stream_too_large', 'coordinator_stream_unavailable', 'daemon_startup_timing_incomplete',
   'diagnostic_bot_required', 'dispatch_not_new', 'dispatch_not_observed', 'dispatch_refused', 'dispatch_run_missing', 'dispatch_timings_required',
   'ended_before_execution_proof', 'execution_device_mismatch', 'execution_timeout', 'factory_list_invalid', 'failed',
@@ -333,19 +333,20 @@ export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, re
 
 /** The case's Bot chat takes the account's own subscription model: a
  * subscription serves its owner only (decision 2026-11-17). */
-export async function chooseOwnChatModel(client, botId, harness) {
+export async function chooseOwnChatModel(client, botId, harness, candidate) {
   const provider = harness === 'codex' ? 'codex' : 'claude'
   const menu = await client.rpc('execution-settings.getBotModelMenu', [botId])
-  const matches = (menu.groups ?? []).filter(group => group.kind === 'subscription' && group.provider === provider && group.owner === undefined)
-    .flatMap(group => group.options ?? [])
-    .filter(option => option.provider === provider && option.modelId === MODELS[harness] && UUID.test(option.id ?? ''))
-  assert(matches.length === 1, 'own_chat_model_ambiguous')
-  const chosen = await client.rpc('execution-settings.chooseBotModel', [botId, matches[0].id]), current = chosen.current
+  const matches = subscriptionOptions(menu, provider, candidate)
+  const selected = matches[0]
+  assert(selected && matches.filter(option => option.modelId === selected.modelId).length === 1, 'own_chat_model_ambiguous')
+  const chosen = await client.rpc('execution-settings.chooseBotModel', [botId, selected.id]), current = chosen.current
   // A successful choice creates a bot binding; catalogue de-duplication
   // may expose that clone's ID on readback.
   assert(current?.kind === 'subscription' && current.chosen === true && UUID.test(current.id ?? '') && current.fallback === undefined
-    && current.provider === provider && current.modelId === MODELS[harness]
+    && current.provider === provider && current.modelId === selected.modelId
+    && current.route?.source === 'subscription' && current.route.connectionId === selected.route.connectionId
     && (current.available === true || current.availability === 'checking'), 'own_chat_model_unavailable')
+  return current
 }
 
 async function verifyTaskFormIssue(client, scope, title, id) {
@@ -465,7 +466,7 @@ function readStartupTiming(value, record, names = STARTUP_PHASES) {
   const duration = number => Number.isFinite(number) && number >= 0 && number <= 3_600_000
   const outcome = text => text === 'ok' || text === 'error'
   if (value?.version !== 1 || !/^[a-f0-9]{16}$/.test(value.runIdHash ?? '') || value.runIdHash !== record.runIdHash
-    || value.harness !== record.harness || !Object.hasOwn(MODELS, value.harness) || !outcome(value.outcome)
+    || value.harness !== record.harness || !Object.hasOwn(ROUTES, value.harness) || !outcome(value.outcome)
     || !Number.isSafeInteger(value.startedAt) || value.startedAt <= 0 || !Number.isSafeInteger(value.endedAt) || value.endedAt < value.startedAt
     || !duration(value.ms) || typeof value.truncated !== 'boolean' || !Array.isArray(value.phases) || value.phases.length > 64) return null
   const phases = []
@@ -492,15 +493,12 @@ function readRepositoryTiming(value, record) {
 }
 
 function readPreparationTiming(value, record, stage) {
-  if (!['prepared_agent_start', 'bootstrap_claude_start', 'bootstrap_codex_initialize'].includes(value?.source) ||
-    value.harness !== (value.source === 'bootstrap_codex_initialize' ? 'codex' : 'claude_code') || !stage) return null
+  if (value?.source !== 'prepared_agent_start' || value.harness !== 'claude_code' || !stage) return null
   const timing = readStartupTiming(value, record, PREPARATION_PHASES)
   // The task-owned Promise starts before the stage joins it and settles before
   // that join returns. Never rebase its earlier intervals onto the stage root.
   if (!timing || timing.startedAt > stage.startedAt || timing.endedAt > stage.endedAt) return null
-  if (value.source === 'bootstrap_claude_start' && !['oauth_environment', 'ordinary_path', 'unverified'].includes(value.claimAuthentication)) return null
-  if (value.source === 'bootstrap_claude_start' && !['oauth_environment', 'oauth_descriptor', 'non_api_key_unspecified', 'unknown'].includes(value.observedAuthSource)) return null
-  return { ...timing, source: value.source, ...(value.source === 'bootstrap_claude_start' ? { claimAuthentication: value.claimAuthentication, observedAuthSource: value.observedAuthSource } : {}) }
+  return { ...timing, source: value.source }
 }
 
 /** Both start paths require actual successful CLI initialization. A provided
@@ -508,70 +506,15 @@ function readPreparationTiming(value, record, stage) {
 export function hasStartupInitialization(record) {
   const stage = readStartupTiming(record.daemonStartupTiming, record)
   if (record.startupTimingStatus !== 'complete' || !stage || stage.truncated || stage.outcome !== 'ok') return false
-  const has = (timing, name) => timing.phases.some(phase => phase.name === name && phase.outcome === 'ok')
+  const initialized = (timing, name) => {
+    const phases = timing.phases.filter(phase => phase.name === name)
+    return phases.length === 1 && phases[0].outcome === 'ok'
+  }
   if (record.preparationTimingStatus === undefined || record.preparationTimingStatus === 'unavailable')
-    return record.daemonPreparationTiming === undefined && has(stage, 'daemon.adapter.cli_init')
+    return record.daemonPreparationTiming === undefined && initialized(stage, 'daemon.adapter.cli_init')
   const prepared = record.preparationTimingStatus === 'complete' && readPreparationTiming(record.daemonPreparationTiming, record, stage)
   return Boolean(prepared && !prepared.truncated && prepared.outcome === 'ok'
-    && (prepared.source !== 'bootstrap_claude_start' || (prepared.claimAuthentication === 'ordinary_path' || prepared.claimAuthentication === 'oauth_environment' && prepared.observedAuthSource === 'oauth_environment'))
-    && has(prepared, 'daemon.adapter.cli_init.prewarm') && has(prepared, 'daemon.adapter.cli_init'))
-}
-
-/** The template gate requires actual adoption. Production measurement keeps
- * recording ordinary fallback honestly through hasStartupInitialization. */
-export function bootstrapAdoptionEvidence(record) {
-  const stage = readStartupTiming(record.daemonStartupTiming, record)
-  const prepared = readPreparationTiming(record.daemonPreparationTiming, record, stage)
-  const source = record.harness === 'claude_code' ? 'bootstrap_claude_start' : 'bootstrap_codex_initialize'
-  if (record.startupTimingStatus !== 'complete' || record.preparationTimingStatus !== 'complete'
-    || !stage || !prepared || stage.truncated || prepared.truncated || stage.outcome !== 'ok' || prepared.outcome !== 'ok'
-    || prepared.source !== source || prepared.phases.some(phase => phase.outcome !== 'ok')
-    || ['daemon.adapter.cli_init.prewarm', 'daemon.adapter.cli_init'].some(name =>
-      prepared.phases.filter(phase => phase.name === name).length !== 1)
-    || (record.harness === 'claude_code' && (prepared.claimAuthentication !== 'oauth_environment'
-      || prepared.observedAuthSource !== 'oauth_environment'))) return null
-  return { version: 1, runIdHash: record.runIdHash, harness: record.harness, source,
-    preparationTiming: prepared, startupTiming: stage }
-}
-
-/** Failure-only projection of already observed data; it never authorizes adoption.
- * Reuse the strict readers so arbitrary chunk fields cannot reach an artifact. */
-export function bootstrapAdoptionDiagnostics(record) {
-  if (typeof record?.runIdHash !== 'string' || !/^[a-f0-9]{16}$/.test(record.runIdHash)
-    || typeof record.harness !== 'string' || !Object.hasOwn(MODELS, record.harness)) return null
-  const stage = readStartupTiming(record.daemonStartupTiming, record)
-  const prepared = readPreparationTiming(record.daemonPreparationTiming, record, stage)
-  const status = value => ['unavailable', 'invalid', 'incomplete', 'truncated', 'complete'].includes(value) ? value : 'unavailable'
-  const source = record.harness === 'claude_code' ? 'bootstrap_claude_start' : 'bootstrap_codex_initialize'
-  return {
-    version: 1, runIdHash: record.runIdHash, harness: record.harness,
-    startupTimingStatus: status(record.startupTimingStatus), preparationTimingStatus: status(record.preparationTimingStatus),
-    startupTiming: stage, preparationTiming: prepared,
-    adoptionChecks: {
-      startupTimingStatus: record.startupTimingStatus === 'complete',
-      preparationTimingStatus: record.preparationTimingStatus === 'complete',
-      startupReceipt: Boolean(stage), preparationReceipt: Boolean(prepared),
-      startupUntruncated: stage?.truncated === false, preparationUntruncated: prepared?.truncated === false,
-      startupOutcome: stage?.outcome === 'ok', preparationOutcome: prepared?.outcome === 'ok',
-      preparationSource: prepared?.source === source,
-      preparationPhases: Boolean(prepared?.phases.every(phase => phase.outcome === 'ok')),
-      prewarmPhaseCount: prepared?.phases.filter(phase => phase.name === 'daemon.adapter.cli_init.prewarm').length === 1,
-      cliInitPhaseCount: prepared?.phases.filter(phase => phase.name === 'daemon.adapter.cli_init').length === 1,
-      claimAuthentication: record.harness !== 'claude_code' || prepared?.claimAuthentication === 'oauth_environment',
-      observedAuthSource: record.harness !== 'claude_code' || prepared?.observedAuthSource === 'oauth_environment',
-    },
-  }
-}
-
-/** Re-check the bounded actual timing proof at each publication boundary. */
-export function readBootstrapAcceptance(value, record) {
-  if (value?.version !== 1 || value.runIdHash !== record.runIdHash || value.harness !== record.harness
-    || !/^[a-f0-9]{64}$/.test(value.bootstrapSha256 ?? '') || !/^[a-f0-9]{64}$/.test(value.hintSha256 ?? '')
-    || Object.keys(value).sort().join(',') !== 'bootstrapSha256,harness,hintSha256,preparationTiming,runIdHash,source,startupTiming,version') return null
-  const adopted = bootstrapAdoptionEvidence({ ...record, startupTimingStatus: 'complete', preparationTimingStatus: 'complete',
-    daemonStartupTiming: value.startupTiming, daemonPreparationTiming: value.preparationTiming })
-  return adopted && value.source === adopted.source ? { ...adopted,
-    bootstrapSha256: value.bootstrapSha256, hintSha256: value.hintSha256 } : null
+    && initialized(prepared, 'daemon.adapter.cli_init.prewarm') && initialized(prepared, 'daemon.adapter.cli_init'))
 }
 
 /** Only post-start provider output counts. Stage/usage/state/status and a bare
@@ -866,10 +809,10 @@ export async function subscriptionProof(client, record, scope, profile, { profil
   // A subscription serves its owner only (decision 2026-11-17): every case runs on the account's own.
   const payerId = scope.ownerId, access = 'owner'
   // The subscription the case chose: kept beside a content-only Agent 配置, or a legacy fixed profile's source.
-  const source = profile.subscriptionSource ?? profile.model?.source
-  const evidence = await client.json(`/api/runs/${record.runId}/evidence`), run = evidence.run
+  const { source, model } = profile.subscription ?? profile.model
+  const { run } = await client.json(`/api/runs/${record.runId}/evidence`)
   assert(UUID.test(source?.connectionId ?? '') && run?.id === record.runId && run.issueId === record.issueId && run.harness === record.harness
-    && run.model === MODELS[record.harness] && run.credentialType === 'subscription'
+    && modelId(model) && run.model === model && run.credentialType === 'subscription'
     && run.subscriptionRoute === ROUTES[record.harness] && run.agentProfile?.profileId === record.profileId,
   'subscription_provenance_mismatch')
   const identity = run.executionIdentity
@@ -884,9 +827,7 @@ export async function subscriptionProof(client, record, scope, profile, { profil
   }
   const subscriptions = identity.resourceBindings.filter(resource => resource.kind === 'subscription')
   const subscription = subscriptions[0], payer = identity.billingAccount.model
-  assert(identity.version === 1 && identity.requester === scope.ownerId && identity.executionPrincipal === scope.ownerId
-    && identity.botId === scope.botId && identity.botOwner === scope.ownerId && identity.outputOwner === scope.ownerId
-    && identity.workspaceId === scope.workspaceId && identity.personalResourcePolicy === 'requester_only'
+  assert(ownRunIdentity(identity, scope)
     && device.ownerId === scope.ownerId && device.access === 'owner'
     && identity.billingAccount.runtime.ownerId === (record.taskProvider === 'cloudflare' ? 'mikka-hosted' : scope.ownerId)
     && identity.billingAccount.runtime.resourceId === (record.taskProvider === 'cloudflare' ? scope.workspaceId : record.placement.kind === 'cloud' ? scope.ownerId : device.id)
@@ -902,6 +843,7 @@ export async function subscriptionProof(client, record, scope, profile, { profil
       workspaceHash: personal ? scope.evidence.personalWorkspaceHash : owned ? scope.evidence.workspaceHash : scope.evidence.teamWorkspaceHash, connectionHash: sha(source.connectionId).slice(0, 16),
       bindingHash: sha(subscription.id).slice(0, 16), connectionRevision: subscription.revision,
       profileVersion: profile.version, profileDigest: profile.digest, access } }
+  return run.status
 }
 
 export async function cleanupCase(client, record, target, { timeoutMs = 60000, WebSocketImpl = globalThis.WebSocket, now = Date.now, preserveIssue = false } = {}) {
@@ -1016,11 +958,11 @@ export async function cleanupCase(client, record, target, { timeoutMs = 60000, W
  * {request, json, rpc}, a dedicated test Bot and an authorized fixed Profile.
  * Profiles, account sessions and candidate devices remain the caller's scope.
  * Returns sanitized evidence even on failure, after cleaning only this issue. */
-export async function runSubscriptionCase({ client, botId, profileId, profile, scope, harness, model = MODELS[harness],
+export async function runSubscriptionCase({ client, botId, profileId, profile, scope, harness,
   deviceId, agentId, sourceCommit, expectedBuild, taskProvider, repository = REPOSITORY, titlePrefix = '测试 1505',
   sampleId = randomUUID(), timeoutMs = 240000, requireReply = true, minToolCalls = deviceId ? 0 : 1,
   runtimeEvidence: runtimeEvidenceMode = 'optional', officialTiming = 'disabled', mode,
-  now = Date.now, WebSocketImpl = globalThis.WebSocket, pinBuild, leaseAudit = false, onCandidateRunQueued, createCaseProbe, onFixture, verifyCompletedTask }) {
+  now = Date.now, WebSocketImpl = globalThis.WebSocket, pinBuild, leaseAudit = false, createCaseProbe, onFixture, verifyCompletedTask }) {
   assert(client && ['request', 'json', 'rpc'].every(key => typeof client[key] === 'function'), 'client_required')
   assert(UUID.test(botId ?? '') && UUID.test(profileId ?? ''), 'fixture_required')
   const owned = scope?.actor === OWNED_CODEX_ACTOR, personal = scope?.workspaceKind === 'personal'
@@ -1029,12 +971,12 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
       : scope.adminId && scope.ownerId !== scope.adminId) && scope.botId === botId
     && UUID.test(scope.workspaceId ?? '') && profile?.id === profileId && /^[a-f0-9]{64}$/.test(profile.digest ?? ''),
   owned ? 'owned_workspace_mismatch' : 'shared_scope_required')
-  assert(Object.hasOwn(MODELS, harness) && model === MODELS[harness], 'model_invalid')
+  const model = profile.subscription?.model
+  assert(Object.hasOwn(ROUTES, harness) && modelId(model), 'model_invalid')
   assert(!owned || harness === 'codex', 'owned_actor_model_invalid')
   assert(repository === REPOSITORY && titlePrefix.includes('测试') && titlePrefix.length <= 80, 'fixture_scope_invalid')
   assert(/^[A-Za-z0-9_-]{1,80}$/.test(sampleId), 'sample_id_invalid')
   assert((!deviceId && !agentId) || (UUID.test(deviceId ?? '') && UUID.test(agentId ?? '')), 'candidate_target_invalid')
-  assert(onCandidateRunQueued === undefined || typeof onCandidateRunQueued === 'function' && deviceId && agentId, 'candidate_target_invalid')
   const record = { sampleId, harness, requestedModel: model, ...(taskProvider ? {taskProvider} : {}), title: `${titlePrefix} ${sampleId} ${harness}`,
     profileId, requireReply, minToolCalls, requireRuntimeReceipt: runtimeEvidenceMode === 'required' || Boolean(deviceId), requireAgentAcceptance: Boolean(deviceId || taskProvider), requireTerminal: Boolean(deviceId || taskProvider) || leaseAudit, requireOfficialTiming: officialTiming === 'enabled',
     requireReplyAfterTool: minToolCalls > 0 && (Boolean(deviceId) || runtimeEvidenceMode === 'required' || leaseAudit),
@@ -1075,7 +1017,7 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
       if (fallback.code) throw Error(fallback.code)
     }
     record.phase = 'chat_model_selection'
-    await chooseOwnChatModel(client, botId, harness)
+    await chooseOwnChatModel(client, botId, harness, profile.subscription)
     record.phase = 'issue_create'
     const leaseDriver = leaseAudit ? await import('./cloud-lease-audit.mjs') : null
     const leaseInstructions = leaseDriver ? await leaseDriver.leaseAuditInstructions(sampleId, harness) : ''
@@ -1095,16 +1037,6 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
     record.coordinatorStopped = true
     record.phase = 'subscription_proof'
     await subscriptionProof(client, record, scope, profile)
-    if (onCandidateRunQueued) {
-      record.phase = 'bootstrap_publication'
-      try {
-        record.bootstrapPublication = await onCandidateRunQueued({ runId: record.runId, issueId: record.issueId,
-          deviceId, agentId, workspaceId: scope.workspaceId, harness, model })
-        const published = record.bootstrapPublication
-        assert(published?.version === 1 && published.runId === record.runId && published.harness === harness
-          && /^[a-f0-9]{64}$/.test(published.bootstrapSha256 ?? '') && /^[a-f0-9]{64}$/.test(published.hintSha256 ?? ''), 'bootstrap_publication_failed')
-      } catch (error) { fail('bootstrap_publication_failed', error) }
-    }
     record.phase = 'execution_watch'
     await watchRun(client, record, timeoutMs, WebSocketImpl, now, undefined, leaseDriver || probe ? {
       ...(probe?.signal ? { signal: probe.signal } : {}),
@@ -1188,7 +1120,7 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
 }
 
 export async function runCloudStartup(options, { env = process.env, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket, now = Date.now,
-  readWorkerRelease = () => readProductionWorkerRelease({ token: env.VERCEL_TEAM_TOKEN, fetchImpl }), onCandidateRunQueued, createCaseProbe, caseProfileInstructions, onFixture, verifyCompletedTask } = {}) {
+  readWorkerRelease = () => readProductionWorkerRelease({ token: env.VERCEL_TEAM_TOKEN, fetchImpl }), createCaseProbe, caseProfileInstructions, onFixture, verifyCompletedTask } = {}) {
   options = { ...options }
   validatePersonalOptions(options)
   assert(verifyCompletedTask === undefined || typeof verifyCompletedTask === 'function' && options.taskProvider === 'cloudflare'
@@ -1213,7 +1145,7 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     timingMethod: 'dispatch_run_entry to later of agent_start database receipt and actual official task acceptance; missing entry boundary is legacy lower-bound evidence only',
     executionGate: options.runtimeEvidence === 'required' ? 'later_of_agent_start_and_actual_official_cli_acceptance' : 'legacy_agent_start_actual_ack_unavailable',
     samples: [], cleanup: { errors: [] }, status: 'running', phase: 'build_pin' }
-  const profiles = new Map(), subscriptionSelectionFailures = new Map()
+  const profiles = new Map()
   let botId = options.botId, loggedIn = false, testBotValidated = false, timingVariableId, scope, originalWorkspaceId, ownerId
   const pin = async () => {
     const { build } = await client.json('/api/version')
@@ -1259,7 +1191,7 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     if (options.officialTiming === 'enabled') {
       if (options.mode === 'candidate') {
         assert(UUID.test(options.deviceId ?? '') && UUID.test(options.agentId ?? ''), 'candidate_target_invalid')
-        // acceptance-daemon opts in through the trusted host; the real CLI/MCP
+        // The candidate host must opt in separately. The real CLI/MCP
         // receipt still gates success. The runner closes its per-run collector,
         // and this path owns no workspace variable requiring admin deletion.
         report.officialTiming = { enabled: true, source: 'trusted_host', scope: 'candidate_device', variableCreated: false, cleaned: true }
@@ -1297,32 +1229,11 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     for (const harness of harnesses) {
       let phase = 'profile_selection'
       try {
-        const candidates = (order.candidates ?? []).filter(item => item.harness === harness && item.model === MODELS[harness]
-          && item.source?.kind === 'subscription' && UUID.test(item.source.connectionId ?? ''))
-        // Keep only a driver-owned reason after the existing filter. API fields,
-        // candidate identities and profile responses never enter this diagnostic.
-        if (candidates.length !== 1 || candidates[0].credentialOwnerId !== scope.ownerId) {
-          subscriptionSelectionFailures.set(harness, candidates.length === 0 ? 'missing' : candidates.length !== 1 ? 'ambiguous' : 'owner_mismatch')
-        }
-        assert(candidates.length === 1 && candidates[0].credentialOwnerId === scope.ownerId,
-          personal ? 'personal_model_missing_or_ambiguous' : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
-        const candidate = candidates[0]
-        // A candidate dispatch names its computer's Agent, and a named Agent takes
-        // the first 优先使用的模型 entry for its harness: keep this case's
-        // subscription model there (decision 2026-11-15-1630 made profiles content-only).
-        if (options.deviceId) {
-          phase = 'model_order'
-          const first = list => (list.entries ?? []).find(entry => entry.harness === harness)
-          const proven = entry => entry?.model === MODELS[harness] && entry.source?.kind === 'subscription'
-            && entry.source.connectionId === candidate.source.connectionId
-          if (!proven(first(order))) {
-            const existing = (order.entries ?? []).find(proven)
-            const change = existing
-              ? { kind: 'reorder', ids: [existing.id, ...order.entries.filter(entry => entry.id !== existing.id).map(entry => entry.id)] }
-              : { kind: 'add', entries: [{ harness, model: MODELS[harness], source: { kind: 'subscription', connectionId: candidate.source.connectionId } }], at: 0 }
-            assert(proven(first(await client.rpc('model-order.changeModelOrder', [change, scope.workspaceId]))), 'model_invalid')
-          }
-        }
+        // A named Agent runs the first entry for its harness. Never rewrite the account's preferences for a test.
+        const { candidate, failure } = ownSubscription(order, harness, scope.ownerId, Boolean(options.deviceId))
+        if (failure) profiles.set(harness, { subscriptionSelectionFailure: failure })
+        assert(candidate, personal ? 'personal_model_missing_or_ambiguous'
+          : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
         phase = 'profile_create'
         // An Agent 配置 holds content only (decision 2026-11-15-1630): the run
         // follows the test chat's model, which runSubscriptionCase sets to this
@@ -1333,7 +1244,8 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
         } }))
         phase = 'profile_validation'
         assert(UUID.test(created.profile?.id ?? '') && Number.isInteger(created.profile.version) && created.profile.version > 0, 'profile_create_failed')
-        profiles.set(harness, { ...created.profile, subscriptionSource: candidate.source })
+        const { id, version, digest } = created.profile
+        profiles.set(harness, { id, version, digest, subscription: candidate })
         await onFixture?.({ kind: 'profile', id: created.profile.id, harness, workspaceId: scope.workspaceId })
         assert(/^[a-f0-9]{64}$/.test(created.profile.digest ?? '') && created.profile.model?.mode === 'inherit', 'profile_not_content_only')
       } catch (error) {
@@ -1345,14 +1257,14 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
       const harness = harnesses[index % harnesses.length], sampleId = `${fixtureId.slice(0, 8)}_${index + 1}`
       const profile = profiles.get(harness)
       if (profile?.error) {
-        const subscriptionSelectionFailure = subscriptionSelectionFailures.get(harness)
         report.samples.push({ sampleId, harness, status: 'failed', error: profile.error, failure: profile.failure,
-          ...(subscriptionSelectionFailure ? { subscriptionSelectionFailure } : {}), cleanup: { status: 'passed', errors: [] } })
+          ...(profile.subscriptionSelectionFailure && { subscriptionSelectionFailure: profile.subscriptionSelectionFailure }),
+          cleanup: { status: 'passed', errors: [] } })
         continue
       }
       report.phase = 'profile_validation'
       const sample = await runSubscriptionCase({ client, ...options, botId, profileId: profile.id, profile, scope, harness, sampleId,
-        sourceCommit: options.revision, pinBuild: pin, now, WebSocketImpl, onCandidateRunQueued, createCaseProbe, onFixture, verifyCompletedTask })
+        sourceCommit: options.revision, pinBuild: pin, now, WebSocketImpl, createCaseProbe, onFixture, verifyCompletedTask })
       report.samples.push(sample)
       const versionFailure = sample.versionPinFailure?.code ?? (['startup_build_mismatch', 'startup_build_changed',
         'startup_worker_release_mismatch', 'startup_worker_release_changed'].includes(sample.error) ? sample.error : null)

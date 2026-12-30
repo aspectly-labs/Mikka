@@ -11,7 +11,7 @@ import { mailboxInputs } from '@mikka/protocol/mailbox'
 import { assertMailboxRunAuthority, createRunMailbox, mailboxToolResult } from '../src/run-mailbox'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { createLogger } from '../src/log'
 import { buildChildEnv } from '../src/env'
 import { HttpServerLink } from '../src/server-link-http'
@@ -19,7 +19,6 @@ import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import type { JournalEntry } from '../src/runs/journal'
 import type { StartOptions, AgentSession } from '../src/adapters/types'
 import { loseDeviceSession } from './helpers'
-import { getEventListeners } from 'node:events'
 
 // Synthetic process fixtures and retained local Git worktrees only.
 // No database, Docker, login or network fetch.
@@ -107,7 +106,7 @@ async function supervisorFixture(f: ReturnType<typeof fixture>, failingClose = f
     repository(assignment: RunAssignment) { assert.equal(assignment.repoId, repo.repoId); return repo },
     async prepareRepository() {},
   } satisfies Pick<SupervisorDeps, 'repository' | 'prepareRepository'>
-  const supervisor = new RunSupervisor({ journal, outbox: { push(_id: string, record: { kind: string }) { records.push(record) }, async compact() {}, lastChunkSeq() { return 0 } },
+  const supervisor = new RunSupervisor({ adapterStateDir: join(retained, 'adapters'), journal, outbox: { push(_id: string, record: { kind: string }) { records.push(record) }, async compact() {}, lastChunkSeq() { return 0 } },
     worktrees: { pathFor: () => supervisorWorktree, async changedFiles() { return [] } }, adapters: new Map([['mock', adapter]]), ...repositoryDeps, log: createLogger({ level: 'silent' }),
     prepareRunMailbox: async (assignment: RunAssignment, signal: AbortSignal, check: () => void) => {
       const mailbox = await createRunMailbox({ assignment, endpoint, signal, check, fetch: f.transport })
@@ -153,11 +152,13 @@ for (const mode of ['stop', 'lease-expiry', 'shutdown']) test(`Supervisor handsh
   assert.equal(h.records.filter(record => record.kind === 'complete').length, mode === 'shutdown' ? 0 : 1)
 })
 
-test('explicit mailbox close removes its run abort listener without retaining authority', async () => {
+test('closing a mailbox stops calls even when its run is still active', async () => {
   const f = fixture(), mailbox = (await f.create())!
-  assert.equal(getEventListeners(f.abort.signal, 'abort').length, 1)
-  await mailbox.close(); await mailbox.close()
-  assert.equal(getEventListeners(f.abort.signal, 'abort').length, 0)
+  await mailbox.close()
+  const before = f.state.requests
+  const reply = await mailbox.request({ operation: 'call', name: 'mailbox_inbox', arguments: {} })
+  assert.equal((reply as { isError: boolean }).isError, true)
+  assert.equal(f.state.requests, before)
 })
 
 test('capability defaults off and arbitrary host/path/credentials never receive a request', async () => {
@@ -197,8 +198,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} actual fake 
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ spawnCli, stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   const args = { to: '00000000-0000-4000-8000-000000000001', key: randomUUID(), text: 'normal peer work' }
   const calls = [
     { name: '__mailbox_catalog' }, { name: 'mailbox_recipients', foreignNotice: true },
@@ -265,8 +266,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} actual fake 
   assert.equal(f.state.requests, before)
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ spawnCli, stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   try {
     const session = await adapter.start({ runId: f.assignment.runId, toolApproval: syntheticApproval(f.assignment.runId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, mailbox,
       prompt: 'MAILBOX_TEST ' + JSON.stringify([{ name: '__mailbox_catalog' }, { name: 'mailbox_inbox' }, { name: 'mailbox_send', arguments: { to: randomUUID(), key: randomUUID(), text: 'Not granted' } }]) })
@@ -285,8 +286,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} fake CLI has
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ spawnCli, stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   const noMailboxRunId = randomUUID()
   const session = await adapter.start({ runId: noMailboxRunId, toolApproval: syntheticApproval(noMailboxRunId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, prompt: 'MAILBOX_TEST ' + JSON.stringify([{ name: '__mailbox_catalog' }, { name: 'mailbox_inbox' }]) })
   const chunks = []
@@ -296,18 +297,6 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} fake CLI has
   assert.ok(!output.mcpConfig.args.includes('--mailbox-socket'))
   assert.ok(output.mailboxResults[0].result.tools.every((tool: { name: string }) => !tool.name.startsWith('mailbox_')))
   assert.ok(output.mailboxResults[1].error || output.mailboxResults[1].result?.isError)
-})
-
-test('hosted source preserves original socket mounts/network isolation and passes host callbacks only through existing adapters', () => {
-  const source = readFileSync('src/subscription-hosted-runner.ts', 'utf8')
-  // Container-local executable paths are added without dropping the existing
-  // host-owned callbacks or serializing them into the container bootstrap.
-  assert.match(source, /const runtimeOptions = \{ \.\.\.options,/)
-  assert.match(source, /adapter\.start\(runtimeOptions\)/)
-  assert.match(source, /adapter\.resume\(previous\.sessionId, runtimeOptions\)/)
-  assert.doesNotMatch(source, /mailboxSocket|mikka-mailbox\.sock/)
-  const bootstrap = readFileSync('src/agents/native-container.mjs', 'utf8')
-  assert.doesNotMatch(bootstrap, /mailbox|allowAllUnixSockets/)
 })
 
 test('stop aborts a genuinely pending host request and prevents another request during CLI grace', async () => {
@@ -342,7 +331,7 @@ test('Codex mailbox history without a host receipt fails closed regardless of th
     for (const version of ['0.162.0', '0.163.0-alpha', '0.164.0']) {
       const binary = join(dir, 'codex-' + version + '.mjs')
       writeFileSync(binary, original.replace('codex_cli_rs/0.163.0', 'codex_cli_rs/' + version), { mode: 0o700 })
-      const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir: join(dir, version), binary, userHome: home })
+      const adapter = new CodexAdapter({ spawnCli, stateDir: join(dir, version), binary })
       const runId = randomUUID()
       const options = { runId, toolApproval: syntheticApproval(runId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, mailbox, prompt: 'No provider invocation' }
       await assert.rejects(adapter.resume('another-history', options), /Run mailbox/)

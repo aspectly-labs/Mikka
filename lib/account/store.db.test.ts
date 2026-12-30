@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import type { PoolClient } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+import { measured } from '../../tests/helpers/read-metrics'
 
 // Settings › 账户 against real Postgres: devices, shared links, export links,
 // avatars and account deletion stay with their person. Runs when one loopback
@@ -201,9 +203,11 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
   const personalIssue = randomUUID(), teamIssue = randomUUID(), bobIssue = randomUUID()
   const personalFile = `task-files/${personalIssue}/${randomUUID()}`, teamFile = `task-files/${teamIssue}/${randomUUID()}`
   const group = randomUUID(), dm = randomUUID(), connection = randomUUID(), artifact = randomUUID()
+  const retainedThread = randomUUID(), unusedThread = randomUUID()
   const soloBot = randomUUID(), soloRun = randomUUID(), coordinator = randomUUID(), coordinatorRun = randomUUID(), liveRun = randomUUID()
   t.after(async () => {
     await scope.run(async () => {
+      await pool.query('delete from threads where id in ($1,$2)', [retainedThread, unusedThread])
       // The kept bot and its threads have no owner left to cascade from.
       await pool.query('delete from artifacts where id = $1', [artifact])
       await pool.query('delete from agent_runs where "botId" = any($1::uuid[])', [[bot, coordinator]])
@@ -255,7 +259,10 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     for (const iid of [personalIssue, teamIssue]) await pool.query(`insert into issue_documents ("issueId", "userId", state) values ($1, $2, 'doc')`, [iid, alice])
     await pool.query(`insert into issue_members ("issueId", "userId", "memberId") values ($1, $2, $3)`, [bobIssue, bob, alice])
     await pool.query(`insert into mikka_team_issues ("issueId", "teamId", "workspaceId", "userId") values ($1, $2, $3, $4)`, [teamIssue, team, shared, alice])
-    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status) values ($1, $2, $3, $4, $5, 'done')`, [run, alice, agent, bot, teamIssue])
+    await pool.query(`insert into threads (id, workspace_id, owner_id, issue_id, title)
+      values ($1,$3,$4,$5,'Personal label'), ($2,$3,$4,$5,'Unused')`, [retainedThread, unusedThread, shared, alice, teamIssue])
+    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status, thread_id, "workspaceId")
+      values ($1, $2, $3, $4, $5, 'done', $6, $7)`, [run, alice, agent, bot, teamIssue, retainedThread, shared])
     await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", status) values ($1, $2, $3, $4, 'running'), ($5, $2, $3, $6, 'succeeded'), ($7, $2, $3, $8, 'succeeded')`,
       [liveRun, alice, agent, bot, soloRun, soloBot, coordinatorRun, coordinator])
     await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, 'hi')`, [randomUUID(), run, alice])
@@ -388,6 +395,12 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from agent_runs where "botId" = $1', [bot])).rowCount, 2)
     await updateOwnedBot({ ownerId: bob, workspaceId: shared }, { botId: bot, name: 'Helper 2' })
 
+    const history = await pool.query(`select r.thread_id, t.owner_id, t.title,
+      mikka_resource_acl_allowed('account',$2,t.workspace_id,'thread',r.id,'canReadContent') as allowed
+      from agent_runs r join threads t on t.id=r.thread_id where r.id=$1`, [run, bob])
+    assert.deepEqual(history.rows, [{ thread_id: retainedThread, owner_id: null, title: null, allowed: false }])
+    assert.equal((await pool.query('select 1 from threads where id=$1', [unusedThread])).rowCount, 0)
+
     // Her solo workspace went; the shared one, its team issue and group chat stay for Bob.
     assert.equal((await pool.query('select 1 from mikka_workspaces where id = $1', [solo])).rowCount, 0)
     assert.deepEqual((await pool.query<{ userId: string }>('select "userId" from mikka_workspace_members where "workspaceId" = $1', [shared])).rows, [{ userId: bob }])
@@ -414,14 +427,17 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from workspace_deletions where id = $1', [shared])).rowCount, 0)
     assert.equal((await pool.query('select 1 from bots where id = $1', [formerBot])).rowCount, 0)
     // The shared workspace keeps its own rows, and her team bot stays there without an owner (「待接管」).
-    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'resource_access_workspace_epochs', 'task_identifier_aliases', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
+    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'resource_access_workspace_epochs', 'task_identifier_aliases', 'threads', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
     // Bob's own things are untouched.
     assert.equal((await pool.query('select 1 from issues where id = $1', [bobIssue])).rowCount, 1)
     assert.equal((await pool.query('select 1 from "user" where id = $1', [bob])).rowCount, 1)
   })
 })
 
-dbTest('the deletes reach a fixpoint whatever order foreign keys need, and stop on a reference they cannot clear', async t => {
+async function withRollback(
+  t: TestContext,
+  run: (client: Pick<PoolClient, 'query'>, deletion: typeof import('./delete')) => Promise<void>,
+) {
   const { createRequestDatabaseScope, pool, deletion } = await load()
   const scope = createRequestDatabaseScope(databaseUrl!)
   t.after(() => scope.close())
@@ -429,28 +445,72 @@ dbTest('the deletes reach a fixpoint whatever order foreign keys need, and stop 
     const client = await pool.connect()
     try {
       await client.query('begin')
-      await client.query('create temp table fx_parent (id int primary key, owner text)')
-      await client.query('create temp table fx_child (id int primary key, parent int references fx_parent(id), owner text)')
-      await client.query('create temp table fx_stranger (id int primary key, parent int references fx_parent(id))')
-      await client.query(`insert into fx_parent values (1, 'me'), (2, 'me')`)
-      await client.query(`insert into fx_child values (1, 1, 'me')`)
-      const statements = [
-        { table: 'fx_parent', text: 'delete from fx_parent where owner = $1', values: ['me'] },
-        { table: 'fx_child', text: 'delete from fx_child where owner = $1', values: ['me'] },
-      ]
-      // The parent is tried first, waits for its child, and goes on the second pass.
-      await deletion.runToFixpoint(client, statements)
-      assert.equal((await client.query('select 1 from fx_parent')).rowCount, 0)
-
-      await client.query(`insert into fx_parent values (3, 'me')`)
-      await client.query('insert into fx_stranger values (1, 3)')
-      await assert.rejects(deletion.runToFixpoint(client, statements), /blocked by references into: fx_parent/)
+      await run(client, deletion)
     } finally {
-      await client.query('rollback')
-      client.release()
+      try { await client.query('rollback') } finally { client.release() }
     }
   })
-})
+}
+
+dbTest('a workspace-sized pass runs each delete in order and releases savepoints in groups', t =>
+  withRollback(t, async (client, deletion) => {
+    await client.query('create temp table fx_target (id int primary key)')
+    await client.query('insert into fx_target select generate_series(1, 130)')
+    // A statement trigger also fires for the final zero-row delete. Sequence gaps expose replays after rollback.
+    await client.query('create temp table fx_log (step serial, id int)')
+    await client.query(`create function pg_temp.log_delete() returns trigger language plpgsql as $$
+        begin insert into fx_log(id) values ((select id from deleted)); return null; end $$`)
+    await client.query(`create trigger log_delete after delete on fx_target
+        referencing old table as deleted for each statement execute function pg_temp.log_delete()`)
+    const remove = (id: number | string) => ({ table: 'fx_target', text: 'delete from fx_target where id = $1', values: [id] })
+    const statements = Array.from({ length: 131 }, (_, i) => remove(i + 1))
+    assert.equal((await measured(() => deletion.runToFixpoint(client, []))).statements, 0)
+    await client.query('savepoint before_deletes')
+    let savepoints = 0, releases = 0
+    const pass = await measured(() => deletion.runToFixpoint(client, statements), sql => {
+      if (/^savepoint /i.test(sql)) savepoints++
+      if (/^release /i.test(sql)) releases++
+    })
+    assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
+      statements.map((_, i) => ({ step: i + 1, id: i < 130 ? i + 1 : null })))
+    assert.equal(savepoints, 131)
+    assert.equal(releases, 5)
+    assert.equal(pass.statements, 267)
+
+    await client.query('rollback to savepoint before_deletes')
+    assert.equal((await client.query('select id from fx_target')).rowCount, 130)
+    await assert.rejects(deletion.runToFixpoint(client, [remove(1), remove('invalid'), remove(2)]), { code: '22P02' })
+    assert.deepEqual((await client.query('select step, id from fx_log')).rows, [{ step: 132, id: 1 }])
+
+    // Only the blocked delete retries. Rolling back and replaying the prefix would leave a sequence gap.
+    await client.query('create temp table fx_ref (target int references fx_target(id))')
+    await client.query('insert into fx_ref values (3)')
+    await deletion.runToFixpoint(client, [
+      remove(2), remove(3), { table: 'fx_ref', text: 'delete from fx_ref where target = $1', values: [3] },
+    ])
+    assert.deepEqual((await client.query('select step, id from fx_log order by step')).rows,
+      [{ step: 132, id: 1 }, { step: 133, id: 2 }, { step: 134, id: 3 }])
+  }))
+
+dbTest('the deletes reach a fixpoint whatever order foreign keys need, and stop on a reference they cannot clear', t =>
+  withRollback(t, async (client, deletion) => {
+    await client.query('create temp table fx_parent (id int primary key, owner text)')
+    await client.query('create temp table fx_child (id int primary key, parent int references fx_parent(id), owner text)')
+    await client.query('create temp table fx_stranger (id int primary key, parent int references fx_parent(id))')
+    await client.query(`insert into fx_parent select id, 'me' from generate_series(1, 32) id`)
+    await client.query(`insert into fx_child select id, id, owner from fx_parent`)
+    const statements = [
+      ...Array.from({ length: 32 }, (_, i) => ({ table: 'fx_parent', text: 'delete from fx_parent where id = $1 and owner = $2', values: [i + 1, 'me'] })),
+      { table: 'fx_child', text: 'delete from fx_child where owner = $1', values: ['me'] },
+    ]
+    // The entire first group is blocked until the next group clears its children.
+    await deletion.runToFixpoint(client, statements)
+    assert.equal((await client.query('select 1 from fx_parent')).rowCount, 0)
+
+    await client.query(`insert into fx_parent values (3, 'me')`)
+    await client.query('insert into fx_stranger values (1, 3)')
+    await assert.rejects(deletion.runToFixpoint(client, statements), /blocked by references into: fx_parent/)
+  }))
 
 dbTest('account deletion freezes ungrouped Shared and unresolved tasks after membership removal without deleting contributed history', async t => {
   const { createRequestDatabaseScope, pool, deletion } = await load()

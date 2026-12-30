@@ -1,23 +1,39 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FAKE_MODEL_KEY } from '../../tests/fakes/litellm.mjs'
-import { localModelEnvironment } from './model-environment.mjs'
 import { LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL } from './services.mjs'
-import { devLocalMode } from './guard.mjs'
+import { devLocalDatabaseEnv } from './guard.mjs'
 import { devLocalTarget, installDevLocalTransport } from './transport.mjs'
 
 const db = 'postgres://dev:pw@127.0.0.1:5432/mikka_dev_e2e'
-const local = { MIKKA_LOCAL_TEST_ACCOUNTS: '1', E2E_DATABASE_URL: db, MIKKA_DATABASE_URL: db, DATABASE_URL: db }
+const base = { MIKKA_LOCAL_TEST_ACCOUNTS: '1', E2E_DATABASE_URL: db }
+const local = { ...base, MIKKA_DATABASE_URL: db, DATABASE_URL: db }
 
 test('dev:local holds only in local test-account mode, off any deployment or production build', () => {
-  assert.equal(devLocalMode(local), true)
-  assert.equal(devLocalMode({ ...local, MIKKA_LOCAL_TEST_ACCOUNTS: undefined }), false)
-  assert.equal(devLocalMode({ ...local, E2E_DATABASE_URL: undefined }), false)
-  assert.equal(devLocalMode({ ...local, DATABASE_URL: 'postgres://dev:pw@db.example.com:5432/mikka_dev_e2e' }), false)
-  assert.equal(devLocalMode({ ...local, MIKKA_DATABASE_URL: 'postgres://dev:pw@127.0.0.1:5432/orvilo_mvp' }), false)
-  assert.equal(devLocalMode({ ...local, VERCEL: '1' }), false)
-  assert.equal(devLocalMode({ ...local, VERCEL_ENV: 'preview' }), false)
-  assert.equal(devLocalMode({ ...local, NODE_ENV: 'production' }), false)
+  for (const patch of [
+    { MIKKA_LOCAL_TEST_ACCOUNTS: undefined }, { E2E_DATABASE_URL: undefined },
+    { DATABASE_URL: 'postgres://dev:pw@db.example.com:5432/mikka_dev_e2e' },
+    { MIKKA_DATABASE_URL: 'postgres://dev:pw@127.0.0.1:5432/orvilo_mvp' },
+    { VERCEL: '1' }, { VERCEL_ENV: 'preview' }, { NODE_ENV: 'production' },
+  ]) assert.throws(() => devLocalDatabaseEnv({ ...local, ...patch }), /dev:local needs/)
+})
+
+test('dev:local fills missing app URLs from E2E_DATABASE_URL and keeps explicit credentials', () => {
+  const defaults = { DATABASE_URL: db, MIKKA_DATABASE_URL: db }
+  const app = 'postgresql://app:pw@127.0.0.1:5432/mikka_dev_e2e'
+  assert.deepEqual(devLocalDatabaseEnv(base), defaults)
+  for (const key of ['DATABASE_URL', 'MIKKA_DATABASE_URL']) {
+    assert.deepEqual(devLocalDatabaseEnv({ ...base, [key]: app }), { ...defaults, [key]: app })
+    assert.deepEqual(devLocalDatabaseEnv({ ...local, [key]: '' }), defaults)
+  }
+  assert.deepEqual(devLocalDatabaseEnv({ ...local, MIKKA_DATABASE_URL: app }), { DATABASE_URL: db, MIKKA_DATABASE_URL: app })
+})
+
+test('dev:local rejects conflicting disposable databases without reporting URLs', () => {
+  for (const key of ['DATABASE_URL', 'MIKKA_DATABASE_URL', 'ORVILO_DATABASE_URL']) {
+    assert.throws(() => devLocalDatabaseEnv({ ...local, [key]: 'postgres://dev:pw@127.0.0.1:5432/other_e2e' }),
+      { message: 'FIXTURE_DATABASES_MUST_MATCH' })
+  }
 })
 
 test('only GitHub and the explicitly synthetic LiteLLM and Resend go to the local fake', () => {
@@ -45,29 +61,18 @@ test('the transport refuses to install outside dev:local and rewrites only match
   assert.deepEqual(seen, ['http://127.0.0.1:3191/github/user/4242', 'http://127.0.0.1:3191/litellm/v1/models'])
 })
 
-test('scripted acceptance refuses all live inference, preserving model-selection validation', async () => {
+test('local acceptance rejects live inference even with inherited credentials and the retired live flag', async () => {
+  const env = { ...local, MIKKA_LOCAL_LIVE_MODELS: '1', MIKKA_LITELLM_URL: 'https://manual.invalid', MIKKA_LITELLM_MASTER_KEY: 'fixture' }
   const seen = []
-  const restore = installDevLocalTransport(local, async request => { seen.push(request.url); return new Response('ok') })
+  const restore = installDevLocalTransport(env, async request => { seen.push(request.url); return new Response('ok') })
   try {
-    for (const [url, method, body] of [
-      ['https://api.deepseek.com/v1/chat/completions', 'POST', { model: 'deepseek-v4-pro' }],
-      ['https://api.deepseek.com/anthropic/v1/messages', 'POST', { model: 'deepseek-v4-pro' }],
-      ['https://ai-gateway.vercel.sh/v1/responses', 'POST', { model: 'deepseek/deepseek-v4-pro' }],
-      ['http://127.0.0.1:3000/mikka/api/mobile/model', 'PUT', { bot: null, id: 'apikey:fixture:deepseek-v4-pro' }],
-    ]) await assert.rejects(() => fetch(url, { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), /Flash-only test policy/)
-    assert.deepEqual(seen, [], 'A rejected Pro request must never reach upstream fetch')
-    await assert.rejects(() => fetch('https://api.deepseek.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'deepseek-flash' }) }), /unstubbed external request/)
-    assert.equal(seen.length, 0)
+    for (const url of [
+      'https://api.deepseek.com/v1/chat/completions',
+      'https://api.deepseek.com/anthropic/v1/messages',
+      'https://ai-gateway.vercel.sh/v1/responses',
+      env.MIKKA_LITELLM_URL + '/v1/chat/completions',
+    ]) await assert.rejects(fetch(url, { method: 'POST', body: '{}' }), /unstubbed external request/)
+    await assert.rejects(fetch('https://api.deepseek.com/v1/models', { headers: { authorization: 'Bearer inherited' } }), /Synthetic/)
+    assert.deepEqual(seen, [])
   } finally { restore() }
-})
-
-
-test('scripted configuration overwrites inherited model keys and live mode requires deliberate manual configuration', () => {
-  assert.deepEqual(localModelEnvironment({ MIKKA_LITELLM_URL: 'https://real.invalid', MIKKA_LITELLM_MASTER_KEY: 'inherited', DEEPSEEK_API_KEY: 'inherited' }), {
-    MIKKA_LITELLM_URL: LOCAL_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: LOCAL_LITELLM_KEY, DEEPSEEK_API_KEY: FAKE_MODEL_KEY,
-  })
-  const manual = { MIKKA_LOCAL_LIVE_MODELS: '1', MIKKA_LITELLM_URL: 'https://manual.invalid', MIKKA_LITELLM_MASTER_KEY: 'explicit', DEEPSEEK_API_KEY: 'explicit' }
-  assert.equal(localModelEnvironment(manual).MIKKA_LITELLM_URL, manual.MIKKA_LITELLM_URL)
-  for (const flags of [{ CI: '1' }, { GITHUB_ACTIONS: 'true' }, { LOCAL_LOOP_ITEMS: '1' }, { MIKKA_LOCAL_LOOP: '1' }]) assert.throws(() => localModelEnvironment({ ...manual, ...flags }), /forbidden/)
-  assert.throws(() => localModelEnvironment({ MIKKA_LOCAL_LIVE_MODELS: '1' }), /requires an explicit/)
 })

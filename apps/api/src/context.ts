@@ -3,7 +3,7 @@ import { AfterQueue } from './after'
 import { CookieJar } from './cookies'
 import { storedLocale } from '@mikka/protocol/locale-cookie'
 
-export type Locale = 'zh-CN' | 'en'
+type Locale = 'zh-CN' | 'en'
 type Memo = { children: Map<unknown, Memo>; result?: { value: unknown; error: boolean } }
 export type RequestScope = {
   request: Request
@@ -14,6 +14,8 @@ export type RequestScope = {
   memo: Map<Function, Memo>
 }
 const storage = new AsyncLocalStorage<RequestScope>()
+/** A scheduled job has its own actor, even when a request starts the sweep. */
+export function withoutRequestScope<T>(work: () => T): T { return storage.exit(work) }
 export function currentRequestScope(): RequestScope | undefined { return storage.getStore() }
 export function requireRequestScope(): RequestScope {
   const scope = currentRequestScope()

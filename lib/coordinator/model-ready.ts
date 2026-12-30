@@ -1,7 +1,7 @@
 import 'server-only'
 import { pool } from '@/lib/db'
 import { ExecutionSettings, executionWorkspace } from '@/lib/execution-settings'
-import { botModelPreference, resolveBotModelChoice } from '@/lib/bot-model-choice'
+import { resolveBotModelChoice } from '@/lib/bot-model-choice'
 import { subscriptionAvailability } from '@/lib/subscription-quota'
 import { ActionFailureError } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
@@ -22,7 +22,7 @@ export async function botModelReady(ownerId: string, botId: string | null): Prom
   }
   const scope = { ownerId, workspaceId }
   const settings = new ExecutionSettings(pool)
-  const choice = await resolveBotModelChoice(pool, settings, scope, botId, await botModelPreference(pool, scope, botId))
+  const choice = await resolveBotModelChoice(pool, settings, scope, botId)
   // Background wakes (dispatched-task reports, schedules) run on whatever the
   // chat uses: subscription, own key or Mikka 额度 alike (Alex, 2026-11-16).
   // A Mikka 额度 chat that cannot pay is refused by the run itself, with its card.

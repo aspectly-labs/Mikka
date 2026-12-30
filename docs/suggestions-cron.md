@@ -24,7 +24,7 @@ The three suggestions endpoints:
 | Cadence (UTC) | Endpoint | What it does |
 | --- | --- | --- |
 | Every 15 minutes | `GET /mikka/api/cron/briefings` | Writes the daily briefing for everyone whose local time is past 08:00 and who has none for today yet, and has the Coordinator push it |
-| Hourly, minute 0 | `GET /mikka/api/cron/suggestions-reconcile` | Backfills events a webhook may have missed in the last 26 hours, and, in parallel, sweeps Factory monitor completions (see below) |
+| Hourly, minute 0 | `GET /mikka/api/cron/suggestions-reconcile` | Backfills missed events from the last 26 hours and recovers pending official GitHub relays in parallel |
 | Hourly, minute 30 | `GET /mikka/api/cron/user-facts` | Merges the profile facts of everyone whose local time is past 04:00 and who has not been merged today |
 
 All three endpoints answer 503 without `CRON_SECRET`, 401 for a wrong bearer, and otherwise a JSON summary of counts (no personal data). Reconciliation also returns 503 when GitHub is unconfigured, or 502 when a source fails. A provider that refuses one person's own authorization (a revoked or expired token) is not a failed source: that person's app is skipped and counted under `reconnect`, and the run carries on with everyone else. Each stops starting new people after about 40–45 seconds; the next run picks up whoever is left. The backfill reads at most 100 people a run, least recently checked first, and its 40-second deadline also bounds a pass already running: a pass that has not answered by then (a stalled provider call or database connection) is left running, counted under `overran` and `deferred`, and taken again by the next run; the run still answers in time.
@@ -60,32 +60,22 @@ Set the environment values in Infisical, never in source.
 
 Facts the person corrected in 记忆 are never faded or overwritten. A person is due from 04:00 their time (the zone in `user_time_zones`, UTC without one); `user_fact_consolidations.consolidatedOn` holds the local date of the last merge and is claimed before merging, so overlapping runs merge a person once a day. A person with 记忆 off is not merged and nothing is extracted for them. The run starts no new people after about 40 seconds; the next hourly run picks up whoever is left.
 
-## Cron GET exception and the Factory monitor sweep
+## Cron GET exception
 
 Mikka's rule is that GET is strictly read-only. Cron endpoints are the one documented exception
 (scheduled GET): `/api/cron/*` handlers may write, provided that
 they accept nothing but the exact `CRON_SECRET` bearer (503 when unset, 401 otherwise, checked
 before any read or write) and every write is idempotent, so a repeated or overlapping run converges.
 
-The hourly `suggestions-reconcile` run also sweeps the Factory monitor stage when
-`factoryLifecycleEnabled()` admits both deployment switches. They default on.
-`mikka-factory-routing-off` and `mikka-factory-lifecycle-off` are the PostHog
-incident kill switches (`lib/deployment-switches.ts`). Otherwise it reports
-`factoryMonitor.enabled: false` and does nothing. It finds `run_finished` events of monitor
-attempts that no `factory_monitor_observations` row records, and hands each (user, Bot) scope to that
-Bot's `monitor.reconcile`, until 50 seconds after the request started. Observed events are skipped
-and replays create no new transition. The response carries
-`factoryMonitor: { enabled, scopes, observed, failed, deferred }`. Any failed scope answers 502.
-The backfill and the sweep run independently (`Promise.allSettled`). If either throws, the other still
+The hourly `suggestions-reconcile` route runs the backfill and official GitHub relay
+recovery independently (`Promise.allSettled`). If either throws, the other still
 finishes and the route answers 502. In `outcome`, a rejected branch reports `failed`. A fulfilled
 branch reports `ok` unless the GitHub scan saved progress for another pass, in which case
-`outcome.suggestions` reports `deferred`. The backfill logs error names without raw error messages.
-No Worker change, redeploy or new secret is needed: the Worker already calls this fixed path.
+`outcome.suggestions` reports `deferred`. The route logs the failed operation without raw error messages.
 
 ### Official GitHub compatibility relay recovery
 
-The Cloud edition also runs `officialGitHubRelay` independently in the same
-settled hourly call. It processes committed encrypted receipts for the runtime's
+In the Cloud edition, `officialGitHubRelay` processes committed encrypted receipts for the runtime's
 deployment stage, at most four HTTP deliveries and 100 expired or retained rows
 per pass. The fixed `official-github-relay` due-timer kind uses that same
 processor between hourly safety sweeps. Caller query parameters cannot choose
@@ -94,8 +84,8 @@ the configured recipient are checked again; no credential is re-signed or
 forwarded to another target after configuration drift.
 
 The response adds `officialGitHubRelay: { enabled, claimed, delivered, failed,
-deferred, expired, purged }` and its `outcome` status. A failure in any branch
-preserves all other branches' results and answers 502. A lost Workflow start
+deferred, expired, purged }` and its `outcome` status. A failure in either branch
+preserves the other result and answers 502. A lost Workflow start
 does not erase the PG record: hourly recovery processes it before sending a new
 best-effort timer hint. Payloads expire after 24 hours and are erased on terminal
 completion; minimal dedupe metadata remains for seven days.
@@ -198,12 +188,9 @@ match its GitHub App. The cron Worker continues to hold only its original schedu
 
 ## Acceptance boundary
 
-`pnpm build` runs `scripts/migrate.mjs` last, after the subscription worker,
-Agent UI generation, shared frontend/API build and type checks succeed, so the
-production release applies pending migrations through the existing build flow. Do not apply the
-Production SQL by hand. Off production it skips unless `MIGRATE=1` (or every
-target is a loopback database); initialize any other non-production database
-only against its own dedicated database with `MIGRATE=1`. Branches have no automatic preview deployment.
+The release pipeline applies pending migrations separately from `pnpm build`.
+Use the [migration guide](migration-bootstrap.md) for isolated databases.
+Branches have no automatic preview deployment.
 
 GitHub's redelivery API returns 202 when it accepts the request. The receiving
 Mikka webhook also returns 202 before asynchronous suggestion ingestion

@@ -126,14 +126,12 @@ export async function revokeRetainedFactoryState(client: PoolClient, userId: str
 }
 
 export async function queryOwnedTablesAndFkChildren(client: Pick<PoolClient, 'query'>, ownerColumns: readonly string[]) {
-  const { rows: owned } = await client.query<{ table: string; column: string }>(
-    `select c.table_name as "table", c.column_name as "column" from information_schema.columns c
+  const { rows: owned } = await client.query<{ table: string; column: string; type: string }>(
+    `select c.table_name as "table", c.column_name as "column", c.data_type as type from information_schema.columns c
      join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
      where c.table_schema = current_schema() and t.table_type = 'BASE TABLE' and c.column_name = any($1::text[])
      order by 1, 2`, [ownerColumns])
-  // Rows elsewhere that point at the person's rows without ON DELETE CASCADE
-  // (byos_native_runs -> byos_bindings, factory_publications -> factory_approvals...)
-  // would stop those deletes; they go first.
+  // References without ON DELETE CASCADE must be cleared before their account or workspace parent.
   const { rows: references } = await client.query<{ child: string; childColumn: string; parent: string; parentColumn: string }>(
     `select ch.relname as child, ca.attname as "childColumn", pa.relname as parent, pc.attname as "parentColumn"
      from pg_constraint k
@@ -145,6 +143,10 @@ export async function queryOwnedTablesAndFkChildren(client: Pick<PoolClient, 'qu
   return { owned, references }
 }
 
+// PostgreSQL releases nested savepoints with their parent. Bound the depth
+// while retaining a rollback point for each individual delete.
+const DELETE_BATCH_SIZE = 32
+
 /**
  * Runs the deletes until none is left. A delete that still has rows pointing
  * at it (a foreign key without ON DELETE CASCADE) waits for the next pass,
@@ -155,16 +157,23 @@ export async function runToFixpoint(client: Pick<PoolClient, 'query'>, statement
   let pending = statements
   while (pending.length) {
     const blocked: DeleteStatement[] = []
-    for (const statement of pending) {
-      await client.query('savepoint account_delete_step')
-      try {
-        await client.query(statement.text, statement.values)
-        await client.query('release savepoint account_delete_step')
-      } catch (error) {
-        await client.query('rollback to savepoint account_delete_step')
-        if ((error as { code?: string }).code !== '23503') throw error
-        blocked.push(statement)
+    for (let start = 0; start < pending.length; start += DELETE_BATCH_SIZE) {
+      const batch = pending.slice(start, start + DELETE_BATCH_SIZE)
+      for (const [index, statement] of batch.entries()) {
+        const savepoint = index === 0 ? 'account_delete_batch' : 'account_delete_step'
+        await client.query(`savepoint ${savepoint}`)
+        try {
+          await client.query(statement.text, statement.values)
+        } catch (error) {
+          await client.query(`rollback to savepoint ${savepoint}`)
+          if ((error as { code?: string }).code !== '23503') {
+            await client.query('release savepoint account_delete_batch')
+            throw error
+          }
+          blocked.push(statement)
+        }
       }
+      await client.query('release savepoint account_delete_batch')
     }
     if (blocked.length === pending.length) throw new Error(`account deletion blocked by references into: ${[...new Set(blocked.map(item => item.table))].join(', ')}`)
     pending = blocked

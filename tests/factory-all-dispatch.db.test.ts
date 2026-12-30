@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { ownLiveRuntime } from './support/live-runtime'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 
@@ -15,6 +16,7 @@ const REPO = 'acme-corp/storefront'
 const codex = [{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] }]
 
 test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, timeout: 180_000 }, async t => {
+  await ownLiveRuntime(t)
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
@@ -238,6 +240,10 @@ test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, time
     assert.deepEqual([plan.kind, plan.stage, plan.status, plan.sourceEventId, plan.agentDefinition.readOnly], ['plan', 'spec', 'running', input.sourceEventId, true])
     const onePlan = { tasks: 1, attempts: 1, runs: 1, publications: 0 }
     assert.deepEqual(await observed(input.issueId), onePlan)
+    const specCommand = { workspaceId: ws.id, botId, key: input.key, eventId: input.sourceEventId, creation: false as const, fingerprint: randomUUID() }
+    assert.deepEqual(await queueFactoryTask(pool, userId, { ...input, command: specCommand }), { runId: first.runId, replayed: true, pending: false })
+    await assert.rejects(queueFactoryTask(pool, userId, { ...input, note: 'Changed plan.', command: { ...specCommand, fingerprint: randomUUID() } }),
+      { code: 'factoryReplayMismatch' })
     for (const change of [{ needsSpec: false }, { note: 'Changed plan.' }, { sourceEventId: randomUUID() }, { selection: ['different-profile'] }])
       await assert.rejects(queueFactoryTask(pool, userId, { ...input, ...change }), { code: 'factoryReplayMismatch' })
     for (const needsSpec of [undefined, false, true])

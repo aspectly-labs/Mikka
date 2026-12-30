@@ -52,7 +52,19 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 
 同机运行的 Desktop/daemon 可通过 HTTP loopback 连接本地服务器：`BETTER_AUTH_URL` 必须与连接地址的 origin 完全一致（协议、主机、端口），设备类型必须是本地。服务器只下发 `mkg_` 运行令牌和对应的 Mikka 模型网关地址，不下发厂商 Key。其他 HTTP 地址和云端设备仍需 HTTPS。支持该协议的 daemon 会发送 `x-mikka-model-gateway-loopback: 1`；旧 daemon 收到 `daemonUpgradeRequired`，运行保留在队列中，升级后再领取。
 
-在 LiteLLM 中配置 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning` 别名。`mikka-title` 映射到 GPT-6 Luna；其他别名的实际模型和上游由部署者配置。Vercel AI Gateway、Neon AI Gateway、Workers AI 或自己的兼容模型都是 LiteLLM 上游；在 LiteLLM 的配置和 secret 环境中设置它们的凭据。参考同版本的 [`deploy/litellm/config.yaml`](../deploy/litellm/config.yaml)。个人 API Key 的模型和端点继续通过「模型与订阅」选择，后端将已授权的来源交给 LiteLLM，失败时不切换到 Mikka 的 Key。
+在 LiteLLM 中为 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning` 配置上游模型和凭据。使用内置代理时，请按[部署说明](hosted-models.md)在 LiteLLM 服务中设置 `MIKKA_LITELLM_MODELS`，填写实际模型和计费单价。
+
+要在 Bot 聊天中提供自托管模型，请将 LiteLLM 的 `GET /v1/mikka/catalog` 转发到自己的模型目录。Mikka 使用 `Authorization: Bearer <MIKKA_LITELLM_MASTER_KEY>` 读取目录。在 LiteLLM 的 `pass_through_endpoints` 中为该路径设置 `auth: true` 和 `forward_headers: false`，让 LiteLLM 验证服务密钥并阻止它传给上游。
+
+目录应返回支持工具调用的 `mikka/default` 条目。将 `owned_by` 设为网关报告的模型厂商，并将 `pricing.input` 和 `pricing.output` 换成实际的输入和输出单价，单位为美元/token。
+
+```json
+{"data":[{"id":"mikka/default","owned_by":"example-provider","type":"language","tags":["tool-use"],"pricing":{"input":0.000001,"output":0.000001}}]}
+```
+
+社区版只从这个目录读取 `mikka/default` 作为自托管选项。目录不可用、缺少该条目或缺少报价时，用户无法选择它。用户在 Bot 聊天的模型菜单中选中该项后，Mikka 通过 LiteLLM 别名 `mikka-default` 调用模型。
+
+个人 API Key 的模型和端点仍在「模型与订阅」中选择，调用失败时不会切换到管理员的凭据。
 
 旧 `MIKKA_DEFAULT_MODEL_*`、`ZEROCAT_*`、应用内 Workers AI 配置、`DECISIONS_URL`、`DECISIONS_API_KEY`、`OPENAI_DECISIONS_API_KEY` 和 `DECISION_MODEL` 不再提供独立模型路径。把实际模型、端点和上游凭据迁到 LiteLLM 配置后，再升级应用；只设置旧变量无法启用默认模型。Decisions 使用 LiteLLM 的原生 `/v1/decisions` 协议，别名是 `mikka-decision`。
 
@@ -90,8 +102,6 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 | `byosClaudeOAuth` | `mikka-byos-claude-oauth` | 开 |
 | `byosCodexOAuth` | `mikka-byos-codex-oauth` | 开 |
 | `byosEnrollment` | `mikka-byos-enrollment` | 开 |
-| `factoryVercelPublication` | `mikka-factory-vercel-publication` | 关 |
-| `factoryVercelProduction` | `mikka-factory-vercel-production` | 关 |
 | `deviceUnitFence` | `mikka-device-unit-fence-off` | 开 |
 | `dbEgressSample` | `mikka-db-egress-sample` | 开 |
 
@@ -104,7 +114,6 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 | `mikka-email-sign-in-off` | `false` | 邮箱登录可用 |
 | `mikka-computer-tab-off` | `false` | 电脑 tab 可用 |
 | `mikka-proactive-profile` / `mikka-proactive-research` | `false` | 不打开实验能力 |
-| `mikka-track-owner-clicks` | `false` | 不上报控件点击（owner-click 分析） |
 | 四个 `mikka-upcoming-*` | `false` | 不显示尚未实现的功能 |
 | 未知 flag | `false` | 不凭未知 key 打开能力 |
 | `mikka-linear-sync` | 关闭 | 保留 Alex 关闭的全局 Linear 同步；连接自己的 Linear 账号是另一条路径 |

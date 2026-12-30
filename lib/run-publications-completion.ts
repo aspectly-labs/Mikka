@@ -1,13 +1,13 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
 import { reachesReview, runReport, runSafePoint, type RunCompleteRequest, type RunReport } from '@mikka/protocol/run'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { agentRuns, devices, deviceTokens, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
 import { pullRequestSchema, readIssueMetadata, withIssueMetadata } from '@/lib/issue-metadata'
 import { systemActor } from '@/lib/activity-actor'
-import { advancesTo, personChangedStatusSince } from '@/lib/task-status-advance'
+import { advancesTo, reviewableRun } from '@/lib/task-status-advance'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runFinishedEvent } from '@/lib/coordinator-events'
@@ -16,12 +16,15 @@ import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
 import { eveEventSubscriptionsEnabled } from './eve/integration-events'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
+import { settleThreadTurn } from './factory/thread-turn'
+import { readAgentDefinitionFactoryOutcome } from './factory/execution-envelope'
+import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import { withProjectResourceLease } from './project-resources/store'
-import { mayCompleteIssue, submittedStandalone, withRunWorkspace } from './run-completion'
+import { mayCompleteIssue, withRunWorkspace } from './run-completion'
+import { lockSkillScope } from './self-improvement/registry'
 import {
-  lockCompletionSkillScopes,
   lockFactoryCompletionTasks,
   prepareRunCompletionEffects,
   reconcileFactoryAfterCompletion,
@@ -31,14 +34,14 @@ import {
 import { completionFailureDetails } from './run-failure-details'
 import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
 import type { QuotaPlan } from './run-quota'
-import { standaloneRunBound } from './tenant-data/thread-bindings'
+import { readStandaloneCompletion, standaloneRunBound } from './tenant-data/thread-bindings'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Run = typeof agentRuns.$inferSelect
 type Publication = typeof runPublications.$inferSelect
+type CloudQuota = { run: Run; plan: QuotaPlan | null; resetsAt: string | null }
 
-const LIVE = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']
 const TERMINAL_PUBLICATIONS = ['published', 'blocked', 'skipped']
 
 export function reportOf(run: Run): RunReport | null {
@@ -46,42 +49,42 @@ export function reportOf(run: Run): RunReport | null {
   return parsed.success ? parsed.data : null
 }
 
-/** Preserve concurrent task edits; result, history and inbox commit together. */
+/** Both completion and publication lock this task before the execution row. */
 export async function finishResult(
   tx: Transaction,
   run: Run,
+  task: typeof issues.$inferSelect | undefined,
   publication?: { pullRequest?: PublishedPullRequest | null; errorCode?: PublicationErrorCode | null; branch?: string | null },
   attachPullRequest = true,
   expectedScopeVersion?: number | null,
 ) {
   const report = reportOf(run)
   let review: { id: string; scopeVersion: number } | null = null
-  if (run.issueId) {
-    const [task] = await tx.select().from(issues).where(eq(issues.id, run.issueId)).for('update')
-    const accessible = task && (expectedScopeVersion === undefined || task.scopeVersion === expectedScopeVersion) && await mayCompleteIssue(task, run.userId, run.workspaceId)
-    if (task && accessible && !readIssueMetadata(task.content).deletedAt) {
+  const accessible = task && (expectedScopeVersion === undefined || task.scopeVersion === expectedScopeVersion) && await mayCompleteIssue(task, run.userId, run.workspaceId)
+  if (run.issueId && !accessible && attachPullRequest && publication?.pullRequest) throw new PublicationError('issue_unavailable')
+  const pr = publication?.pullRequest ? pullRequestSchema.parse(publication.pullRequest) : null
+  if (task && accessible) {
+    let content = task.content
+    if (pr && attachPullRequest) {
       const metadata = readIssueMetadata(task.content)
-      const pr = attachPullRequest && publication?.pullRequest ? pullRequestSchema.parse(publication.pullRequest) : null
-      let content = task.content
-      if (pr) {
-        const found = metadata.pullRequests.some(existing => existing.url.replace(/\/$/, '') === pr.url)
-        // A PR opened: the conversation is named again from what it delivered, while its title is a generated one.
-        if (!found) scheduleThreadTitle(tx, run.id, run.userId, 'pull_opened')
-        if (!found && metadata.pullRequests.length >= 10) throw new PublicationError('pull_request_limit')
-        const pullRequests = found ? metadata.pullRequests.map(existing => existing.url.replace(/\/$/, '') === pr.url ? pr : existing) : [...metadata.pullRequests, pr]
-        content = withIssueMetadata(task.content, { ...metadata, pullRequests })
-      }
-      // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
-      // this run was asked for (lib/task-status-advance.ts).
-      const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
-      const status = reaches && !(await tx.execute<{ changed: boolean }>(sql`SELECT ${personChangedStatusSince(task.id, run.createdAt)} AS changed`)).rows[0]?.changed ? 'review' : task.status
-      if (status !== task.status || JSON.stringify(content) !== JSON.stringify(task.content)) {
-        const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
-        await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
-        await issueListChanged(tx, saved.id)
-        if (saved.status === 'review') review = { id: saved.id, scopeVersion: saved.scopeVersion }
-      }
-    } else if (attachPullRequest && publication?.pullRequest) throw new PublicationError('issue_unavailable')
+      const found = metadata.pullRequests.some(existing => existing.url.replace(/\/$/, '') === pr.url)
+      // A PR opened: the conversation is named again from what it delivered, while its title is a generated one.
+      if (!found) scheduleThreadTitle(tx, run.id, run.userId, 'pull_opened')
+      if (!found && metadata.pullRequests.length >= 10) throw new PublicationError('pull_request_limit')
+      const pullRequests = found ? metadata.pullRequests.map(existing => existing.url.replace(/\/$/, '') === pr.url ? pr : existing) : [...metadata.pullRequests, pr]
+      content = withIssueMetadata(task.content, { ...metadata, pullRequests })
+    }
+    // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
+    // this run was asked for (lib/task-status-advance.ts).
+    const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
+    const status = reaches && readAgentDefinitionFactoryOutcome(run.agentDefinition) !== 'answer'
+      && (await tx.execute(reviewableRun(run))).rowCount ? 'review' : task.status
+    if (status !== task.status || (content !== task.content && JSON.stringify(content) !== JSON.stringify(task.content))) {
+      const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
+      await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
+      await issueListChanged(tx, saved.id)
+      if (saved.status === 'review') review = { id: saved.id, scopeVersion: saved.scopeVersion }
+    }
   }
   // A used-up quota has its own event (lib/run-quota.ts): switched to a key, or paused.
   if (run.stopReason !== 'quota_exhausted' && run.stopReason !== 'provider_failure') {
@@ -89,7 +92,7 @@ export async function finishResult(
       ...run,
       stopReason: run.stopReason ?? 'error',
       report,
-      publication: publication?.pullRequest ? { ...publication, pullRequest: pullRequestSchema.parse(publication.pullRequest) } : publication,
+      publication: pr ? { ...publication, pullRequest: pr } : publication,
     }))
   }
   return review
@@ -127,15 +130,15 @@ async function resolveCompletedStatus(
   publication: Publication | undefined,
   factoryBound: boolean,
   paused: boolean,
+  standalone: boolean,
 ): Promise<RunStatus> {
   let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
-  if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
-    await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+  if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && standalone)
     return report?.verify.status === 'failed' ? 'failed' : 'succeeded'
   // A read-only run reports; it has nothing to publish, like a plan.
   if (completion.stopReason === 'submitted' && run.kind !== 'plan' && !run.agentDefinition?.readOnly) {
     if (report?.verify.status === 'failed') return 'failed'
-    if (report?.verify.status !== 'passed' && !await submittedStandalone(client, run, report)) {
+    if (report?.verify.status !== 'passed' && !(standalone && report?.verify.status === 'not_run')) {
       // Match the host's claim purpose. A desktop delivery has no repository
       // build or publication; its independent checks still gate acceptance.
       if (!factoryBound || !await isCurrentFactoryDeliverable(client, userId, runId)) {
@@ -158,8 +161,9 @@ async function applyFirstRunCompletion(
     publication: Publication | undefined
     completion: RunCompleteRequest
     factoryBound: boolean
+    standalone?: { hasArtifact: boolean }
   },
-): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: { run: Run; plan: QuotaPlan; resetsAt: string | null } } | null> {
+): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: CloudQuota } | null> {
   const { userId, runId, deviceKind, publication, factoryBound } = args
   let completion = await normalizeSupersededStopReason(client, args.run, args.completion, factoryBound)
   completion = providerCompletion(args.run, completion)
@@ -170,11 +174,8 @@ async function applyFirstRunCompletion(
   if (quota === null) completion = { ...completion, stopReason: 'error' }
   const paused = Boolean(quota && (!quota.key || quota.cloud || quota.resourceRefusal))
   const resetsAt = completion.report?.resetsAt ?? null
-  const prepared = await prepareRunCompletionEffects(client, args.run, completion, factoryBound)
-  // runReport strips unknown worker fields. The recovery receipt belongs
-  // exclusively to the host, even if an internal caller bypassed parsing.
+  const prepared = await prepareRunCompletionEffects(client, args.run, completion)
   const report = prepared ? { ...prepared } : undefined
-  if (report) delete (report as Record<string, unknown>).modelFallback
   if (report?.awaitingCi) {
     const { rows: [watch] } = await client.query(`SELECT 1 FROM eve_thread_pr_bindings b
       WHERE b.generation=$1 AND b.owner_id=$2 AND b.workspace_id=$3 AND b.issue_id=$4
@@ -187,9 +188,15 @@ async function applyFirstRunCompletion(
       completion = { ...completion, stopReason: 'error' }
     }
   }
-  const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
-    ? { ...report, modelFallback: pendingProviderFallback(args.run, report.providerFailure) } : report
-  const status = await resolveCompletedStatus(client, userId, runId, args.run, completion, report, publication, factoryBound, paused)
+  const status = await resolveCompletedStatus(client, userId, runId, args.run, completion, report, publication, factoryBound, paused, !!args.standalone)
+  // Both receipts are host-owned even if an internal caller bypassed runReport parsing.
+  const persistedReport = report && {
+    ...report,
+    modelFallback: report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
+      ? pendingProviderFallback(args.run, report.providerFailure) : undefined,
+    factoryOutcome: args.standalone && status === 'succeeded'
+      ? settleThreadTurn(args.run, report, args.standalone.hasArtifact) : undefined,
+  }
   // A paused run holds no lease, so it is never reclaimed as lost; it is not finished yet.
   // A tombstone stays restorable as the original attempt: never write a
   // terminal result after deleteThread (prepareRunPublication already refuses).
@@ -209,7 +216,7 @@ async function applyFirstRunCompletion(
   await tx.update(runTokens).set({ revokedAt: new Date() }).where(and(eq(runTokens.runId, runId), isNull(runTokens.revokedAt)))
   await settleRunCompletionEffects(client, run, completion.stopReason, factoryBound, completion.report)
   let wakeDevice: string | null | undefined = deviceKind === 'local' ? run.deviceId : undefined
-  let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
+  let quotaCloud: CloudQuota | undefined
   if (quota) {
     const settled = await (await import('./run-quota')).settleQuotaExhausted(tx, run, quota, resetsAt, client)
     if (settled.cloud) quotaCloud = { run, plan: quota, resetsAt }
@@ -242,22 +249,22 @@ async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Ru
   return Boolean(credential) && await standaloneRunBound(client, run.userId, run.workspaceId, run.id, true) === run.threadId
 }
 
-async function runCompletionInTransaction(
-  tx: Transaction,
-  client: PoolClient,
-  args: {
-    userId: string
-    runId: string
-    workspaceId: string
-    completion: RunCompleteRequest
-    scopeDeviceId?: string | null
-    deviceGoalClaim?: GoalDeviceClaim
-    onWakeDevice: (deviceId: string | null | undefined) => void
-  },
-) {
-  const { userId, runId, workspaceId, scopeDeviceId, deviceGoalClaim, onWakeDevice } = args
+type RejectedClaim = Pick<Run, 'attempt' | 'claimRequeues' | 'workspaceId'> & { deviceId: string; leaseExpiresAt?: string }
+type Completion = {
+  userId: string
+  runId: string
+  completion: RunCompleteRequest
+  owner: SQL
+  deviceGoalClaim?: GoalDeviceClaim
+  rejectedClaim?: RejectedClaim
+}
+
+async function runCompletionInTransaction(tx: Transaction, client: PoolClient, args: Completion & {
+  workspaceId: string
+  onWakeDevice: (deviceId: string | null | undefined) => void
+}) {
+  const { userId, runId, workspaceId, owner, deviceGoalClaim, rejectedClaim, onWakeDevice } = args
   let { completion } = args
-  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   // Factory writers take task -> issue -> skill scope -> run; retirement
   // takes issue -> run. Read hints choose locks only; recheck all bindings
   // and authorization after locking, including dedicated-device scope.
@@ -265,15 +272,19 @@ async function runCompletionInTransaction(
   if (!hint) return null
   const factoryBound = await lockFactoryCompletionTasks(client, userId, runId)
   const [issue] = hint.issueId ? await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update') : []
-  await lockCompletionSkillScopes(client, userId, runId, hint, factoryBound)
+  if (hint.issueId && hint.deviceRepoId) await lockSkillScope(client, userId, hint.issueId, hint.deviceRepoId)
   const [owned] = await tx.select({ run: agentRuns, deviceKind: devices.kind }).from(agentRuns).innerJoin(devices, eq(devices.id, agentRuns.deviceId))
     .where(owner).for('update', { of: agentRuns })
   if (!owned || owned.run.workspaceId !== workspaceId || owned.run.issueId !== hint.issueId || owned.run.deviceRepoId !== hint.deviceRepoId) return null
   let run = owned.run
+  // A delayed admission failure must not complete a different claim, even on the same device.
+  if (rejectedClaim && (run.workspaceId !== rejectedClaim.workspaceId || run.stopRequestedAt || (rejectedClaim.leaseExpiresAt
+    ? run.status !== 'preparing' || run.leaseExpiresAt?.toISOString() !== rejectedClaim.leaseExpiresAt
+    : run.status !== 'queued' || run.attempt !== rejectedClaim.attempt || run.claimRequeues !== rejectedClaim.claimRequeues))) return null
   if (run.agentDefinition?.codexGoal && deviceGoalClaim && (run.deviceTokenId !== deviceGoalClaim.tokenId ||
     deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
   // A run paused on its quota has completed already; a replay does not end it again.
-  const firstCompletion = LIVE.includes(run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
+  const firstCompletion = UNFINISHED_RUN_STATUSES.some(status => status === run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
   if (firstCompletion && run.agentDefinition?.codexGoal && deviceGoalClaim &&
     (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now() ||
       run.stopRequestedAt && completion.stopReason !== 'cancelled' && completion.stopReason !== 'device_lost')) return null
@@ -283,46 +294,43 @@ async function runCompletionInTransaction(
     return firstCompletion ? null : { userId, issueId: null, publicationPending: false, review: null }
   }
   const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, runId), eq(runPublications.userId, userId))).for('update')
-  let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
+  let quotaCloud: CloudQuota | undefined
   if (firstCompletion) {
     const prelaunch = completion.report?.safePoint?.session === 'not_started'
     if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
     // The stop committed under this same run lock. Keep the exit evidence,
     // but do not turn a late result into success or a new quota attempt.
-    if (run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
-      (completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' || completion.stopReason === 'quota_exhausted') &&
-      await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
-      completion = { ...completion, stopReason: 'cancelled' }
-    const applied = await applyFirstRunCompletion(tx, client, { userId, runId, run, deviceKind: owned.deviceKind, publication, completion, factoryBound })
+    const standalone = completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' ||
+      (run.stopRequestedAt && completion.stopReason === 'quota_exhausted') ? await readStandaloneCompletion(tx, run) : undefined
+    if (run.stopRequestedAt && standalone) completion = { ...completion, stopReason: 'cancelled' }
+    const applied = await applyFirstRunCompletion(tx, client, { userId, runId, run, deviceKind: owned.deviceKind, publication, completion, factoryBound, standalone })
     if (!applied) return null
     run = applied.run
     quotaCloud = applied.quotaCloud
     if (applied.wakeDevice !== undefined) onWakeDevice(applied.wakeDevice)
+  } else if (run.status === 'failed' && run.stopReason === 'quota_exhausted' && completion.stopReason === run.stopReason &&
+    !run.stopRequestedAt && run.issueId && owned.deviceKind === 'cloud') {
+    // A replay can only finish the already committed cloud child's startup.
+    quotaCloud = { run, plan: null, resetsAt: null }
   }
   const providerRunId = run.stopReason === 'provider_failure' ? run.id : undefined
   // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
   if (!publication) {
-    const review = firstCompletion ? await finishResult(tx, run) : null
+    const review = firstCompletion ? await finishResult(tx, run, issue) : null
     return { userId, issueId: run.issueId, publicationPending: false, review, quotaCloud, providerRunId }
   }
   if (publication.status === 'assigned') {
     const autoOpen = eveEventSubscriptionsEnabled() || !run.workspaceId || (await readRuntimeSettings(tx, ['prAutoOpen'], { userId, workspaceId: run.workspaceId })).prAutoOpen.value
     const gate = publicationGate({ autoOpen, stopReason: run.stopReason, kind: run.kind, report: reportOf(run), assignment: publication })
     await tx.update(runPublications).set({ status: gate.state, errorCode: gate.state === 'blocked' ? gate.error : null, updatedAt: new Date() }).where(eq(runPublications.runId, runId))
-    const review = gate.state !== 'pending' ? await finishResult(tx, run, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
+    const review = gate.state !== 'pending' ? await finishResult(tx, run, issue, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
     return { userId, issueId: run.issueId, publicationPending: gate.state === 'pending', review, quotaCloud, providerRunId }
   }
-  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, providerRunId }
+  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, quotaCloud, providerRunId }
 }
 
-async function completionTransaction(
-  userId: string,
-  runId: string,
-  completion: RunCompleteRequest,
-  scopeDeviceId?: string | null,
-  deviceGoalClaim?: GoalDeviceClaim,
-) {
-  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
+async function completionTransaction(input: Completion) {
+  const { userId, owner } = input
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
   if (!stored?.workspaceId) return null
@@ -334,12 +342,8 @@ async function completionTransaction(
     try {
       const result = await withDatabaseClient(client, () => db.transaction(tx => withDatabaseTransaction(tx, () =>
         runCompletionInTransaction(tx, client, {
-          userId,
-          runId,
+          ...input,
           workspaceId,
-          completion,
-          scopeDeviceId,
-          deviceGoalClaim,
           onWakeDevice: id => { wakeDevice = id },
         }),
       )))
@@ -360,13 +364,18 @@ export async function persistRunCompletion(
   userId: string,
   runId: string,
   completion: RunCompleteRequest,
-  scopeDeviceId?: string | null,
+  scope?: string | null | RejectedClaim,
   deviceGoalClaim?: GoalDeviceClaim,
 ) {
-  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId, deviceGoalClaim)
+  const rejectedClaim = scope && typeof scope === 'object' ? scope : undefined
+  const deviceId = typeof scope === 'string' ? scope : rejectedClaim?.deviceId
+  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId),
+    isNull(agentRuns.deletedAt), deviceId ? eq(devices.id, deviceId) : undefined)!
+  // An undelivered claim cannot own a recording. A later, delivered run may already be recording.
+  if (!rejectedClaim) await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, deviceId, deviceGoalClaim)
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = await completionTransaction(userId, runId, completion, scopeDeviceId, deviceGoalClaim)
+      const result = await completionTransaction({ userId, runId, completion, owner, deviceGoalClaim, rejectedClaim })
       // After commit: a paused cloud run goes on with its key through the cloud queue.
       if (result?.quotaCloud) await (await import('./run-quota')).continueCloudQuotaRun(result.quotaCloud.run, result.quotaCloud.plan, result.quotaCloud.resetsAt)
       // A committed provider failure changes models before Factory evaluates

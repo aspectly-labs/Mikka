@@ -79,10 +79,6 @@ export const pollingAllowlist = {
     "release utility waits for a Cloudflare worker operation; audit event or bounded completion in #2820",
     1,
   ),
-  "scripts/e2b/mock-device-server.py": local(
-    "explicit fixture simulates paced output, not product state polling",
-    2,
-  ),
   "scripts/e2b/subagent-gateway.py": local(
     "broker/socket readiness and file-backed child state waits plus real grant expiry; replace local state reads with lifecycle events in #2820",
     5,
@@ -94,10 +90,6 @@ export const pollingAllowlist = {
   "scripts/e2b/subagent-live-acceptance.py": local(
     "explicit live acceptance pacing and bounded ready waits, not idle product reads",
     4,
-  ),
-  "scripts/e2b/viewer-probe.py": local(
-    "explicit visual probe paces pointer and capture actions; no product state polling",
-    3,
   ),
   "scripts/eve-parent-watch-source.mjs": local(
     "watches the eve preload's own parent pid for reparenting; the kernel exposes no reparent event to subscribe to",
@@ -113,25 +105,8 @@ export const pollingAllowlist = {
     "bounded cleanup retries after a revision conflict in explicit startup acceptance; no idle service reader",
     1,
   ),
-  "scripts/acceptance/device-closeout.mjs": harness(
-    "bounded acceptance wait for a requested device-closeout result",
-    1,
-  ),
   "scripts/acceptance/factory-continuation.mjs": harness(
     "bounded test waits while an explicitly created factory task runs; not background product polling",
-    1,
-  ),
-  "scripts/acceptance/inbox-production.mjs": {
-    kind: "keepalive",
-    reason: "heartbeat keeps the explicit live-inbox acceptance WebSocket open; no business state reads",
-    hits: 1,
-  },
-  "scripts/acceptance/owned-process-supervisor.py": local(
-    "bounded wait for an owned child process to exit during explicit supervisor acceptance",
-    1,
-  ),
-  "scripts/acceptance/owned-process-tree.mjs": local(
-    "bounded process-tree teardown wait after explicit acceptance sends SIGTERM",
     1,
   ),
   "scripts/acceptance/project-decisions.mjs": harness(
@@ -143,18 +118,6 @@ export const pollingAllowlist = {
     reason: "WebSocket heartbeat and one-shot capability renewal for a live acceptance connection; reconnect triggers one catch-up read",
     hits: 2,
   },
-  "scripts/acceptance/runtime-performance.mjs": local(
-    "samples OS process memory during an explicit performance test; no application or database reads",
-    1,
-  ),
-  "scripts/acceptance/wake-consumer-closeout.mjs": harness(
-    "waits until the persisted nextWakeAt deadline during explicit wake-recovery acceptance",
-    1,
-  ),
-  "scripts/dev-local.mjs": local(
-    "local developer fixture refresh retries account linking and seed setup; not a shipped runtime or production reader",
-    1,
-  ),
   "scripts/dev-local/acceptance.mjs": harness(
     "explicit local acceptance runner emits progress heartbeats and checks its owned acceptance session/lease",
     3,
@@ -167,24 +130,12 @@ export const pollingAllowlist = {
     "explicit mailbox acceptance waits on its own test predicate with cancellation support",
     1,
   ),
-  "scripts/dev-local/seed-model-keys-loop.ts": local(
-    "local development fixture loop refreshes seeded model keys; not a deployed product runtime",
-    1,
-  ),
   "scripts/dev-local/worker-mailbox-acceptance.mjs": harness(
     "explicit worker mailbox acceptance waits on its own test predicate with cancellation support",
     1,
   ),
   "scripts/device-gateway/deploy.mjs": external(
     "bounded deploy-time release-status checks for an explicit gateway deployment, not an idle app reader",
-    1,
-  ),
-  "scripts/ops/group-factory-acceptance.mjs": harness(
-    "bounded acceptance checks for explicitly created factory tasks, reports and stop outcome",
-    5,
-  ),
-  "scripts/ops/group-production-acceptance.mjs": harness(
-    "bounded production acceptance waits for its explicitly created group conversation result",
     1,
   ),
   "scripts/ops/posthog-export-evidence.mjs": external(
@@ -250,12 +201,6 @@ export const pollingAllowlist = {
       "backoff reconnects failed LISTEN transports only; current-state read is requested once after successful registration; no status timer",
     hits: 1,
   },
-  "packages/protocol/src/relay-client.ts": {
-    kind: "keepalive",
-    reason:
-      "relay WebSocket ping and bounded-backoff reconnect; no business state polling",
-    hits: 2,
-  },
   "lib/builtin-gateway/session-reports.ts": retry(
     "exponential backoff retries only a device-session report after an observed delivery failure; no timer while delivery succeeds",
     1,
@@ -292,10 +237,6 @@ export const pollingAllowlist = {
     "acceptance-only bounded ready wait and output heartbeat; not shipped product runtime",
     2,
   ),
-  "scripts/e2b/worker-live.ts": local(
-    "acceptance-only bounded machine and run waits; not shipped product runtime",
-    3,
-  ),
   "scripts/ci/pr-acceptance-github.mjs": external(
     "bounded GitHub API rate-limit retry (up to 4 attempts on 429 or 403 rate-limit headers); not idle polling",
     1,
@@ -315,11 +256,6 @@ export const pollingAllowlist = {
     1,
   ),
   // Daemon: loops that call our server, which reads the database.
-  "packages/daemon/src/agents/tool-approval.ts": db(
-    daemon,
-    "ToolApprovalGate fallback timer only: none while the device gateway pushes run control, every 20 s while it is down (always so for a cloud computer, whose server pushes), 1 s against a server older than run-control push; a watcher with timedFloorMs runs at most that often on timer ticks",
-    1,
-  ),
   "packages/daemon/src/login.ts": db(
     daemon,
     "device login polls the token endpoint at the server-given interval until approved (RFC 8628)",
@@ -330,12 +266,11 @@ export const pollingAllowlist = {
     "CHECKPOINT_EVERY_MS: a periodic write, not a read; saves an idle run's checkpoint to the server at most every 2 min",
     1,
   ),
-  // Third-party APIs.
-  "apps/desktop/src/main/ssh-install.ts": external(
-    "bounded SSH installation handshake (30 attempts) reads remote daemon status after an explicit user install; not idle application polling",
+  // Same machine only.
+  "apps/desktop/src/main/ssh-install.ts": local(
+    "checks the local daemon status for up to 30 attempts during setup or repair",
     1,
   ),
-  // Same machine only.
   "packages/daemon/src/lock.ts": local("waits for the daemon file lock", 1),
   "packages/daemon/src/repositories.ts": local(
     "waits for the repository cache file lock",

@@ -1,7 +1,6 @@
 // The Claude Code, Codex and Cursor adapters driven end to end through the
 // daemon, against fake CLIs that speak each real protocol (stream-json,
-// `codex app-server` JSON-RPC, ACP) and call Mikka's MCP hand-in tool. The
-// sandbox is off here; `agents.test.ts` and `real-agents.test.ts` cover it.
+// `codex app-server` JSON-RPC, ACP) and call Mikka's MCP hand-in tool.
 import { chmodSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
@@ -9,12 +8,11 @@ import { isTerminalRunState, type Harness } from "@mikka/protocol"
 import { execa } from "execa"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 import { resolveAgentSettings, type RunPolicy } from "@mikka/protocol/agent-policy"
 
@@ -40,7 +38,7 @@ afterEach(async () => {
   cleanupTempDirs()
 })
 
-async function boot(server: MemoryServer, dataDir: string) {
+async function boot(server: MemoryServer, dataDir: string, harnessBinaries = BINARIES) {
   const link = server.link()
   link.prepareRunToolApproval = async assignment => new ToolApprovalGate(assignment.runId, { isLive: () => true })
   const daemon = await new Daemon({
@@ -53,8 +51,7 @@ async function boot(server: MemoryServer, dataDir: string) {
       installed: true,
       version: "fake",
     })),
-    agentSandbox: new NoSandbox(),
-    harnessBinaries: BINARIES,
+    harnessBinaries,
   }).start()
   daemons.push(daemon)
   await daemon.syncWithServer()
@@ -122,7 +119,7 @@ function texts(chunks: RunChunk[]) {
 
 it('advertises the run gate without any sandbox (decision 2026-11-01-2335), for any Codex version', async () => {
   const { server } = await setup()
-  const reported = server.devices.get(DEVICE)?.info.harnesses ?? []
+  const reported = server.registration?.info.harnesses ?? []
   expect(reported.filter(item => item.toolApproval === true).map(item => item.harness).sort()).toEqual(['claude_code', 'codex'])
 })
 
@@ -626,19 +623,22 @@ describe("resume after a daemon restart", () => {
       const shown = texts(server.chunksFor(runId))
       if (harness === "claude_code")
         expect(shown).toContain(`resumed ${sessionId}`)
+      else
+        expect(shown).toContain("heard: Mikka was restarted while you were working.")
       // ACP replays history on load; it must not be shown twice.
       expect(shown).not.toContain("REPLAYED HISTORY")
     },
   )
 
-  it("ends at once, without the CLI, when the agent handed in before the restart", async () => {
+  it.each(["claude_code", "cursor"] as const)("%s: an existing hand-in survives restart without a CLI", async harness => {
     const { server, dataDir, daemon } = await setup()
-    const runId = queue(server, "claude_code", "HANG please")
+    const runId = queue(server, harness, "HANG please")
     await started(daemon, runId)
     await waitFor(() => texts(server.chunksFor(runId)) !== "")
-    const { worktree } = daemon.supervisor.get(runId)
+    const { worktree, sessionId } = daemon.supervisor.get(runId)
     await daemon.stop()
     daemons.splice(daemons.indexOf(daemon), 1)
+    const before = texts(server.chunksFor(runId))
     // What the MCP tool would have written just before the daemon died.
     writeFileSync(join(worktree as string, "NOTES.md"), "notes\n")
     writeFileSync(
@@ -646,12 +646,13 @@ describe("resume after a daemon restart", () => {
       JSON.stringify({ kind: "submit", summary: "Done before the crash" }),
     )
 
-    const second = await boot(server, dataDir)
+    const second = await boot(server, dataDir, { ...BINARIES, [harness]: join(dataDir, "no-such-cli") })
     const run = await ended(second, runId)
     expect(run).toMatchObject({ state: "succeeded", stopReason: "submitted" })
     expect(server.runs.get(runId)?.completion?.report.summary).toBe(
       "Done before the crash",
     )
-    expect(texts(server.chunksFor(runId))).not.toContain("resumed")
+    expect(run.sessionId).toBe(sessionId)
+    expect(texts(server.chunksFor(runId))).toBe(before)
   })
 })

@@ -27,18 +27,22 @@ mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { nam
 // Every statement goes through Client.query (pool.query and drizzle alike); `bytes` adds up the JSON of the rows it returned.
 let counting = false
 const statements: string[] = []
-const received = { bytes: 0 }
+const received = { bytes: 0, matterFields: [] as string[][] }
 const query = pg.Client.prototype.query
 pg.Client.prototype.query = function (this: unknown, ...args: unknown[]) {
   if (counting) {
     const text = args[0]
-    statements.push(String(typeof text === 'string' ? text : (text as { text?: string })?.text ?? '').replace(/\s+/g, ' '))
-    const add = (value: unknown) => { received.bytes += JSON.stringify((value as { rows?: unknown[] })?.rows ?? []).length }
+    const statement = String(typeof text === 'string' ? text : (text as { text?: string })?.text ?? '').replace(/\s+/g, ' ')
+    statements.push(statement)
+    const add = (value: pg.QueryResult) => {
+      received.bytes += JSON.stringify(value?.rows ?? []).length
+      if (value.command === 'SELECT' && statement.includes('"attention_matters"')) received.matterFields.push(value.fields.map(field => field.name))
+    }
     const last = args.length - 1
     // pool.query hands Client.query a callback; drizzle and direct client calls take the promise.
     if (typeof args[last] === 'function') {
       const callback = args[last] as (error: unknown, value: unknown) => void
-      args[last] = (error: unknown, value: unknown) => { if (!error) add(value); callback(error, value) }
+      args[last] = (error: unknown, value: pg.QueryResult) => { if (!error) add(value); callback(error, value) }
     } else {
       const result = (query as (...a: unknown[]) => unknown).apply(this, args)
       if (result instanceof Promise) void result.then(add, () => {})
@@ -68,6 +72,7 @@ async function deliver(event: string, payload: unknown) {
   const body = JSON.stringify(payload)
   statements.length = 0
   received.bytes = 0
+  received.matterFields.length = 0
   callbacks.length = 0
   counting = true
   try {
@@ -137,7 +142,6 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
       pull_request: { number, html_url: delivered }, review: { body: 'private review must not be persisted' },
       comment: { body: 'private comment must not be persisted' } }, 1)
     assert.equal(reads.length, 1)
-    assert.ok(reads[0].startsWith('SELECT DISTINCT p."issueId"'))
     assert.ok(!reads[0].includes('private'), 'webhook bodies never become state or query text')
   }
   await budget('review with a mismatched URL', 'pull_request_review', {
@@ -147,16 +151,40 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
     { action: 'created', repository: { full_name: 'o/r' }, sender: { id: 2, login: 'other' }, issue: { number, user: { id: 999_999_999 }, title: 'Bug' }, comment: { id: 1, body: 'hi', created_at: '2026-11-05T00:00:00Z' } }, 2)
   // The person's recent matters, each with the evidence a few notices leave (~10 KB).
   const notices = Array.from({ length: 6 }, (_, n) => ({ title: `Notice ${n}`, excerpt: 'x'.repeat(1_500), occurredAt: '2026-11-04T00:00:00Z' }))
-  for (let n = 0; n < 10; n++) await pool.query(`INSERT INTO attention_matters (id,"userId","matterKey",source,title,level,assessment,evidence,state)
-    VALUES ($1,$2,$3,'github',$4,'normal',$5,$6,'quiet')`, [randomUUID(), owner, `github:o/r#${n}`, `Matter ${n}`, JSON.stringify({ cost: true, note: 'y'.repeat(500) }), JSON.stringify({ keys: [`github:o/r#${n}`], latest: notices[0], notices })])
+  const now = new Date()
+  const ids = Array.from({ length: 11 }, () => randomUUID())
+  for (let n = ids.length - 1; n >= 0; n--) {
+    const key = `github:o/r#${n}`
+    const keys = n === 10 ? [key, 'github:o/r#99'] : [key]
+    await pool.query(`INSERT INTO attention_matters (id,"userId","matterKey",source,title,level,assessment,evidence,state,"updatedAt")
+      VALUES ($1,$2,$3,'github',$4,'normal',$5,$6,'quiet',$7)`, [ids[n], owner, key, `Matter ${n}`,
+      JSON.stringify({ cost: true, note: 'y'.repeat(500) }), JSON.stringify({ keys, latest: notices[0], notices }), new Date(now.getTime() - n * 1_000)])
+  }
   const commentPayload = { action: 'created', repository: { full_name: 'o/r' }, sender: { id: 2, login: 'other' }, issue: { number, user: { id: githubId }, title: 'Bug' }, comment: { id: githubId, body: 'hi', created_at: '2026-11-05T00:00:00Z' } }
   const { githubWebhookNotifications } = await import('../lib/suggestions/sources')
   const recipients = await githubWebhookNotifications('issue_comment', commentPayload)
   assert.deepEqual(recipients.map(notification => notification.userId), [owner], 'the budget measures a single recipient')
-  const comment = await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 9)
-  // A full matter row (its evidence and assessment, tens of KB) is what made this route heavy; the judgment reads only its brief.
-  assert.ok(comment.some(text => text.includes('"attention_matters"')), 'the judgment still reads the person\'s matters')
-  assert.ok(comment.every(text => !text.includes('"assessment"')), 'no matter evidence or assessment is read')
+  await budget('issue_comment on the person\'s issue (judge gives no answer)', 'issue_comment', commentPayload, 8)
   t.diagnostic(`issue_comment on the person's issue: ${received.bytes} bytes of rows`)
   assert.ok(received.bytes < 5_000, `${received.bytes} bytes of rows`)
+  assert.deepEqual(received.matterFields.map(fields => fields.sort()), [['id', 'isMatch', 'level', 'reason', 'state', 'title']])
+
+  const { judgmentContext } = await import('../lib/attention/store')
+  const summary = { level: 'normal', state: 'quiet', reason: null }
+  const hit = await judgmentContext(owner, 'github:o/r#0', now)
+  assert.deepEqual(hit.same, { ...summary, id: ids[0], title: 'Matter 0' })
+  assert.deepEqual(hit.matters, ids.slice(1).map((_, i) => ({ ...summary, id: `m${i + 1}`, title: `Matter ${i + 1}` })))
+  assert.deepEqual(hit.matters.map(matter => hit.ids.get(matter.id)), ids.slice(1))
+  const miss = await judgmentContext(owner, 'github:o/r#98', now)
+  assert.equal(miss.same, null)
+  assert.deepEqual([...miss.ids.values()], ids.slice(0, 10))
+  assert.deepEqual(await judgmentContext(randomUUID(), 'github:o/r#0', now), { same: null, matters: [], ids: new Map() })
+
+  // Only Matter 0 is still in the inclusive window. The older alias still matches.
+  const later = new Date(now.getTime() + 60 * 86_400_000)
+  assert.deepEqual(await judgmentContext(owner, 'github:o/r#99', later), {
+    same: { ...summary, id: ids[10], title: 'Matter 10' },
+    matters: [{ ...summary, id: 'm1', title: 'Matter 0' }],
+    ids: new Map([['m1', ids[0]]]),
+  })
 })

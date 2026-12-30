@@ -112,6 +112,7 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     return existing.result
   }
   await client.query(`INSERT INTO group_task_receipts ("messageId","conversationId","userId","reporterId",operation,"issueId") VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[scope.messageId,scope.conversationId,scope.userId,scope.reporter.id,operation,scope.delegation.issueId])
+  const eventId=factoryEventId('group-delegate',scope.messageId)
   let originMessageId:string|undefined
   // Provider/Factory work happens before this short transaction. The durable
   // receipt and its counted event commit together, including a silent success.
@@ -138,7 +139,7 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     const factoryExecution=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(repository) })
     await sourceEvent(client,{id:intakeId,userId:scope.userId,botId,issueId:null,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution})
     issueId=await runtime.create(scope.userId,intakeId,scope.text.trim().slice(0,200))
-    await client.query(`INSERT INTO group_task_bindings ("conversationId","issueId","userId","reporterId","reporterOwnerId","reporterType","executionBotId","sourceMessageId","sourceEventId") VALUES($1,$2,$3,$4,$8,'bot',$5,$6,$7) ON CONFLICT DO NOTHING`,[scope.conversationId,issueId,scope.userId,scope.reporter.id,botId,scope.messageId,factoryEventId('group-delegate',scope.messageId),execution.reporterOwnerId])
+    await client.query(`INSERT INTO group_task_bindings ("conversationId","issueId","userId","reporterId","reporterOwnerId","reporterType","executionBotId","sourceMessageId","sourceEventId") VALUES($1,$2,$3,$4,$8,'bot',$5,$6,$7) ON CONFLICT DO NOTHING`,[scope.conversationId,issueId,scope.userId,scope.reporter.id,botId,scope.messageId,eventId,execution.reporterOwnerId])
     await client.query(`UPDATE group_task_receipts SET "issueId"=$2 WHERE "messageId"=$1`,[scope.messageId,issueId])
   } else {
     const {rows:[binding]}=await client.query(`SELECT * FROM group_task_bindings WHERE "conversationId"=$1 AND "issueId"=$2 AND "userId"=$3 AND "reporterId"=$4`,[scope.conversationId,issueId,scope.userId,scope.reporter.id])
@@ -147,7 +148,6 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     originMessageId=binding.sourceMessageId
   }
   if (!issueId) throw Error('group_task_missing')
-  const eventId=factoryEventId('group-delegate',scope.messageId)
   let task=await readTask(client,scope.userId,issueId,botId)
   const reported=async()=>{await client.query(`UPDATE group_task_bindings SET "lastReportedRevision"=GREATEST("lastReportedRevision",$3) WHERE "conversationId"=$1 AND "issueId"=$2`,[scope.conversationId,issueId,task.revision])}
   if (operation==='status') {await reported();return finish(groupTaskReport(task,undefined,locale))}
@@ -161,18 +161,15 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     const confirmed=Boolean(task.taskId && ['cancelled','revoked'].includes(task.status))
     return finish({...groupTaskReport(task,confirmed?copy.stopRequested:copy.nothingToStop,locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:confirmed?'stopped':'blocked',reportTiming:'now'}})
   }
-  const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
-  const continueRepository = operation === 'continue'
-    ? (previous?.remoteUrl ?? (await runtime.executionBot(scope).catch(() => {
-        // boundary-fallback: optional reporter-bot repository lookup during continuation only informs hasRepository envelope hint
-        return null
-      }))?.repository ?? null)
-    : repository
-  const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
-  await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})
   // A committed Factory dispatch is stronger evidence than an interrupted group worker.
   // Replay reads it instead of injecting another message into the same thread.
   if (!(task.requestEpoch===eventId && task.runId)) {
+    const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
+    const continueRepository = operation === 'continue'
+      ? (previous?.remoteUrl ?? (await runtime.executionBot(scope)).repository ?? null)
+      : repository
+    const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
+    await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})
     await runtime.authorize(scope)
     const agent=groupMessageAgent(scope.text)
     const result=await runtime.dispatch(scope.userId,{issueId,...(repository?{repo:repository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId,...(agent?{agent}:{})},botId)
@@ -186,7 +183,9 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     if (!task.taskId) throw Error('group_task_dispatch_unconfirmed')
     task={...task,runId:task.runId ?? result.runId}
   }
-  await client.query(`UPDATE group_task_bindings SET "sourceEventId"=$3,"sourceMessageId"=$4,"lastReportedRevision"=$5 WHERE "conversationId"=$1 AND "issueId"=$2`,[scope.conversationId,issueId,eventId,scope.messageId,task.revision])
+  // A delegation acknowledges intake, not a result. Preserve reports already sent on replay.
+  if (operation==='continue') await client.query(`UPDATE group_task_bindings SET "sourceEventId"=$3,"sourceMessageId"=$4,"lastReportedRevision"=0
+    WHERE "conversationId"=$1 AND "issueId"=$2 AND "sourceEventId"<>$3`,[scope.conversationId,issueId,eventId,scope.messageId])
   const reportTiming=scope.delegation.reportTiming ?? 'now'
   const report=groupTaskReport(task,operation==='continue' ? copy.continued : copy.created,locale)
   return finish({...report,...(reportTiming==='on_completion'?{text:''}:{}),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'succeeded',reportTiming}})
@@ -280,8 +279,7 @@ async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactor
     const {bindAgentToConnection}=await import('@/lib/model-dispatch')
     const {resolveAgentProfileDispatch}=await import('@/lib/factory/agent-profile')
     const {ensureBotCloudRuntime}=await import('@/lib/computer/auto-runtime')
-    const {latestThreadRunModel}=await import('@/lib/computer/run-model')
-    const kept=previous ? await latestThreadRunModel(pool,userId,input.issueId,previous.agentId) : null
+    const kept=previous?.runModel
     if (previous && !kept) return {error:'threadModelUnavailable' as const}
     // A new thread runs on the Agent the message names; nothing picks one (decision 2026-11-17-1800).
     if (!previous && !input.agent) return {error:'agentRequired' as const}
@@ -295,7 +293,7 @@ async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactor
     const source=target?.kind==='cloud' ? target.entry.source : null
     const subscriptionBindingId=source?.kind==='subscription' && target?.kind==='cloud' ? await bindAgentToConnection(pool,{ownerId:userId,workspaceId},runtime.agentId,harness,source.connectionId,target.model) : undefined
     const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud',profileEffort:choice?.agentProfile?.effort}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
+    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud'}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
     if (!selection) return {error:'threadModelUnavailable' as const}
     const {dispatchComputerTask}=await import('@/workflows/coordinator/steps')
     return dispatchComputerTask(userId,{botId,issueId:input.issueId,harness,note,...selection,sourceEventId:input.sourceEventId,factoryBotId:botId,...(previous?{threadRunId:previous.id}:{}),...(previous?.readOnly?{readOnly:true}:{})},`group:${input.sourceEventId}`)

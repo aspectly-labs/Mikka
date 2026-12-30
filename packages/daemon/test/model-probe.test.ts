@@ -6,15 +6,17 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { EventEmitter } from "node:events"
+import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import type { spawn } from "node:child_process"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { daemonStatusSchema } from "@mikka/protocol"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
+import { runCli } from "../src/cli"
 import { Daemon } from "../src/main"
 import { parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
 const FIXTURES = resolve(import.meta.dirname, "fixtures")
@@ -55,10 +57,10 @@ describe("parsing what the CLIs answer", () => {
 })
 
 /** A stand-in CLI that speaks the real protocol with the captured answer, and notes the home it ran in. */
-function fakeCli(dir: string, harness: "codex" | "claude_code", options: { silent?: boolean } = {}) {
+function fakeCli(dir: string, harness: "codex" | "claude_code", options: { silent?: boolean; answer?: object } = {}) {
   const path = join(dir, `fake-${harness}.mjs`)
   const homes = join(dir, `${harness}-homes.log`)
-  const answer = harness === "codex" ? codexAnswer : claudeAnswer
+  const answer = options.answer ?? (harness === "codex" ? codexAnswer : claudeAnswer)
   writeFileSync(path, `#!/usr/bin/env node
 import { appendFileSync, writeFileSync } from "node:fs"
 appendFileSync(${JSON.stringify(homes)}, process.env.HOME + "\\n")
@@ -158,58 +160,60 @@ describe("the device report", () => {
   const daemons: Daemon[] = []
   afterEach(async () => { for (const daemon of daemons.splice(0)) await daemon.stop() })
 
-  it("carries each CLI's models and default to the server, and 重新检测 asks the CLIs again", async () => {
+  it("redetect replaces the whole CLI catalogue, including an omitted default, and keeps it on an empty reply", async () => {
     const dir = tempDir()
     const codex = fakeCli(dir, "codex"), claude = fakeCli(dir, "claude_code")
     const server = new MemoryServer("device-models")
     const link = server.link()
-    const commandId = "10000000-0000-4000-8000-000000000002"
-    let redetect = false
-    const reports: { harnesses: { harness: string; models?: string[]; modelSlots?: { slot: string }[]; defaultModelSlot?: string }[]; completedDeviceCommands?: string[] }[] = []
-    const report = link.report.bind(link)
-    link.report = async (deviceId, sent) => { reports.push(sent as never); return report(deviceId, sent) }
-    // 重新检测 reaches the device on a push: the next commands read names it.
-    const read = link.fetchCommands.bind(link)
-    link.fetchCommands = async (deviceId, wait, options) => {
-      if (redetect) { redetect = false; options?.onUpdates?.({ deviceCommands: [{ id: commandId, kind: "redetect" }] }) }
-      return read(deviceId, wait, options)
-    }
+    const read = vi.spyOn(link, "fetchCommands")
     const daemon = await new Daemon({
       dataDir: tempDir(), flavor: "dev", link, credential: "cred",
       harnesses: [{ harness: "codex", installed: true, version: "fake" }, { harness: "claude_code", installed: true, version: "fake" }],
-      agentSandbox: new NoSandbox(), harnessBinaries: { codex: codex.path, claude_code: claude.path }, modelProbe: true,
+      harnessBinaries: { codex: codex.path, claude_code: claude.path }, modelProbe: true,
     }).start()
     daemons.push(daemon)
-    await waitFor(() => reports.some(report => report.harnesses.some(info => info.harness === "codex" && info.defaultModelSlot) && report.harnesses.some(info => info.harness === "claude_code" && info.defaultModelSlot)))
-    const last = reports.at(-1)!
-    const codexInfo = last.harnesses.find(info => info.harness === "codex")!
-    const claudeInfo = last.harnesses.find(info => info.harness === "claude_code")!
+    const last = await waitFor(() => server.reports.find(report => report.harnesses?.filter(info => info.defaultModelSlot).length === 2))
+    const codexInfo = last.harnesses!.find(info => info.harness === "codex")!
+    const claudeInfo = last.harnesses!.find(info => info.harness === "claude_code")!
     expect(codexInfo.models).toEqual(parseCodexModelList(codexAnswer.result)!.models)
-    expect(codexInfo.defaultModelSlot).toBe("gpt-6.1-sol")
+    expect(codexInfo.defaultModelSlot).toBe(codexAnswer.result.data[0].id)
     expect(claudeInfo.modelSlots?.map(slot => slot.slot)).toEqual(parseClaudeInitialize(claudeAnswer.response.response)!.models)
     expect(claudeInfo.defaultModelSlot).toBe("default")
-    const before = codex.homes().length
-    redetect = true
-    server.pushWork("device-models")
-    await waitFor(() => reports.some(report => report.completedDeviceCommands?.includes(commandId)))
-    expect(codex.homes().length).toBeGreaterThan(before)
+    const next = codexAnswer.result.data[1]
+    for (const data of [[next], []]) {
+      fakeCli(dir, "codex", { answer: { result: { data } } })
+      const id = randomUUID()
+      read.mockResolvedValueOnce({ commands: [], deviceCommands: [{ id, kind: "redetect" }] })
+      server.pushWork(server.deviceId)
+      const receipt = await waitFor(() => server.reports.find(report => report.completedDeviceCommands?.includes(id)))
+      expect(receipt.completedDeviceCommands).toEqual([id])
+      let output = ""
+      expect(await runCli(["daemon", "status", "--data-dir", daemon.paths.dataDir], {
+        out: line => { output = line }, err: line => { throw new Error(line) },
+      })).toBe(0)
+      const status = daemonStatusSchema.parse(JSON.parse(output))
+      for (const harnesses of [status.harnesses, receipt.harnesses!]) {
+        const info = harnesses.find(item => item.harness === "codex")
+        expect(info).toMatchObject({ models: [next.id], modelSlots: [{ slot: next.id, model: next.model, name: next.displayName }] })
+        expect.soft(info).not.toHaveProperty("defaultModelSlot")
+      }
+    }
+    expect(codex.homes()).toHaveLength(3)
+    expect(claude.homes()).toHaveLength(3)
   }, 30_000)
 
   // A cloud machine (hostedSubscriptions) probes its own CLIs too, so its report says which models its runs may use.
   it.skipIf(process.getuid?.() === 0 || process.platform !== "linux")("a cloud machine's report carries the models its CLI reported", async () => {
     const dir = tempDir()
     const claude = fakeCli(dir, "claude_code")
-    const link = Object.assign(new MemoryServer("cloud-models").link(), {
+    const server = new MemoryServer("cloud-models")
+    const link = Object.assign(server.link(), {
       nativeContext: async () => { throw new Error("no run in this test") },
     })
-    const reports: { harnesses: { harness: string; modelSlots?: { slot: string; model: string }[] }[] }[] = []
-    const report = link.report.bind(link)
-    link.report = async (deviceId, sent) => { reports.push(sent as never); return report(deviceId, sent) }
     const daemon = await new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "cred", hostedSubscriptions: true,
       harnessBinaries: { claude_code: claude.path }, quotaSource: null, modelProbe: true }).start()
     daemons.push(daemon)
-    await waitFor(() => reports.some(report => report.harnesses.some(info => info.harness === "claude_code" && info.modelSlots?.length)))
-    const info = reports.at(-1)!.harnesses.find(item => item.harness === "claude_code")!
+    const info = await waitFor(() => server.reports.at(-1)?.harnesses?.find(item => item.harness === "claude_code" && item.modelSlots?.length))
     expect(info.modelSlots?.map(slot => slot.slot)).toEqual(parseClaudeInitialize(claudeAnswer.response.response)!.models)
     expect(claude.homes().length).toBeGreaterThan(0)
   }, 30_000)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, before, mock, test } from 'node:test'
-import { DND_DAYS, inDndWindow, pushAllowed } from '@/lib/push-allowed'
+import { DND_DAYS } from '@/lib/push-allowed'
 import { SETTINGS_REGISTRY } from '@/lib/settings/registry'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 
@@ -23,7 +23,6 @@ const homes = new Map<string, string>()
 
 let currentUser: { id: string; email: string; name: string } | null = null
 let sessionId = `wsc-session-${randomUUID()}`
-let expoBodies: Record<string, unknown>[][] = []
 
 let pool: (typeof import('@/lib/db'))['pool']
 let workspacePool: (typeof import('@/lib/workspace-db'))['workspacePool']
@@ -63,22 +62,10 @@ const WS_C_KEYS = [
 before(async () => {
   if (!available) return
   process.env.WORKSPACE_SECRETS_KEY ??= randomBytes(32).toString('base64')
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    if (url === 'https://exp.host/--/api/v2/push/send') {
-      const payload = JSON.parse(String(init?.body ?? '[]')) as Record<string, unknown>[]
-      expoBodies.push(payload)
-      return Response.json({ data: payload.map((_, idx) => ({ status: 'ok', id: `ticket-${idx}` })) })
-    }
-    return originalFetch(input, init)
-  }) as typeof fetch
-
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) } })
   mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
   mock.module('@/lib/session', { namedExports: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } })
   mock.module('@/lib/api-auth', { namedExports: {
-    auth: { api: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } },
     getApiSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null,
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
@@ -90,11 +77,6 @@ before(async () => {
     auth: { api: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } },
   } })
   mock.module('workflow/api', { namedExports: { start: async () => {} } })
-  mock.module('@/lib/coordinator/decide', { namedExports: {
-    invokeDecision: async () => null,
-    decide: async (_kind: string, _source: string, questions: { name: string }[]) =>
-      new Map(questions.map(q => [q.name, { type: 'predicate', name: q.name, probability: 1 }])),
-  } })
 
   ;({ pool } = await import('@/lib/db'))
   ;({ workspacePool } = await import('@/lib/workspace-db'))
@@ -130,11 +112,6 @@ before(async () => {
 after(async () => {
   if (!available) return
   const workspaceIds = [workspaceA, workspaceB, foreignWorkspace, ...homes.values()]
-  await pool.query('DELETE FROM mobile_push_receipts WHERE user_id=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM mobile_push_tokens WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_fact_undo WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_facts WHERE "userId"=ANY($1)', [allUsers])
@@ -150,12 +127,7 @@ after(async () => {
   await Promise.all([pool.end(), workspacePool.end()])
 })
 
-dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrides via REST & Desktop RPC, and reset cleanly', async () => {
-  const { desktopActions } = await import('@/lib/desktop-rpc/registry')
-  const callRpc = async (name: keyof typeof desktopActions, args: unknown[]) => {
-    const entry = desktopActions[name]
-    return entry.invoke(entry.args.parse(args) as never) as Promise<Record<string, unknown>>
-  }
+dbTest('all 15 WS-C keys resolve defaults, persist across workspaces and reset through the personal settings API', async () => {
   asUser(userA)
 
   const schemaRes = await schemaRoute.GET(request('schema'))
@@ -171,6 +143,8 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
   }
 
   const overrides = {
+    appearanceColorScheme: 'dark',
+    sidebarLayout: 'columns',
     memoryAutoApprove: true,
     dndEnabled: true,
     dndStart: '23:15',
@@ -195,9 +169,9 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
   }
 
   // Account-scoped personal settings carry across workspaces of the same owner, never leaking to another member.
-  const inWorkspaceB = await callRpc('settings.getSettings', [workspaceB])
-  assert.equal('values' in inWorkspaceB, true)
-  const valuesB = inWorkspaceB.values as Record<string, unknown>
+  const inWorkspaceB = await personalRoute.GET(request(`personal?workspaceId=${workspaceB}`))
+  assert.equal(inWorkspaceB.status, 200)
+  const { values: valuesB } = await inWorkspaceB.json()
   for (const [key, value] of Object.entries(overrides)) {
     assert.deepEqual(valuesB[key], { value, source: 'personal' })
   }
@@ -208,26 +182,20 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
     assert.deepEqual(peerView.values[key], { value: SETTINGS_REGISTRY[key].defaultValue, source: 'default' }, `userB never sees userA's ${key}`)
   }
 
-  // Reset groups via REST and Desktop RPC
   asUser(userA)
   const resetMemory = await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'memory' }))
   assert.equal(resetMemory.status, 200)
   assert.deepEqual((await resetMemory.json()).values.memoryAutoApprove, { value: false, source: 'default' })
 
-  const resetNotify = await callRpc('settings.resetPersonalSettings', [{ group: 'notifications' }, workspaceA])
-  assert.equal('values' in resetNotify, true)
-  const resetValues = resetNotify.values as Record<string, unknown>
+  const resetNotify = await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'notifications' }))
+  assert.equal(resetNotify.status, 200)
+  const { values: resetValues } = await resetNotify.json()
   for (const key of WS_C_KEYS.filter(k => k !== 'memoryAutoApprove')) {
     assert.deepEqual(resetValues[key], { value: SETTINGS_REGISTRY[key].defaultValue, source: 'default' })
   }
 })
 
-dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes are rejected across REST and Desktop RPC', async () => {
-  const { desktopActions } = await import('@/lib/desktop-rpc/registry')
-  const callRpc = async (name: keyof typeof desktopActions, args: unknown[]) => {
-    const entry = desktopActions[name]
-    return entry.invoke(entry.args.parse(args) as never) as Promise<Record<string, unknown>>
-  }
+dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes are rejected by the settings API', async () => {
 
   asUser(null)
   assert.equal((await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).status, 401)
@@ -237,23 +205,24 @@ dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes ar
   // Cross-workspace outsider rejected with 403
   asUser(outsider)
   assert.equal((await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).status, 403)
-  assert.equal((await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ dndEnabled: true })))).status, 403)
+  const denied = await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ dndEnabled: true, memoryAutoApprove: true })))
+  assert.equal(denied.status, 403)
+  assert.equal((await denied.json()).error, 'workspaceAccessDenied')
   assert.equal((await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'memory' }))).status, 403)
-  const rpcCrossWs = await callRpc('settings.patchPersonalSettings', [patch({ memoryAutoApprove: true }), workspaceA])
-  assert.equal(rpcCrossWs.error, 'workspaceAccessDenied')
 
-  // Cross-user target injection rejected with 400; userA's value remains default
+  // A forged target must not change the owner's settings.
+  asUser(userA)
+  const colorBefore = (await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()).values.appearanceColorScheme
   asUser(userB)
   const injected = await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', {
     userId: userA,
-    values: { memoryAutoApprove: true },
+    values: { memoryAutoApprove: true, appearanceColorScheme: 'light' },
   }))
   assert.equal(injected.status, 400)
   asUser(userA)
-  assert.deepEqual((await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()).values.memoryAutoApprove, {
-    value: false,
-    source: 'default',
-  })
+  const afterInjection = await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()
+  assert.deepEqual(afterInjection.values.memoryAutoApprove, { value: false, source: 'default' })
+  assert.deepEqual(afterInjection.values.appearanceColorScheme, colorBefore)
 
   // Workspace admin cannot write personal-only WS-C fields at workspace scope
   for (const key of ['memoryAutoApprove', 'dndEnabled', 'notifyMobileDecide', 'notifyDesktopFinished', 'notifyEmailInvitations', 'notificationSound'] as const) {
@@ -337,25 +306,15 @@ dbTest('memoryAutoApprove governs extracted facts while self-added facts stay ap
   assert.equal((await memory.readMemoryView(userB, workspaceA)).facts.length, 0)
 })
 
-dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_preferences fallback enforce end-to-end', async () => {
-  const { savePreferences, readPreferences } = await import('@/lib/preferences')
-  const { writeTimeZoneSetting } = await import('@/lib/suggestions/time-zone')
-  const { readNotificationRuntimeSettings } = await import('@/lib/settings/notification-preferences')
+dbTest('only verified addresses can suppress invitation emails and personal settings override legacy preferences', async () => {
+  const { savePreferences } = await import('@/lib/preferences')
   const { sendOrganizationInvitationEmails } = await import('@/lib/governance/organization-invitation-mail')
-  const { chooseDesktopNotifications } = await import('@/app/actions/desktop-notifications')
-  const { pushReply } = await import('@/lib/mobile-push')
 
   await pool.query('DELETE FROM personal_setting_values WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_preferences WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM user_time_zones WHERE "userId"=ANY($1)', [allUsers])
 
-  // 1. Legacy fallback: userA sets legacy pushFinished=false & organizationInvitationEmails=false
-  await savePreferences(userA, { pushFinished: false, organizationInvitationEmails: false })
+  await savePreferences(userA, { organizationInvitationEmails: false })
   await savePreferences(unverifiedUser, { organizationInvitationEmails: false })
-  let prefsA = await readPreferences(userA)
-  let runtimeA = await readNotificationRuntimeSettings(userA)
-  assert.equal(pushAllowed(prefsA, ['finished'], { overrides: runtimeA.mobile, dnd: runtimeA.dnd, timeZone: runtimeA.timeZone }), false)
-  assert.equal(pushAllowed(prefsA, ['decide'], { overrides: runtimeA.mobile, dnd: runtimeA.dnd, timeZone: runtimeA.timeZone }), true)
 
   // Email invitations: verified userA suppressed via legacy fallback; unverifiedUser cannot suppress
   const sentEmails: string[] = []
@@ -369,7 +328,7 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   await sendOrganizationInvitationEmails(outcomes, 'https://app.example.test', async msg => { sentEmails.push(msg.to) })
   assert.deepEqual(sentEmails.sort(), [`${userB}@example.invalid`, `${unverifiedUser}@example.invalid`].sort())
 
-  // 2. Explicit notifyEmailInvitations override in personal_setting_values wins over legacy user_preferences
+  // A personal setting takes precedence over the legacy invitation preference.
   asUser(userA)
   await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notifyEmailInvitations: true })))
   asUser(userB)
@@ -377,78 +336,34 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   sentEmails.length = 0
   await sendOrganizationInvitationEmails(outcomes, 'https://app.example.test', async msg => { sentEmails.push(msg.to) })
   assert.deepEqual(sentEmails.sort(), [`${userA}@example.invalid`, `${unverifiedUser}@example.invalid`].sort())
+})
 
-  // 3. Desktop vs Mobile independent channel overrides + real chooseDesktopNotifications & pushReply
+dbTest('personal settings persist full-day DND, sound and independent desktop and mobile overrides', async () => {
   asUser(userA)
-  const issueFinished = randomUUID()
-  const issueAwaiting = randomUUID()
-  const runFinished = randomUUID()
-  const runAwaiting = randomUUID()
-  const homeA = homes.get(userA)!
-  const agentId = randomUUID()
-  const botId = randomUUID()
-  await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'Codex\',\'codex\')', [agentId, userA])
-  await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'Notify Bot\')', [botId, userA, homeA])
-  await pool.query('INSERT INTO mobile_push_tokens (id,"userId","sessionId",token,platform,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,\'ios\',now(),now())', [
-    randomUUID(), userA, sessionId, 'ExpoPushToken[wsc-device]',
-  ])
-  for (const [issueId, runId, status] of [[issueFinished, runFinished, 'succeeded'], [issueAwaiting, runAwaiting, 'waiting_input']] as const) {
-    await pool.query('INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,\'Task\',\'{"type":"doc"}\',\'todo\',\'normal\')', [issueId, userA, homeA])
-    await pool.query('INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","botId",prompt,status) VALUES ($1,$2,$3,$4,$5,$6,\'Run\',$7)', [runId, userA, homeA, issueId, agentId, botId, status])
-  }
-
-  // Enable desktop finished=true, desktop decide=false; mobile finished=false, mobile decide=true, notificationSound='none'
-  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
+  const path = 'personal?workspaceId=' + workspaceA
+  const initial = await personalRoute.PATCH(request(path, 'PATCH', patch({
     notifyDesktopFinished: true,
     notifyDesktopDecide: false,
     notifyMobileFinished: false,
     notifyMobileDecide: true,
     notificationSound: 'none',
   })))
-
-  const desktopCandidates = [
-    { id: `run:${issueFinished}:finished:1`, issueId: issueFinished, kind: 'finished' as const },
-    { id: `run:${issueAwaiting}:awaiting:1`, issueId: issueAwaiting, kind: 'awaiting' as const },
-  ]
-  const desktopChoice = await chooseDesktopNotifications(desktopCandidates)
-  assert.deepEqual(desktopChoice, { show: [`run:${issueFinished}:finished:1`] }, 'desktop allows finished override=true and suppresses decide override=false')
-
-  const prevEdition = process.env.MIKKA_EDITION
-  process.env.MIKKA_EDITION = 'cloud'
-  try {
-    expoBodies = []
-    await pushReply(userA, botId, 'Finished work', ['finished'])
-    assert.equal(expoBodies.length, 0, 'mobile finished=false suppresses phone push')
-
-    await pushReply(userA, botId, 'Decision needed', ['decide'])
-    assert.equal(expoBodies.length, 1, 'mobile decide=true delivers phone push')
-    assert.equal(expoBodies[0]![0]!.sound, null, 'notificationSound=none sends silent push (sound: null)')
-
-    // Switch sound to 'chime' -> system push uses 'default' sound
-    await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notificationSound: 'chime' })))
-    expoBodies = []
-    await pushReply(userA, botId, 'Decision with chime', ['decide'])
-    assert.equal(expoBodies.length, 1)
-    assert.equal(expoBodies[0]![0]!.sound, 'default')
-
-    // 4. Full-day scheduled DND in user's manual IANA timezone suppresses both mobile push and desktop notifications
-    await writeTimeZoneSetting(userA, 'America/New_York')
-    await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
-      dndEnabled: true,
-      dndStart: '00:00',
-      dndEnd: '00:00',
-      dndDays: [...DND_DAYS],
-    })))
-    runtimeA = await readNotificationRuntimeSettings(userA)
-    assert.equal(runtimeA.timeZone, 'America/New_York')
-    assert.equal(inDndWindow(runtimeA.dnd, runtimeA.timeZone), true)
-
-    expoBodies = []
-    await pushReply(userA, botId, 'Muted during DND', ['decide'])
-    assert.equal(expoBodies.length, 0, 'active DND suppresses mobile push')
-    assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'active DND suppresses desktop notifications')
-  } finally {
-    if (prevEdition === undefined) delete process.env.MIKKA_EDITION
-    else process.env.MIKKA_EDITION = prevEdition
+  assert.equal(initial.status, 200)
+  const { values } = await (await personalRoute.GET(request(path))).json()
+  assert.equal(values.notificationSound.value, 'none')
+  assert.equal(values.notifyDesktopFinished.value, true)
+  assert.equal(values.notifyDesktopDecide.value, false)
+  assert.equal(values.notifyMobileFinished.value, false)
+  assert.equal(values.notifyMobileDecide.value, true)
+  const dnd = { dndEnabled: true, dndStart: '00:00', dndEnd: '00:00', dndDays: [...DND_DAYS] }
+  const updated = await personalRoute.PATCH(request(path, 'PATCH', patch({ ...dnd, notificationSound: 'chime', notifyDesktopDecide: true })))
+  assert.equal(updated.status, 200)
+  assert.equal((await updated.json()).values.notificationSound.value, 'chime')
+  const { values: saved } = await (await personalRoute.GET(request(path))).json()
+  for (const [key, value] of Object.entries(dnd)) {
+    assert.deepEqual(saved[key], { value, source: 'personal' })
   }
+  assert.equal(saved.notificationSound.value, 'chime')
+  assert.equal(saved.notifyDesktopDecide.value, true)
+  assert.equal(saved.notifyMobileFinished.value, false)
 })

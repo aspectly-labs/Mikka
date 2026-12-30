@@ -5,8 +5,7 @@ let owner: string | null = 'owner'
 let catalogue: Record<string, unknown> | Error = {}
 const asked: string[] = []
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
-stub('../../../../../lib/api-auth.ts', { auth: { api: { getSession: async () => owner ? { user: { id: owner }, session: { id: 'owner-session' } } : null } } })
-stub('../../../../../lib/request-log.ts', { noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
+stub('../../../../../lib/api-auth.ts', { getApiSession: async () => owner ? { user: { id: owner }, session: { id: 'owner-session' } } : null })
 stub('../../../../../lib/app-tool-catalogue.ts', { readAppToolCatalogue: async (userId: string, app: string) => {
   asked.push(`${userId}:${app}`)
   if (catalogue instanceof Error) throw catalogue
@@ -15,7 +14,7 @@ stub('../../../../../lib/app-tool-catalogue.ts', { readAppToolCatalogue: async (
 let route: typeof import('./route')
 before(async () => { route = await import('./route') })
 beforeEach(() => { owner = 'owner'; asked.length = 0 })
-const read = async () => { const response = await route.GET(new Request('https://mikka.example/api/integrations/github/tools')); return { status: response.status, body: await response.json(), cache: response.headers.get('cache-control') } }
+const read = async () => { const response = await route.GET(new Request('https://mikka.example/api/integrations/github/tools', { headers: { cookie: 'session=synthetic' } })); return { status: response.status, body: await response.json(), cache: response.headers.get('cache-control') } }
 
 test('the signed-in person gets every tool GitHub lists for them, with its title, description and read-only mark', async () => {
   catalogue = { app: 'github', count: 2, readOnlyCount: 1, truncated: false, tools: [

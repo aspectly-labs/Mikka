@@ -15,9 +15,9 @@ after(async () => {
   await Promise.all([pool.end(), workspacePool.end()])
 })
 
-test('disk hydration authority follows actual membership, role, selected workspace and account deletion', { skip: !enabled }, async t => {
+test('bootstrap authority follows actual membership, role, selected workspace and account deletion', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
-  const { authorizedCacheWorkspace } = await import('../lib/swr/cache-scope')
+  const { authorizedBootstrapScopes } = await import('../lib/swr/cache-scope')
   const owner = await seedUser(pool, 'cache-scope')
   const stranger = await seedUser(pool, 'cache-stranger')
   const first = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
@@ -28,24 +28,27 @@ test('disk hydration authority follows actual membership, role, selected workspa
     [ownerSessionId, owner, randomUUID(), strangerSessionId, stranger, randomUUID()])
   const ownerReader = { id: owner, [enterprisePrincipal]: { kind: 'session' as const, sessionId: ownerSessionId } }
   const strangerReader = { id: stranger, [enterprisePrincipal]: { kind: 'session' as const, sessionId: strangerSessionId } }
+  const unavailable = { cacheWorkspace: null, liveHomeWorkspaceId: null }
+  const firstMember = { cacheWorkspace: { workspaceId: first.id, role: 'member' }, liveHomeWorkspaceId: null }
   try {
-    const cold = await measured(() => authorizedCacheWorkspace(ownerReader, first.id))
-    assert.deepEqual(cold.value, { workspaceId: first.id, role: 'admin' })
-    assert.equal(cold.statements, 2, 'Enterprise adds one canonical Organization-link check to the bounded membership read; neither query loads task/member payloads')
-    assert.deepEqual(await withActivitySession(owner, () => authorizedCacheWorkspace(ownerReader), second.id), { workspaceId: second.id, role: 'member' })
-    assert.equal(await authorizedCacheWorkspace(strangerReader, first.id), null, 'another account never receives hydration authority')
-    assert.equal(await authorizedCacheWorkspace(ownerReader, randomUUID()), null, 'an unauthorized explicit workspace never falls back to another cache')
-    assert.equal(await authorizedCacheWorkspace(strangerReader), null, 'a read does not create a workspace for a new account')
+    const cold = await measured(() => authorizedBootstrapScopes(ownerReader, first.id))
+    assert.deepEqual(cold.value, { cacheWorkspace: { workspaceId: first.id, role: 'admin' }, liveHomeWorkspaceId: null })
+    assert.equal(cold.statements, 1, 'membership includes the canonical Organization link and factor requirement')
+    assert.deepEqual(await withActivitySession(owner, () => authorizedBootstrapScopes(ownerReader), second.id),
+      { cacheWorkspace: { workspaceId: second.id, role: 'member' }, liveHomeWorkspaceId: null })
+    assert.deepEqual(await authorizedBootstrapScopes(strangerReader, first.id), unavailable, 'another account never receives hydration authority')
+    assert.deepEqual(await authorizedBootstrapScopes(ownerReader, randomUUID()), unavailable, 'an unauthorized explicit workspace never falls back to another cache')
+    assert.deepEqual(await authorizedBootstrapScopes(strangerReader), unavailable, 'a read does not create a workspace for a new account')
 
     await pool.query('UPDATE mikka_workspace_members SET role=\'member\' WHERE "workspaceId"=$1 AND "userId"=$2', [first.id, owner])
-    assert.deepEqual(await authorizedCacheWorkspace(ownerReader, first.id), { workspaceId: first.id, role: 'member' }, 'downgrading the viewer changes the disk namespace')
+    assert.deepEqual(await authorizedBootstrapScopes(ownerReader, first.id), firstMember, 'downgrading the viewer changes the disk namespace')
     await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [first.id, owner])
-    assert.equal(await authorizedCacheWorkspace(ownerReader, first.id), null, 'a suspended membership cannot hydrate its old read models')
+    assert.deepEqual(await authorizedBootstrapScopes(ownerReader, first.id), unavailable, 'a suspended membership cannot hydrate its old read models')
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [second.id, owner])
-    assert.equal(await authorizedCacheWorkspace(ownerReader, second.id), null)
+    assert.deepEqual(await authorizedBootstrapScopes(ownerReader, second.id), unavailable)
     await pool.query('DELETE FROM mikka_workspace_members WHERE "userId"=$1', [owner])
     await pool.query('DELETE FROM "user" WHERE id=$1', [owner])
-    assert.equal(await authorizedCacheWorkspace(ownerReader), null, 'deleted account membership cannot restore data')
+    assert.deepEqual(await authorizedBootstrapScopes(ownerReader), unavailable, 'deleted account membership cannot restore data')
     t.diagnostic(JSON.stringify({ scenario: 'authenticated_cache_scope_gate', ...readMetrics(cold) }))
   } finally {
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=ANY($1)', [ids])
@@ -80,11 +83,12 @@ test('settings cache restores presentation immediately but revalidates the real 
 
 test('bootstrap derives only a unique owner Live route from the current cache membership read', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
-  const { authorizedBootstrapScopes, authorizedCacheWorkspace, liveHomeWorkspaceHint } = await import('../lib/swr/cache-scope')
+  const { authorizedBootstrapScopes } = await import('../lib/swr/cache-scope')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const owner = `bootstrap-route-${randomUUID()}`, peer = `bootstrap-route-peer-${randomUUID()}`
   const sessionId = randomUUID(), peerSessionId = randomUUID(), organizationId = randomUUID()
-  const selected = randomUUID(), ownedTeam = randomUUID(), home = randomUUID(), foreignHome = randomUUID(), duplicateHome = randomUUID()
+  const selected = randomUUID(), home = randomUUID(), foreignHome = randomUUID(), duplicateHome = randomUUID()
+  const ownedTeam = `aaaaaaaa-aaaa-faaa-aaaa-${randomUUID().slice(-12)}` // Stored UUIDs have no version restriction.
   const ids = [selected, ownedTeam, home, foreignHome, duplicateHome]
   const reader = { id: owner, [enterprisePrincipal]: { kind: 'session' as const, sessionId } }
   const peerReader = { id: peer, [enterprisePrincipal]: { kind: 'session' as const, sessionId: peerSessionId } }
@@ -119,25 +123,11 @@ test('bootstrap derives only a unique owner Live route from the current cache me
   await t.test('real PG: owned teams, foreign personal rows and suspended home membership produce no owner route', async () => {
     await assert.rejects(pool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'admin\',\'active\')',
       [foreignHome, owner, `${owner}@example.invalid`]), { code: '23514', message: 'personal workspace admits only its owner' })
-    const cache = await measured(() => authorizedCacheWorkspace(reader, selected))
     const bootstrap = await measured(() => authorizedBootstrapScopes(reader, selected))
-    assert.deepEqual(cache.value, { workspaceId: selected, role: 'member' })
     assert.deepEqual(bootstrap.value, expected(selected, 'member', null))
-    assert.equal(cache.statements, 2, 'the existing membership and selected Organization-link reads')
-    assert.equal(bootstrap.statements, cache.statements, 'the home hint adds no database statement')
-    assert.equal(await authorizedCacheWorkspace(reader, foreignHome), null, 'a foreign personal workspace cannot authorize a cache for this reader')
-    t.diagnostic(JSON.stringify({ scenario: 'bootstrap_live_hint_no_extra_query', cache: readMetrics(cache), bootstrap: readMetrics(bootstrap) }))
-  })
-
-  await t.test('synthetic projection: zero or multiple owned personal rows fail closed without changing the PG uniqueness constraint', () => {
-    const own = { workspaceId: home, ownerId: owner, kind: 'personal' as const }
-    const team = { workspaceId: ownedTeam, ownerId: owner, kind: 'team' as const }
-    const foreign = { workspaceId: foreignHome, ownerId: peer, kind: 'personal' as const }
-    assert.equal(liveHomeWorkspaceHint(owner, []), null)
-    assert.equal(liveHomeWorkspaceHint(owner, [team, foreign]), null)
-    assert.equal(liveHomeWorkspaceHint(owner, [team, own, foreign]), home)
-    assert.equal(liveHomeWorkspaceHint(owner, [own, { ...own, workspaceId: randomUUID() }]), null)
-    assert.equal(liveHomeWorkspaceHint(owner, [own, own]), null, 'duplicate projected rows do not select an arbitrary home')
+    assert.equal(bootstrap.statements, 1, 'membership and Organization link supply both fields without an extra query')
+    assert.deepEqual(await authorizedBootstrapScopes(reader, foreignHome), unavailable, 'a foreign personal workspace cannot authorize a cache for this reader')
+    t.diagnostic(JSON.stringify({ scenario: 'bootstrap_live_hint_no_extra_query', bootstrap: readMetrics(bootstrap) }))
   })
 
   await t.test('real PG: the personal-owner unique index remains enforced', async () => {
@@ -148,18 +138,20 @@ test('bootstrap derives only a unique owner Live route from the current cache me
   await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [home, owner])
   await t.test('real PG: a restored unique home remains separate from the selected team and cache response shape', async () => {
     const bootstrap = await measured(() => authorizedBootstrapScopes(reader, selected))
-    const cache = await measured(() => authorizedCacheWorkspace(reader, selected))
     assert.deepEqual(bootstrap.value, expected(selected, 'member'))
-    assert.deepEqual(cache.value, { workspaceId: selected, role: 'member' }, 'kind and ownerId never enter the existing cache contract')
-    assert.equal(bootstrap.statements, cache.statements)
-    assert.equal(bootstrap.statements, 2)
+    assert.equal(bootstrap.statements, 1)
     assert.deepEqual(await authorizedBootstrapScopes(reader, home), expected(home, 'admin'))
     assert.deepEqual(await authorizedBootstrapScopes(reader, ownedTeam), expected(ownedTeam, 'admin'))
   })
 
   await t.test('real PG: cookie fallback and an explicit valid selection keep their original precedence', async () => {
     assert.deepEqual(await withActivitySession(owner, () => authorizedBootstrapScopes(reader), ownedTeam), expected(ownedTeam, 'admin'))
-    assert.deepEqual(await withActivitySession(owner, () => authorizedBootstrapScopes(reader), randomUUID()), expected(selected, 'member'))
+    for (const cookie of [undefined, randomUUID(), ownedTeam.toUpperCase(), `${ownedTeam}\0`]) {
+      assert.deepEqual(await withActivitySession(owner, () => authorizedBootstrapScopes(reader), cookie), expected(selected, 'member'))
+    }
+    assert.deepEqual(await authorizedBootstrapScopes(reader, ownedTeam.toUpperCase()), unavailable)
+    assert.deepEqual(await withActivitySession(owner, () => authorizedBootstrapScopes(reader, home), ownedTeam), expected(home, 'admin'))
+    assert.deepEqual(await selectedRequest(home.toUpperCase(), () => authorizedBootstrapScopes(reader)), expected(home, 'admin'))
     assert.deepEqual(await withActivitySession(owner, () => selectedRequest(selected, () => authorizedBootstrapScopes(reader)), home), expected(selected, 'member'))
   })
 
@@ -180,7 +172,7 @@ test('bootstrap derives only a unique owner Live route from the current cache me
     const otherReader = await measured(() => authorizedBootstrapScopes(peerReader, home))
     for (const result of [explicit, pin, otherReader]) {
       assert.deepEqual(result.value, unavailable)
-      assert.equal(result.statements, 1, 'membership rejection does not advance to the selected Organization gate')
+      assert.equal(result.statements, 1, 'membership rejection does not advance to Organization policy')
     }
     assert.deepEqual(await authorizedBootstrapScopes(reader, randomUUID()), unavailable, 'an unknown explicit target never falls back')
   })
@@ -200,7 +192,7 @@ test('bootstrap derives only a unique owner Live route from the current cache me
       { code: '23514', message: 'workspace kind and personal ownership are immutable' })
     const bootstrap = await measured(() => authorizedBootstrapScopes(reader, selected))
     assert.deepEqual(bootstrap.value, expected(selected, 'member'))
-    assert.equal(bootstrap.statements, 2, 'the rejected kind mutation does not change the fresh membership and selected Organization reads')
+    assert.equal(bootstrap.statements, 1)
     const count = await pool.query<{ count: number }>('SELECT count(*)::int AS count FROM mikka_workspaces WHERE "userId"=$1', [owner])
     assert.equal(count.rows[0].count, 2, 'routing lookup does not create a workspace')
   })
@@ -224,21 +216,43 @@ test('bootstrap derives only a unique owner Live route from the current cache me
     }
   })
 
+  await t.test('real PG: extra team memberships do not enlarge the bootstrap read', async () => {
+    const few = await measured(() => authorizedBootstrapScopes(reader))
+    for (let i = 0; i < 32; i++) ids.push((await seedWorkspace(pool, peer, [{ userId: owner, role: 'member' }])).id)
+    const many = await measured(() => authorizedBootstrapScopes(reader))
+    assert.deepEqual(few.value, expected(selected, 'member'))
+    assert.deepEqual(many.value, few.value)
+    t.diagnostic(JSON.stringify({ scenario: 'bootstrap_membership_growth', few: readMetrics(few), many: readMetrics(many) }))
+    assert.equal(many.statements, 1)
+    assert.ok(few.resultBytes > 0)
+    assert.equal(many.resultBytes, few.resultBytes)
+  })
+
   await t.test('real PG: every call rechecks the selected Organization policy before returning either field', async () => {
     await pool.query('INSERT INTO mikka_organizations (id,name,"createdBy") VALUES ($1,\'Bootstrap routing fixture\',$2)', [organizationId, owner])
     await pool.query('INSERT INTO enterprise_org_policy ("organizationId","enforceSso","allowMachineCredentials") VALUES ($1,false,false)', [organizationId])
     await pool.query('INSERT INTO mikka_organization_workspaces ("workspaceId","organizationId") VALUES ($1,$2)', [selected, organizationId])
     const allowed = await measured(() => authorizedBootstrapScopes(reader, selected))
     assert.deepEqual(allowed.value, expected(selected, 'member'))
-    assert.equal(allowed.statements, 3, 'membership, selected canonical Organization link and current Organization policy')
+    t.diagnostic(JSON.stringify({ scenario: 'bootstrap_organization', ...readMetrics(allowed) }))
+    assert.equal(allowed.statements, 2, 'membership with canonical link, then current Organization policy')
     await pool.query('UPDATE enterprise_org_policy SET "archivedAt"=now() WHERE "organizationId"=$1', [organizationId])
     const denied = await measured(() => authorizedBootstrapScopes(reader, selected))
     assert.deepEqual(denied.value, unavailable)
     assert.equal(denied.statements, allowed.statements)
-    assert.equal(await authorizedCacheWorkspace(reader, selected), null)
     await pool.query('UPDATE enterprise_org_policy SET "archivedAt"=null WHERE "organizationId"=$1', [organizationId])
     const restored = await measured(() => authorizedBootstrapScopes(reader, selected))
     assert.deepEqual(restored.value, expected(selected, 'member'))
     assert.equal(restored.statements, allowed.statements)
+  })
+
+  await t.test('real PG: MFA on the selected workspace gates both bootstrap fields', async () => {
+    await pool.query(`UPDATE mikka_workspaces SET "requireTwoFactor"=true,"twoFactorRequiredAt"=now()-interval '1 day' WHERE id=$1`, [selected])
+    assert.deepEqual(await authorizedBootstrapScopes(reader), unavailable, 'no fallback when the earliest workspace needs MFA')
+    const other = await measured(() => authorizedBootstrapScopes(reader, ownedTeam))
+    assert.deepEqual(other.value, expected(ownedTeam, 'admin'))
+    assert.equal(other.statements, 1, 'unselected MFA and Organization policies are never queried')
+    await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=now() WHERE id=$1', [selected])
+    assert.deepEqual(await authorizedBootstrapScopes(reader), expected(selected, 'member'), 'an existing session predates enforcement')
   })
 })

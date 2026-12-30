@@ -10,7 +10,7 @@ import { orderMigrations } from '../scripts/migration-order.mjs'
 import { applyMigration, planMigration } from '../scripts/migration-steps.mjs'
 import { scopeMigrationBeforeCommit } from '../scripts/scope-migration-history.mjs'
 import { backfillProjectResourceAccess } from '../scripts/resource-acl-backfill.mjs'
-import { OWNER_RESOURCE_ACTIONS, RESOURCE_ACTIONS, SHARED_RESOURCE_ACTIONS } from '../lib/resource-access/contract'
+import type { ResourceAction } from '../lib/resource-access/contract'
 
 const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Resource ACL tests require isolated loopback *_e2e databases')
@@ -88,7 +88,7 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
     const { workspacePool } = await import('../lib/workspace-db'); moduleWs = workspacePool
     const { issueForUser } = await import('../lib/issue-access')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
-    const { requireResourceAccess, readResourceCapabilities, readResourceManagementMetadata, changeResourceAccess, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
+    const { requireResourceAccess, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
     const reference = (kind: 'task' | 'thread' | 'project' | 'artifact' | 'bot' | 'chat', id: string, workspaceId = alpha) => ({ kind, id, workspaceId })
     const allowed = async (subject: string, kind: string, id: string, action = 'canReadContent', tenant = alpha, subjectKind = 'account') =>
       (await app.query('select mikka_resource_acl_allowed($1,$2,$3,$4,$5,$6) as allowed', [subjectKind, subject, tenant, kind, id, action])).rows[0].allowed
@@ -115,41 +115,6 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
         assert.equal((await app.query("select to_regclass('mikka_organization_member_project_defaults') as relation")).rows[0].relation, null)
       } finally {
         await ws.query('delete from mikka_organization_member_project_defaults where "organizationId"=$1 and "userId"=$2', [organizationId, owner])
-      }
-    })
-
-    await t.test('personal selected Project is scoped to the member and visible Workspace without changing content access or sharing defaults', async () => {
-      const { personalProjectSelectionFor } = await import('../lib/resource-access/personal-project-selection')
-      const read = (reader: string, workspaceId = alpha) => personalProjectSelectionFor({ id: reader }, workspaceId)
-      const initial = await read(owner)
-      assert.ok(initial.organizationId)
-      assert.ok(initial.projects.some(item => item.id === project))
-      const change = { readerId: owner, organizationId: initial.organizationId, projectId: project, expectedRevision: 0 }
-      try {
-        assert.equal((await personalProjectSelectionFor({ id: owner }, alpha, change)).revision, 1)
-        assert.equal((await personalProjectSelectionFor({ id: owner }, alpha, change)).revision, 1)
-        assert.equal((await read(owner)).projectId, project)
-        assert.equal((await read(member)).projectId, null)
-        assert.equal((await read(owner, beta)).projectId, null)
-        assert.equal((await read(owner, personal)).organizationId, null)
-        await assert.rejects(personalProjectSelectionFor({ id: member }, alpha, change), /governance_denied/)
-        await assert.rejects(personalProjectSelectionFor({ id: owner }, alpha, { ...change, projectId: null }), /governance_denied/)
-        const sibling = randomUUID()
-        await ws.query(`insert into mikka_workspaces(id,"userId",name,kind) values($1,$2,'Sibling Workspace','team')`, [sibling, owner])
-        await ws.query(`insert into mikka_workspace_members("workspaceId","userId",name,email,role,status) values($1,$2,$2,$2,'admin','active')`, [sibling, owner])
-        await ws.query('insert into mikka_organization_workspaces("workspaceId","organizationId") values($1,$2)', [sibling, initial.organizationId])
-        const hidden = await read(owner, sibling)
-        assert.deepEqual([hidden.projectId, hidden.revision], [null, 1])
-        await assert.rejects(personalProjectSelectionFor({ id: owner }, sibling, { ...change, projectId: null }), /governance_denied/)
-        const clear = { ...change, projectId: null, expectedRevision: hidden.revision }
-        const cleared = await personalProjectSelectionFor({ id: owner }, sibling, clear)
-        assert.deepEqual([cleared.projectId, cleared.revision], [null, 2])
-        assert.equal((await read(owner)).projectId, null)
-        assert.equal((await personalProjectSelectionFor({ id: owner }, sibling, clear)).revision, 2)
-        await ws.query('delete from mikka_workspaces where id=$1', [sibling])
-        assert.equal((await ws.query('select visibility from mikka_organization_member_project_defaults where "organizationId"=$1 and "userId"=$2', [initial.organizationId, owner])).rows[0].visibility, 'shared')
-      } finally {
-        await ws.query('delete from mikka_organization_member_project_defaults where "organizationId"=$1 and "userId"=$2', [initial.organizationId, owner])
       }
     })
 
@@ -205,21 +170,24 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
       }
     })
 
-    await t.test('one SQL action contract; ownership and management do not authorize personal credentials, machines or billing', async () => {
-      for (const action of RESOURCE_ACTIONS) {
-        assert.equal(await allowed(owner, 'task', task, action), OWNER_RESOURCE_ACTIONS.includes(action), action)
-        assert.equal(await allowed(member, 'task', task, action), SHARED_RESOURCE_ACTIONS.includes(action), action)
+    await t.test('shared Task actions distinguish owner and member, and Workspace admins gain no private Thread access', async () => {
+      const taskAccess = {
+        canDiscover: 'both', canReadMetadata: 'both', canReadContent: 'both', canComment: 'both', canSteer: 'both',
+        canApprove: 'owner', canManageAccess: 'owner', canTransfer: 'owner', canViewUsage: 'owner',
+        canUseCredential: 'neither', canUseMachine: 'neither', canViewBilling: 'neither',
+      } satisfies Record<ResourceAction, 'both' | 'owner' | 'neither'>
+      const sharedTask = reference('task', task), privateThread = reference('thread', run)
+      await requireResourceAccess(manager, sharedTask)
+      await requireResourceAccess(owner, privateThread)
+      for (const action of Object.keys(taskAccess) as ResourceAction[]) {
+        const access = taskAccess[action]
+        assert.equal(await allowed(owner, 'task', task, action), access !== 'neither', action)
+        assert.equal(await allowed(member, 'task', task, action), access === 'both', action)
+        await assert.rejects(requireResourceAccess(manager, privateThread, action), { code: 'issueNotFound' }, action)
       }
       assert.equal(await allowed('worker', 'task', task, 'canReadContent', alpha, 'service'), false)
       assert.equal(await allowed(owner, 'task', task, 'unknown'), false)
       assert.equal(await allowed(owner, 'task', task, 'canReadContent', beta), false)
-      const metadata = await readResourceManagementMetadata(manager, reference('thread', run))
-      assert.ok(metadata)
-      assert.deepEqual(Object.keys(metadata).sort(), ['kind','id','workspaceId','ownerId','visibility','revision','createdAt','updatedAt'].sort())
-      const capabilities = await readResourceCapabilities(manager, reference('thread', run))
-      assert.equal(capabilities.canReadMetadata, true); assert.equal(capabilities.canViewUsage, true)
-      assert.equal(capabilities.canReadContent, false); assert.equal(capabilities.canDiscover, false)
-      assert.equal(capabilities.canUseCredential, false); assert.equal(capabilities.canManageAccess, false)
     })
 
     await t.test('Private Project intersects the child owner, explicit grants expire and Workspace/PAT authority is still required', async () => {
@@ -258,22 +226,23 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
       assert.equal(await allowed(owner, 'task', deep), false)
     })
 
-    await t.test('sharing needs explicit expansion, rejects foreign members and personal-resource capabilities, and is audited', async () => {
-      let current = await policy('task', task)
-      const privateResult = await changeResourceAccess(owner, reference('task', task), { expectedRevision: current.revision, visibility: 'private', grants: [] })
-      assert.equal(await issueForUser(member, task), null)
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'shared', grants: [] }), { code: 'validationGeneric' })
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [{ subjectId: stranger, capabilities: ['canReadContent'] }], confirmExpansion: true }), { code: 'workspaceAccessDenied' })
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [{ subjectId: member, capabilities: ['canReadContent','canUseCredential'] }], confirmExpansion: true }), { code: 'validationGeneric' })
-      const shared = await changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'shared', grants: [], confirmExpansion: true })
-      assert.ok(shared.revision > privateResult.revision)
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [] }), { code: 'issueOutdated' })
-      current = await policy('task', task)
-      assert.equal(current.revision, shared.revision)
-      const events = (await app.query('select "actorId",detail from resource_access_events where "resourceKind"=\'task\' and "resourceId"=$1', [task])).rows
-      assert.ok(events.some(event => event.actorId === owner))
-      assert.equal(JSON.stringify(events).includes('existing private payload'), false)
-      await assert.rejects(app.query('delete from resource_access_events where "resourceId"=$1', [task]), { code: '23514' })
+    await t.test('Bot visibility changes are owner-only and audited without the private name', async () => {
+      const { setBotVisibility } = await import('../lib/bot-access')
+      const actor = { userId: owner, workspaceId: alpha }
+      const before = await policy('bot', bot)
+      await assert.rejects(setBotVisibility({ userId: member, workspaceId: alpha }, bot, 'shared'), { code: 'botNotFound' })
+      assert.equal((await policy('bot', bot)).revision, before.revision)
+      await setBotVisibility(actor, bot, 'shared')
+      await requireResourceAccess(member, reference('bot', bot))
+      await assert.rejects(requireResourceAccess(stranger, reference('bot', bot)), { code: 'issueNotFound' })
+      await setBotVisibility(actor, bot, 'private')
+      await assert.rejects(requireResourceAccess(member, reference('bot', bot)), { code: 'issueNotFound' })
+      const events = (await app.query(`SELECT "actorId",revision,detail FROM resource_access_events
+        WHERE "resourceKind"='bot' AND "resourceId"=$1 AND source='owner_access_change' ORDER BY revision`, [bot])).rows
+      assert.deepEqual(events.map(row => [row.actorId, row.detail.visibility]), [[owner, 'shared'], [owner, 'private']])
+      assert.ok(events[1].revision > events[0].revision)
+      assert.equal(JSON.stringify(events).includes('Private bot'), false)
+      await assert.rejects(app.query('delete from resource_access_events where "resourceId"=$1', [bot]), { code: '23514' })
     })
 
     await t.test('content write holds its ACL and membership until commit; later requests observe revocation', async () => {
@@ -291,6 +260,9 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
         await assert.rejects(suspend.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [alpha, member]), { code: '55P03' })
       } finally { release(); await writing; revoke.release(); suspend.release() }
       await app.query('update resource_access_policies set visibility=\'private\' where kind=\'task\' and id=$1', [task])
+      assert.equal(await issueForUser(member, task), null)
+      const events = await app.query(`SELECT detail FROM resource_access_events WHERE "resourceKind"='task' AND "resourceId"=$1`, [task])
+      assert.equal(JSON.stringify(events.rows).includes('existing private payload'), false)
       await assert.rejects(withResourceAccess(member, reference('task', task), 'canSteer', async () => assert.fail('revoked content write')), { code: 'issueNotFound' })
     })
 

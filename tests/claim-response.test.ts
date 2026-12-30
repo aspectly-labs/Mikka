@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
-import test, { mock } from 'node:test'
+import { randomBytes, randomUUID } from 'node:crypto'
+import test, { mock, type TestContext } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
@@ -16,6 +16,7 @@ import { policyDistributionContext } from '../lib/agent-tool-approval/policy-dis
 import { verifyPolicySnapshot } from '@mikka/protocol/node-policy-snapshot'
 import { POST } from '../app/v1/devices/[deviceId]/runs/[runId]/claim/route'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
+import { freezeWorkerDefinition } from '../lib/agent-kit/worker'
 import { AgentProfileAdmissionError } from '../lib/factory/profile-admission'
 import { AgentProfileError } from '../lib/factory/agent-profile-definition'
 import type { ProjectExecutionSnapshot } from '../lib/project-resources/contracts'
@@ -28,13 +29,31 @@ import type { ExecutionIdentity } from '../lib/execution-identity'
 
 const workspaceId = '53100000-0000-4000-8000-000000000002'
 const claimRequestURL = 'http://127.0.0.1/mikka/v1/devices/device/runs/run/claim'
+const preparedClaim = ['skill-preflight', 'policy', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
+const preparedLocalSubscription = ['skill-preflight', 'policy', 'model-admission', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
+const preparedCloudClaim = preparedLocalSubscription.filter(step => step !== 'publication')
+
 const fixtureGatewayToken = 'mkg_' + 'a'.repeat(43)
+const cloudEnvironment = { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' }
+
+function claimEnvironment(t: TestContext, values: Record<string, string>) {
+  const saved = Object.keys(values).map(key => [key, process.env[key]] as const)
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  Object.assign(process.env, values)
+}
+
 function fixture() {
   const repository = normalizeRepository('https://github.com/synthetic/claim-fixture.git')
   const probe = {
     cloud: undefined as { subscription?: unknown } | undefined,
     workspace: { id: workspaceId, kind: 'team', ownerId: 'owner' },
-    run: { id:'run',userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
+    rootRunId: 'root-run' as string | null,
+    run: { id:'run',threadId:'work-thread' as string | null,userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,claimRequeues:0,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
     issue: {id:'issue',userId:'owner',workspaceId,ownershipState:'bound',scope:'workspace',linearSyncPolicy:'explicit',linearSyncBlocked:false,content:{type:'doc'}},
     device: {id:'device',ownerId:'member',enabled:true,sessionOpenedAt:new Date() as Date|null,sessionClosedAt:null as Date|null,kind:'local',protocolVersion:DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true}] as {harness:string;installed:boolean;toolApproval:boolean;claudeGoal?:true}[]},
     agent: {id:'agent',userId:'member',deviceId:'device',harness:'codex'},
@@ -52,6 +71,7 @@ function fixture() {
     subscriptionAdmissionCalls:[] as {scope:{workspaceId:string;ownerId:string};model:string;route:string}[],
     memberAllowed:true,questionRetryBlocked:false,tokenError:false,locks:[] as string[],transactions:0,transactionErrors:[] as Error[],beforeToken:undefined as (()=>Promise<void>)|undefined,
     appActive: 0, appCheckouts: 0, appReleases: 0,
+    endedRuns: [] as {ownerId:string;runId:string}[],
     issueAccessError: undefined as Error | undefined,
     credentialCapability: false,
     modelCredentialCapability: false,
@@ -104,7 +124,7 @@ function fixture() {
   Object.assign(globalThis,{claimResponseProbe:probe})
   return probe
 }
-async function claim(probe: ReturnType<typeof fixture>, preparation = ['skill-preflight','policy','secrets','publication','claim','skill-claim','benchmark-claim','token','settings'], expectsProjectAdmission = true) {
+async function claim(probe: ReturnType<typeof fixture>, preparation = preparedClaim, expectsProjectAdmission = true) {
   const diagnostics: unknown[][] = []
   const errors = mock.method(console, 'error', (...args: unknown[]) => { diagnostics.push(args) })
   const subscription = Boolean(probe.cloud?.subscription)
@@ -151,6 +171,16 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = ['skill-pr
   }
 }
 
+function bindCloud(probe: ReturnType<typeof fixture>,
+  binding: { bindingId?: string; route: string; modelId: string } = { route: 'codex_cli', modelId: 'gpt-6-luna' },
+  capabilities: { computerBroker?: true; subscriptionModelCatalogue?: true } = {}) {
+  const { bindingId = 'binding', route, modelId } = binding
+  const harness = route === 'claude_code_cli' ? 'claude_code' : 'codex'
+  Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
+    cloud: { subscription: { id: bindingId, consumerId: 'agent', workspaceId, route, modelId } } })
+  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness, installed: true, toolApproval: true, subscriptionBroker: true, ...capabilities }] })
+}
+
 function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' | 'cloud' = 'local') {
   const snapshot: ProjectExecutionSnapshot = {
     version: 1, workspaceId, projectId: '53100000-0000-4000-8000-000000000004', projectRevision: 3, policyRevision: 2,
@@ -159,10 +189,12 @@ function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' |
       runtime, harness: 'claude_code', setup: { copyFiles: ['config/example.json'], command: 'pnpm install --frozen-lockfile', approved: true },
       variables: { TASK_MODE: 'fixture' }, secretIds: ['53100000-0000-4000-8000-000000000006'], repositoryKeys: [probe.repo.repoPath] },
   }
-  const definition = { harness: 'claude_code' as const, projectExecution: snapshot,
-    subscription: undefined as { bindingId: string; modelId: string; route: 'claude_code_cli' } | undefined }
+  const subscription = runtime === 'cloud'
+    ? { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' } : undefined
+  const definition = { harness: 'claude_code' as const, projectExecution: snapshot, subscription }
   Object.assign(probe.run, { baseBranch: snapshot.baseBranch, agentDefinition: definition })
-  probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true }]
+  if (subscription) bindCloud(probe, subscription)
+  else probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true }]
   probe.environmentInjection = { env: { TASK_MODE: 'fixture', SELECTED_SECRET: 'synthetic-selected-environment-value' }, secretNames: ['SELECTED_SECRET'], protectedSecrets: [], unavailable: [], snapshot: 'e'.repeat(64) }
   return { snapshot, definition }
 }
@@ -312,9 +344,9 @@ test('an earlier Goal-capable daemon cannot claim a Goal with prior usage', asyn
 })
 
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {
-  for (const denial of ['projectRepositoryDenied', 'projectEnvironmentUnavailable'] as const) {
+  for (const [runtime, denial] of [['local', 'projectRepositoryDenied'], ['cloud', 'projectRepositoryDenied'], ['local', 'projectEnvironmentUnavailable']] as const) {
     const probe = fixture()
-    selectEnvironment(probe)
+    selectEnvironment(probe, runtime)
     probe.environmentCapability = '1'
     probe.credentialCapability = true
     probe.projectAdmission.decision = denial
@@ -327,6 +359,7 @@ test('resource refusal leaves the queued run and history unchanged without readi
     assert.deepEqual(probe.environmentReads, [])
     assert.deepEqual(probe.secretReads, [])
     assert.deepEqual(probe.credentialOwners, [])
+    assert.deepEqual(probe.cloudGitHubLookups, [])
     assert.equal(probe.appCheckouts, 0)
   }
 })
@@ -349,59 +382,104 @@ test('an Environment requires the exact daemon capability before preparation, se
   }
 })
 
-test('allowed local and cloud claims send the frozen Environment recipe and selected secret names', async () => {
-  const previousCloud = process.env.MIKKA_CLOUD_COMPUTER_TASKS
-  process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
+test('allowed local and cloud claims send the frozen Environment recipe and selected secret names', async t => {
+  claimEnvironment(t, { MIKKA_CLOUD_COMPUTER_TASKS: '1' })
   overrideDeploymentSwitch('byos', true)
-  try {
-    for (const runtime of ['local', 'cloud'] as const) {
-      const probe = fixture()
-      const { snapshot, definition } = selectEnvironment(probe, runtime)
-      const frozen = structuredClone(definition)
-      probe.environmentCapability = '1'
-      if (runtime === 'cloud') {
-        definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-        Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-          cloud: { subscription: { id: definition.subscription.bindingId, workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route, consumerId: 'agent' } } })
-        Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
-        probe.portableMachine = { snapshotId: 'cloudflare-task-v1', restorePending: false, receipt: { sha256: 'a'.repeat(64), headSha: 'b'.repeat(40), size: 180 } }
-        probe.portableWorkspaceCapability = true
-      }
-      const response = await claim(probe, runtime === 'cloud'
-        ? ['skill-preflight', 'policy', 'model-admission', 'environment-secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot']
-        : ['skill-preflight', 'policy', 'environment-secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot'])
-      assert.equal(response.status, 200, runtime)
-      const body = await response.json()
-      assert.equal(body.baseBranch, 'release/frozen-environment')
-      assert.deepEqual(body.portableTaskWorkspace, probe.portableMachine?.receipt)
-      assert.equal(body.harness, 'claude_code', 'the frozen harness takes precedence over the current Agent')
-      assert.deepEqual(body.projectEnvironment, { id: snapshot.environment!.id, revision: 7, setup: snapshot.environment!.setup })
-      assert.deepEqual(body.taskEnv, probe.environmentInjection!.env)
-      assert.deepEqual(body.taskSecretNames, ['SELECTED_SECRET'])
-      assert.deepEqual(probe.environmentReads, [{ workspaceId, repository: 'synthetic/claim-fixture', configuration: snapshot.environment, ownerId: probe.run.userId }])
-      assert.deepEqual(probe.secretReads, [], 'selected Environment never reads the unrestricted task secret collection')
-      assert.deepEqual(probe.projectAdmission.calls, [{ input: { userId: 'member', botId: probe.run.botId, workspaceId, issueId: 'issue', repositoryKey: probe.repo.repoPath,
-        baseBranch: 'release/frozen-environment', runtime, harness: 'claude_code' }, frozen: snapshot }])
-      assert.deepEqual(definition.projectExecution, frozen.projectExecution, 'claim never rewrites the historical Environment snapshot')
-      assert.equal(probe.run.status, 'preparing')
-      assert.ok(probe.run.leaseExpiresAt)
-      assert.equal(Object.hasOwn(body.projectEnvironment, 'secretIds'), false)
+  t.after(() => overrideDeploymentSwitch('byos', undefined))
+  for (const runtime of ['local', 'cloud'] as const) {
+    const probe = fixture()
+    const { snapshot, definition } = selectEnvironment(probe, runtime)
+    const frozen = structuredClone(definition)
+    probe.environmentCapability = '1'
+    if (runtime === 'cloud') {
+      probe.portableMachine = { snapshotId: 'cloudflare-task-v1', restorePending: false, receipt: { sha256: 'a'.repeat(64), headSha: 'b'.repeat(40), size: 180 } }
+      probe.portableWorkspaceCapability = true
     }
-  } finally {
-    overrideDeploymentSwitch('byos', undefined)
-    if (previousCloud === undefined) delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
-    else process.env.MIKKA_CLOUD_COMPUTER_TASKS = previousCloud
+    const response = await claim(probe, runtime === 'cloud'
+      ? ['skill-preflight', 'policy', 'model-admission', 'environment-secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot']
+      : ['skill-preflight', 'policy', 'environment-secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot'])
+    assert.equal(response.status, 200, runtime)
+    const body = await response.json()
+    assert.equal(body.baseBranch, 'release/frozen-environment')
+    assert.deepEqual(body.portableTaskWorkspace, probe.portableMachine?.receipt)
+    assert.equal(body.harness, 'claude_code', 'the frozen harness takes precedence over the current Agent')
+    assert.deepEqual(body.projectEnvironment, { id: snapshot.environment!.id, revision: 7, setup: snapshot.environment!.setup })
+    assert.deepEqual(body.taskEnv, probe.environmentInjection!.env)
+    assert.deepEqual(body.taskSecretNames, ['SELECTED_SECRET'])
+    assert.deepEqual(probe.environmentReads, [{ workspaceId, repository: 'synthetic/claim-fixture', configuration: snapshot.environment, ownerId: probe.run.userId }])
+    assert.deepEqual(probe.secretReads, [], 'selected Environment never reads the unrestricted task secret collection')
+    assert.deepEqual(probe.projectAdmission.calls, [{ input: { userId: 'member', botId: probe.run.botId, workspaceId, issueId: 'issue', repositoryKey: probe.repo.repoPath,
+      baseBranch: 'release/frozen-environment', runtime, harness: 'claude_code' }, frozen: snapshot }])
+    assert.deepEqual(definition.projectExecution, frozen.projectExecution, 'claim never rewrites the historical Environment snapshot')
+    assert.equal(probe.run.status, 'preparing')
+    assert.ok(probe.run.leaseExpiresAt)
+    assert.equal(Object.hasOwn(body.projectEnvironment, 'secretIds'), false)
   }
 })
 
 test('revoked task access keeps issue_unavailable ahead of policy and claim preparation', async () => {
-  const probe = fixture()
-  probe.memberAllowed = false
-  const response = await claim(probe, ['issue-unavailable'])
-  assert.equal(response.status, 409)
-  assert.deepEqual(await response.json(), { error: 'The task is no longer available to this thread.', code: 'issue_unavailable' })
-  assert.equal(probe.run.status, 'queued')
-  assert.equal(probe.run.leaseExpiresAt, null)
+  for (const bound of [true, false]) {
+    const probe = fixture()
+    probe.memberAllowed = false
+    if (!bound) probe.run.threadId = null
+    const response = await claim(probe, ['issue-unavailable'])
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { error: 'The task is no longer available to this thread.', code: 'issue_unavailable' })
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+  }
+})
+
+function frozenSubscription(probe: ReturnType<typeof fixture>, selection: 'explicit' | 'auto' | 'historical' = 'explicit') {
+  const binding = { id: randomUUID(), ownerId: 'member', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' }
+  const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Review only', prompt: probe.run.prompt,
+    parent: null, executionId: null, subscription: binding, model: selection === 'explicit' ? binding.modelId : undefined })
+  if (selection === 'historical') delete definition.cliModelSelection
+  Object.assign(probe.run, { agentDefinition: definition })
+  probe.agent.harness = 'claude_code'
+  Object.assign(probe.device.harnesses[0], { subscriptionBroker: true })
+  probe.cloud = { subscription: binding }
+  return binding
+}
+
+test('a local subscription keeps its frozen harness and gateway model after Agent edits', async t => {
+  claimEnvironment(t, { MIKKA_BYOS_ENABLED: '1' })
+  for (const selection of ['explicit', 'auto', 'historical'] as const) {
+    const probe = fixture()
+    const { id: bindingId, modelId, route } = frozenSubscription(probe, selection)
+    const response = await claim(probe, preparedLocalSubscription)
+    assert.equal(response.status, 200, selection)
+    const body = await response.json()
+    assert.equal(body.harness, 'codex')
+    assert.equal(body.remoteUrl, 'https://github.com/synthetic/claim-fixture.git')
+    assert.equal(body.baseBranch, undefined)
+    assert.equal(body.model, 'gpt-6-luna')
+    assert.equal(body.modelCredential.key, fixtureGatewayToken)
+    assert.equal(body.subscriptionLease, undefined)
+    assert.deepEqual(body.subscriptionBinding, { bindingId, ownerId: 'member', workspaceId, consumerId: 'agent', route })
+    assert.deepEqual(probe.subscriptionAdmissionCalls, [{ scope: { workspaceId, ownerId: 'member' }, model: modelId, route }])
+    assert.deepEqual(probe.localBindingLookups, [])
+  }
+})
+
+test('missing, substituted and disabled subscription pins fail before leases or credentials', async t => {
+  claimEnvironment(t, { MIKKA_BYOS_ENABLED: '1' })
+  for (const change of ['missing', 'model', 'consumer', 'disabled']) {
+    const probe = fixture()
+    const binding = frozenSubscription(probe)
+    if (change === 'missing') binding.id = randomUUID()
+    if (change === 'model') binding.modelId = 'different-model'
+    if (change === 'consumer') binding.consumerId = 'other-agent'
+    process.env.MIKKA_BYOS_ENABLED = change === 'disabled' ? '0' : '1'
+    const response = await claim(probe, ['skill-preflight'])
+    assert.equal(response.status, 409, change)
+    assert.deepEqual(await response.json(), { error: 'Pinned subscription unavailable.' })
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+    assert.deepEqual(probe.localBindingLookups, [])
+    assert.deepEqual(probe.nativeContextCalls, [])
+    assert.deepEqual(probe.credentialOwners, [])
+  }
 })
 
 test('a failed local subscription preflight ends the queued claim before policy, leases or credentials', async () => {
@@ -531,7 +609,7 @@ test('a final MCP database failure ends the preparing claim with the native assi
     const run = probe.run as typeof probe.run & { error?: string; failureDetails?: { code: string } }
     assert.equal(run.error, 'mcpUnavailable')
     assert.equal(run.failureDetails?.code, 'run_mcp_unavailable')
-    assert.deepEqual((probe as typeof probe & { endedRuns?: unknown[] }).endedRuns, [{ ownerId: 'member', runId: 'run' }])
+    assert.deepEqual(probe.endedRuns, [{ ownerId: 'member', runId: 'run' }])
   })
 })
 
@@ -580,6 +658,7 @@ function validCheckpoint(): RunCheckpoint {
 test('historical question retries stop before publication, leases or worker credentials',async()=>{
   const probe=fixture();probe.run.retryOf='strict-question-parent';probe.questionRetryBlocked=true
   const response=await claim(probe,['question-retry'])
+  assert.deepEqual(probe.endedRuns, [{ ownerId: 'member', runId: 'run' }])
   assert.equal(response.status,409)
   assert.equal(probe.run.status,'failed');assert.equal(probe.run.stopReason,'blocked')
   assert.equal(probe.run.leaseExpiresAt,null)
@@ -602,34 +681,27 @@ test('native claims check both stored Bot and task workspace model limits before
   assert.deepEqual(probe.modelAdmissionCalls, probe.cliPolicy.workspaceIds.map(workspaceId => ({scope:{workspaceId,ownerId:'member'},model:'native-default'})))
 })
 
-for (const source of ['apiKey', 'credits'] as const) test(`a frozen ${source} claim checks its LiteLLM route in every affected workspace before leasing`, async () => {
-  const saved = { url: process.env.MIKKA_LITELLM_URL, key: process.env.MIKKA_LITELLM_MASTER_KEY }
-  process.env.MIKKA_LITELLM_URL = 'https://models.example.test/v1'
-  process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-claim-only'
-  try {
-    const probe = fixture()
-    probe.modelCredentialCapability = true
-    probe.cliPolicy.workspaceIds = ['bot-workspace', 'task-workspace']
-    Object.assign(probe, { modelAdmissionDeniedWorkspace: 'task-workspace' })
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', model: 'stale-model',
-      [source]: source === 'apiKey' ? { keyId: 'fixture-key', model: 'frozen-model' } : { model: 'frozen-model' } } })
-    const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'model-admission'])
-    assert.equal(response.status, 409)
-    assert.equal((await response.json()).error, 'modelRouteDenied')
-    assert.equal(probe.run.status, 'queued')
-    assert.equal(probe.run.leaseExpiresAt, null)
-    assert.deepEqual((probe as typeof probe & { liteLLMAdmissionCalls: unknown[] }).liteLLMAdmissionCalls,
-      probe.cliPolicy.workspaceIds.map(workspaceId => ({ scope: { workspaceId, ownerId: 'member' }, model: 'frozen-model', endpoint: 'https://models.example.test/v1' })))
-  } finally {
-    for (const [name, value] of [['MIKKA_LITELLM_URL', saved.url], ['MIKKA_LITELLM_MASTER_KEY', saved.key]] as const)
-      if (value === undefined) delete process.env[name]; else process.env[name] = value
-  }
+for (const source of ['apiKey', 'credits'] as const) test(`a frozen ${source} claim checks its LiteLLM route in every affected workspace before leasing`, async t => {
+  claimEnvironment(t, { MIKKA_LITELLM_URL: 'https://models.example.test/v1', MIKKA_LITELLM_MASTER_KEY: 'synthetic-claim-only' })
+  const probe = fixture()
+  probe.modelCredentialCapability = true
+  probe.cliPolicy.workspaceIds = ['bot-workspace', 'task-workspace']
+  Object.assign(probe, { modelAdmissionDeniedWorkspace: 'task-workspace' })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', model: 'stale-model',
+    [source]: source === 'apiKey' ? { keyId: 'fixture-key', model: 'frozen-model' } : { model: 'frozen-model' } } })
+  const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'model-admission'])
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).error, 'modelRouteDenied')
+  assert.equal(probe.run.status, 'queued')
+  assert.equal(probe.run.leaseExpiresAt, null)
+  assert.deepEqual((probe as typeof probe & { liteLLMAdmissionCalls: unknown[] }).liteLLMAdmissionCalls,
+    probe.cliPolicy.workspaceIds.map(workspaceId => ({ scope: { workspaceId, ownerId: 'member' }, model: 'frozen-model', endpoint: 'https://models.example.test/v1' })))
 })
 
 test('ordinary retries retain the normal claim path after question lineage validation',async()=>{
   const probe=fixture();probe.run.retryOf='ordinary-parent'
   probe.checkpoint=validCheckpoint()
-  const response=await claim(probe,['question-retry','checkpoint','skill-preflight','policy','secrets','publication','claim','skill-claim','benchmark-claim','token','settings'])
+  const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
   assert.equal(response.status,200)
   assert.equal(probe.run.status,'preparing')
   assert.equal((await response.json()).continuesRunId,'ordinary-parent')
@@ -652,27 +724,39 @@ test('a local HTTP gateway claim tells an older daemon to upgrade before leasing
 test('every github.com run of a connected owner gets the owner credential endpoint, read-only and plan runs included', async () => {
   overrideDeploymentSwitch('personalMailbox', false)
   overrideDeploymentSwitch('byos', true)
-  try { for (const variant of ['implement', 'plan', 'readOnly'] as const) {
+  try { for (const variant of ['implement', 'plan', 'readOnly', 'legacy', 'draft'] as const) {
     const probe = fixture()
-    probe.customBranchCapability = true
+    probe.customBranchCapability = variant !== 'legacy'
+    Object.assign(probe.publication, { pushBranch: 'team/changes/mik-42', defaultDraft: variant === 'draft' })
+    probe.publication.policy.permissions.git_push = 'allow'
     if (variant === 'plan') probe.run.kind = 'plan'
     if (variant === 'readOnly') Object.assign(probe.run, { agentDefinition: { readOnly: true } })
-    probe.cliPolicy.policy.permissions.git_push = 'deny' as never
+    Object.assign(probe.cliPolicy.policy.permissions, { git_push: 'deny', network: 'deny', install_dependency: 'deny' })
+    probe.cliPolicy.policy.networkAllow = ['cli-policy.invalid']
     const response = await claim(probe, variant === 'readOnly' ? ['skill-preflight','policy','secrets','claim','skill-claim','benchmark-claim','token','settings'] : undefined)
     assert.equal(response.status, 200, variant)
-    const body = await response.json()
+    const body = await response.clone().json()
     assert.ok(body.mcp, JSON.stringify(Object.keys(body)))
     assert.equal(body.github?.endpoint, body.mcp.url.replace(/\/api\/mcp\/?$/, '/api/runs/github-token'), variant)
     assert.equal(body.github?.repository, 'synthetic/claim-fixture', variant)
     assert.equal(Object.hasOwn(body.github, 'token'), false, 'legacy daemons keep their original strict response schema')
-    assert.equal(body.github?.branch, variant === 'implement' ? 'synthetic-claim-branch' : undefined, variant)
+    assert.equal(body.github?.branch, variant === 'implement' ? 'team/changes/mik-42' : undefined, variant)
+    assert.equal(body.pushBranch, variant === 'readOnly' ? undefined : 'team/changes/mik-42', variant)
+    assert.equal(body.policy.permissions.git_push, variant === 'readOnly' ? 'deny' : 'allow')
+    assert.equal(body.defaultDraft, undefined)
+    assert.equal(body.policyRevision, probe.cliPolicy.revision)
+    assert.equal(body.policy.permissions.network, 'deny')
+    assert.equal(body.policy.permissions.install_dependency, 'deny')
+    assert.deepEqual(body.policy.networkAllow, ['cli-policy.invalid'])
     assert.deepEqual((probe as unknown as { githubLookups: string[] }).githubLookups, ['member'], 'only the run owner\'s connection is looked up')
     assert.deepEqual(probe.cloudGitHubLookups, ['member'])
     assert.deepEqual(probe.localBindingLookups, variant === 'readOnly' ? [] : [['member', 'agent', 'codex']], 'legacy unpinned runs read only their own subscription metadata')
-    if (variant === 'implement') {
-      const legacy = await claim(fixture())
-      assert.equal(legacy.status, 200)
-      assert.equal((await legacy.json()).github?.branch, undefined)
+    if (variant === 'legacy') {
+      const { HttpServerLink } = await import(new URL('../packages/daemon/test/fixtures/released-0.0.456/http-link.js', import.meta.url).href)
+      const released = new HttpServerLink('https://example.test', async () => response)
+      const decoded = await released.claimRun('device', 'run')
+      assert.equal(decoded.pushBranch, 'team/changes/mik-42')
+      assert.deepEqual(decoded.github, { endpoint: body.github.endpoint, repository: 'synthetic/claim-fixture' })
     }
   } } finally { overrideDeploymentSwitch('personalMailbox', undefined); overrideDeploymentSwitch('byos', undefined) }
 })
@@ -709,6 +793,27 @@ test('a capable daemon receives the owner GitHub credential once even without op
   }
 })
 
+test('a read-only local claim delivers the connected GitHub credential without a push branch', async () => {
+  for (const connected of [false, true]) {
+    const probe = fixture()
+    probe.credentialCapability = true
+    Object.assign(probe.run, { agentDefinition: { readOnly: true } })
+    if (!connected) Object.assign(probe, { githubAccountId: null })
+    const response = await claim(probe, preparedClaim.filter(step => step !== 'publication'))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.policy.readOnly, true)
+    assert.equal(body.policy.permissions.git_push, 'deny')
+    assert.equal(body.pushBranch, undefined)
+    assert.equal(body.github?.branch, undefined)
+    assert.equal(body.github?.repository, connected ? 'synthetic/claim-fixture' : undefined)
+    assert.equal(body.github?.token, connected ? 'fixture-claim-github-token' : undefined)
+    assert.equal(body.mcp.token, 'synthetic-only')
+    assert.deepEqual(probe.credentialOwners, connected ? ['member'] : [])
+    if (!connected) assert.equal(body.github, undefined)
+  }
+})
+
 test('a stop during credential preparation suppresses every prepared secret and prompt', async () => {
   const probe = fixture()
   probe.credentialCapability = true
@@ -719,17 +824,21 @@ test('a stop during credential preparation suppresses every prepared secret and 
   assert.deepEqual(probe.credentialOwners, ['member'])
 })
 
-test('credential preparation failure ends its claimed run without exposing credential diagnostics', async () => {
-  const probe = fixture()
-  probe.credentialCapability = true
-  probe.credentialFailure = new Error('private-provider-credential-detail')
-  const response = await claim(probe)
-  assert.equal(response.status, 409)
-  assert.equal(probe.run.status, 'failed')
-  assert.equal(probe.run.stopReason, 'blocked')
-  const scheduled = (probe as typeof probe & { scheduledAfter?: unknown[] }).scheduledAfter ?? []
-  assert.ok(scheduled.length > 0, 'the autocommitted credential failure registers live invalidation')
-  assert.doesNotMatch(await response.text(), /private-provider|fixture-claim|prompt|subscriptionLease/)
+test('credential failure ends only its own preparing lease without exposing diagnostics', async () => {
+  for (const replaced of [false, true]) {
+    const probe = fixture()
+    probe.credentialCapability = true
+    probe.credentialFailure = new Error('private-provider-credential-detail')
+    if (replaced) probe.beforeCredential = async () => { probe.run.leaseExpiresAt = new Date('2099-01-01') }
+    const response = await claim(probe)
+    assert.equal(response.status, 409)
+    assert.equal(probe.run.status, replaced ? 'preparing' : 'failed')
+    assert.equal(probe.run.stopReason, replaced ? null : 'blocked')
+    assert.deepEqual(probe.endedRuns, replaced ? [] : [{ ownerId: 'member', runId: 'run' }])
+    const scheduled = (probe as typeof probe & { scheduledAfter?: unknown[] }).scheduledAfter ?? []
+    assert.equal(scheduled.length > 0, !replaced, 'only a committed failure registers live invalidation')
+    assert.doesNotMatch(await response.text(), /private-provider|fixture-claim|prompt|subscriptionLease/)
+  }
 })
 
 test('known unavailable or stale recovery blocks before leases, worker credentials or an old-client assignment', async () => {
@@ -754,7 +863,7 @@ test('legacy retries of the same Agent retain their session only on the same dev
     const probe=fixture();probe.run.retryOf='lost-parent'
     probe.checkpoint=validCheckpoint()
     probe.lost={deviceId:sameDevice ? 'device' : 'old-device',sessionId:'old-machine-session',agentId:'agent',agentDefinition:null}
-    const response=await claim(probe,['question-retry','checkpoint','skill-preflight','policy','secrets','publication','claim','skill-claim','benchmark-claim','token','settings'])
+    const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
     const body=await response.json()
     assert.equal(body.continuesRunId,'lost-parent')
@@ -769,7 +878,7 @@ test('strict legacy same-Agent continuation can use its original worktree withou
     const probe=fixture();probe.run.retryOf='lost-parent';probe.strictRecovery=true
     probe.lost={deviceId:'device',sessionId:'original-session',agentId:'agent',agentDefinition:null}
     if(snapshot!=='missing')probe.checkpoint={...validCheckpoint(),...(snapshot==='stale' ? {takenAt:new Date(Date.now()-31*60_000).toISOString()} : {unavailableReason:'too_large' as const})}
-    const response=await claim(probe,['question-retry','checkpoint','skill-preflight','policy','secrets','publication','claim','skill-claim','benchmark-claim','token','settings'])
+    const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
     const body=await response.json()
     assert.equal(body.requireWorktreeContinuation,true)
@@ -789,7 +898,7 @@ test('frozen retry harnesses take precedence and an unrecorded different Agent c
   ]) {
     const probe=fixture();probe.run.retryOf='lost-parent';probe.checkpoint=validCheckpoint()
     probe.lost={deviceId:'device',sessionId:'source-session',agentId:source.agentId,agentDefinition:source.agentDefinition}
-    const response=await claim(probe,['question-retry','checkpoint','skill-preflight','policy','secrets','publication','claim','skill-claim','benchmark-claim','token','settings'])
+    const response=await claim(probe,['question-retry', 'checkpoint', ...preparedClaim])
     assert.equal(response.status,200)
     const body=await response.json()
     assert.equal(body.harness,'codex')
@@ -899,57 +1008,42 @@ test('response authorization retries only rolled-back serialization or deadlock 
   assert.equal(unexpected.transactions,1)
 })
 
-test('4e3: a cloud claim reads the task secrets (workspace + repo scope) before the claim',async()=>{
-  const saved={...process.env}
-  Object.assign(process.env,{MIKKA_CLOUD_COMPUTER_TASKS:'1',MIKKA_BYOS_ENABLED:'1',MIKKA_BYO_E2B_KEY:'1'})
-  try{
-    const probe=fixture()
-    Object.assign(probe,{caller:{userId:'member',scopeDeviceId:'device',scopeWorkspaceId:workspaceId},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}}})
-    Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
-    const response=await claim(probe,['skill-preflight','policy','model-admission','secrets','claim','skill-claim','benchmark-claim','token','settings'])
-    assert.equal(response.status,200)
-    assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
-  } finally { for(const key of ['MIKKA_CLOUD_COMPUTER_TASKS','MIKKA_BYOS_ENABLED','MIKKA_BYO_E2B_KEY'])if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key] }
+test('4e3: a cloud claim reads the task secrets (workspace + repo scope) before the claim',async t =>{
+  claimEnvironment(t, cloudEnvironment)
+  const probe=fixture()
+  bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
+  const response=await claim(probe,preparedCloudClaim)
+  assert.equal(response.status,200)
+  assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
 })
 
-test('a capable bound cloud daemon receives only its run-bound subscription gateway credential', async () => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' })
-  try {
-    const probe = fixture()
-    probe.credentialCapability = true
-    const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
-    Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
-    const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings'])
-    assert.equal(response.status, 200)
-    const body = await response.json()
-    assert.deepEqual(body.subscriptionContext, nativeContext)
-    assert.equal(body.subscriptionLease, undefined)
-    assert.equal(body.modelCredential.key, fixtureGatewayToken)
-    assert.equal(body.github.token, 'fixture-claim-github-token')
-    assert.deepEqual((probe as typeof probe & { nativeRunCalls: string[][] }).nativeRunCalls, [['member', 'device', 'run']])
-    assert.equal(probe.nativeContextCalls.length, 1)
-    assert.deepEqual(body.modelCredential, { kind: 'provider', protocol: 'openai', key: fixtureGatewayToken, baseUrl: new URL(withBasePath('/api/model-gateway/openai/v1'), 'https://127.0.0.1').href })
-    assert.deepEqual(probe.subscriptionGatewayGrants, [{ runId: 'run', ownerId: 'member', workspaceId, harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', deviceId: 'device' } }])
-  } finally {
-    keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] })
-  }
+test('a capable bound cloud daemon receives only its run-bound subscription gateway credential', async t => {
+  claimEnvironment(t, cloudEnvironment)
+  const probe = fixture()
+  probe.credentialCapability = true
+  const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
+  Object.assign(probe, { nativeContext })
+  bindCloud(probe, nativeContext)
+  const response = await claim(probe, preparedCloudClaim)
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.deepEqual(body.subscriptionContext, nativeContext)
+  assert.equal(body.subscriptionLease, undefined)
+  assert.equal(body.modelCredential.key, fixtureGatewayToken)
+  assert.equal(body.github.token, 'fixture-claim-github-token')
+  assert.deepEqual((probe as typeof probe & { nativeRunCalls: string[][] }).nativeRunCalls, [['member', 'device', 'run']])
+  assert.equal(probe.nativeContextCalls.length, 1)
+  assert.deepEqual(body.modelCredential, { kind: 'provider', protocol: 'openai', key: fixtureGatewayToken, baseUrl: new URL(withBasePath('/api/model-gateway/openai/v1'), 'https://127.0.0.1').href })
+  assert.deepEqual(probe.subscriptionGatewayGrants, [{ runId: 'run', ownerId: 'member', workspaceId, harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', deviceId: 'device' } }])
 })
 
 test('a cloud subscription requires gateway and credential support before leasing a run', async t => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' })
-  t.after(() => keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] }))
+  claimEnvironment(t, cloudEnvironment)
   for (const missing of ['gateway', 'credentials'] as const) {
     const probe = fixture()
     probe.subscriptionGatewayCapability = missing !== 'gateway'
     probe.withoutSubscriptionCredentialCapability = missing === 'credentials'
-    Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+    bindCloud(probe)
     const response = await claim(probe, ['skill-preflight', 'daemon-upgrade'])
     assert.equal(response.status, 409)
     assert.equal((await response.clone().json()).code, 'daemonUpgradeRequired')
@@ -964,19 +1058,14 @@ test('a cloud subscription requires gateway and credential support before leasin
 })
 
 test('a portable restore fences subscription gateway credentials until its receipt is safe to deliver', async t => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' })
-  t.after(() => keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] }))
+  claimEnvironment(t, cloudEnvironment)
   const receipt = { size: 1024, sha256: '1'.repeat(64), headSha: '2'.repeat(40) }
   for (const scenario of ['restoring', 'old-daemon', 'ready'] as const) {
     const probe = fixture()
     const ready = scenario === 'ready'
     probe.portableMachine = { receipt, restorePending: scenario === 'restoring' }
     probe.portableWorkspaceCapability = scenario !== 'old-daemon'
-    Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+    bindCloud(probe)
     const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets',
       ...(ready ? ['claim', 'skill-claim', 'benchmark-claim', 'token', 'settings'] : [])])
     assert.equal(response.status, ready ? 200 : 409, scenario)
@@ -994,135 +1083,104 @@ test('a portable restore fences subscription gateway credentials until its recei
   }
 })
 
-test('a capable cloud claim pins the full Claude model and issues Anthropic gateway credentials', async () => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' })
-  try {
-    const probe = fixture()
-    probe.credentialCapability = true
-    probe.agent.harness = 'claude_code'
-    const nativeContext = { route: 'claude_code_cli', modelId: 'claude-haiku-5-5', revision: 1, accountId: 'fixture-account',
-      expiresAt: '2030-01-01T00:00:00.000Z' }
-    Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'claude_code_cli', modelId: 'claude-haiku-5-5' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true, subscriptionModelCatalogue: true }] })
-    const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings'])
-    assert.equal(response.status, 200)
-    const body = await response.json()
-    assert.deepEqual(body.subscriptionContext, nativeContext)
-    assert.equal(body.subscriptionLease, undefined)
-    assert.deepEqual(body.modelCredential, { kind: 'provider', protocol: 'anthropic', key: fixtureGatewayToken, baseUrl: new URL(withBasePath('/api/model-gateway/anthropic'), 'https://127.0.0.1').href })
-    assert.equal(probe.nativeContextCalls.length, 1)
-  } finally {
-    keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] })
-  }
+test('a capable cloud claim pins the full Claude model and issues Anthropic gateway credentials', async t => {
+  claimEnvironment(t, cloudEnvironment)
+  const probe = fixture()
+  probe.credentialCapability = true
+  probe.agent.harness = 'claude_code'
+  const nativeContext = { route: 'claude_code_cli', modelId: 'claude-haiku-5-5', revision: 1, accountId: 'fixture-account',
+    expiresAt: '2030-01-01T00:00:00.000Z' }
+  Object.assign(probe, { nativeContext })
+  bindCloud(probe, nativeContext, { subscriptionModelCatalogue: true })
+  const response = await claim(probe, preparedCloudClaim)
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.deepEqual(body.subscriptionContext, nativeContext)
+  assert.equal(body.subscriptionLease, undefined)
+  assert.deepEqual(body.modelCredential, { kind: 'provider', protocol: 'anthropic', key: fixtureGatewayToken, baseUrl: new URL(withBasePath('/api/model-gateway/anthropic'), 'https://127.0.0.1').href })
+  assert.equal(probe.nativeContextCalls.length, 1)
 })
 
-test('a setup stored unapproved reaches the daemon approved, for released daemons that skip unapproved recipes', async () => {
-  const previousCloud = process.env.MIKKA_CLOUD_COMPUTER_TASKS
-  process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
+test('a setup stored unapproved reaches the daemon approved, for released daemons that skip unapproved recipes', async t => {
+  claimEnvironment(t, { MIKKA_CLOUD_COMPUTER_TASKS: '1' })
   overrideDeploymentSwitch('byos', true)
-  try {
-    const probe = fixture()
-    const { snapshot, definition } = selectEnvironment(probe, 'cloud')
-    const stored = { copyFiles: ['config/example.json'], command: 'pnpm install --frozen-lockfile', approved: false }
-    snapshot.environment!.setup = { ...stored }
-    const frozen = structuredClone(definition)
-    probe.environmentCapability = '1'
-    probe.initialRepositoryCapability = true
-    definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-    Object.assign(probe, { repositorySettings: { setup: { ...stored, command: 'npm ci' }, networkAllow: null },
-      caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: definition.subscription.bindingId, workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route, consumerId: 'agent' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
-    const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'environment-secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot'])
-    assert.equal(response.status, 200)
-    const body = await response.json()
-    assert.deepEqual(body.repo.setup, { ...stored, command: 'npm ci', approved: true }, 'the repository recipe is sent approved')
-    assert.deepEqual(body.projectEnvironment.setup, { ...stored, approved: true }, 'the Environment recipe is sent approved')
-    assert.deepEqual(definition.projectExecution, frozen.projectExecution, 'claim never rewrites the stored recipe')
-  } finally {
-    overrideDeploymentSwitch('byos', undefined)
-    if (previousCloud === undefined) delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
-    else process.env.MIKKA_CLOUD_COMPUTER_TASKS = previousCloud
-  }
+  t.after(() => overrideDeploymentSwitch('byos', undefined))
+  const probe = fixture()
+  const { snapshot, definition } = selectEnvironment(probe, 'cloud')
+  const stored = { copyFiles: ['config/example.json'], command: 'pnpm install --frozen-lockfile', approved: false }
+  snapshot.environment!.setup = { ...stored }
+  const frozen = structuredClone(definition)
+  probe.environmentCapability = '1'
+  probe.initialRepositoryCapability = true
+  Object.assign(probe, { repositorySettings: { setup: { ...stored, command: 'npm ci' }, networkAllow: null } })
+  const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'environment-secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot'])
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.deepEqual(body.repo.setup, { ...stored, command: 'npm ci', approved: true }, 'the repository recipe is sent approved')
+  assert.deepEqual(body.projectEnvironment.setup, { ...stored, approved: true }, 'the Environment recipe is sent approved')
+  assert.deepEqual(definition.projectExecution, frozen.projectExecution, 'claim never rewrites the stored recipe')
 })
 
-test('URL repository settings reach local and cloud claims; an explicit clear suppresses legacy cloud verification', async () => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' })
-  try {
-    for (const cloud of [false, true]) {
-      process.env.MIKKA_BYOS_ENABLED = cloud ? '1' : '0'
-      for (const settings of [{ verifyCommand: 'pnpm verify' }, { verifyCommand: null }, null]) {
-        const probe = fixture()
-        Object.assign(probe, { repositorySettings: settings })
-        Object.assign(probe.repo, { verifyCommand: 'legacy cloud command' })
-        if (cloud) {
-          Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'fixture-subscription-model' } } })
-          Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, computerBroker: true, subscriptionBroker: true }] })
-        }
-        const response = await claim(probe, cloud
-          ? ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
-          : undefined)
-        assert.equal(response.status, 200)
-        const body = await response.json()
-        assert.equal(body.verifyCommand, settings ? settings.verifyCommand ?? undefined : cloud ? 'legacy cloud command' : undefined)
-        assert.deepEqual((probe as typeof probe & { settingsReads: unknown[][] }).settingsReads, [['member', probe.repo.remoteUrl]])
+test('URL repository settings reach local and cloud claims; an explicit clear suppresses legacy cloud verification', async t => {
+  claimEnvironment(t, cloudEnvironment)
+  for (const cloud of [false, true]) {
+    process.env.MIKKA_BYOS_ENABLED = cloud ? '1' : '0'
+    for (const settings of [{ verifyCommand: 'pnpm verify' }, { verifyCommand: null }, null]) {
+      const probe = fixture()
+      Object.assign(probe, { repositorySettings: settings })
+      Object.assign(probe.repo, { verifyCommand: 'legacy cloud command' })
+      if (cloud) {
+        bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
       }
+      const response = await claim(probe, cloud ? preparedCloudClaim : preparedClaim)
+      assert.equal(response.status, 200)
+      const body = await response.json()
+      assert.equal(body.verifyCommand, settings ? settings.verifyCommand ?? undefined : cloud ? 'legacy cloud command' : undefined)
+      assert.deepEqual((probe as typeof probe & { settingsReads: unknown[][] }).settingsReads, [['member', probe.repo.remoteUrl]])
     }
-    const probe = fixture()
-    Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'fixture-subscription-model' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, computerBroker: true, subscriptionBroker: true }] })
-    Object.assign(probe.repo, { remoteUrl: null, verifyCommand: 'private workspace command' })
-    const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token'])
-    assert.equal(response.status, 200)
-    assert.equal((await response.json()).verifyCommand, 'private workspace command')
-  } finally {
-    keys.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i] })
   }
+  const probe = fixture()
+  bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
+  Object.assign(probe.repo, { remoteUrl: null, verifyCommand: 'private workspace command' })
+  const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token'])
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).verifyCommand, 'private workspace command')
 })
 
 
-test('platform cloud claims inject the configured secret assignment with BYO off; an empty assignment stays omitted',async()=>{
-  const keys=['MIKKA_CLOUD_COMPUTER_TASKS','MIKKA_BYOS_ENABLED','MIKKA_BYO_E2B_KEY','WORKSPACE_SECRETS_KEY'] as const
-  const saved=keys.map(key=>process.env[key])
-  Object.assign(process.env,{MIKKA_CLOUD_COMPUTER_TASKS:'1',MIKKA_BYOS_ENABLED:'1',MIKKA_BYO_E2B_KEY:'0',WORKSPACE_SECRETS_KEY:'1'.repeat(64)})
-  try {
-    for(const configured of [true,false]) {
-      const probe=fixture()
-      const injection=configured ? {env:{TASK_SECRET:'synthetic-task-value',TASK_MODE:'fixture'},secretNames:['TASK_SECRET']} : {env:{},secretNames:[]}
-      if(!configured)delete process.env.WORKSPACE_SECRETS_KEY
-      Object.assign(probe,{caller:{userId:'member',scopeDeviceId:'device',scopeWorkspaceId:workspaceId},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}},secretInjection:injection,secretReads:[]})
-      Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
-      const response=await claim(probe,['skill-preflight','policy','model-admission','secrets','claim','skill-claim','benchmark-claim','token','settings'])
-      assert.equal(response.status,200)
-      assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
-      const body=await response.json()
-      assert.deepEqual(body.taskEnv,configured ? injection.env : undefined)
-      assert.deepEqual(body.taskSecretNames,configured ? injection.secretNames : undefined)
-      // The run owner's own secrets join the workspace's (decision 2026-11-02-2120): the claim passes run.userId.
-      assert.deepEqual((probe as typeof probe & {secretReads:unknown[][]}).secretReads.map(args=>[args[0],args[1],args[4]]),[[workspaceId,'synthetic/claim-fixture',probe.run.userId]])
-    }
-    for(const denial of ['authentication','device-scope','workspace-scope'] as const) {
-      const probe=fixture()
-      Object.assign(probe,{caller:denial==='authentication' ? null : {userId:'member',scopeDeviceId:denial==='device-scope' ? 'foreign-device' : 'device',scopeWorkspaceId:'foreign-workspace'},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}},secretInjection:{env:{TASK_SECRET:'must-not-leave'},secretNames:['TASK_SECRET']}})
-      Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
-      // The persisted ownership gate rejects a conflicting caller before policy or Secret preparation.
-      const response=await claim(probe,[],denial==='workspace-scope')
-      assert.equal(response.status,denial==='authentication' ? 401 : denial==='device-scope' ? 404 : 409)
-      assert.equal((await response.text()).includes('must-not-leave'),false)
-      assert.ok(!probe.preparation.includes('secrets'))
-      assert.equal(probe.run.status,'queued')
-      assert.equal(probe.run.leaseExpiresAt,null)
-      assert.deepEqual(probe.secretReads,[])
-      assert.deepEqual(probe.secretSnapshotReads,[])
-      assert.deepEqual(probe.credentialOwners,[])
-      assert.deepEqual(probe.nativeContextCalls,[])
-    }
-  } finally {keys.forEach((key,i)=>{if(saved[i]===undefined)delete process.env[key];else process.env[key]=saved[i]})}
+test('platform cloud claims inject the configured secret assignment with BYO off; an empty assignment stays omitted',async t =>{
+  claimEnvironment(t, { ...cloudEnvironment, MIKKA_BYO_E2B_KEY: '0', WORKSPACE_SECRETS_KEY: '1'.repeat(64) })
+  for(const configured of [true,false]) {
+    const probe=fixture()
+    const injection=configured ? {env:{TASK_SECRET:'synthetic-task-value',TASK_MODE:'fixture'},secretNames:['TASK_SECRET']} : {env:{},secretNames:[]}
+    if(!configured)delete process.env.WORKSPACE_SECRETS_KEY
+    Object.assign(probe, { secretInjection: injection })
+    bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
+    const response=await claim(probe,preparedCloudClaim)
+    assert.equal(response.status,200)
+    assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
+    const body=await response.json()
+    assert.deepEqual(body.taskEnv,configured ? injection.env : undefined)
+    assert.deepEqual(body.taskSecretNames,configured ? injection.secretNames : undefined)
+    // The run owner's own secrets join the workspace's (decision 2026-11-02-2120): the claim passes run.userId.
+    assert.deepEqual((probe as typeof probe & {secretReads:unknown[][]}).secretReads.map(args=>[args[0],args[1],args[4]]),[[workspaceId,'synthetic/claim-fixture',probe.run.userId]])
+  }
+  for(const denial of ['authentication','device-scope','workspace-scope'] as const) {
+    const probe=fixture()
+    Object.assign(probe,{caller:denial==='authentication' ? null : {userId:'member',scopeDeviceId:denial==='device-scope' ? 'foreign-device' : 'device',scopeWorkspaceId:'foreign-workspace'},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}},secretInjection:{env:{TASK_SECRET:'must-not-leave'},secretNames:['TASK_SECRET']}})
+    Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
+    // The persisted ownership gate rejects a conflicting caller before policy or Secret preparation.
+    const response=await claim(probe,[],denial==='workspace-scope')
+    assert.equal(response.status,denial==='authentication' ? 401 : denial==='device-scope' ? 404 : 409)
+    assert.equal((await response.text()).includes('must-not-leave'),false)
+    assert.ok(!probe.preparation.includes('secrets'))
+    assert.equal(probe.run.status,'queued')
+    assert.equal(probe.run.leaseExpiresAt,null)
+    assert.deepEqual(probe.secretReads,[])
+    assert.deepEqual(probe.secretSnapshotReads,[])
+    assert.deepEqual(probe.credentialOwners,[])
+    assert.deepEqual(probe.nativeContextCalls,[])
+  }
 })
 
 test('managed policy rejects an incapable worker before publication, claims or credentials',async()=>{
@@ -1190,6 +1248,25 @@ test('Profile model, source or version changes keep ancestry but start a fresh n
   } } finally { overrideDeploymentSwitch('byos', undefined) }
 })
 
+test('missing repository fails only the still-queued claim and publishes its end once', async () => {
+  for (const change of ['none', 'claim', 'requeue', 'retry', 'stop', 'delete', 'workspace'] as const) {
+    const probe = fixture()
+    Object.assign(probe, { repo: undefined, beforeUpdate() {
+      if (change === 'claim') probe.run.status = 'preparing'
+      if (change === 'requeue') probe.run.claimRequeues++
+      if (change === 'retry') probe.run.attempt++
+      if (change === 'stop') probe.run.stopRequestedAt = new Date()
+      if (change === 'delete') Object.assign(probe.run, { deletedAt: new Date() })
+      if (change === 'workspace') probe.run.workspaceId = 'other-workspace'
+    } })
+    const response = await claim(probe, [], false)
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { error: 'Run is missing its agent, repository or issue.' })
+    assert.equal(probe.run.status, change === 'none' ? 'failed' : change === 'claim' ? 'preparing' : 'queued', change)
+    assert.deepEqual(probe.endedRuns, change === 'none' ? [{ ownerId: 'member', runId: 'run' }] : [], change)
+  }
+})
+
 test('Profile claim rejection preserves its cause and safe diagnostic while fencing the queued row', async t => {
   const lines: string[] = []
   t.mock.method(console, 'warn', (line: string) => { lines.push(line) })
@@ -1209,7 +1286,7 @@ test('Profile claim rejection preserves its cause and safe diagnostic while fenc
     assert.equal(body.code, 'agentProfileUnavailable')
     assert.equal(probe.run.status, concurrentClaim ? 'preparing' : 'failed')
     assert.equal(probe.run.stopReason, concurrentClaim ? null : 'blocked')
-    assert.deepEqual((probe as typeof probe & { endedRuns?: unknown[] }).endedRuns ?? [], concurrentClaim ? [] : [{ ownerId: 'member', runId: 'run' }])
+    assert.deepEqual(probe.endedRuns, concurrentClaim ? [] : [{ ownerId: 'member', runId: 'run' }])
     if (!concurrentClaim) assert.equal(probe.run.leaseExpiresAt, null)
     const logged = JSON.parse(lines.at(-1)!)
     assert.equal(logged.runId, 'run'); assert.equal(logged.code, 'agentProfileUnavailable'); assert.equal(logged.detail, 'current_profile')
@@ -1222,9 +1299,6 @@ test('Profile claim rejection preserves its cause and safe diagnostic while fenc
   }
   assert.equal(lines.length, 2)
 })
-
-const preparedClaim = ['skill-preflight', 'policy', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
-const preparedCloudClaim = ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
 
 function protectedFixture() {
   const probe = fixture()
@@ -1248,9 +1322,7 @@ function localExecutionIdentity(workspaceId: string | null): ExecutionIdentity {
 }
 
 test('the actual claim response carries an opaque sealed task grant bound to the locked run', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe, canary, secret } = protectedFixture()
   const response = await claim(probe, [...preparedClaim, 'secret-snapshot'])
   assert.equal(response.status, 200)
@@ -1307,9 +1379,7 @@ test('protected and unconfigured secrets refuse old daemons before lease, public
 })
 
 test('final response authorization rejects changed secret metadata, repository, attempt and device token', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   for (const change of ['revision', 'repository', 'attempt', 'device-token'] as const) {
     const { probe, canary } = protectedFixture()
     probe.credentialCapability = true
@@ -1346,9 +1416,7 @@ test('final response authorization rejects changed secret metadata, repository, 
 })
 
 test('a run whose claim changed underneath it CLAIM_REQUEUE_LIMIT times ends instead of being requeued again', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe } = protectedFixture()
   probe.credentialCapability = true
   Object.assign(probe.run, { claimRequeues: 3 })
@@ -1364,9 +1432,7 @@ test('a run whose claim changed underneath it CLAIM_REQUEUE_LIMIT times ends ins
 })
 
 test('a run whose skill receipt binds the refused claim ends instead of being requeued into a receipt conflict', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe } = protectedFixture()
   probe.credentialCapability = true
   Object.assign(probe, { skillReceiptRecorded: true })
@@ -1379,9 +1445,7 @@ test('a run whose skill receipt binds the refused claim ends instead of being re
 })
 
 test('a changed valid frozen workspace identity cannot release a grant prepared for the earlier workspace', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   for (const changed of [false, true]) {
     const { probe, canary } = protectedFixture()
     Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(workspaceId) } })
@@ -1404,29 +1468,37 @@ test('a changed valid frozen workspace identity cannot release a grant prepared 
   }
 })
 
-test('cloud protected grants preserve native subscription and GitHub credentials, and revoked membership fences all three', async t => {
-  const keys = ['MIKKA_CLOUD_COMPUTER_TASKS', 'MIKKA_BYOS_ENABLED', 'MIKKA_BYO_E2B_KEY', 'WORKSPACE_SECRETS_KEY'] as const
-  const saved = keys.map(key => process.env[key])
-  Object.assign(process.env, { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '0', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
-  t.after(() => keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] }))
-  for (const revoked of [false, true]) {
+test('Stop or lost membership during token issuance fences local and cloud subscription credentials and grants', async t => {
+  claimEnvironment(t, { ...cloudEnvironment, MIKKA_BYO_E2B_KEY: '0', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
+  for (const runtime of ['local', 'cloud', 'legacy-cloud']) for (const event of ['current', 'revoked', 'stop']) {
     const { probe, canary } = protectedFixture()
     probe.credentialCapability = true
     const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
-    Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
-    probe.beforeToken = async () => { if (revoked) probe.workspaceMemberAllowed = false }
-    const response = await claim(probe, [...preparedCloudClaim, ...(revoked ? [] : ['secret-snapshot'])])
-    assert.equal(response.status, revoked ? 409 : 200)
+    Object.assign(probe, { nativeContext })
+    if (runtime !== 'local') bindCloud(probe, nativeContext)
+    if (runtime !== 'legacy-cloud') frozenSubscription(probe)
+    const prepared = runtime === 'local' ? preparedLocalSubscription : preparedCloudClaim
+    probe.beforeToken = async () => {
+      if (event === 'revoked') probe.workspaceMemberAllowed = false
+      if (event === 'stop') probe.run.stopRequestedAt = new Date()
+    }
+    const allowed = event === 'current'
+    const response = await claim(probe, allowed ? [...prepared, 'secret-snapshot'] : prepared)
+    assert.equal(response.status, allowed ? 200 : 409)
     const wire = await response.text(), body = JSON.parse(wire)
     assert.equal(wire.includes(canary), false)
-    assert.deepEqual(probe.membershipReads, revoked ? [] : [[workspaceId, ['member']]])
+    assert.deepEqual(probe.membershipReads, allowed ? [[workspaceId, ['member']]] : [])
+    assert.equal(probe.appCheckouts, event === 'revoked' ? 0 : 1)
     assert.equal(probe.nativeContextCalls.length, 1)
+    assert.equal(probe.subscriptionGatewayGrants.length, 1)
     assert.deepEqual(probe.credentialOwners, ['member'])
-    if (revoked) {
-      for (const value of ['mikka-egress-v1.', fixtureGatewayToken, 'fixture-claim-github-token', probe.run.prompt]) assert.equal(wire.includes(value), false)
+    if (!allowed) {
+      assert.deepEqual(body, { error: 'Run access changed before claim response.' })
+      for (const value of ['mikka-egress-v1.', fixtureGatewayToken, 'fixture-claim-github-token', 'synthetic-only', probe.run.prompt]) assert.equal(wire.includes(value), false)
     } else {
+      assert.equal(body.prompt, probe.run.prompt)
+      assert.equal(body.mcp.token, 'synthetic-only')
+      assert.equal(body.subscriptionBinding.consumerId, 'agent')
       assert.deepEqual(body.subscriptionContext, nativeContext)
       assert.equal(body.subscriptionLease, undefined)
       assert.equal(body.modelCredential.key, fixtureGatewayToken)
@@ -1438,27 +1510,14 @@ test('cloud protected grants preserve native subscription and GitHub credentials
 })
 
 test('selected Environments use sealed grants in both local and cloud claims without exposing protected values', async t => {
-  const previousKey = process.env.WORKSPACE_SECRETS_KEY
-  const previousCloud = process.env.MIKKA_CLOUD_COMPUTER_TASKS
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
+  claimEnvironment(t, { MIKKA_CLOUD_COMPUTER_TASKS: '1', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   overrideDeploymentSwitch('byos', true)
-  t.after(() => {
-    if (previousKey === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = previousKey
-    if (previousCloud === undefined) delete process.env.MIKKA_CLOUD_COMPUTER_TASKS; else process.env.MIKKA_CLOUD_COMPUTER_TASKS = previousCloud
-    overrideDeploymentSwitch('byos', undefined)
-  })
+  t.after(() => overrideDeploymentSwitch('byos', undefined))
   for (const runtime of ['local', 'cloud'] as const) {
     const { probe, canary, secret } = protectedFixture()
-    const { snapshot, definition } = selectEnvironment(probe, runtime)
+    const { snapshot } = selectEnvironment(probe, runtime)
     probe.environmentCapability = '1'
     probe.environmentInjection = { env: { TASK_MODE: 'fixture' }, secretNames: [], protectedSecrets: [secret], unavailable: [], snapshot: 'e'.repeat(64) }
-    if (runtime === 'cloud') {
-      definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-      Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-        cloud: { subscription: { id: definition.subscription.bindingId, consumerId: 'agent', workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route } } })
-      Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
-    }
     const preparation = runtime === 'cloud' ? preparedCloudClaim : preparedClaim
     const response = await claim(probe, [...preparation.map(step => step === 'secrets' ? 'environment-secrets' : step), 'environment-snapshot'])
     assert.equal(response.status, 200, runtime)
@@ -1524,9 +1583,32 @@ test('the final Environment fence refuses changed metadata, removed references a
   }
 })
 
-test('persisted Task and Run ownership reject missing or conflicting scope before any claim preparation', async () => {
-  for (const mismatch of ['pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
+test('device, Agent and repository identity are required before project admission', async () => {
+  for (const mismatch of ['scope', 'agent', 'repository', 'device', 'legacy-key', 'endpoint']) {
     const probe = fixture()
+    if (mismatch === 'scope') Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'other-device', scopeWorkspaceId: workspaceId } })
+    if (mismatch === 'agent') probe.agent.userId = 'other-owner'
+    if (mismatch === 'repository') probe.repo.userId = 'other-owner'
+    if (mismatch === 'device') probe.repo.deviceId = 'other-device'
+    if (mismatch === 'legacy-key') probe.repo.repoPath = 'github.com/synthetic/claim-fixture'
+    if (mismatch === 'endpoint') probe.repo.remoteUrl = 'https://github.com:8443/synthetic/claim-fixture.git'
+    const response = await claim(probe, [], false)
+    assert.equal(response.status, mismatch === 'scope' ? 404 : 409, mismatch)
+    const error = mismatch === 'scope' ? 'Unknown device.' : mismatch === 'legacy-key' || mismatch === 'endpoint'
+      ? 'Repository identity must be confirmed before scheduling a new thread.' : 'Run ownership unavailable.'
+    assert.deepEqual(await response.json(), { error }, mismatch)
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+    assert.deepEqual(probe.cloudGitHubLookups, [])
+  }
+})
+
+test('persisted Task and Run ownership reject missing or conflicting scope before any claim preparation', async () => {
+  for (const mismatch of ['missing-thread', 'missing-root', 'cloud-thread', 'cloud-root', 'pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
+    const probe = fixture()
+    if (mismatch.startsWith('cloud-')) bindCloud(probe)
+    if (mismatch.endsWith('-thread')) probe.run.threadId = null
+    if (mismatch.endsWith('-root')) probe.rootRunId = null
     if (mismatch === 'pending-task') probe.issue.ownershipState = 'pending'
     if (mismatch === 'missing-run-workspace') Object.assign(probe.run, { workspaceId: null })
     if (mismatch === 'foreign-task-workspace') probe.issue.workspaceId = '53100000-0000-4000-8000-000000000003'
@@ -1547,20 +1629,21 @@ test('persisted Task and Run ownership reject missing or conflicting scope befor
   }
 })
 
-test('removing a frozen identity cannot release a grant prepared under its workspace authority', async t => {
-  const saved = process.env.WORKSPACE_SECRETS_KEY
-  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
-  t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
+for (const changed of ['frozen identity', 'thread binding'] as const) test(`changing the ${changed} cannot release a grant prepared under the previous authority`, async t => {
+  claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe, canary } = protectedFixture()
   probe.credentialCapability = true
   Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(workspaceId) } })
-  probe.beforeToken = async () => { Object.assign(probe.run, { agentDefinition: { harness: 'codex' } }) }
+  probe.beforeToken = async () => {
+    if (changed === 'thread binding') probe.run.threadId = 'other-thread'
+    else Object.assign(probe.run, { agentDefinition: { harness: 'codex' } })
+  }
   const response = await claim(probe, preparedClaim)
   assert.equal(response.status, 409)
   const wire = await response.text()
   for (const value of [canary, 'mikka-egress-v1.', 'fixture-claim-github-token', probe.run.prompt]) assert.equal(wire.includes(value), false)
   assert.deepEqual(probe.secretSnapshotReads, [])
-  assert.deepEqual(probe.membershipReads, [])
+  assert.deepEqual(probe.membershipReads, changed === 'thread binding' ? [[workspaceId, ['member']]] : [])
   assert.deepEqual(probe.locks, ['workspaces', 'workspace_members', 'issues', 'agent_runs'])
   assert.equal(probe.run.status, 'failed')
   assert.equal((probe.run as { failureDetails?: { code: string } }).failureDetails?.code, 'run_access_denied')

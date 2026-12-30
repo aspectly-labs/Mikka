@@ -9,9 +9,11 @@ import type { PoolClient } from 'pg'
 import type { ModelMessage } from 'ai'
 import { measured } from './helpers/read-metrics'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { gatewayCatalog } from './support/gateway-catalog'
+import { historicalTrust, launchSummary } from './fixtures/coordinator-summaries'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 
 const SECRET = 'isolated-ci-coordinator-backfill-fixture-key-0000'
@@ -70,7 +72,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
   observePoolCommits(pool)
   const bots = await import('../lib/coordinator/coordinator-bot')
   const store = await import('@/tests/support/legacy-coordinator-store')
-  const { preserveMessageSources } = await import('../lib/coordinator/message-safety')
+  const { rescopeSummary } = await import('../lib/coordinator/message-safety')
   const { promptMessages } = await import('../lib/coordinator/context')
   const { factoryStore } = await import('../lib/factory/server')
   const users: string[] = []
@@ -512,6 +514,62 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     },
   )
 
+  await t.test('attention checks owner availability in one matter read per phase and rechecks the pick', async st => {
+    const { releaseAttention } = await import('../lib/attention/store')
+    const p = await person('attention-release'), other = await person('attention-busy')
+    const { botId } = await bots.coordinatorBot(p.id, p.workspaceId)
+    const id = randomUUID(), suggestion = randomUUID(), competing = randomUUID()
+    const now = new Date()
+    st.after(async () => {
+      await pool.query('DELETE FROM attention_matters WHERE "userId"=ANY($1)', [[p.id, other.id]])
+      await pool.query('DELETE FROM suggestions WHERE id=$1', [suggestion])
+    })
+    await pool.query(`INSERT INTO suggestions(id,"userId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
+      VALUES($1,$2,'github',$3,'review','Review',true,'rule',$4)`, [suggestion, p.id, id, now])
+    const latest = { source: 'github', title: 'Review', actor: null, occurredAt: now.toISOString(), url: null, excerpt: 'Review' }
+    const matter = (owner: string, matterId: string, state: 'waiting' | 'handed', suggestionId: string | null = null) =>
+      pool.query(`INSERT INTO attention_matters(id,"userId","matterKey",source,title,level,state,assessment,evidence,"suggestionId","handedAt",handoffs)
+        VALUES($1::uuid,$2,$1::text,'github','Review','high',$3,'{}',$4,$5,$6,$7)`,
+      [matterId, owner, state, { latest, earlier: [], keys: [matterId] }, suggestionId, state === 'handed' ? now : null, state === 'handed' ? 1 : 0])
+    await matter(p.id, id, 'waiting', suggestion)
+    await matter(other.id, randomUUID(), 'handed')
+    await matter(other.id, randomUUID(), 'waiting')
+
+    const attempt = async (duringChoice?: () => Promise<unknown>) => {
+      let reads = 0, choices = 0
+      const result = await measured(() => releaseAttention(p.id, now, async (owner, purpose, _input, questions) => {
+        choices++
+        assert.equal(owner, p.id)
+        assert.equal(purpose, 'attention-next')
+        assert.equal(questions[0].type, 'choice')
+        assert.deepEqual(questions[0].choices.map(choice => choice.value), [id, 'none'])
+        await duringChoice?.()
+        return new Map([['next', { type: 'choice', name: 'next', choice: id }]])
+      }), statement => { if (/^\s*select\b/i.test(statement) && /\battention_matters\b/i.test(statement)) reads++ })
+      return { handed: result.value, choices, reads }
+    }
+    // One stale check, one candidate read and, only if the model chose, one fresh read.
+    const blocked = { handed: false, choices: 0, reads: 2 }
+    const changed = { handed: false, choices: 1, reads: 3 }
+    assert.deepEqual(await attempt(() => matter(p.id, competing, 'handed')), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query("UPDATE attention_matters SET state='quiet' WHERE id=$1", [competing])
+    assert.deepEqual(await attempt(() => pool.query("UPDATE attention_matters SET state='handled' WHERE id=$1", [id])), changed)
+    await pool.query("UPDATE attention_matters SET state='waiting' WHERE id=$1", [id])
+    assert.deepEqual(await attempt(() => pool.query('UPDATE suggestions SET "rejectedAt"=now() WHERE id=$1', [suggestion])), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query('UPDATE suggestions SET "rejectedAt"=NULL WHERE id=$1', [suggestion])
+    assert.deepEqual(await attempt(() => pool.query(`INSERT INTO inbox_snoozes("workspaceId","userId","itemType","itemId","snoozedUntil")
+      VALUES($1,$2,'suggestion',$3,now()+interval '1 day')`, [p.workspaceId, p.id, suggestion])), changed)
+    assert.deepEqual(await attempt(), blocked)
+    await pool.query('DELETE FROM inbox_snoozes WHERE "userId"=$1 AND "itemId"=$2', [p.id, suggestion])
+    assert.deepEqual(await attempt(), { handed: true, choices: 1, reads: 3 })
+    assert.deepEqual((await pool.query(`SELECT "botId","dedupeKey",tier FROM coordinator_events WHERE "userId"=$1 AND kind='matter_handoff'`, [p.id])).rows,
+      [{ botId, dedupeKey: `matter_handoff:${id}:1`, tier: 'attention' }])
+    assert.deepEqual((await pool.query('SELECT "matterId",action,spends FROM attention_log WHERE "userId"=$1', [p.id])).rows,
+      [{ matterId: id, action: 'handoff', spends: true }])
+  })
+
   await t.test('stale attention reads only settlement fields and preserves the decision input and owner log', async st => {
     const p = await person('cost-attention')
     const now = new Date('2030-01-02T12:00:00.000Z')
@@ -570,7 +628,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       await pool.query('INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,$3,$4)', [randomUUID(), p.id, index + 1, JSON.stringify(message)])
     }
     const legacyTrust = { key: SECRET, scope: JSON.stringify([p.id, null]) }
-    const summary = preserveMessageSources('The person is planning a launch', messages.slice(0, 2).map(message => ({ message })), null, legacyTrust)
+    const summary = rescopeSummary(launchSummary, historicalTrust, legacyTrust)
+    assert.ok(summary)
     await pool.query(`INSERT INTO coordinator_sessions ("userId","botId",memory,summary,"summaryThrough") VALUES ($1,NULL,'- prefers short replies',$2,2)`, [p.id, summary])
     const event = randomUUID()
     await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,$2,NULL,'user_message',$3,'{"text":"waiting"}')`, [event, p.id, `legacy:${event}`])
@@ -589,13 +648,18 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.equal(coordinator.workspaceId, p.workspaceId, 'older data has no workspace, so it moves to the personal workspace\'s Coordinator')
     const moved = (await messageRows(p.id)).rows
     assert.deepEqual(moved.map(row => [row.botId, row.position, row.text]), [[coordinator.botId, 1, 'Plan the launch'], [coordinator.botId, 2, 'Here is the plan'], [coordinator.botId, 3, 'And the follow-up']], 'messages keep their order')
-    const conversation = await store.loadConversation(p.id, coordinator.botId)
-    assert.equal(conversation.memory, '- prefers short replies')
-    assert.deepEqual(conversation.messages.map(row => row.position), [3], 'the summary still covers the first two')
-    const folded = JSON.parse(promptMessages(conversation.summary, conversation.messages, { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
+    const sessionRows = () => pool.query('SELECT "botId",memory,summary,"summaryThrough" FROM coordinator_sessions WHERE "userId"=$1', [p.id])
+    const [session] = (await sessionRows()).rows
+    assert.equal(session.botId, coordinator.botId)
+    assert.equal(session.memory, '- prefers short replies')
+    assert.deepEqual(moved.filter(row => row.position > session.summaryThrough).map(row => row.position), [3], 'the summary still covers the first two')
+    assert.ok(session.summary)
+    assert.equal(rescopeSummary(session.summary, legacyTrust, historicalTrust), null, 'the old scope no longer verifies')
+    const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
     assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])
-    assert.deepEqual(await store.wakingChats(p.id), [coordinator.botId])
+    const { wakingChats } = await import('../lib/coordinator/triage-store')
+    assert.deepEqual(await wakingChats(p.id), [coordinator.botId])
     const runs = (await pool.query<{ id: string; botId: string | null }>('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id])).rows
     assert.deepEqual(Object.fromEntries(runs.map(row => [row.id, row.botId])), { [dispatched]: coordinator.botId, [mcp]: coordinator.botId }, 'every bot-less run of the person\'s (an MCP client\'s too) is the bot row\'s')
     assert.deepEqual((await pool.query('SELECT "botKey","bindingId" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: coordinator.botId, bindingId: null }])
@@ -608,7 +672,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
 
     const snapshot = async () => JSON.stringify(await Promise.all([
       messageRows(p.id).then(result => result.rows),
-      pool.query('SELECT "botId",memory,summary,"summaryThrough" FROM coordinator_sessions WHERE "userId"=$1', [p.id]).then(result => result.rows),
+      sessionRows().then(result => result.rows),
       pool.query('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id]).then(result => result.rows),
       pool.query('SELECT "botKey" FROM bot_model_choices WHERE "ownerId"=$1', [p.id]).then(result => result.rows),
       pool.query('SELECT bot_key FROM agent_kit_heads WHERE owner_id=$1 ORDER BY bot_key', [p.id]).then(result => result.rows),
@@ -1096,24 +1160,20 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
   })
 
-  await t.test('model choice goes through the ordinary bot path', async () => {
+  await t.test('model choice goes through the ordinary bot path', async st => {
     const p = await person('model-choice')
     const { ExecutionSettings } = await import('../lib/execution-settings')
     const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    const { botModelPreference } = await import('../lib/bot-model-choice')
     const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
     const { botId, workspaceId } = await bots.coordinatorBot(p.id, null)
     const settings = new ExecutionSettings(appPool)
-    // A self-hosted server offers its managed LiteLLM default; the pick is saved like any other.
-    const names = ['MIKKA_EDITION', 'MIKKA_LITELLM_URL', 'MIKKA_LITELLM_MASTER_KEY'] as const
-    const before = Object.fromEntries(names.map(name => [name, process.env[name]]))
-    Object.assign(process.env, { MIKKA_EDITION: 'community', MIKKA_LITELLM_URL: 'https://litellm.example.invalid',
-      MIKKA_LITELLM_MASTER_KEY: 'synthetic-fixture-only' })
-    try {
-      const credits = creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID)
-      await settings.setBotModel({ ownerId: p.id, workspaceId }, botId, credits)
-      assert.deepEqual((await pool.query('SELECT "botKey","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: botId, creditsModel: SELF_HOSTED_DEFAULT_CATALOG_ID }], 'saved under the bot row, never \'coordinator\'')
-      assert.equal(await settings.botModel({ ownerId: p.id, workspaceId }, botId), credits)
-    } finally { for (const name of names) if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name] }
+    gatewayCatalog(st, [SELF_HOSTED_DEFAULT_CATALOG_ID])
+    process.env.MIKKA_EDITION = 'community'
+    const credits = creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID)
+    await settings.setBotModel({ ownerId: p.id, workspaceId }, botId, credits)
+    assert.deepEqual((await pool.query('SELECT "botKey","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: botId, creditsModel: SELF_HOSTED_DEFAULT_CATALOG_ID }], 'saved under the bot row, never \'coordinator\'')
+    assert.equal((await botModelPreference(appPool, { ownerId: p.id, workspaceId }, botId)).selected, credits)
   })
 
   await t.test('workspace app denies apply to the first Bot and its peer', async () => {
@@ -1129,7 +1189,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     } finally { await pool.query('DELETE FROM workspace_app_policies WHERE "workspaceId"=$1', [workspaceId]) }
   })
 
-  await t.test('the bot list (left column and mobile home) has that workspace\'s own Coordinator once, as the Coordinator', async () => {
+  await t.test('the bot list has that workspace\'s own Coordinator once, as the Coordinator', async () => {
     const p = await person('bot-list')
     // A bot the person named "Coordinator" themselves stays an ordinary bot.
     const theirs = await seedBot(pool, p.workspaceId, p.id, 'Coordinator')
@@ -1142,11 +1202,11 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const there = await bots.listOwnerBots(p.id, team.id)
     assert.deepEqual(there.map(bot => bot.id), [teamBot])
     assert.deepEqual((await bots.listOwnerBots(p.id, team.id)).map(bot => bot.id), [teamBot], 'stable across reads')
-    // Its chat summary is under the same id, so the list draws one entry from it.
+    // Reading the listed Bot opens its own transcript in this workspace.
     await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,1,'{"role":"assistant","content":"Morning"}')`, [randomUUID(), p.id, botId])
-    const summaries = await store.botChats(p.id)
-    assert.deepEqual(Object.keys(summaries), [botId])
-    assert.equal(summaries[botId].line, 'Morning')
+    const chat = await store.chatUpdate(p.id, here[0].id)
+    assert.deepEqual(chat.items.map(item => item.text), ['Morning'])
+    assert.deepEqual((await store.chatUpdate(p.id, there[0].id)).items, [])
   })
 
   await t.test('one Coordinator per workspace; work with no workspace goes to the personal one, never the oldest', async () => {
@@ -1187,7 +1247,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.match((await asPersonal(() => mcp.readMemory(id))).memory, /ships on Fridays/)
   })
 
-  await t.test('a leaving member transfers the first Bot and its peers on the same terms', async () => {
+  await t.test('suspending a member transfers the first Bot and its peers on the same terms', async () => {
     const adminId = await seedUser(pool, 'transfer-admin')
     users.push(adminId)
     const admin = { id: adminId, workspaceId: (await seedWorkspace(pool, adminId, [{ userId: adminId, role: 'admin' }])).id }
@@ -1197,9 +1257,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const coordinator = await bots.coordinatorBot(leaving, admin.workspaceId)
     const helper = await seedBot(pool, admin.workspaceId, leaving, 'Helper')
     assert.equal(coordinator.workspaceId, admin.workspaceId, 'the team workspace holds their Coordinator there')
-    const members = await import('../lib/workspace-admin/members')
-    const removed = await members.removeMember(admin.id, admin.workspaceId, leaving, admin.id)
-    assert.deepEqual(removed.transferred, { bots: 2 }, 'both owned Bots are handed over')
+    const result = await updateMemberAs(admin.id, { workspaceId: admin.workspaceId, userId: leaving, role: 'member', status: 'suspended', transferTo: admin.id })
+    assert.equal(result.ok, true)
     const rows = Object.fromEntries((await pool.query<{ id: string; ownerId: string; archived: boolean }>('SELECT id,"ownerId","archivedAt" IS NOT NULL AS archived FROM bots WHERE id = ANY($1)', [[helper, coordinator.botId]])).rows.map(row => [row.id, row]))
     assert.deepEqual([rows[helper].ownerId, rows[helper].archived], [admin.id, false])
     assert.deepEqual([rows[coordinator.botId].ownerId, rows[coordinator.botId].archived], [admin.id, false], 'the first Bot is transferred too')

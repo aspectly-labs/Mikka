@@ -3,7 +3,7 @@ import { getWorkflowMetadata } from 'workflow'
 import { wakeTokens } from '@/lib/workflow-wake-tokens'
 import { workflowWakes } from '../wake'
 import { maintainUntilCap } from '../thread-machine/lifecycle'
-import type { QuestionWake } from '@/lib/factory/questions/wake'
+import type { QuestionWake } from '@/lib/factory/questions/schema'
 
 export async function factoryCloudStageHandoff(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake) {
   'use workflow'
@@ -13,7 +13,7 @@ export async function factoryCloudStageHandoff(actor: { userId: string; workspac
     let handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
     while (typeof handoff === 'object') {
       await until(handoff.retryAt)
-      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
+      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId, handoff.planner)
     }
     if (!handoff) return
   } catch (error) {

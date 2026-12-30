@@ -7,7 +7,7 @@ export const OPEN_TASK_PR_STATES = ['open', 'draft'] as const
 
 export type TaskState = 'waiting' | 'blocked' | 'failed' | 'running' | 'queued' | 'todo' | 'done' | 'canceled' | 'duplicate'
 export type TaskReason = 'needs_input' | 'approval' | 'pr_review' | 'blocked' | 'quota' | 'offline' | 'blocked_by' | 'flagged' | null
-export type TaskGroup = 'pending' | 'running' | 'todo' | 'done'
+type TaskGroup = 'pending' | 'running' | 'todo' | 'done'
 export type TaskStateView = { state: TaskState; reason: TaskReason; blockedBy: string | null; group: TaskGroup }
 export type TaskStateRun = BlockRun & {
   pauseReason?: 'human_control' | 'quota_exhausted' | null
@@ -75,32 +75,4 @@ export function taskStateOf(issue: BlockIssue, run?: TaskStateRun | null, contex
   }
   if (issue.status === TASK_REVIEW_STATUS || issue.metadata.pullRequests.some(pr => OPEN_TASK_PR_STATES.some(state => state === pr.state))) return view('waiting', 'pr_review')
   return relation(context.schedule?.nextAt ? 'queued' : 'todo')
-}
-
-export type AttemptState = 'running' | 'paused' | 'done' | 'failed' | 'blocked' | 'replaced'
-/** Attempts show their own result, independent of the task's PRs or closed status. */
-export function attemptStateOf(run: TaskStateRun): AttemptState {
-  if (run.threadReplacedBy) return 'replaced'
-  if (attemptBlockReason(run)) return 'blocked'
-  if (run.awaitingApproval || run.status === 'waiting_input' || (run.status === 'paused' && run.pauseReason === 'human_control')) return 'paused'
-  if (['queued', 'preparing', 'running', 'finishing'].includes(run.status)) return 'running'
-  if (run.outcome === 'needs_input') return 'paused'
-  if (run.status === 'failed' || run.outcome === 'failed') return 'failed'
-  return 'done'
-}
-
-type RunIndicator = 'working' | 'waiting' | 'error'
-/**
- * What a conversation (a run) is doing, for the one small mark on the conversation's own surfaces: its title link, its
- * dispatch card (decision 2026-11-13-1405). Working while it runs or waits for a machine, waiting when it has stopped
- * for the person, error when it failed; null when it is idle, finished or replaced. The task's chip never carries it.
- */
-export function threadIndicatorOf(run: { status: string; outcome?: string | null; stopReason?: string | null; pauseReason?: string | null }): RunIndicator | null {
-  const outcome = run.outcome === 'done' || run.outcome === 'blocked' || run.outcome === 'needs_input' || run.outcome === 'failed' || run.outcome === 'idle' ? run.outcome : null
-  switch (attemptStateOf({ runId: '', status: run.status, outcome, stopReason: run.stopReason ?? null, pauseReason: run.pauseReason === 'human_control' || run.pauseReason === 'quota_exhausted' ? run.pauseReason : null })) {
-    case 'running': return 'working'
-    case 'paused': case 'blocked': return 'waiting'
-    case 'failed': return 'error'
-    default: return null
-  }
 }

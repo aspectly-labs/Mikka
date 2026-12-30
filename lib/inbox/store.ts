@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
+import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
 import { OPEN_TASK_PR_STATES, TASK_REVIEW_STATUS } from '../task-state'
@@ -59,7 +60,9 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       FROM issues i
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
-        FROM agent_runs WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
+        FROM agent_runs
+        WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
+          AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
         ORDER BY "createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
@@ -69,6 +72,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         SELECT last.id FROM (
           SELECT id,status,outcome,"threadReplacedBy" FROM agent_runs
           WHERE r.id IS NULL AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
+            AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
           ORDER BY "createdAt" DESC,id DESC LIMIT 1
         ) last WHERE last."threadReplacedBy" IS NULL AND (last.status='waiting_input'
           OR (last.status NOT IN ('queued','preparing','running','finishing','paused','failed') AND last.outcome='needs_input'))
@@ -108,10 +112,16 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
       UNION ALL
       SELECT r.id,'conversation','agent',r.title,NULL::uuid,r."userId",r."updatedAt",
-        false,request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0
+        false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0
       FROM (
-        SELECT ${runFacts}, "updatedAt", coalesce(nullif(to_jsonb(agent_runs)->>'title',''),nullif((${titleFact}),''),'') AS title
-        FROM agent_runs WHERE "issueId" IS NULL AND "workspaceId"=$2 AND "userId"=$1 AND "threadReplacedBy" IS NULL AND "deletedAt" IS NULL
+        SELECT ${runFacts}, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
+        FROM agent_runs JOIN (
+          WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}
+          SELECT a.id AS attempt_id,latest.id AS latest_id FROM assigned a JOIN latest USING (root)
+          JOIN agent_runs root ON root.id=latest.root
+          WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
+        ) work ON work.attempt_id=id
+        WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
       ) r CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,

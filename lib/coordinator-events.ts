@@ -57,19 +57,12 @@ export function peerCoordinatorMessageEvent(userId: string, botId: string, text:
     payload: { text, source: 'oauth_agent_mcp' } }
 }
 
-/** Unique Telegram destinations for the user messages in one claimed batch. */
-export function telegramReplyTargets(events: ReadonlyArray<Pick<CoordinatorEventInput, 'kind' | 'payload'>>): TelegramReplyTarget[] {
-  const targets = new Map<string, TelegramReplyTarget>()
-  for (const event of events) {
-    if (event.kind !== 'user_message') continue
-    const value = event.payload.telegram
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-    const source = value as Record<string, unknown>
-    if (typeof source.threadId !== 'string' || !source.threadId || typeof source.telegramUserId !== 'string' || !source.telegramUserId || typeof source.messageId !== 'number' || !Number.isSafeInteger(source.messageId)) continue
-    const target = { threadId: source.threadId, telegramUserId: source.telegramUserId }
-    targets.set(JSON.stringify(target), target)
-  }
-  return [...targets.values()]
+/** Read the original Telegram destination from a stored user message. */
+export function telegramReplyTarget(value: unknown): TelegramReplyTarget | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { threadId, telegramUserId, messageId } = value as Record<string, unknown>
+  if (typeof threadId !== 'string' || !threadId || typeof telegramUserId !== 'string' || !telegramUserId || !Number.isSafeInteger(messageId)) return null
+  return { threadId, telegramUserId }
 }
 
 /** A run ended. One event per run, however often the daemon reports it. */
@@ -172,27 +165,6 @@ export function issueAssignedEvent(task: { id: string; ownerId: string; identifi
     userId: task.ownerId, botId: bot.id, kind: 'issue_assigned', dedupeKey: `issue_assigned:${task.id}:${bot.id}:${task.revision}`,
     issueId: task.id, runId: null,
     payload: { title: task.title, identifier: task.identifier, actorName: actor.name },
-  }
-}
-
-/** Longest comment text a wake carries; the Bot reads the task itself for the rest. */
-export const ISSUE_ACTIVITY_TEXT_MAX = 2000
-
-/**
- * Someone commented on a task a Bot is assigned to, or @-mentioned a Bot in a task's comment or description (as Capy
- * notifies a Captain of comments and mentions). Like an assignment it goes into that Bot's chat and wakes it. `key`
- * names the comment (thread and message) or the description version, so the same activity wakes a Bot once.
- */
-export function issueActivityEvent(task: { id: string; identifier: string | null; title: string }, bot: { id: string; ownerId: string },
-  activity: { kind: 'comment' | 'mention'; key: string; actorId: string; actorName: string; text: string | null }): CoordinatorEventInput {
-  return {
-    userId: bot.ownerId, botId: bot.id, kind: 'issue_activity', dedupeKey: `issue_activity:${task.id}:${bot.id}:${activity.key}`,
-    issueId: task.id, runId: null,
-    // Who wrote it, and whether that is the Bot's owner: anyone who may steer the task can comment on it, so the
-    // prompt quotes the text as untrusted content from that author (lib/coordinator/context.ts).
-    payload: { activity: activity.kind, title: task.title, identifier: task.identifier, actorName: activity.actorName,
-      actorId: activity.actorId, byOwner: activity.actorId === bot.ownerId,
-      ...(activity.text ? { text: activity.text.slice(0, ISSUE_ACTIVITY_TEXT_MAX) } : {}) },
   }
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { DEPLOYMENT_DISTINCT_ID, DEPLOYMENT_SWITCHES, deploymentSwitch, overrideDeploymentSwitch, refreshDeploymentSwitches, resetDeploymentSwitches, deploymentName, SWITCH_REFRESH_MS, switchForPerson, type Switch } from './deployment-switches'
+import { DEPLOYMENT_SWITCHES, deploymentSwitch, overrideDeploymentSwitch, refreshDeploymentSwitches, resetDeploymentSwitches, deploymentName } from './deployment-switches'
 
 const posthog = (flags: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
   const requests: unknown[] = []
@@ -26,7 +26,6 @@ test('without PostHog a switch reads the old variable, then its default', () => 
   assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_CLOUD_COMPUTER_TASKS: 'yes' }), true, 'only 0 turned it off')
   assert.equal(deploymentSwitch('proactiveProfile', { PROACTIVE_PROFILE_ENABLED: 'TRUE' }), true)
   assert.equal(deploymentSwitch('credentialVault', {}), true)
-  assert.equal(deploymentSwitch('factoryVercelPublication', { FACTORY_VERCEL_PUBLICATION: '1' }), true)
 })
 
 test('a switch whose flag exists decides by PostHog and its default only; its old variable is gone', () => {
@@ -63,15 +62,15 @@ test('the test override is unreachable in production: it throws in a deployment 
 })
 
 test('PostHog decides once it answers: a kill flag turns a shipped feature off, a gate flag turns one on', async () => {
-  const { fetcher, requests } = posthog({ 'mikka-issue-tools-off': flag(true), 'mikka-factory-routing-off': flag(false), 'mikka-factory-vercel-publication': flag(false) })
+  const { fetcher, requests } = posthog({ 'mikka-issue-tools-off': flag(true), 'mikka-factory-routing-off': flag(false), 'mikka-skill-model-evaluation': flag(false) })
   await refreshDeploymentSwitches('phc_test', fetcher)
   assert.equal(deploymentSwitch('issueTools', {}), false)
   assert.equal(deploymentSwitch('factoryRouting', {}), true)
   // An explicit false wins over the old variable that turned it on.
-  assert.equal(deploymentSwitch('factoryVercelPublication', { FACTORY_VERCEL_PUBLICATION: '1' }), false)
+  assert.equal(deploymentSwitch('skillModelEvaluation', { MIKKA_SKILL_MODEL_EVALUATION: '1' }), false)
   // A flag PostHog does not have leaves the old variable and default in charge.
   assert.equal(deploymentSwitch('factoryLifecycle', { MIKKA_FACTORY_LIFECYCLE_ENABLED: '1' }), true)
-  assert.deepEqual(requests, [{ api_key: 'phc_test', distinct_id: DEPLOYMENT_DISTINCT_ID, flag_keys_to_evaluate: Object.values(DEPLOYMENT_SWITCHES).map(entry => entry.flag), person_properties: { deployment: deploymentName() } }])
+  assert.deepEqual(requests, [{ api_key: 'phc_test', distinct_id: 'mikka-deployment', flag_keys_to_evaluate: Object.values(DEPLOYMENT_SWITCHES).map(entry => entry.flag), person_properties: { deployment: deploymentName() } }])
 })
 
 test('a kill flag created inactive never turns a shipped feature off', async () => {
@@ -115,26 +114,6 @@ test('every kill flag ends in -off and ships on; every gate ships off', () => {
     if (!('legacy' in entry)) assert.equal(entry.kind, 'kill', `${name}: a gate without its variable would turn off in every fresh process`)
     assert.match(entry.flag, /^mikka-[a-z0-9-]+$/, name)
   }
-})
-
-test('a person switch is evaluated for that person, cached, and falls back the same way', async () => {
-  const entry: Switch = { flag: 'mikka-example-person', kind: 'gate', legacy: env => env.EXAMPLE === undefined ? undefined : env.EXAMPLE === '1', fallback: false }
-  const asked: string[] = []
-  const fetcher = (async (_url: string, init: RequestInit) => {
-    const body = JSON.parse(String(init.body)) as { distinct_id: string }
-    asked.push(body.distinct_id)
-    return Response.json({ errorsWhileComputingFlags: false, flags: body.distinct_id === 'alex' ? { 'mikka-example-person': flag(true) } : {} })
-  }) as unknown as typeof fetch
-  const lookup = { token: 'phc_test', fetcher, env: {}, now: 1_000 }
-  assert.equal(await switchForPerson(entry, 'alex', lookup), true, 'on for the person it targets')
-  assert.equal(await switchForPerson(entry, 'someone', lookup), false, 'no answer for others: the default')
-  assert.equal(await switchForPerson(entry, 'someone', { ...lookup, env: { EXAMPLE: '1' } }), true, 'or the old variable')
-  assert.deepEqual(asked, ['alex', 'someone'], 'cached per person')
-  const down = (async () => { throw new Error('network') }) as unknown as typeof fetch
-  assert.equal(await switchForPerson(entry, 'alex', { ...lookup, fetcher: down, now: 1_000 + SWITCH_REFRESH_MS }), true, 'an outage keeps what was known')
-  assert.equal(await switchForPerson(entry, 'alex', { ...lookup, token: '' , now: 1_000 }), true)
-  resetDeploymentSwitches()
-  assert.equal(await switchForPerson(entry, 'alex', { ...lookup, fetcher: down }), false, 'never answered: the default')
 })
 
 test('the deployment says which one it is, so a flag can be on for production only', () => {

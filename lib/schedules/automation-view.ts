@@ -50,7 +50,7 @@ export type CancelledAutomationRun = {
 }
 
 /** One run. `result` and `error` are blank for a member who is neither its creator nor an owner or admin. */
-export type AutomationRun = {
+type AutomationRun = {
   id: string
   due_at: string | Date
   started_at: string | Date | null
@@ -101,11 +101,3 @@ export type WebhookBatchPage = { batches: WebhookBatch[]; nextCursor: string | n
 export type AutomationHistory = { occurrences: AutomationRun[] }
 type AutomationUsageDay = { day: string; runs: number; skipped: number; tasks: number; costMicroUsd: number | null }
 export type AutomationUsage = { timezone: string; maxRunsPerDay: number | null; days: AutomationUsageDay[] }
-
-/** The task a dispatch_task run made, when the reader may see it. */
-export function runTask(run: Pick<AutomationRun, 'result'>): { id: string; title: string; identifier: string | null } | null {
-  const value = run.result
-  if (!value || typeof value !== 'object') return null
-  const { id, title, identifier } = value as Record<string, unknown>
-  return typeof id === 'string' && typeof title === 'string' ? { id, title, identifier: typeof identifier === 'string' ? identifier : null } : null
-}

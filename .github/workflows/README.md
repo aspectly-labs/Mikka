@@ -5,9 +5,10 @@ bindings. Current workflow files define the triggers and selected coverage.
 
 ## Pull requests: blocking checks
 
-Every ordinary PR push can trigger up to three workflows: CI, Browser gate,
-and Cloudflare API source qualification for PRs targeting main. CI runs
-affected source, unit and daemon checks on Node 24 only
+Ordinary PR pushes trigger CI and Browser gate. For PRs targeting `main`,
+including drafts, `Cloudflare source checks` runs the read-only `source` job
+on `opened`, `reopened` and `synchronize`. CI runs affected source, unit and
+daemon checks on Node 24 only
 ([2026-11-22-1430](../../docs/design/decisions/2026-11-22-1430-ci-node24-only.md)).
 PRs targeting dev, which has no merge queue, retain selected acceptance in the
 protected UI check.
@@ -102,9 +103,7 @@ exemption runs the candidate gates instead of accepting a draft-only skip.
 See [test ownership and CI cost](../../docs/ci/test-ownership.md) before
 adding or duplicating regression suites.
 
-The [native iOS client](../../docs/design/mobile.md) lives in the private
-`mikka-hosted-ui` repository (`mobile-next/apps/mobile/`). Its build and OTA
-workflows are manually disabled for the archived client. Legacy 1.x `apps/mobile/**`,
+The [native iOS client](../../docs/design/mobile.md) is archived. Its build and OTA workflows have been retired. Legacy 1.x `apps/mobile/**`,
 `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` were
 deleted on 2026-11-25.
 
@@ -163,9 +162,6 @@ There are two intentionally different classes of PR checks:
   six jobs skip. The E2B offline job cancels an older eligible check when its
   replacement enters the same PR group. An already running E2B check may
   finish after conversion to draft.
-- Mobile OTA preview publication remains available on drafts for UI evidence
-  and TestFlight-oriented review. Other specialized evidence may have its
-  own intentional manual or source-version trigger.
 
 This reduces runner allocation during the local red→green cycle without
 mistaking a draft-only skipped result for proof that a Ready PR is safe to
@@ -178,6 +174,9 @@ product regression. Main pushes and merge groups continue normal full coverage.
   and desktop releases wait for that exact commit
   (`scripts/release/ci-gate.mjs`). Production acceptance workflows have their
   own successful-Web triggers and account queues.
+- Every push to `main` runs `cloudflare-source.yml`, the same workflow as PRs
+  targeting `main`. Its completion cannot trigger deployment. The manual
+  `cloudflare-api-image.yml` workflow reuses the source checks for rebuilds.
 - The special suites (`analytics-ssr`, `cloud-computer`, `desktop`,
   `e2b-byos`, `site-search`, `ssh-device-backend`, `unattended-sandbox`) run on
   pull requests only, selected by trusted dependencies or their existing path filters; each can still be run
@@ -186,7 +185,7 @@ product regression. Main pushes and merge groups continue normal full coverage.
   PRs, broad on merge groups); a main
   push relies on the merge-queue run of the same commit. Production Web is promoted through the
   Cloudflare deployment workflow; Vercel publication was removed on 2026-11-17.
-- `publish-daemon.yml` uses daemon/package-input path filters. A push publishes to the npm `next` dist-tag only; `latest` moves only when a promoter dispatches it with a successful `staged_run` whose daemon inputs match main.
+- A promoter dispatches `publish-daemon.yml` on `main` with `channel=next`, then with `channel=latest` and the successful `next` run ID in `staged_run`. [Daemon promotion](../../docs/operations/build-source-of-truth.md#production-promotion-switch) requires unchanged package inputs.
   `desktop-release.yml` also watches the shared frontend, UI and API inputs.
   On a push it builds nothing and leaves a note in the run summary. The
   installer is built by itself only after an automatic `pipeline-production`
@@ -202,38 +201,26 @@ product regression. Main pushes and merge groups continue normal full coverage.
   workflow paths before predicting release work.
 - The run-dispatch and Controlled Skill improvement suites run in the CI
   database shards (`pnpm test:db`); they no longer have workflows of their own.
-- The `ui-policy.yml` concurrency key includes `github.run_id` only on `main`.
-  This prevents GitHub from evicting an older *pending* main verification,
-  in addition to not cancelling a running main job. Superseded PR checks may
-  still be cancelled.
+- Mergify tests a batch together and pushes its merges individually. First
+  attempts of those `main` pushes share a CI concurrency group. A new run
+  cancels pending or running checks in that group, even across batches.
+  All other runs on `main` stay isolated, including reruns and manual dispatches.
+  A cancelled push cannot qualify a release. To release that exact commit,
+  rerun its original push workflow. Each run still selects its own push diff.
 - Device Gateway, Minute Worker, Engineering Sandbox and E2B offline release
   validation use their existing main workflows. Production Readiness, Read
-  Cache Production, Cloud Core and Task Attachment offline guards run on
+  Cache Production and Task Attachment offline guards run on
   relevant main pushes. Their production acceptance entry points retain
   their existing dispatch and authorization conditions. The unified
   protected Cloudflare publisher continues to own main image builds.
 
 ## Archived native iOS release workflows
 
-GitHub Actions has both native workflows manually disabled. Their definitions and admission checks document the [archived client](../../docs/design/mobile.md).
-
-- `mobile-next-ios.yml` (dispatch only, from main) builds the iOS app from
-  `mikka-hosted-ui` `mobile-next` at an exact `overlay_sha` that is already on its `main`, on the `xcode-27` runner (iOS 27 SDK), signs it
-  manually with one persistent Apple Distribution identity (`APPLE_IOS_DISTRIBUTION_P12_BASE64`, `APPLE_IOS_DISTRIBUTION_P12_PASSWORD` in Infisical `prod:/platform`) imported into a temporary runner keychain, reuses or creates only the matching App Store provisioning profile through the existing App Store Connect API key (never creating or revoking certificates), and uploads
-  it to TestFlight. It keeps no build artifact (this repository is public) and uses no EAS build; its runtime version
-  (`mikka-next-*`) and update channel (`next`) identify the active 2.0 release line.
-- `mobile-next-update.yml` (dispatch only, from main on `ubuntu-24.04`) publishes JS/asset EAS Updates
-  from `mikka-hosted-ui` `mobile-next` at `hosted_ui_ref` (`main` or an exact 40-char commit SHA verified
-  on `mikka-hosted-ui` `main`) to the isolated **`next`** channel (`runtimeVersion: mikka-next-1`,
-  `APP_VARIANT=production`, `--platform ios`). It reads only `HOSTED_UI_READ_KEY` and `EXPO_TOKEN` from
-  Infisical `prod:/platform` via OIDC, scrubs `HOSTED_UI_READ_KEY` via `scripts/release/hosted-ui.mjs record`
-  before installing dependencies, verifying the resolved `APP_VARIANT=production` Expo config and running
-  `mobile-next` typecheck/adapter tests, verifies `app.config.ts`, `eas.json`, and the live EAS `next`
-  channel→branch mapping before publishing explicitly to that dedicated branch (never `production`), keeps
-  private logs in `$RUNNER_TEMP`, and reports only public-safe update metadata (update group ID, runtime
-  version, channel, branch, and resolved `mikka-hosted-ui` SHA).
-  The [archived OTA procedure](../../docs/operations/build-source-of-truth.md#archived-mobile-ota)
-  covered staging, direct publication and promotion. All three are disabled.
+The [archive decision](../../docs/design/decisions/2026-12-26-0242-archive-native-mobile.md)
+retired the iOS implementation. The previously disabled `mobile-next-ios.yml` and
+`mobile-next-update.yml` have been removed, along with their dedicated TestFlight
+and OTA tooling. See the [archived OTA procedure](../../docs/operations/build-source-of-truth.md#archived-mobile-ota)
+for historical releases. Web and Electron still use the shared `/api/mobile` endpoints.
 
 ## Cloud worker template release
 
@@ -294,8 +281,8 @@ event is only a pointer: their pre-checkout and shared guards confirm the fixed
 workflow identity, repository, exact main source and latest attempt through the
 GitHub API. Existing source selection, publication evidence and pre-credential
 checks still apply. A successful run with skipped publication does not prove a
-validated and published runtime. The finite Factory visual-evidence window
-below keeps its separate selection rules. The source-bound counterexample and
+validated and published runtime. The [Factory visual evidence acceptance](#factory-visual-evidence-acceptance)
+requires manual dispatch. The source-bound counterexample and
 retained refusal cases are recorded in the [#2984 evidence](../../docs/ci/2984-runtime-consumers.json).
 
 To retry after an external service recovers, dispatch the same way; the Actions
@@ -339,13 +326,13 @@ no-new-polling rule and task-owner E2B billing apply. See
 
 ## Factory visual evidence acceptance
 
-`factory-visual-evidence-acceptance.yml` performs the finite production
-acceptance for #1783. Successful Web and E2B completion events enter a read-only
-selector. It requires PR #1789's exact merge commit, current main, the serving
-Web build, the completed matching runtime release and an active #1752 window
-bound to the PR's final head. Web finishing while E2B is still publishing
-declines selection; the E2B completion event supplies the next opportunity.
-Unrelated deployments do not start model work.
+`factory-visual-evidence-acceptance.yml` accepts only manual dispatches on
+`main` for the historical #1783 window. Its read-only selector requires
+PR #1789's exact merge commit to match the current tip of `main`, the serving
+Web build and the completed E2B runtime release. Later commits cannot qualify.
+The dispatch must identify the active #1752 window comment bound to the PR's
+final head. If E2B is still publishing, selection stops. Release completion
+does not start another run.
 
 Inside the existing `production-smoke-owner-acceptance` queue, the job checks
 these bindings again before reading only `SMOKE_OWNER_EMAIL` and
@@ -384,9 +371,9 @@ The two subscription cases report independently. A failed case or cleanup
 keeps the workflow red even when the other case succeeds. A retry reuses only
 the successful native case step from the same source and exact run attempt;
 it never treats selection, a skipped step or a failed case as acceptance.
-Automatic attempts are bounded to two per subscription, with an explicit
-dispatch allowing a third. Safe receipts, actual media and reports are
-retained as workflow artifacts; credentials and raw task logs are excluded.
+Each subscription has a limit of three attempts, including earlier automatic
+attempts. Workflow artifacts retain safe receipts, actual media and reports,
+excluding credentials and raw task logs.
 
 ## GitHub branch protection (separate repository setting)
 
@@ -453,15 +440,11 @@ and private JIT runner; admitting one does not prove the others work.
 
 ## Official UI overlay
 
-There is one UI ([decision](../../docs/design/decisions/2026-11-08-2133-one-ui.md)).
-Public and fork PRs build without the private repository, and that build only
-has to compile; no workflow screenshots it. (`community-settings-ui.yml`,
-which captured that build's settings pages, was removed on 2026-11-08.)
-
-`cloudflare-api-image.yml`, `desktop-release.yml`, `mobile-next-ios.yml` and `mobile-next-update.yml` read the private UI, with the
-GitHub read-only deploy key `HOSTED_UI_READ_KEY` on `alexj11324/mikka-hosted-ui` only. They set
-`MIKKA_UI_OVERLAY_DIR` and record `MIKKA_UI_OVERLAY_SHA`; public and fork PRs still build with the
-default slots without either variable or any private secret. No other workflow reads the private UI.
+The Web and desktop builds use [the same frontend](../../docs/ui-overlay.md).
+`cloudflare-api-image.yml` verifies the selected `aspectly-labs/Mikka-frontend`
+commit against the backend revision. The independent checkout directory
+`.hosted-ui` and `overlaySha` in release receipts retain their existing names.
+Neither build needs a deploy key for the retired repository.
 
 Web verifies `/mikka/api/version`'s `build` and `overlaySha`. Desktop uses the
 existing matching-Web source gate and checks out **that Web overlay SHA**, then
@@ -562,8 +545,8 @@ rollout and flag deadlines follow the [production acceptance decision](../../doc
 
 `integration-to-main-promotion.yml` runs on manual `workflow_dispatch` on `main` (no background `schedule` cron), defaulting to read-only `dry_run=true` so operators and local agent automations can invoke the cross-repo compatibility probe without Actions noise or concurrent PR races, and opt into live sync/promotion with `-f dry_run=false`. It is split into four isolated jobs (`plan`, `auto-sync`, `verify-overlay-pairing`, and `promote`) coordinated by `scripts/ci/integration-promotion-probe.mjs`:
 
-1. **`plan` (read-only metadata)**: Resolves the exact integration branch tip (`vars.MIKKA_INTEGRATION_BRANCH`, default `claude/affectionate-einstein-s235cb`) via `branches/<ref>`, checks ahead/behind counts and Ready child PRs (verifying any open `chore/auto-sync-main-*` PR includes both current `main` and the current integration base tip), reads the current approved `overlaySource` pin from `mikka-cloud/main` (`docs/operations/releases/deploy-build-inputs.json`) via the existing read-only source App, and checks whether a coordinated Ready integration PR exists on `mikka-hosted-ui`.
+1. **`plan` (read-only metadata)**: Resolves the exact integration branch tip (`vars.MIKKA_INTEGRATION_BRANCH`, default `claude/affectionate-einstein-s235cb`) via `branches/<ref>`, checks ahead/behind counts and Ready child PRs (verifying any open `chore/auto-sync-main-*` PR includes both current `main` and the current integration base tip), reads the current approved `overlaySource` pin from `mikka-cloud/main` (`docs/operations/releases/deploy-build-inputs.json`) via the existing read-only source App, and checks whether a coordinated Ready integration PR exists on `aspectly-labs/Mikka-frontend`.
 2. **`auto-sync` (conflict-free `main` back-merge)**: Whenever the integration branch has commits ahead of `main` (`ahead_by > 0`), is behind `main` (`behind_by > 0`), and has zero open Ready feature child PRs, opens or forward-merges a clean `chore/auto-sync-main-*` PR targeting the non-`main` integration branch (never force-pushing, `-c core.hooksPath=/dev/null --no-verify`, refreshing both `main` and the integration base if either advanced, replacing a stale sync PR cleanly if only the stale intermediate sync tree conflicts while the live tips merge cleanly, and aborting cleanly on genuine live-tip conflicts), records verified `CI` evidence once aggregator checks pass, re-verifies live base-tip identity immediately before writing, and merges via a normal merge commit (`--merge --delete-branch --match-head-commit`).
-3. **`verify-overlay-pairing` (network-isolated cross-repo compatibility probe)**: Stages `integration-promotion-probe.mjs` strictly from `main`, scrubs all App/OIDC credentials, pre-installs separate `integration/` and `main/` checkouts (`--frozen-lockfile --ignore-scripts`), stages each candidate overlay as an independent local Git checkout in `integration/.hosted-ui` installed with `--prod --ignore-scripts --frozen-lockfile` (matching `scripts/release/service-build-ci.mjs`), and executes the official Web build (`apps/frontend/scripts/build.mjs web`), UI action/read-cache contract, release audit (`scripts/release/hosted-ui.mjs audit`), and zero-regression `tsrs --noEmit --incremental false` delta against the separate read-only `main/` checkout inside a digest-pinned `node:24.22.1-trixie` container (`--network none --cap-drop ALL --security-opt no-new-privileges`, read-only `.git` mounts, allowlist-only environment with zero `GITHUB_*`, `ACTIONS_*`, or `RUNNER_*` access). Emits strictly public-safe booleans, counts, and TS error codes — zero private overlay paths or source lines — and deletes `.hosted-ui` and build output in `always()`.
+3. **`verify-overlay-pairing` (network-isolated cross-repo compatibility probe)**: Stages `integration-promotion-probe.mjs` strictly from `main`, scrubs all App/OIDC credentials, pre-installs separate `integration/` and `main/` checkouts (`--frozen-lockfile --ignore-scripts`), stages each candidate overlay as an independent local Git checkout in `integration/.hosted-ui` installed with `--frozen-lockfile --ignore-scripts --ignore-pnpmfile` (matching `scripts/release/service-build-ci.mjs`), and executes the official Web build (`apps/frontend/scripts/build.mjs web`), UI action/read-cache contract, release audit (`scripts/release/hosted-ui.mjs audit`), and zero-regression `tsrs --noEmit --incremental false` delta against the separate read-only `main/` checkout inside a digest-pinned `node:24.22.1-trixie` container (`--network none --cap-drop ALL --security-opt no-new-privileges`, read-only `.git` mounts, allowlist-only environment with zero `GITHUB_*`, `ACTIONS_*`, or `RUNNER_*` access). Emits strictly public-safe booleans, counts, and TS error codes — zero private overlay paths or source lines — and deletes `.hosted-ui` and build output in `always()`.
 4. **`promote` (clean metadata-only merge-queue promotion)**: `integration-to-main-promotion.yml` is the only automated enqueue path. Only a compatible approved `pinned_overlay` (`deploy-build-inputs.json`) authorizes creating or enqueueing a `main` promotion PR by default (a passing `coordinated_ui_pr` is reported as readiness evidence only unless explicitly authorized via `vars.MIKKA_INTEGRATION_ALLOW_COORDINATED_UNPINNED_PROMOTE=true`; an explicit probe bypass requires `vars.MIKKA_INTEGRATION_SKIP_OVERLAY_PROBE=true`, never legacy `MIKKA_INTEGRATION_PROMOTE_TO_MAIN`; emergency pause uses `vars.MIKKA_INTEGRATION_PROMOTE_FREEZE=true`). Immediately before `create_pr` and `enqueue_pr`, `promote` re-verifies that live `main`, the integration branch tip, `behind_by == 0`, and open Ready child PR count did not drift during the overlay probe, then enqueues strictly via `enqueuePullRequest` (preserving full `merge_group` PostgreSQL coverage).
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import { createHash } from 'node:crypto'
 import { mock, test } from 'node:test'
 
@@ -17,7 +18,7 @@ test('LiteLLM Decisions sends its configured alias and settles workspace usage f
   process.env.MIKKA_LITELLM_MASTER_KEY = 'proxy-test'
   const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
   const reservations: unknown[][] = [], settlements: unknown[][] = []
-  stub('../abuse/context.ts', { hostedBillingScope: { getStore: () => ({ workspaceId: 'w', ownerId: 'o' }) } })
+  t.mock.method(hostedBillingScope, 'getStore', () => ({ workspaceId: 'w', ownerId: 'o' }))
   stub('../model-admission/runtime.ts', { assertLiteLLMModelTransport: async () => {} })
   stub('../credit-shares.ts', { withSharedCredits: async (workspace: string, work: (payer: string) => unknown) => work(workspace) })
   stub('../abuse/runtime.ts', { canUseMikkaPaid: async () => {}, hostedUsage: {

@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
+import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
+import { measured } from "../tests/helpers/read-metrics";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { ExecutionSettings } from "./execution-settings";
 import { createRequestScope, runRequestScope } from "../apps/api/src/context";
@@ -63,16 +65,11 @@ async function beforeDeadline<T>(pending: Promise<T>, message: string): Promise<
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 const databaseURL = process.env.E2E_DATABASE_URL;
-if (process.env.REQUIRE_DB === "1" && !databaseURL)
-  throw new Error("Execution settings database test URL required");
+if (databaseURL || process.env.REQUIRE_DB === "1") assertE2eTarget(databaseURL);
 test(
   "execution settings: migration replay, CRUD, ordering, owner and workspace boundaries",
   { skip: !databaseURL },
   async t => {
-    assert.ok(
-      ["127.0.0.1", "localhost"].includes(new URL(databaseURL!).hostname),
-    );
-    assert.equal(new URL(databaseURL!).pathname, "/mikka_e2e");
     const admin = new Pool({ connectionString: databaseURL });
     const schema = `execution_${randomUUID().replaceAll("-", "")}`;
     await admin.query(`CREATE SCHEMA ${schema}`);
@@ -143,16 +140,21 @@ test(
       await pool.query(
         await readFile(new URL("../drizzle/20261115204738_model_gateway_tokens.sql", import.meta.url), "utf8"),
       );
+      await pool.query(await readFile(new URL("../drizzle/20261102140000_model_order.sql", import.meta.url), "utf8"));
       // The Bot's reasoning effort beside its model choice (freezeBotModel reads it).
       await pool.query(await readFile(new URL("../drizzle/20261120044916_bot_settings.sql", import.meta.url), "utf8"));
+      await pool.query(await readFile(new URL("../drizzle/20261125234000_chat_model_modes_and_preferred_routes.sql", import.meta.url), "utf8"));
+      await pool.query(await readFile(new URL("../drizzle/20261126165656_daybreak_access_and_choice.sql", import.meta.url), "utf8"));
       // A key is a person's or a workspace's (the schema part of 20261127173719_model_api_keys_personal_or_workspace).
       await pool.query('ALTER TABLE model_api_keys ALTER COLUMN "ownerId" DROP NOT NULL, ADD COLUMN IF NOT EXISTS "workspaceId" uuid, ADD COLUMN IF NOT EXISTS "addedBy" text');
+      await pool.query('ALTER TABLE model_api_keys ADD COLUMN "modelSettings" jsonb, ADD COLUMN "customHeaders" jsonb');
       const catalogueMigration = await readFile(new URL('../drizzle/20261030233002_byos_model_catalog.sql',import.meta.url),'utf8');
       await pool.query(catalogueMigration); await pool.query(catalogueMigration);
       const personalPolicyMigration = await readFile(new URL("../drizzle/20261101020201_workspace_personal_policies.sql",import.meta.url),"utf8");
       await pool.query(personalPolicyMigration); await pool.query(personalPolicyMigration);
       await pool.query(await readFile(new URL("../drizzle/20261109035020_organization_governance.sql", import.meta.url), "utf8"));
       await pool.query(await readFile(new URL("../drizzle/20261206210000_member_outbox_seat_sync_recovery.sql", import.meta.url), "utf8"));
+      const { botModelPreference } = await import("./bot-model-choice");
       const settings = new ExecutionSettings(pool),
         alice = { ownerId: "alice", workspaceId: randomUUID() },
         bob = { ...alice, ownerId: "bob" },
@@ -187,67 +189,13 @@ test(
       );
       assert.equal((await settings.botModels(bob)).length, 0);
 
-      // Temporary picks never overwrite a preference; the receipt names the stored clone.
-      const temporaryBot = randomUUID();
-      await pool.query("INSERT INTO bots VALUES ($1,$2,$3)", [temporaryBot, alice.ownerId, alice.workspaceId]);
-      await assert.rejects(settings.setTemporaryBotModel(bob, temporaryBot, binding), { code: "botNotFound" });
-      await assert.rejects(settings.setTemporaryBotModel(other, temporaryBot, binding), { code: "botNotFound" });
-      const temporary = await settings.setTemporaryBotModel(alice, temporaryBot, binding);
-      assert.ok(temporary);
-      assert.notEqual(temporary.bindingId, binding);
-      assert.match(temporary.revision, /^[0-9]+$/);
-      const savedTemporary = (await pool.query('SELECT "bindingId",xmin::text AS revision FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-        [alice.ownerId, alice.workspaceId, temporaryBot])).rows[0];
-      assert.deepEqual(savedTemporary, temporary);
-      assert.equal(await settings.setTemporaryBotModel(alice, temporaryBot, binding), null);
-      const conflictingBinding = randomUUID();
-      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision","modelId",route) VALUES ($1::uuid,'alice',$2,$1::text,$3,1,'conflict-model','codex_cpa')`,
-        [conflictingBinding, alice.workspaceId, connection]);
-      const countBeforeConflict = (await pool.query('SELECT count(*)::int AS count FROM byos_bindings')).rows[0].count;
-      assert.equal(await settings.setTemporaryBotModel(alice, temporaryBot, conflictingBinding), null);
-      assert.equal((await pool.query('SELECT count(*)::int AS count FROM byos_bindings')).rows[0].count, countBeforeConflict, 'a clone created before the conflict is rolled back');
-      assert.deepEqual((await pool.query('SELECT "bindingId",xmin::text AS revision FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-        [alice.ownerId, alice.workspaceId, temporaryBot])).rows[0], temporary);
-      await pool.query('DELETE FROM byos_bindings WHERE id=$1', [conflictingBinding]);
-      assert.equal(await settings.restoreTemporaryBotModel(bob, temporaryBot, temporary), false);
-      assert.equal(await settings.restoreTemporaryBotModel(other, temporaryBot, temporary), false);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, bot, temporary), false);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, { ...temporary, bindingId: binding }), false);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, { ...temporary, revision: String(Number(temporary.revision) + 1) }), false);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, temporary), true);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, temporary), false);
-
-      const sameValue = await settings.setTemporaryBotModel(alice, temporaryBot, binding);
-      assert.ok(sameValue);
-      const rewritten = (await pool.query('UPDATE bot_model_choices SET "bindingId"="bindingId" WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3 RETURNING xmin::text AS revision',
-        [alice.ownerId, alice.workspaceId, temporaryBot])).rows[0];
-      assert.notEqual(rewritten.revision, sameValue.revision);
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, sameValue), false, 'same value is a different committed row version');
-      const temporaryApiKey = randomUUID();
-      await pool.query('INSERT INTO model_api_keys (id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4) VALUES ($1,$2,\'custom\',\'openai\',\'fixture_ciphertext\',\'fixture_iv\',1,\'0000\')',
-        [temporaryApiKey, alice.ownerId]);
-      const apiKeyRewrite = (await pool.query('UPDATE bot_model_choices SET "bindingId"=NULL,"apiKeyId"=$4,"apiKeyModel"=\'fixture-model\' WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3 RETURNING xmin::text AS revision',
-        [alice.ownerId, alice.workspaceId, temporaryBot, temporaryApiKey])).rows[0];
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, { ...sameValue, revision: apiKeyRewrite.revision }), false, 'an API-key replacement is never cleared');
-      await pool.query('DELETE FROM model_api_keys WHERE id=$1', [temporaryApiKey]);
-      await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3', [alice.ownerId, alice.workspaceId, temporaryBot]);
-      const racing = await Promise.all([
-        settings.setTemporaryBotModel(alice, temporaryBot, binding),
-        settings.setTemporaryBotModel(alice, temporaryBot, binding),
-      ]);
-      assert.equal(racing.filter(Boolean).length, 1);
-      assert.equal(racing.filter(value => value === null).length, 1);
-      const winner = racing.find(value => value !== null)!;
-      assert.equal(await settings.restoreTemporaryBotModel(alice, temporaryBot, winner), true);
-      assert.equal((await pool.query('SELECT 1 FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3', [alice.ownerId, alice.workspaceId, temporaryBot])).rowCount, 0);
-
       await assert.rejects(settings.setBotModel(bob, bot, binding));
       await assert.rejects(settings.setBotModel(other, bot, binding));
       await settings.setBotModel(alice, bot, binding);
-      assert.equal(await settings.botModel(alice, bot), binding);
+      assert.equal((await botModelPreference(pool, alice, bot)).selected, binding);
       await assert.rejects(settings.setBotModel(alice, bot, null),{code:"executionAutoNotAllowed"});
       await settings.setBotModel(alice, null, binding);
-      assert.equal(await settings.botModel(alice, null), binding);
+      assert.equal((await botModelPreference(pool, alice, null)).selected, binding);
       const secondBot = randomUUID();
       await pool.query("INSERT INTO bots VALUES ($1,$2,$3)", [
         secondBot,
@@ -255,7 +203,7 @@ test(
         alice.workspaceId,
       ]);
       await settings.setBotModel(alice, secondBot, binding);
-      const copiedBinding = await settings.botModel(alice, secondBot);
+      const copiedBinding = (await botModelPreference(pool, alice, secondBot)).selected;
       assert.notEqual(copiedBinding, binding);
       assert.equal(
         (
@@ -270,10 +218,39 @@ test(
       assert.equal((await settings.botBinding(alice,binding)).bindingId,binding,'runtime can resolve a hidden original binding');
       assert.equal(await settings.botBinding(bob,binding),undefined,'runtime binding lookups remain scoped');
       await settings.setBotModel(alice, secondBot, copiedBinding!);
-      assert.equal(await settings.botModel(alice, secondBot), copiedBinding, 'a saved duplicate binding remains selectable');
+      assert.equal((await botModelPreference(pool, alice, secondBot)).selected, copiedBinding, 'a saved duplicate binding remains selectable');
       await pool.query(`UPDATE byos_connections SET "accountLabel"='Claude Max', quota='{"plan":"Max"}' WHERE id=$1`, [connection]);
       const option = (await settings.botModels(alice))[0];
       assert.equal(option.accountLabel, 'Claude Max'); assert.equal(option.plan, 'Max');
+      await t.test("a 500-model refresh has a fixed database budget and reuses the cached catalogue", async t => {
+        const provider = await catalogueProvider();
+        const ids = Array.from({ length: 500 }, (_, i) => `offered-${i}`);
+        const ensure = () => settings.ensureCatalogues(other, 8000, provider.discover, { codexPriority: true });
+        const started = performance.now();
+        const pending = measured(ensure);
+        try {
+          await beforeDeadline(provider.received, "missing catalogue never reached the provider");
+          provider.reply(ids.map((id, i) => ({ id, prioritySupported: i < 2 ? i === 0 : undefined })));
+          const cold = await pending;
+          const cachedAt = performance.now();
+          const hot = await measured(ensure);
+          t.diagnostic(JSON.stringify({
+            cold: { statements: cold.statements, resultBytes: cold.resultBytes, ms: cachedAt - started },
+            hot: { statements: hot.statements, resultBytes: hot.resultBytes, ms: performance.now() - cachedAt },
+          }));
+          assert.equal(cold.value, true);
+          assert.equal(hot.value, false);
+          assert.equal(provider.calls.length, 1);
+          const rows = await settings.botModels(other);
+          assert.deepEqual(new Set(rows.map(row => row.modelId)), new Set(ids));
+          assert.ok(rows.every(row => row.consumerId === row.bindingId && row.workspaceId === alice.workspaceId));
+          assert.deepEqual((await pool.query('SELECT "modelCatalog" FROM byos_connections WHERE id=$1', [connection])).rows[0].modelCatalog, {
+            revision: "1", models: ids, webSearchVersion: 1, priorityVersion: 1, prioritySupport: { "offered-0": true, "offered-1": false },
+          });
+          assert.equal(hot.statements, 1);
+          assert.ok(cold.statements <= 7, `catalogue refresh issued ${cold.statements} statements`);
+        } finally { await provider.close(); await pending; }
+      });
       const refreshed = await settings.refreshBotModels(alice, connection, async (owner, id) => {
         assert.equal(owner, 'alice'); assert.equal(id, connection);
         return [{id:'provider-model',prioritySupported:false}, {id:'provider-model',prioritySupported:false}, {id:'second-provider-model',prioritySupported:true}];
@@ -338,7 +315,7 @@ test(
           await beforeDeadline(provider.received, "manual refresh never reached the provider");
           assert.equal(provider.calls[0].signal, undefined, "only an explicit caller budget may add the menu deadline");
           provider.reply([{ id: "provider-model" }, { id: "second-provider-model" }]);
-          assert.deepEqual((await pending).map(row => row.modelId).sort(), legacyCatalogue.models);
+          assert.deepEqual(await pending, refreshed, "relisting the same models preserves their binding identities");
           assert.equal((await pool.query('SELECT "modelCatalog" FROM byos_connections WHERE id=$1', [connection])).rows[0].modelCatalog.priorityVersion, 1);
         } finally {
           await provider.close(); await Promise.allSettled([pending]);
@@ -478,7 +455,7 @@ test(
       await settings.refreshBotModels(other, connection, async () => []);
       await settings.refreshBotModels(alice, connection, async () => [{id:'fresh-only'}]);
       assert.deepEqual((await settings.botModels(alice)).map(row=>row.modelId),['fresh-only']);
-      assert.equal(await settings.botModel(alice,secondBot),copiedBinding,'refresh preserves saved binding');
+      assert.equal((await botModelPreference(pool, alice, secondBot)).selected,copiedBinding,'refresh preserves saved binding');
       await settings.refreshBotModels(alice, connection, async () => []);
       assert.deepEqual(await settings.botModels(alice),[],'empty provider catalogue remains authoritative');
       await settings.refreshBotModels(alice, connection, async () => [{id:'dynamic-model'}]);
@@ -516,8 +493,18 @@ test(
       const { freezeBotModel } = await import('./bot-model-selection');
       const { SubscriptionRepository } = await import('./subscription-repository');
       const dependencies = {service:()=>({repository:new SubscriptionRepository(pool)}) as never, workspace:async () => {}};
-      const frozen = await freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:secondBot},dependencies);
-      assert.equal((frozen.modelSelection as { bindingId?: string } | undefined)?.bindingId,copiedBinding,'execution uses its stored hidden binding after model list deduplication');
+      await t.test("an exact saved binding is independent of key and subscription catalogues", async () => {
+        await pool.query('ALTER TABLE byos_bindings RENAME COLUMN "createdAt" TO hidden; ALTER TABLE model_api_keys RENAME TO hidden_keys');
+        try {
+          const frozen = await freezeBotModel({ ...alice, botId: secondBot }, dependencies);
+          assert.equal(frozen.modelSelection?.type === "subscription" && frozen.modelSelection.bindingId, copiedBinding);
+          await pool.query("UPDATE byos_connections SET paused=true WHERE id=$1", [connection]);
+          await assert.rejects(freezeBotModel({ ...alice, botId: secondBot }, dependencies), { code: "42703" });
+        } finally {
+          await pool.query("UPDATE byos_connections SET paused=false WHERE id=$1", [connection]);
+          await pool.query('ALTER TABLE byos_bindings RENAME COLUMN hidden TO "createdAt"; ALTER TABLE hidden_keys RENAME TO model_api_keys');
+        }
+      });
       const catalogue = (await settings.botModels(alice))[0];
       await pool.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', [alice.ownerId, alice.workspaceId, bot]);
       await settings.setBotModel(alice,bot,catalogue.bindingId);
@@ -532,6 +519,9 @@ test(
       await pool.query(`INSERT INTO mikka_workspace_members VALUES ($1,'bob','Bob','active')`, [unbound.workspaceId]);
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)',[unbound.botId,unbound.ownerId,unbound.workspaceId]);
       await assert.rejects(freezeBotModel(unbound,dependencies),{code:'executionModelUnknown'},'a bot with no choice and no subscription asks for a model');
+      await assert.rejects(freezeBotModel({ ...unbound, workspaceId: bob.workspaceId }, dependencies), { code: 'botNotFound' });
+      await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [unbound.botId]);
+      await assert.rejects(freezeBotModel(unbound, dependencies), { code: 'botNotFound' });
       const revokedBot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)',[revokedBot,alice.ownerId,alice.workspaceId]);
       await settings.setBotModel(alice,revokedBot,catalogue.bindingId);
@@ -541,8 +531,6 @@ test(
       await assert.rejects(freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:null},dependencies),{code:'executionModelUnknown'},'the Coordinator with no bound subscription asks for a model (no Mikka 默认)');
       await pool.query(`UPDATE byos_connections SET state='connected' WHERE id=ANY($1::uuid[])`,[[revoked.id,...others.rows.map(row=>row.id)]]);
 
-      // Decision 2026-11-01-2240: a subscription connected once, in alice's first workspace, runs her own bots in team B
-      // with no share row and no switch; 分享给团队成员 and the admin switch decide only other members' use.
       const teamB = { ownerId: alice.ownerId, workspaceId: randomUUID() };
       const teamBot = randomUUID(), bobBot = randomUUID();
       await pool.query('INSERT INTO mikka_workspaces(id) VALUES ($1)', [teamB.workspaceId]);
@@ -558,14 +546,16 @@ test(
       assert.deepEqual(teamBinding,{workspaceId:teamB.workspaceId,connectionWorkspace:alice.workspaceId},'the connection keeps the workspace it was made in; nothing is re-issued');
       const teamCoordinator = await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:null},dependencies);
       assert.equal(teamCoordinator.modelSelection?.workspaceId,teamB.workspaceId,'her Coordinator in team B uses her subscription too');
-      // Unshared, it is hers alone.
-      assert.equal((await settings.botModels({ownerId:'bob',workspaceId:teamB.workspaceId})).length,0,'another member of team B never sees or uses it');
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'executionModelUnknown'},'another member\'s bot asks for a model');
-      await assert.rejects(settings.bindingForBot({ownerId:'bob',workspaceId:teamB.workspaceId},null,catalogue.bindingId),{code:'account_unavailable'},'another member\'s binding is a borrow refusal, not an unknown model');
-      await assert.rejects(settings.setBotModel({ownerId:'bob',workspaceId:teamB.workspaceId},bobBot,catalogue.bindingId),{code:'executionModelUnknown'});
+      const teammate = { ownerId: bob.ownerId, workspaceId: teamB.workspaceId };
+      assert.equal((await settings.botModels(teammate)).length,0,'another member of team B never sees or uses it');
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'executionModelUnknown'},'another member\'s bot asks for a model');
+      await assert.rejects(settings.bindingForBot(teammate,null,catalogue.bindingId),{code:'account_unavailable'},'another member\'s binding is a borrow refusal, not an unknown model');
+      await assert.rejects(settings.setBotModel(teammate,bobBot,catalogue.bindingId),{code:'executionModelUnknown'});
       // A choice borrowed before owner-only stays stored under the member: the run refuses it.
       await pool.query('INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)',['bob',teamB.workspaceId,bobBot,catalogue.bindingId]);
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'account_unavailable'},'a member\'s stored borrow refuses as unavailable, not an unknown model');
+      await pool.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', [teammate.ownerId, teamB.workspaceId, bobBot]);
+      await assert.rejects(freezeBotModel({ ...teammate, botId: null }, dependencies), { code: 'account_unavailable' });
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'account_unavailable'},'a member\'s stored borrow refuses as unavailable, not an unknown model');
       await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2',['bob',teamB.workspaceId]);
       // Team B's admin switch 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): her own subscription does not serve there.
       await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)',[teamB.workspaceId]);
@@ -578,12 +568,13 @@ test(
       assert.ok((await settings.botModels(teamB)).length > 0,'admin switch on: her menu offers it again');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'admin switch on: her own bot uses her subscription');
       // A subscription serves its owner only (decision 2026-11-17): bob's bot never runs on hers.
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'executionModelUnknown'},'bob\'s bot asks for his own model');
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'executionModelUnknown'},'bob\'s bot asks for his own model');
       await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:null},dependencies),{code:'executionModelUnknown'},'bob\'s Coordinator never uses another member\'s subscription');
-      assert.equal((await settings.botModels({ownerId:'bob',workspaceId:teamB.workspaceId})).length,0,'bob is never offered her credential');
+      assert.equal((await settings.botModels(teammate)).length,0,'bob is never offered her credential');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'hers still works');
       sessionOwner = null;
-      await assert.rejects(actions.listBotModels());
+      await assert.rejects(actions.getBotModelMenu(bot, alice.workspaceId), { code: "authRequired" });
+      await assert.rejects(actions.getUsageLimits(alice.workspaceId), { code: "authRequired" });
       sessionOwner = "alice";
       await pool.query(
         `UPDATE byos_connections SET state='disconnected' WHERE id=$1`,

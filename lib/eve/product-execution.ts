@@ -16,7 +16,7 @@ export async function beginProductAction(scope: EveScope, input: Pick<ExecutionB
       const receipt = await client.query('SELECT 1 FROM eve_turn_settlements WHERE session_id=$1 AND turn_id=$2', [input.sessionId, input.turnId])
       if (receipt.rowCount) throw new Error('agentExecutionClosed')
       const { beginAgentExecution } = await import('../../workflows/coordinator/agent-kit-steps')
-      const execution = await beginAgentExecution(scope.ownerId, scope.botId, `${input.sessionId}:${input.turnId}`, 0, { harness: 'ai_sdk' }, runtime)
+      const execution = await beginAgentExecution(scope.ownerId, scope.botId, `${input.sessionId}:${input.turnId}:0`, runtime)
       if (!execution) throw new Error('agentExecutionClosed')
       return execution.id
     })

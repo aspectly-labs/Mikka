@@ -88,7 +88,7 @@ test('direct run writes publish only committed owner-personal invalidations thro
     for (const pool of pools) for (const userId of [owner, other]) {
       const revision = randomUUID(), runId = runs.get(userId) ?? randomUUID()
       runs.set(userId, runId)
-      const snapshot = makeSnapshot(revision, 1, definition, 'host', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+      const snapshot = makeSnapshot(revision, 1, definition, 'host', { harness: 'ai_sdk', model: 'mikka-planning' })
       const client = await pool.connect()
       try {
         await client.query('BEGIN')

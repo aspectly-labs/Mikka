@@ -1,21 +1,18 @@
 import { describe, expect, it } from "vitest"
 
-import { harnessForModel } from "@mikka/protocol"
-import { claudeCredentialEnv, codexCredential, credentialDomain } from "./run-credential"
-
-describe("harnessForModel", () => {
-  it("runs GPT/OpenAI models on Codex and everything else on Claude Code", () => {
-    for (const model of ["gpt-5.5", "openai/gpt-5", "o4-mini", "codex-mini"]) expect(harnessForModel(model)).toBe("codex")
-    for (const model of ["mikka-default", "claude-sonnet", "deepseek-v4", "kimi-k3", "glm-5"]) expect(harnessForModel(model)).toBe("claude_code")
-  })
-
-  it("takes a per-model override", () => {
-    expect(harnessForModel("deepseek-v4", { "deepseek-v4": "codex" })).toBe("codex")
-    expect(harnessForModel("gpt-5.5", { "gpt-5.5": "claude_code" })).toBe("claude_code")
-  })
-})
+import { subscriptionClaim } from "../../test/helpers"
+import { claudeCredentialEnv, codexCredential, credentialSource } from "./run-credential"
 
 describe("run credentials", () => {
+  it.each(['openai', 'anthropic'] as const)('uses the binding, not the %s gateway token shape, for recovery advice', protocol => {
+    const claim = subscriptionClaim(protocol)
+    expect(credentialSource(claim)).toBe('subscription')
+    // Paid API keys and credits both receive this unbound gateway shape.
+    expect(credentialSource({ modelCredential: claim.modelCredential })).toBe('api_key')
+    expect(credentialSource({ modelCredential: { ...claim.modelCredential, key: 'direct-key' } })).toBe('api_key')
+    expect(credentialSource({})).toBe('subscription')
+  })
+
   it("gives Claude Code the gateway URL and run token in its env", () => {
     expect(claudeCredentialEnv({ kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key: "k2" }))
       .toEqual({ ANTHROPIC_API_KEY: "k2", ANTHROPIC_BASE_URL: "https://mikka.test/api/model-gateway/anthropic" })
@@ -56,14 +53,9 @@ describe("run credentials", () => {
   })
 
   it("refuses insecure remote endpoints, a URL carrying a login, or a key that could split a header", () => {
-    for (const baseUrl of ["http://llm.example.com/v1", "https://user:pw@llm.example.com/v1", "https://llm.example.com/v1?token=key", "https://llm.example.com/v1#fragment"]) {
+    for (const baseUrl of ["not a URL", "http://llm.example.com/v1", "https://user:pw@llm.example.com/v1", "https://llm.example.com/v1?token=key", "https://llm.example.com/v1#fragment"]) {
       expect(() => codexCredential({ kind: "provider", protocol: "openai", baseUrl, key: "k" })).toThrow()
     }
     for (const key of ["a\nb", ""]) expect(() => claudeCredentialEnv({ kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key })).toThrow()
-  })
-
-  it("names the provider host for the run's network policy", () => {
-    expect(credentialDomain({ kind: "provider", protocol: "openai", baseUrl: "https://llm.example.com/v1", key: "k" })).toBe("llm.example.com")
-    expect(credentialDomain({ kind: "api_key", key: "k" })).toBeUndefined()
   })
 })

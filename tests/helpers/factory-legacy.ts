@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { runPolicySchema } from '@mikka/protocol/agent-policy'
 import { createFactoryClaim } from '../../lib/factory/claim'
 import { factoryCheckAssignment } from '../../lib/factory/checks'
-import { factoryMonitorDispatchAssignment } from '../../lib/factory/monitor-dispatch'
 import { FactoryError } from '../../lib/factory/contract'
 import { createFactoryStore } from '../../lib/factory/store'
 
@@ -30,19 +29,15 @@ export function createLegacyFactoryStore(...args: Parameters<typeof createFactor
   return store
 }
 
-/** Drive the real check guard for schema-local review and monitor fixtures. */
+/** Drive the real check guard for schema-local review and verify fixtures. */
 export function claimFixtureFactoryCheck(pool: Pool, store: ReturnType<typeof createFactoryStore>) {
-  const guard = createFactoryClaim(store, {
-    claimContinuation: async () => { throw new Error('Expected a Factory check in the fixture') },
-  }, (tx, task, runId) => task.stage === 'monitor'
-    ? factoryMonitorDispatchAssignment(tx, task.userId, runId)
-    : factoryCheckAssignment(tx, task.userId, runId))
+  const guard = createFactoryClaim(store, (tx, task, runId) => factoryCheckAssignment(tx, task.userId, runId))
 
   return async (userId: string, deviceId: string, runId: string, leaseExpiresAt: string, onClaim?: (tx: PoolClient) => Promise<void>) => {
     const tx = await pool.connect()
     try {
       await tx.query('BEGIN')
-      const assignment = await guard(tx, userId, deviceId, runId, leaseExpiresAt)
+      const assignment = await guard(tx, userId, deviceId, runId)
       await onClaim?.(tx)
       const policy = runPolicySchema.parse(assignment.policy)
       const baseBranch = z.string().parse(assignment.baseBranch)

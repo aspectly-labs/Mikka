@@ -9,17 +9,19 @@ import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { createFactoryStore } from "./store";
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from "./dispatch";
 import { factoryCheckIndependent } from "./check-independence";
-import { handleFactoryDispatch } from "./dispatch-http";
+import { handleFactoryPost } from "./http";
 import { runPrompt } from "../run-prompt";
 import { factoryEventId } from "./event-id";
 import { isE2eTarget, E2E_DB_RULE } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
+import { ownLiveRuntime } from "../../tests/support/live-runtime";
 
 const url = process.env.E2E_DATABASE_URL;
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
 else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("POST /api/factory/tasks dispatches once, replays idempotently and is owner-only", { skip: !url, timeout: 180000 }, async () => {
+test("POST /api/factory/tasks dispatches once, replays idempotently and is owner-only", { skip: !url, timeout: 180000 }, async t => {
+  const live = await ownLiveRuntime(t);
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_tasks_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');
@@ -50,22 +52,28 @@ test("POST /api/factory/tasks dispatches once, replays idempotently and is owner
     await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issueId, await seedFixtureWorkspace(pool, 'owner')]);
     await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"synthetic"}')`, [sourceEventId, sourceEventId]);
     const routed = await store.route("owner", { issueId, sourceEventId, eventId: randomUUID(), rationale: "Task requested", missingInformation: [], missingPermissions: [], needsSpec: false });
-    const req = (userId: string, body: unknown) => ({ userId, origin: "https://app.example", url: "https://app.example/api/factory/tasks", body, enabled: true });
+    const post = async (userId: string, body: unknown) => {
+      const request = new Request("https://app.example/api/factory/tasks", {
+        method: "POST", headers: { origin: "https://app.example" }, body: JSON.stringify(body),
+      });
+      const response = await handleFactoryPost(request, userId, { dispatch });
+      return { status: response.status, body: await response.json() };
+    };
     const secret = "e2b_fixture_0123456789abcdef";
     previousKey = process.env.E2B_API_KEY;
     process.env.E2B_API_KEY = secret; // synthetic value, never a real key; restored below
     const note = `use ${secret} and token=ghp_fixtureFixture1234 (b64 ${Buffer.from(secret).toString("base64")})`;
     const body = { binding: factoryBinding(routed.task), agentId, deviceRepoId: repoId, note };
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('intruder','X','x@example.invalid',true,now(),now())`);
-    const other = await handleFactoryDispatch(async () => dispatch, req("intruder", body));
+    const other = await post("intruder", body);
     assert.deepEqual(other, { status: 404, body: { error: "factoryNotFound" } });
-    const bad = await handleFactoryDispatch(async () => dispatch, req("owner", { ...body, extra: 1 }));
+    const bad = await post("owner", { ...body, extra: 1 });
     assert.deepEqual(bad, { status: 422, body: { error: "factoryInvalid" } });
-    const created = await handleFactoryDispatch(async () => dispatch, req("owner", body));
+    const created = await post("owner", body);
     assert.equal(created.status, 201);
     const c = created.body as { runId: string; taskId: string; replayed: boolean };
     assert.equal(c.taskId, routed.task.id); assert.equal(c.replayed, false);
-    const again = await handleFactoryDispatch(async () => dispatch, req("owner", body));
+    const again = await post("owner", body);
     assert.equal(again.status, 200);
     assert.equal((again.body as { runId: string }).runId, c.runId);
     const runs = await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [issueId]);
@@ -79,10 +87,11 @@ test("POST /api/factory/tasks dispatches once, replays idempotently and is owner
     const { rows: [run] } = await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [c.runId]);
     assert.deepEqual(leaks(run.prompt), [], "run prompt carries only the masked note");
     assert.match(run.prompt, /## Notes for this run[\s\S]*\[secret\]/);
-    const stale = await handleFactoryDispatch(async () => dispatch, req("owner", { ...body, note: "different" }));
+    const stale = await post("owner", { ...body, note: "different" });
     assert.deepEqual(stale, { status: 409, body: { error: "factoryReplayMismatch" } }, "same binding, different note");
   } finally {
     if (previousKey === undefined) delete process.env.E2B_API_KEY; else process.env.E2B_API_KEY = previousKey;
+    await live.close();
     await dropTestDatabase(admin, database, pool);
     await admin.end();
   }

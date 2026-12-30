@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import type { PoolClient } from "pg";
 import { FactoryError } from "./contract";
 import { publicationBindingHash } from "./publication-operation";
-import {
-  assertPublicationTarget,
-  readFactoryPublicationReceiptV2,
-  type PublicationAdapterReceipt,
-} from "./publication-receipt";
+import { checkedSkillReceipt } from "./publication-receipt";
 
 function fixture(environment = "preview") {
   const candidate = {
@@ -40,7 +35,7 @@ function fixture(environment = "preview") {
     candidate,
     authorization,
   });
-  const receipt: PublicationAdapterReceipt = {
+  const receipt = {
     reference: `skill:${randomUUID()}`,
     verifiedTarget: {
       kind: "skill-activation",
@@ -63,80 +58,25 @@ function fixture(environment = "preview") {
     },
   };
   receipt.verifiedTarget.reference = receipt.reference;
-  const row = {
-    ...candidate,
-    id: publicationId,
-    approvalId: authorization.approvalId,
-    candidate,
-    action: authorization.action as string,
-    target: authorization.target,
-    eventId: authorization.eventId,
-    approvalAction: authorization.action,
-    approvalTarget: authorization.target,
-    publishAttemptId: authorization.binding.attemptId,
-    publishRevision: authorization.binding.revision,
-    createdAt: new Date("2026-10-26T20:29:00.000Z"),
-    request: { binding:authorization.binding,approvalId:authorization.approvalId,eventId:authorization.eventId,action:authorization.action,target:authorization.target,targetEnvironment:authorization.targetEnvironment },
-    approvalRequest: { binding:authorization.binding,eventId:randomUUID(),candidate,action:authorization.action,target:authorization.target,targetEnvironment:authorization.targetEnvironment,expiresAt:authorization.expiresAt,evidenceDigest:"d".repeat(64),evidenceReadId:randomUUID() },
-    humanSessionId: authorization.humanSessionId,
-    issueId: authorization.binding.issueId,
-    publishStatus: "passed",
-    publishOutput: { publicationId, approvalId: authorization.approvalId },
-    publishFinishedAt: new Date("2026-10-26T20:31:00.000Z"),
-    finishedAt: new Date("2026-10-26T20:31:00.000Z"),
-    receipt,
-  };
-  const read = () =>
-    readFactoryPublicationReceiptV2(
-      { query: async () => ({ rows: (row as typeof row & { revokedAt?: Date }).revokedAt ? [] : [row] }) } as unknown as PoolClient,
-      authorization.ownerId,
-      authorization.binding.taskId,
-      authorization.binding.candidateId,
-    );
-  const check = () =>
-    assertPublicationTarget(
-      receipt,
-      candidate,
-      row.action,
-      row.target,
-      row.request.targetEnvironment,
-      publicationId,
-      bindingHash,
-    );
-  return {
-    candidate,
-    publicationId,
-    authorization,
-    bindingHash,
-    receipt,
-    row,
-    read,
-    check,
-  };
+  const check = () => checkedSkillReceipt(receipt, { idempotencyKey: publicationId, candidate, authorization });
+  return { candidate, publicationId, authorization, bindingHash, receipt, check };
 }
 
 for (const environment of ["preview", "production"])
-  test(`accepts exact candidate-bound Skill publication for ${environment}`, async () => {
-    const f = fixture(environment);
-    f.check();
-    const receipt = await f.read();
-    assert.equal(receipt.action, "activate_skill");
-    assert.deepEqual(
-      receipt.verifiedTarget.skill,
-      f.receipt.verifiedTarget.skill,
-    );
+  test(`accepts exact candidate-bound Skill publication for ${environment}`, () => {
+    fixture(environment).check();
   });
 
 test("Skill publication rejects wrong action, kind, source, operation, target and environment", async () => {
   const mutations: Array<(f: ReturnType<typeof fixture>) => void> = [
     (f) => {
-      f.row.action = "deploy_preview";
+      Object.assign(f.authorization, { action: "deploy_preview" });
     },
     (f) => {
       f.receipt.verifiedTarget.kind = "preview-deployment";
     },
     (f) => {
-      f.receipt.verifiedTarget.skill = undefined;
+      Reflect.deleteProperty(f.receipt.verifiedTarget, "skill");
     },
     (f) => {
       f.receipt.verifiedTarget.sha = "c".repeat(40);
@@ -148,19 +88,19 @@ test("Skill publication rejects wrong action, kind, source, operation, target an
       f.receipt.verifiedTarget.operationId = randomUUID();
     },
     (f) => {
-      f.receipt.verifiedTarget.skill!.publicationId = randomUUID();
+      f.receipt.verifiedTarget.skill.publicationId = randomUUID();
     },
     (f) => {
-      f.receipt.verifiedTarget.skill!.bindingHash = "c".repeat(64);
+      f.receipt.verifiedTarget.skill.bindingHash = "c".repeat(64);
     },
     (f) => {
-      f.receipt.verifiedTarget.skill!.bindingHash = "malformed";
+      f.receipt.verifiedTarget.skill.bindingHash = "malformed";
     },
     (f) => {
-      f.row.target = f.receipt.verifiedTarget.target = "mikka-builtin:other";
+      f.authorization.target = f.receipt.verifiedTarget.target = "mikka-builtin:other";
     },
     (f) => {
-      f.row.request.targetEnvironment = f.receipt.verifiedTarget.environment =
+      f.authorization.targetEnvironment = f.receipt.verifiedTarget.environment =
         "local-acceptance";
     },
     (f) => {
@@ -184,67 +124,20 @@ test("shared assertion validates proof version and strict fields and requires tr
     { extra: "untrusted" },
   ]) {
     const f = fixture();
-    Object.assign(f.receipt.verifiedTarget.skill!, mutation);
+    Object.assign(f.receipt.verifiedTarget.skill, mutation);
     assert.throws(f.check, FactoryError);
   }
   const f = fixture();
-  assert.throws(
-    () =>
-      assertPublicationTarget(
-        f.receipt,
-        f.candidate,
-        "activate_skill",
-        f.row.target,
-        "preview",
-        f.publicationId,
-      ),
-    FactoryError,
-  );
-  assert.throws(
-    () =>
-      assertPublicationTarget(
-        f.receipt,
-        f.candidate,
-        "activate_skill",
-        f.row.target,
-        "preview",
-        undefined,
-        f.bindingHash,
-      ),
-    FactoryError,
-  );
-});
-
-test("a deployment receipt cannot activate a Skill or carry a Skill proof", () => {
-  const f = fixture();
-  const receipt = f.receipt;
-  receipt.reference = receipt.verifiedTarget.reference =
-    "https://fixed.example.com";
-  receipt.verifiedTarget.kind = "preview-deployment";
-  receipt.verifiedTarget.target = "preview-target";
-  receipt.verifiedTarget.skill = undefined;
-  const check = (action: string) =>
-    assertPublicationTarget(
-      receipt,
-      f.candidate,
-      action,
-      "preview-target",
-      "preview",
-      f.publicationId,
-      f.bindingHash,
-    );
-  check("deploy_preview");
-  assert.throws(() => check("activate_skill"), FactoryError);
-  assert.throws(() => check("deploy_production"), FactoryError);
-  assert.throws(() => check("merge"), FactoryError);
-  receipt.verifiedTarget.skill = fixture().receipt.verifiedTarget.skill;
-  assert.throws(() => check("deploy_preview"), FactoryError);
+  Object.assign(f.receipt.verifiedTarget, { provider: { name: "vercel" } });
+  assert.throws(f.check, FactoryError);
 });
 
 test("authorization hash binds candidate, action, target, environment and publication", () => {
   const f = fixture();
   for (const change of [
     { idempotencyKey: randomUUID() },
+    { authorization: { ...f.authorization, humanSessionId: "another-session" } },
+    { authorization: { ...f.authorization, expiresAt: "2026-10-28T00:00:00.000Z" } },
     { candidate: { ...f.candidate, sha: "c".repeat(40) } },
     { candidate: { ...f.candidate, scope: "changed" } },
     {
@@ -266,30 +159,7 @@ test("authorization hash binds candidate, action, target, environment and public
       ...change,
     });
     assert.notEqual(changedHash, f.bindingHash);
-    f.receipt.verifiedTarget.skill!.bindingHash = changedHash;
+    f.receipt.verifiedTarget.skill.bindingHash = changedHash;
     assert.throws(f.check, FactoryError);
   }
-});
-
-test("an approval revoked after publication no longer yields a receipt", async () => {
-  const live = fixture();
-  await live.read();
-  const revoked = fixture();
-  Object.assign(revoked.row, { revokedAt: new Date("2026-10-26T20:32:00.000Z") });
-  await assert.rejects(
-    revoked.read(),
-    (e: unknown) =>
-      e instanceof FactoryError && e.code === "factoryPublicationReceiptRequired",
-  );
-});
-
-test("historical read does not reauthorize from display or attempt metadata", async () => {
-  const f = fixture();
-  f.row.publishStatus = "failed";
-  f.row.publishOutput = { publicationId: randomUUID(), approvalId: randomUUID() };
-  f.row.approvalRequest.evidenceDigest = "0".repeat(64);
-  f.row.publishRevision++;
-  const result = await f.read();
-  assert.equal(result.publicationId, f.publicationId);
-  assert.equal(result.publishedAt, f.row.finishedAt.toISOString());
 });

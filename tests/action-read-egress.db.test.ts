@@ -7,6 +7,8 @@ import { Client, type QueryResult } from 'pg'
 import desktopQueryDiagnostics from '@mikka/desktop/test/query-diagnostics'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
+import { createThread, admitWorkThread } from '../lib/threads/store'
+import { seedBoundBot } from './support/workspace-admin-db'
 import { currentRoute } from '../lib/tracing/labels'
 
 const enabled = disposableDatabase()
@@ -191,8 +193,12 @@ test('task thread lists retain exact titles, summaries and privacy while details
     for (const user of [owner, peer]) await pool.query('INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$3,\'member\',\'active\')', [workspace, user, user + '@example.invalid'])
     await pool.query('INSERT INTO mikka_teams(id,"workspaceId","userId",name,identifier) VALUES($1,$2,$3,\'Thread scope\',\'THREAD\')', [team, workspace, owner])
     await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issue, team, workspace, owner])
-    for (const [index, id] of ids.entries()) await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,report,error,"createdAt","finishedAt","promptTaskStart","promptTaskLength") VALUES($1,$2,$3,$4,\'failed\',$5,$6,$7,now()-($8*interval \'1 minute\'),now(),0,char_length($5))', [id, owner, issue, agent, prompts[index % prompts.length], reports[index % reports.length] === null ? null : JSON.stringify(reports[index % reports.length]), error, index + 1])
-    await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,report,error) VALUES($1,$2,$3,$4,\'failed\',$5,$6,$7)', [peerId, peer, issue, peerAgent, 'Peer secret\n' + filler, JSON.stringify({ summary: 'Peer summary', files: filler }), error])
+    for (const [index, id] of ids.entries()) {
+      const thread = await createThread(db, { workspaceId: workspace, ownerId: owner, issueId: issue })
+      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,report,error,"createdAt","finishedAt","promptTaskStart","promptTaskLength","workspaceId",thread_id) VALUES($1,$2,$3,$4,\'failed\',$5,$6,$7,now()-($8*interval \'1 minute\'),now(),0,char_length($5),$9,$10)', [id, owner, issue, agent, prompts[index % prompts.length], reports[index % reports.length] === null ? null : JSON.stringify(reports[index % reports.length]), error, index + 1, workspace, thread.id])
+    }
+    const peerThread = await createThread(db, { workspaceId: workspace, ownerId: peer, issueId: issue })
+    await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,report,error,"workspaceId",thread_id) VALUES($1,$2,$3,$4,\'failed\',$5,$6,$7,$8,$9)', [peerId, peer, issue, peerAgent, 'Peer secret\n' + filler, JSON.stringify({ summary: 'Peer summary', files: filler }), error, workspace, peerThread.id])
     const baseline = await measured(() => db.select({
       id: agentRuns.id, issueId: agentRuns.issueId, userId: agentRuns.userId, status: agentRuns.status, prompt: agentRuns.prompt,
       sessionId: agentRuns.sessionId, deviceRepoId: agentRuns.deviceRepoId, report: agentRuns.report, error: agentRuns.error,
@@ -210,9 +216,11 @@ test('task thread lists retain exact titles, summaries and privacy while details
     assert.equal(result.value.threads[0].id, peerId)
     assert.equal(result.value.threads[0].detail, null)
     assert.equal(result.value.threads[0].ownedByCurrentUser, false)
+    assert.equal(result.value.threads[0].threadId, undefined, 'peer thread bindings are private')
     assert.equal(result.value.threads[0].ownerName, peer)
     for (const row of result.value.threads.filter(row => row.ownedByCurrentUser)) {
       const index = ids.indexOf(row.id)
+      assert.ok(row.threadId && row.threadId !== row.id, 'the owner gets a persisted thread identity distinct from the execution')
       assert.equal(row.detail?.name, threadName(prompts[index % prompts.length], 'Read fixture'))
       assert.equal(row.detail?.summary, runSummaryText({ report: reports[index % reports.length], error }))
     }
@@ -221,73 +229,48 @@ test('task thread lists retain exact titles, summaries and privacy while details
     assert.equal(detail.thread.error, error, 'detail preserves the entire error and its reason')
     await assert.rejects(withActivitySession(peer, () => getIssueThread(issue, ids[0]), workspace), { code: 'runNotFound' })
     await assert.rejects(withActivitySession(outsider, () => pollIssueThreads(issue), workspace), { code: 'issueNotFound' })
-    assert.equal('connections' in result.value, false)
-    const work = await withActivitySession(owner, () => pollIssueThreads(issue, true), workspace)
-    assert.ok('connections' in work)
-    assert.deepEqual(work.connections.map(row => row.id), [issue])
-    assert.equal(work.viewerId, owner)
-    assert.ok('positions' in work.activity && Array.isArray(work.activity.positions))
-    const cursor = { version: work.activity.version, positions: work.activity.positions }
-    const unchanged = await withActivitySession(owner, () => pollIssueThreads(issue, true, cursor), workspace)
-    assert.ok('activity' in unchanged && 'unchanged' in unchanged.activity && unchanged.activity.unchanged)
-    await assert.rejects(withActivitySession(outsider, () => pollIssueThreads(issue, true), workspace), { code: 'issueNotFound' })
+    assert.deepEqual(Object.keys(result.value).sort(), ['live', 'threads', 'work'])
+    assert.deepEqual(result.value.live, { workspaceId: workspace })
+    assert.equal(result.value.work, null)
     assert.ok(selected.bytes < baseline.reads[0].bytes / 20, 'list projection excludes full prompts, reports and error stacks')
     assert.equal(selected.route, '/actions/threads/issue-list')
-    const { pollTaskDetail } = await import('../app/actions/agents')
-    const readDetail = (viewer: string, known?: string) => withActivitySession(viewer, () => pollTaskDetail(issue, known, {}), workspace)
-    const combined = await measured(() => readDetail(owner))
-    assert.ok(!combined.value.error && combined.value.issue && combined.value.taskWork)
-    const snapshot = combined.value.taskWork
-    assert.equal(snapshot.teamId, team)
-    assert.equal(snapshot.viewerId, owner)
-    assert.deepEqual(snapshot.connections, work.connections)
-    assert.deepEqual(snapshot.threads, work.threads)
-    assert.equal(snapshot.threads.find(row => row.id === peerId)?.detail, null)
-    assert.ok(snapshot.work?.presentation)
-    // The detail can opt into bounded activity without another client round trip;
-    // legacy callers above retain the list-position protocol.
-    const paged = await withActivitySession(owner, () => pollTaskDetail(issue, undefined, { paged: true }), workspace)
-    assert.ok(!paged.error && paged.taskWork)
-    assert.ok('hasMore' in paged.taskWork.activity)
-    const pageVersion = paged.taskWork.activity.version
-    const unchangedPage = await withActivitySession(owner, () => pollTaskDetail(issue, paged.version, { paged: true, version: pageVersion }), workspace)
-    assert.ok(!unchangedPage.error && unchangedPage.taskWork && 'unchanged' in unchangedPage.taskWork.activity && unchangedPage.taskWork.activity.unchanged)
-    const deniedPage = await withActivitySession(outsider, () => pollTaskDetail(issue, paged.version, { paged: true, version: pageVersion }), workspace)
-    assert.equal(deniedPage.error, 'issueNotFound')
-    const forbidden = await readDetail(outsider, combined.value.version)
-    assert.equal(forbidden.error, 'issueNotFound')
-    assert.equal('taskWork' in forbidden, false)
-    // A cursor for the document does not suppress authorization or refreshed work.
-    const reused = await readDetail(owner, combined.value.version)
-    assert.ok(!reused.error && reused.unchanged && reused.taskWork?.activity)
-    const before = combined.reads.filter(row => row.fields.includes('harness') && row.fields.includes('name')).length
+    const before = result.reads.filter(row => row.fields.includes('harness') && row.fields.includes('name')).length
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [ids.slice(1)])
-    const fewer = await measured(() => readDetail(owner))
-    assert.ok(!fewer.value.error && fewer.value.taskWork)
-    assert.ok(fewer.value.taskWork.threads.length < snapshot.threads.length)
-    assert.equal(fewer.reads.filter(row => row.fields.includes('harness') && row.fields.includes('name')).length, before, 'thread detail reads are batched across the authorized collection')
+    const fewer = await measured(() => poll(owner, issue))
+    assert.ok(fewer.value.threads.length < result.value.threads.length)
+    assert.equal(fewer.reads.filter(row => row.fields.includes('harness') && row.fields.includes('name')).length, before, 'thread list reads are batched across the authorized collection')
+
+    const { pollIssue, pollIssueActivityPage } = await import('../app/actions/issues')
+    const readDetail = (viewer: string, known?: string) => withActivitySession(viewer, () => pollIssue(issue, known), workspace)
+    const readActivity = (viewer: string, known?: string) => withActivitySession(viewer, () => pollIssueActivityPage(issue, known), workspace)
+    const page = await readActivity(owner)
+    assert.ok(!page.error && 'hasMore' in page.snapshot)
+    assert.equal(page.viewerId, owner)
+    const unchanged = await readActivity(owner, page.snapshot.version)
+    assert.ok(!unchanged.error && unchanged.snapshot.unchanged)
+    assert.equal((await readActivity(outsider, page.snapshot.version)).error, 'issueNotFound')
     const { getIssueTeam, setIssueTeam } = await import('../app/actions/team-relations')
     const teamFor = (viewer: string) => withActivitySession(viewer, () => getIssueTeam(issue), workspace)
     const teamWrite = (expectedTeamId: string | null, teamId: string | null) =>
       withActivitySession(owner, () => setIssueTeam({ issueId: issue, teamId, expectedTeamId }), workspace)
     const peerView = await readDetail(peer)
-    assert.ok(!peerView.error && peerView.taskWork)
-    assert.equal(peerView.taskWork.teamId, await teamFor(peer), 'the same viewer receives the existing authorized team projection')
+    assert.ok(!peerView.error && peerView.issue)
+    assert.equal(peerView.viewerId, peer)
+    assert.equal((await readDetail(outsider, peerView.version)).error, 'issueNotFound')
+    assert.equal((await poll(peer, issue)).threads.find(row => row.id === ids[0])?.detail, null)
+    assert.equal(await teamFor(peer), team)
     assert.deepEqual(await teamWrite(team, null), { ok: true, data: null })
-    const detached = await readDetail(owner, combined.value.version)
-    assert.ok(!detached.error && detached.taskWork)
-    assert.equal(detached.taskWork.teamId, null)
+    assert.equal(await teamFor(owner), null)
     assert.deepEqual(await teamWrite(null, team), { ok: true, data: team })
-    const attached = await readDetail(owner, detached.version)
-    assert.ok(!attached.error && attached.taskWork)
-    assert.equal(attached.taskWork.teamId, team)
+    assert.equal(await teamFor(owner), team)
     await pool.query('UPDATE mikka_workspace_members SET status=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [workspace, peer, 'suspended'])
-    const revoked = await readDetail(peer, peerView.version)
-    assert.equal(revoked.error, 'issueNotFound')
-    assert.equal('taskWork' in revoked, false)
+    assert.equal((await readDetail(peer, peerView.version)).error, 'issueNotFound')
+    await assert.rejects(poll(peer, issue), { code: 'issueNotFound' })
+    await assert.rejects(teamFor(peer), { code: 'issueNotFound' })
     assert.ok(!selected.fields.includes('sessionId') && !selected.fields.includes('deviceRepoId'), 'detail-only identifiers stay out of the list')
   } finally {
     await pool.query('DELETE FROM agent_runs WHERE "issueId"=$1', [issue])
+    await pool.query('DELETE FROM threads WHERE issue_id=$1', [issue])
     await pool.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[agent, peerAgent]])
     await pool.query('DELETE FROM mikka_team_issues WHERE "issueId"=$1', [issue])
     await pool.query('DELETE FROM mikka_teams WHERE id=$1', [team])
@@ -347,7 +330,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitStatus, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
   const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
@@ -367,6 +350,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const device = randomUUID(), deviceRepo = randomUUID(), machineOperation = randomUUID()
   const linked = randomUUID(), peerRun = randomUUID(), solo = randomUUID(), botRun = randomUUID()
   const runIds = [linked, peerRun, solo, botRun]
+  const threadIds = new Map<string, string>()
   const filler = 'private payload '.repeat(600)
   const find = (userId: string, runId: string) => withActivitySession(userId, () => findThreadIssue(runId), runId === solo ? personalWorkspace : workspace)
   const changes = (userId: string, issueId: string | null, runId: string) => withActivitySession(userId, () => getThreadChanges(issueId, runId), issueId === null && runId === solo ? personalWorkspace : workspace)
@@ -391,13 +375,16 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
     await pool.query('INSERT INTO mikka_teams(id,"workspaceId","userId",name,identifier) VALUES($1,$2,$3,\'Thread identity\',\'IDENTITY\')', [team, workspace, owner])
     await pool.query('INSERT INTO issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") VALUES($1,$2,\'Thread identity\',\'{}\',\'todo\',\'normal\',\'workspace\',$3,\'bound\')', [issue, owner, workspace])
     await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issue, team, workspace, owner])
-    await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Thread identity\')', [bot, owner, workspace])
+    await seedBoundBot(pool, workspace, owner, { id: bot, name: 'Thread identity' })
     await pool.query('INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,\'Read fixture\',\'codex\'),($3,$4,\'Peer fixture\',\'claude_code\')', [agent, owner, peerAgent, peer])
     await pool.query('INSERT INTO devices(id,"ownerId",name) VALUES($1,$2,\'Thread identity device\')', [device, owner])
     await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,\'/fixture\',\'https://github.com/mikka-fixture/thread-identity.git\',\'main\')', [deviceRepo, owner, device])
     await seedFixtureWorkspace(pool, owner, 'personal', personalWorkspace)
-    for (const [id, userId, issueId, agentId, botId] of [[linked, owner, issue, agent, null], [peerRun, peer, issue, peerAgent, null], [solo, owner, null, agent, null], [botRun, owner, null, agent, bot]]) {
-      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,prompt,report,error,"workspaceId") VALUES($1,$2,$3,$4,$5,\'failed\',$6,$7,$8,$9)', [id, userId, issueId, agentId, botId, 'Read identity\n' + filler, JSON.stringify({ summary: 'Read fixture', files: filler }), 'subscriptionQuotaReached\n' + filler, id === solo ? personalWorkspace : workspace])
+    for (const [id, userId, issueId, agentId, botId] of [[linked, owner, issue, agent, null], [peerRun, peer, issue, peerAgent, null], [solo, owner, null, agent, null], [botRun, owner, null, agent, bot]] as const) {
+      const workspaceId = id === solo ? personalWorkspace : workspace
+      const threadId = await admitWorkThread(db, { workspaceId, ownerId: userId, issueId, botId, environmentId: null })
+      threadIds.set(id, threadId)
+      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,prompt,report,error,"workspaceId",thread_id) VALUES($1,$2,$3,$4,$5,\'failed\',$6,$7,$8,$9,$10)', [id, userId, issueId, agentId, botId, 'Read identity\n' + filler, JSON.stringify({ summary: 'Read fixture', files: filler }), 'subscriptionQuotaReached\n' + filler, workspaceId, threadId])
     }
     await t.test('identity projections are bounded and every read has a fixed action source', async sub => {
       const samples: { read: Read; route: string; expectedFields: string[]; baselineBytes: number; scoped: boolean; queries: number; expectedQueries: number }[] = []
@@ -406,7 +393,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
           .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
           .where(and(eq(agentRuns.id, runId), issueId === null ? isNull(agentRuns.issueId) : eq(agentRuns.issueId, issueId))).limit(1))
         const located = await measured(() => find(owner, runId))
-        assert.deepEqual(located.value, { issueId })
+        assert.deepEqual(located.value, { issueId, threadId: threadIds.get(runId) })
         const changed = await measured(() => changes(owner, issueId, runId))
         assert.deepEqual(changed.value, { state: 'none' })
         validThreadChangesOutput(changed.value)
@@ -419,7 +406,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
             queryShapes: result.reads.map(read => ({ tables: [...read.text.matchAll(/(?:from|join)\s+"?([a-z_]+)"?/gi)].map(match => match[1]), fields: read.fields })) }))
           sub.diagnostic(JSON.stringify({ read: 'thread-' + action + '-' + label, beforeResultBytes: baseline.reads[0].bytes, resultBytes: selected.bytes,
             selectQueries: result.reads.length, allResultBytes: result.reads.reduce((sum, read) => sum + read.bytes, 0), rowCount: selected.rows, fields: selected.fields }))
-          samples.push({ read: selected, route, expectedFields: action === 'find-issue' && issueId === null ? ['id', 'userId', 'workspaceId', 'issueId'] : ['id', 'userId', 'workspaceId'], baselineBytes: baseline.reads[0].bytes, scoped: result.reads.every(read => read.route === route), queries: result.reads.length, expectedQueries })
+          samples.push({ read: selected, route, expectedFields: action === 'find-issue' && issueId === null ? ['id', 'userId', 'workspaceId', 'issueId', 'thread_id'] : ['id', 'userId', 'workspaceId'], baselineBytes: baseline.reads[0].bytes, scoped: result.reads.every(read => read.route === route), queries: result.reads.length, expectedQueries })
         }
       }
       for (const sample of samples) {
@@ -432,7 +419,9 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       }
     })
     await t.test('both actions preserve owner, peer, missing and null-issue boundaries', async () => {
-      assert.deepEqual(await find(peer, peerRun), { issueId: issue })
+      assert.deepEqual(await find(peer, peerRun), { issueId: issue, threadId: threadIds.get(peerRun) })
+      assert.equal(await withActivitySession(owner, () => findThreadIssue(solo), workspace), null)
+      assert.equal(await withActivitySession(owner, () => findThreadIssue(linked), personalWorkspace), null)
       assert.deepEqual(await changes(peer, issue, peerRun), { state: 'none' })
       // A task-linked run opened by id alone resolves its binding, then the task's
       // access check decides: the owner reads it, a peer without thread access and
@@ -522,11 +511,11 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       assert.deepEqual(unreadable, { state: 'tooLarge' })
       validThreadChangesOutput(unreadable)
     })
+    const patch = (file: string) => gzipSync(`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-before\n+after\n`)
     await t.test('the newest checkpoint follows only the same owner and workspace chain', async () => {
       const continued = randomUUID()
       runIds.push(continued)
-      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,"workspaceId","retryOf") VALUES($1,$2,$3,$4,\'failed\',$5,$6)', [continued, owner, issue, agent, workspace, linked])
-      const patch = (file: string) => gzipSync(`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-before\n+after\n`)
+      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,"workspaceId","retryOf",thread_id) SELECT $1,$2,$3,$4,\'failed\',$5,id,thread_id FROM agent_runs WHERE id=$6', [continued, owner, issue, agent, workspace, linked])
       for (const [id, userId, file, hours] of [[continued, owner, 'continued.md', 1], [peerRun, peer, 'peer-private.md', 2], [solo, owner, 'other-workspace.md', 3]] as const) {
         await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt","updatedAt") VALUES($1,$2,$3,$4,1,now(),now()+($5*interval \'1 hour\'))', [id, userId, 'a'.repeat(40), patch(file), hours])
       }
@@ -547,24 +536,29 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         validThreadChangesOutput(wrongChain.value)
         assert.ok(wrongChain.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a foreign or wrong-chain turn never reaches checkpoint content')
       }
+      const status = await measured(() => withActivitySession(owner, () => getThreadGitStatus(issue, linked), workspace))
+      assert.equal(status.value, null)
+      const repoReads = status.reads.filter(read => read.fields.includes('deviceRepoId'))
+      assert.equal(repoReads.length, 1)
+      assert.ok(repoReads[0].fields.includes('workspaceId'))
       await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [linked, deviceRepo])
-      for (const turnRunId of [peerRun, solo]) {
-        const wrongGitTurn = await measured(() => withActivitySession(owner, () => getThreadGitTurnDiff(issue, linked, { turnRunId }), workspace))
-        assert.equal(wrongGitTurn.value, null)
-        assert.ok(wrongGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a foreign or wrong-chain git turn never reaches workspace diff or checkpoint content')
-      }
+      await assert.rejects(withActivitySession(peer, () => getThreadGitStatus(issue, linked), workspace), { code: 'runNotFound' })
+      await assert.rejects(withActivitySession(owner, () => getThreadGitStatus(issue, solo), workspace), { code: 'runNotFound' })
       await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
     })
-    await t.test('a cyclic chain fails before returning checkpoint content', async () => {
+    await t.test('a cyclic thread returns no checkpoint or turn content', async () => {
       const first = randomUUID(), second = randomUUID()
       runIds.push(first, second)
-      for (const id of [first, second]) await pool.query('INSERT INTO agent_runs(id,"userId","agentId",status,"workspaceId") VALUES($1,$2,$3,\'failed\',$4)', [id, owner, agent, personalWorkspace])
+      const thread = await createThread(db, { workspaceId: personalWorkspace, ownerId: owner })
+      for (const id of [first, second]) await pool.query('INSERT INTO agent_runs(id,"userId","agentId",status,"workspaceId",thread_id) VALUES($1,$2,$3,\'failed\',$4,$5)', [id, owner, agent, personalWorkspace, thread.id])
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [first, second])
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [second, first])
-      await assert.rejects(withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), /runChainDepthExceeded/)
-      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [first, deviceRepo])
-      const cyclicGitTurn = await measured(() => assert.rejects(withActivitySession(owner, () => getThreadGitTurnDiff(null, first, { turnRunId: second }), personalWorkspace), /runChainDepthExceeded/))
-      assert.ok(cyclicGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a cyclic chain never reaches workspace diff or checkpoint content')
+      await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())',
+        [second, owner, 'a'.repeat(40), patch('secret.md')])
+      assert.deepEqual(await withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), { state: 'none' })
+      const cycle = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(null, first, second), personalWorkspace))
+      assert.deepEqual(cycle.value, { state: 'none' })
+      assert.ok(cycle.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a cyclic chain never reaches checkpoint content')
     })
     await t.test('suspension and removal are read afresh, including Bot threads without an issue', async () => {
       for (const status of ['suspended', 'removed']) {
@@ -573,22 +567,24 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         await assert.rejects(changes(owner, issue, linked), { code: 'issueNotFound' })
         assert.equal(await find(owner, botRun), null)
         await assert.rejects(changes(owner, null, botRun), { code: 'runNotFound' })
-        assert.deepEqual(await find(owner, solo), { issueId: null }, 'a task-free thread with no Bot remains private to its owner')
+        assert.deepEqual(await find(owner, solo), { issueId: null, threadId: threadIds.get(solo) }, 'a task-free thread with no Bot remains private to its owner')
         assert.deepEqual(await changes(owner, null, solo), { state: 'none' })
       }
       await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace, owner])
-      assert.deepEqual(await find(owner, linked), { issueId: issue })
-      assert.deepEqual(await find(owner, botRun), { issueId: null })
+      assert.deepEqual(await find(owner, linked), { issueId: issue, threadId: threadIds.get(linked) })
+      assert.deepEqual(await find(owner, botRun), { issueId: null, threadId: threadIds.get(botRun) })
       assert.deepEqual(await changes(owner, null, botRun), { state: 'none' })
     })
   } finally {
     await pool.query('DELETE FROM e2b_compute_leases WHERE "operationId"=$1', [machineOperation])
     await pool.query('DELETE FROM thread_machines WHERE "runId"=$1', [linked])
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=ANY($2::text[])', [runIds, [owner, peer]])
+    await pool.query('DELETE FROM threads WHERE workspace_id=ANY($1::uuid[])', [[workspace, personalWorkspace]])
     await pool.query('DELETE FROM device_repos WHERE id=$1', [deviceRepo])
     await pool.query('DELETE FROM devices WHERE id=$1', [device])
     await pool.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[agent, peerAgent]])
     await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2', [bot, owner])
+    await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [workspace])
     await pool.query('DELETE FROM mikka_team_issues WHERE "issueId"=$1', [issue])
     await pool.query('DELETE FROM mikka_teams WHERE id=$1', [team])
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [workspace])
@@ -720,7 +716,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
   const { COMMIT_EXECUTOR } = await import('../lib/db/commit-effects')
   const { loadWorkspaceContext } = await import('../lib/workspace-access')
   const { withReadBatchContext } = await import('../lib/desktop-rpc/read-batch-context')
-  const { withDesktopSession } = await import('../lib/desktop-rpc/session')
+  const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { activityFixtureSession } = await import('./fixtures/activity-runtime.mjs')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
@@ -737,7 +733,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
     const session = activityFixtureSession()
     assert.ok(session?.user)
     return runRequestScope(createRequestScope(new Request('http://localhost/api/desktop/rpc')), () =>
-      withDesktopSession(session, () => withReadBatchContext(() => work(reader()))))
+      withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, () => withReadBatchContext(() => work(reader()))))
   }, selected)
   const choices = (values: Read[]) => values.filter(read =>
     read.fields.join(',') === 'id,name,kind,role,mfa,o'
@@ -910,7 +906,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
         () => [loadWorkspaceContext(selected, Object.assign(reader(), { [enterprisePrincipal]: { kind: 'session' as const, sessionId: 'principal-a' } })),
           loadWorkspaceContext(selected, Object.assign(reader(), { [enterprisePrincipal]: { kind: 'session' as const, sessionId: 'principal-b' } }))],
         () => [loadWorkspaceContext(selected, reader()), runRequestScope(createRequestScope(new Request('http://localhost/api/desktop/rpc')), () => loadWorkspaceContext(selected, reader()))],
-        () => [loadWorkspaceContext(selected, reader()), withDesktopSession({ session: { id: 'another-native-session' } }, () => loadWorkspaceContext(selected, reader()))],
+        () => [loadWorkspaceContext(selected, reader()), withDesktopReadSession({ session: { id: 'another-native-session' } }, { fresh: true, refresh: assert.fail }, () => loadWorkspaceContext(selected, reader()))],
       ]
       for (const [index, pair] of pairs.entries()) {
         const sample = await measured(() => native(() => Promise.all(pair())))

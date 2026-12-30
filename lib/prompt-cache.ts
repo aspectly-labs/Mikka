@@ -1,42 +1,8 @@
-import type { LanguageModel, SystemModelMessage } from 'ai'
-
-/**
- * Prompt caching for the Coordinator's model calls.
- *
- * A provider caches a request's prefix: tools, then system, then messages. The
- * system prompt separates rules (including the card catalog and personal
- * instructions), repository/model context, and the changing memory/live tail.
- * Claude's stable layers and last conversation message have their own
- * `ephemeral` cache_control breakpoints. Supported Codex subscription models
- * use the provider's implicit caching: the stable system layers stay first and
- * the changing system tail follows all history, retaining its instruction role.
- * Unknown prompt layouts keep their existing order.
- */
+import type { LanguageModel } from 'ai'
 
 type V4Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type Prompt = Parameters<V4Model['doStream']>[0]['prompt']
 type Message = Prompt[number]
-
-/** The system prompt as one message, or split where its stable prefix ends. Pure: runs in the Workflow body. */
-export function cacheableInstructions(text: string, stable?: number, stableRules?: number): string | SystemModelMessage[] {
-  if (typeof stableRules === 'number' && typeof stable === 'number' && Number.isInteger(stableRules) && Number.isInteger(stable) && stableRules > 0 && stableRules <= stable && stable <= text.length) {
-    const messages: SystemModelMessage[] = []
-    let start = 0
-    for (const end of new Set([stableRules, stable])) {
-      messages.push({ role: 'system', content: text.slice(start, end), providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } })
-      start = end
-    }
-    if (start < text.length) messages.push({ role: 'system', content: text.slice(start) })
-    return messages
-  }
-  if (!stable || stable <= 0 || stable >= text.length) return text
-  return [{ role: 'system', content: text.slice(0, stable) }, { role: 'system', content: text.slice(stable) }]
-}
-
-/** Boundaries become system messages, never options of the model call itself. */
-export function promptOptions<T extends { instructions?: string; stable?: number; stableRules?: number }>({ instructions, stable, stableRules, ...rest }: T): Omit<T, 'instructions' | 'stable' | 'stableRules'> & { instructions?: string | SystemModelMessage[] } {
-  return instructions === undefined ? rest : { ...rest, instructions: cacheableInstructions(instructions, stable, stableRules) }
-}
 
 /**
  * Marks the first system, explicitly cacheable system layers, and last message.
@@ -69,7 +35,7 @@ export function withCacheBreakpoints(prompt: Prompt, key: 'openaiCompatible' | '
 }
 
 /**
- * Recognize only preparation's layered prompt. Move its dynamic tail after
+ * Recognize only explicitly hinted system layers. Move the dynamic tail after
  * history without changing any message, role or option. CPA maps each system
  * message to developer; the tail must follow all tool results, not split a
  * call/result pair. No subscription-specific cache fields are sent.

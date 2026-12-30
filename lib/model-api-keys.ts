@@ -1,88 +1,39 @@
-import { modelEnabled, type ModelSettings } from './enabled-models-policy'
 import 'server-only'
-import { runtimeEnv } from '@/lib/env/server'
-import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
-import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { gatewayFeaturesSchema, parseGatewayFeatures, type GatewayFeatures } from './model-gateway/features'
-import { isPrivateAddress } from '@/lib/link-preview-parse'
-import { isLoopbackHost } from '@/lib/loopback'
+import { gatewayFeaturesSchema, type GatewayFeatures } from './model-gateway/features'
 import { assertOrganizationModelProvider } from '@/lib/governance/resource-access'
 import { workspaceMemberCredentialsAllowed } from '@/lib/personal-policy'
-import { stopRunsUsingApiKeys } from '@/lib/model-api-key-runs'
-import { openSecret, sealSecret, SecretsKeyMissingError } from '@/lib/secrets/crypto'
+import { stopRunsUsingApiKeys, withKeyRunLock } from '@/lib/model-api-key-runs'
+import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/lib/secrets/crypto'
 import { WorkspaceError } from '@/lib/workspace-error'
-import { jsonbFlagIsTrueSql } from '@/lib/primitives/jsonb-predicates'
 import {
-  API_KEY_PRESET_ENDPOINTS, API_KEY_PRESETS, API_KEY_PROTOCOLS, apiKeyChatBaseUrl, apiKeyProtocols,
-  customHeadersSchema, customModelsUrl, gatewayKeyHarnesses, parseCustomHeaders,
-  type ApiKeyHarness, type ApiKeyProtocol, type ApiKeyProvider, type ApiKeyView,
-} from '@/lib/model-api-key-providers'
-import { cyberAccessProgram, DAYBREAK_TIERS, parseDaybreakAccess, type DaybreakAccess, type DaybreakTier } from '@/lib/model-capabilities'
+  API_KEY_PRESET_ENDPOINTS, addApiKeyInput, updateApiKeyInput, apiKeyChatBaseUrl, modelId, gatewayKeyHarnesses,
+  parseCustomHeaders, type ApiKeyHarness, type ApiKeyProvider, type ApiKeyView,
+} from './model-api-key-providers'
+import {
+  checkBaseUrl, discoverDaybreak, keyView as view, usableKey, verifiedModels, verifyApiKey,
+  type KeyMetadata as Row, type ApiKeyVerifyResult, type ProviderOptions,
+} from './model-api-key-catalogue'
+import type { DaybreakAccess } from './model-capabilities'
+import { apiKeyCapabilities } from './model-capabilities-server'
 
 /**
- * 「模型与订阅」 API keys and custom providers (orchestration.md § 1, § 2, § 6;
- * conflict C22). A key belongs to one person (你的连接) or to one workspace
- * (工作区连接), never both, and is never shared from one to the other (decision
- * 2026-11-27-1740). A person's key serves that person's own runs; a workspace's
- * key serves every member's runs in that workspace and is managed by its
- * admins. A key is checked against the provider's read-only model list before
- * it is saved, sealed with WORKSPACE_SECRETS_KEY, and never returned: views
- * carry its last four characters only. Only the server opens it for each
- * authorized model request.
+ * Model keys belong exclusively to one person or workspace (decision 2026-11-27-1740).
+ * Only workspace admins manage its keys. Active members can use them in that workspace.
+ * The server seals credentials after provider verification. Views expose only the last four.
  */
 type Query = Pick<Pool | PoolClient, 'query'>
-type Env = Record<string, string | undefined>
+type Env = ProviderOptions['env']
 
-const MAX_MODELS = 200
-const MAX_BODY = 2 * 1024 * 1024
-const modelId = z.string().trim().min(1).max(128)
-
-export const addApiKeyInput = z.discriminatedUnion('provider', [
-  z.strictObject({
-    provider: z.enum(API_KEY_PRESETS),
-    name: z.string().trim().min(1).max(60).optional(),
-    apiKey: z.string().trim().min(8).max(512),
-    replaceId: z.uuid().optional(),
-  }),
-  z.strictObject({
-    provider: z.literal('custom'),
-    name: z.string().trim().min(1).max(60),
-    baseUrl: z.string().trim().min(1).max(500),
-    protocol: z.enum(API_KEY_PROTOCOLS),
-    apiKey: z.string().trim().min(8).max(512),
-    models: z.array(modelId).max(MAX_MODELS).optional(),
-    customHeaders: customHeadersSchema.optional(),
-    replaceId: z.uuid().optional(),
-  }),
-])
-export type AddApiKeyInput = z.infer<typeof addApiKeyInput>
-
-export const updateApiKeyInput = z.strictObject({
-  name: z.string().trim().max(60).nullable().optional(),
-  baseUrl: z.string().trim().min(1).max(500).optional(),
-  protocol: z.enum(API_KEY_PROTOCOLS).optional(),
-  apiKey: z.string().trim().min(8).max(512).optional(),
-  models: z.array(modelId).max(MAX_MODELS).optional(),
-  customHeaders: customHeadersSchema.nullable().optional(),
-})
-export type UpdateApiKeyInput = z.infer<typeof updateApiKeyInput>
-
-export type ApiKeyVerifyResult =
-  | { ok: true; models: string[]; speedModes?: Record<string, readonly ModelSpeedMode[]> }
-  | { ok: false; code: 'invalid' | 'unavailable' }
-
-/** Whose key it is: one person's, or one workspace's (decision 2026-11-27-1740). Never both. */
-export type ApiKeyOwner = { userId: string } | { workspaceId: string }
-const asOwner = (owner: string | ApiKeyOwner): ApiKeyOwner => typeof owner === 'string' ? { userId: owner } : owner
-/** The owner predicate's column and value; only these two closed column names are ever interpolated. */
-const ownedBy = (owner: ApiKeyOwner) => 'userId' in owner
-  ? { column: '"ownerId"', value: owner.userId }
+/** A string identifies the person. Workspace keys always name their workspace explicitly. */
+export type ApiKeyOwner = string | { workspaceId: string }
+const ownedBy = (owner: ApiKeyOwner) => typeof owner === 'string'
+  ? { column: '"ownerId"', value: owner }
   : { column: '"workspaceId"', value: z.uuid().parse(owner.workspaceId) }
 
 /**
@@ -94,403 +45,216 @@ const ownedBy = (owner: ApiKeyOwner) => 'userId' in owner
 const keyAad = (id: string, owner: { ownerId: string | null; workspaceId: string | null }) => owner.workspaceId
   ? ['model_api_key_workspace', id.toLowerCase(), owner.workspaceId.toLowerCase()].join('\u0000')
   : ['model_api_key', id.toLowerCase(), owner.ownerId ?? ''].join('\u0000')
-const aadOwner = (owner: ApiKeyOwner) => 'userId' in owner ? { ownerId: owner.userId, workspaceId: null } : { ownerId: null, workspaceId: owner.workspaceId }
 
-/**
- * A custom provider's base URL: https on a public address. Loopback http is
- * allowed only for the browser tests' local provider (MIKKA_MODEL_KEY_LOOPBACK,
- * set by playwright.config.ts), never on Vercel.
- */
-export async function checkBaseUrl(raw: string, env: Env = runtimeEnv(), resolve: (host: string) => Promise<string[]> = defaultResolve): Promise<string> {
-  let url: URL
-  try { url = new URL(raw) } catch (error) { throw new WorkspaceError('apiKeyBaseUrlInvalid', { cause: error }) }
-  if (url.username || url.password || url.search || url.hash) throw new WorkspaceError('apiKeyBaseUrlInvalid')
-  const host = url.hostname.replace(/^\[|\]$/g, '')
-  const loopbackTest = env.MIKKA_MODEL_KEY_LOOPBACK === '1' && !env.VERCEL && !env.VERCEL_ENV
-    && url.protocol === 'http:' && isLoopbackHost(host)
-  if (loopbackTest) return url.href.replace(/\/+$/, '')
-  if (url.protocol !== 'https:') throw new WorkspaceError('apiKeyBaseUrlInvalid')
-  let addresses: string[]
-  try { addresses = isIP(host) ? [host] : await resolve(host) }
-  catch (error) { throw new WorkspaceError('apiKeyBaseUrlInvalid', { cause: error }) }
-  if (!addresses.length || addresses.some(isPrivateAddress)) throw new WorkspaceError('apiKeyBaseUrlInvalid')
-  return url.href.replace(/\/+$/, '')
-}
-const defaultResolve = (host: string) => lookup(host, { all: true }).then(rows => rows.map(row => row.address))
+const COLUMNS = `id,"ownerId","workspaceId",provider,name,"baseUrl",protocol,last4,models,
+  "modelsError","responsesApi",features,"modelSettings","customHeaders",daybreak`
 
-function discardResponseBody(response: Response): void {
-  void response.body?.cancel().catch(() => { /* boundary-fallback: cancelling an unread HTTP response body is best-effort socket cleanup */ })
-}
-
-function sealApiKeySecret(secret: string, aad: string, env: Env): ReturnType<typeof sealSecret> {
-  try { return sealSecret(secret, aad, env) } catch (error) {
-    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-    throw error
-  }
-}
-
-async function fetchProviderJson(url: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<{ ok: true; body: { data?: unknown; models?: unknown } } | { ok: false; code: 'invalid' | 'unavailable' }> {
-  try {
-    const response = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000), cache: 'no-store' })
-    if (response.status === 401 || response.status === 403) { discardResponseBody(response); return { ok: false, code: 'invalid' } }
-    if (!response.ok) { discardResponseBody(response); return { ok: false, code: 'unavailable' } }
-    const text = await response.text()
-    if (text.length > MAX_BODY) return { ok: false, code: 'unavailable' }
-    const parsed = JSON.parse(text) as unknown
-    if (!parsed || typeof parsed !== 'object') return { ok: false, code: 'unavailable' }
-    return { ok: true, body: parsed as { data?: unknown; models?: unknown } }
-  } catch { return { ok: false, code: 'unavailable' } }
-}
-
-/** GET the provider's model list with the key. Reads nothing else, creates nothing, costs nothing. */
-export async function verifyApiKey(
-  target: { modelsUrl: string; auth: ApiKeyProtocol; customHeaders?: Record<string, string> },
-  apiKey: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ApiKeyVerifyResult> {
-  const authHeaders: Record<string, string> = target.auth === 'anthropic'
-    ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
-    : target.auth === 'gemini' ? { 'x-goog-api-key': apiKey } : { authorization: `Bearer ${apiKey}` }
-  const extraHeaders = target.customHeaders ? parseCustomHeaders(target.customHeaders) : undefined
-  // Apply custom headers first so protocol auth and accept headers always win.
-  const headers: Record<string, string> = { ...extraHeaders, ...authHeaders, accept: 'application/json' }
-  const fetched = await fetchProviderJson(target.modelsUrl, headers, fetchImpl)
-  if (!fetched.ok) return fetched
-  const isGemini = target.auth === 'gemini'
-  const rawItems = isGemini ? fetched.body.models : fetched.body.data
-  if (!Array.isArray(rawItems)) return { ok: false, code: 'unavailable' }
-  const seen = new Set<string>(), models: string[] = []
-  const speedModes: Record<string, readonly ModelSpeedMode[]> = {}
-  for (const item of rawItems) {
-    if (!item || typeof item !== 'object') continue
-    const raw = isGemini ? (item as { name?: unknown }).name : (item as { id?: unknown }).id
-    if (typeof raw !== 'string') continue
-    const normalized = isGemini ? raw.trim().replace(/^models\//, '') : raw.trim()
-    if (!modelId.safeParse(normalized).success || seen.has(normalized)) continue
-    seen.add(normalized)
-    models.push(normalized)
-    if (!isGemini) {
-      const advertised = extractProviderSpeedModes(item)
-      if (advertised !== undefined) speedModes[normalized] = advertised
-    }
-    if (models.length >= MAX_MODELS) break
-  }
-  return Object.keys(speedModes).length ? { ok: true, models, speedModes } : { ok: true, models }
-}
-
-export interface DetectApiKeyProtocolResult {
-  protocol: ApiKeyProtocol
-  models: string[]
-  /** All protocols that responded positively when more than one matched. */
-  candidates?: ApiKeyProtocol[]
-}
-
-const DETECT_CANDIDATES: readonly ApiKeyProtocol[] = ['openai', 'anthropic', 'gemini']
-
-/**
- * Probes a custom provider's read-only model list endpoints in parallel to
- * detect its protocol and discover available models. Validates `baseUrl` via
- * `checkBaseUrl()` (SSRF protection) and never logs or returns the raw key or
- * custom header values.
- */
-export async function detectApiKeyProtocol(
-  baseUrl: string,
-  apiKey: string,
-  options: {
-    customHeaders?: Record<string, string>
-    env?: Env
-    fetch?: typeof fetch
-    resolve?: (host: string) => Promise<string[]>
-  } = {},
-): Promise<DetectApiKeyProtocolResult> {
-  const env = options.env ?? runtimeEnv()
-  const cleanBase = await checkBaseUrl(baseUrl, env, options.resolve)
-  let validatedHeaders: Record<string, string> | undefined
-  if (options.customHeaders !== undefined) {
-    const parsedHeaders = customHeadersSchema.safeParse(options.customHeaders)
-    if (!parsedHeaders.success) throw new WorkspaceError('validationGeneric')
-    if (Object.keys(parsedHeaders.data).length) validatedHeaders = parsedHeaders.data
-  }
-  const fetchImpl = options.fetch ?? fetch
-  const probes = await Promise.all(
-    DETECT_CANDIDATES.map(async protocol => ({
-      protocol,
-      result: await verifyApiKey(
-        { modelsUrl: customModelsUrl(cleanBase, protocol), auth: protocol, ...(validatedHeaders ? { customHeaders: validatedHeaders } : {}) },
-        apiKey,
-        fetchImpl,
-      ),
-    })),
-  )
-  const matched = probes.filter((probe): probe is { protocol: ApiKeyProtocol; result: Extract<ApiKeyVerifyResult, { ok: true }> } => probe.result.ok)
-  if (!matched.length) {
-    const anyInvalid = probes.some(probe => !probe.result.ok && probe.result.code === 'invalid')
-    throw new WorkspaceError(anyInvalid ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
-  }
-  const nonEmpty = matched.filter(probe => probe.result.models.length > 0)
-  const pool = nonEmpty.length ? nonEmpty : matched
-  const pathname = new URL(cleanBase).pathname.replace(/\/+$/, '')
-  const hinted: ApiKeyProtocol | undefined = pathname.endsWith('/anthropic')
-    ? 'anthropic'
-    : pathname.endsWith('/v1beta')
-      ? 'gemini'
-      : undefined
-  const winner = (hinted && pool.find(probe => probe.protocol === hinted)) ?? pool[0]
-  return {
-    protocol: winner.protocol,
-    models: winner.result.models,
-    ...(matched.length > 1 ? { candidates: matched.map(probe => probe.protocol) } : {}),
-  }
-}
-
-interface Row { id: string; ownerId: string | null; workspaceId: string | null; provider: ApiKeyProvider; name: string | null; baseUrl: string | null; protocol: ApiKeyProtocol; last4: string; models: string[]; modelsError: ApiKeyView['modelsError']; responsesApi: boolean; modelSettings?: ModelSettings | null; features?: unknown; customHeaders?: unknown; daybreak?: unknown }
-const COLUMNS = 'id,"ownerId","workspaceId"::text AS "workspaceId",provider,name,"baseUrl",protocol,last4,models,"modelsError","responsesApi",features'
-const EXTRA_COLUMNS = `to_jsonb(model_api_keys)->'daybreak' AS daybreak,to_jsonb(model_api_keys)->'customHeaders' AS "customHeaders"`
-const view = (row: Row): ApiKeyView => {
-  const daybreak = parseDaybreakAccess(row.daybreak)
-  const customHeaders = row.provider === 'custom' ? parseCustomHeaders(row.customHeaders) : undefined
-  return {
-    id: row.id, provider: row.provider, name: row.name, baseUrl: row.baseUrl, protocol: row.protocol, last4: row.last4, models: row.models, modelsError: row.modelsError ?? null, responsesApi: row.responsesApi,
-    ...(row.features ? { features: parseGatewayFeatures(row.features) } : {}),
-    ...(customHeaders ? { customHeaders } : {}),
-    ...(daybreak ? { daybreak } : {}),
-  }
-}
-/** Where a key's models are listed: the preset's list, or the custom provider's by its protocol. */
-function modelsTarget(row: Pick<Row, 'provider' | 'baseUrl' | 'protocol' | 'customHeaders'>): { modelsUrl: string; auth: ApiKeyProtocol; customHeaders?: Record<string, string> } {
-  if (row.provider === 'custom') {
-    const customHeaders = parseCustomHeaders(row.customHeaders)
-    return { modelsUrl: customModelsUrl(row.baseUrl!, row.protocol), auth: row.protocol, ...(customHeaders ? { customHeaders } : {}) }
-  }
-  const preset = API_KEY_PRESET_ENDPOINTS[row.provider]
-  return { modelsUrl: preset.modelsUrl, auth: preset.modelsAuth }
-}
-const uuidOrNull = (value: string) => z.uuid().safeParse(value).success ? value : null
+const uuidOrNull = (value: string | null) => z.uuid().safeParse(value).success ? value : null
 /** The team admin switch for members' own keys in this workspace; a scope without a workspace has none. */
 const memberKeysAllowed = (query: Query, workspaceId: string | null) => workspaceId && uuidOrNull(workspaceId)
   ? workspaceMemberCredentialsAllowed(query, workspaceId) : Promise.resolve(true)
 
-/**
- * The page's list. `keys` are the person's own (`shared: false`) and, for an
- * admin of a team workspace, the workspace's keys (`shared: true`), which the
- * admin manages. A member who is not an admin gets the workspace's keys in
- * `sharedKeys`, read-only. `canShare` means "may add and manage workspace
- * connections" (a team workspace's admin). The `shared`/`sharedKeys`/`canShare`
- * names stay for one release so the hosted settings page keeps working
- * unchanged; nothing here shares a person's key (decision 2026-11-27-1740).
- */
+/** Preserve the settings wire names (decision 2026-11-27-1740). An admin
+ * manages workspace keys in `keys` with `shared: true`. Other members see
+ * them read-only in `sharedKeys`. A personal key can never be shared. */
 export interface ApiKeysPage {
   keys: (ApiKeyView & { shared: boolean })[]
-  /** The workspace's own keys for a member who cannot manage them (populated by workspace-aware callers). */
-  sharedKeys?: (UsableApiKey & { ownerName: string })[]
+  sharedKeys: (UsableApiKey & { ownerName: string })[]
   /** A team workspace's admin: 添加工作区连接 shows. */
   canShare: boolean
   apiKeyAfterQuota: boolean
   apiKeyWebSearch: boolean
 }
 
-export async function listApiKeys(query: Query, ownerId: string, workspace: { id: string; kind: 'personal' | 'team' }, options: { admin?: boolean } = {}): Promise<ApiKeysPage> {
-  const manages = workspace.kind === 'team' && options.admin === true
-  const [keys, workspaceKeys, preferences] = await Promise.all([
-    query.query<Row>(`SELECT ${COLUMNS},${EXTRA_COLUMNS} FROM model_api_keys WHERE "ownerId"=$1 ORDER BY "createdAt",id`, [ownerId]),
-    manages ? query.query<Row>(`SELECT ${COLUMNS},${EXTRA_COLUMNS} FROM model_api_keys WHERE "workspaceId"=$1 ORDER BY "createdAt",id`, [z.uuid().parse(workspace.id)]) : Promise.resolve({ rows: [] as Row[] }),
-    apiKeyPreferences(query, ownerId),
-  ])
-  return {
-    keys: [...keys.rows.map(row => ({ ...view(row), shared: false })), ...workspaceKeys.rows.map(row => ({ ...view(row), shared: true }))],
-    canShare: manages, ...preferences,
-  }
+/** Settings and the picker see the same scoped rows, in personal-first order.
+ * Only the picker filters personal keys by the workspace policy. */
+async function keyRows(query: Query, userId: string, workspaceId: string | null, selectedKeyId?: string) {
+  const { rows } = await query.query<Row>(`SELECT ${COLUMNS} FROM model_api_keys
+    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''}
+    ORDER BY ("ownerId" IS NULL),"createdAt",id`,
+  [userId, workspaceId, ...(selectedKeyId ? [selectedKeyId] : [])])
+  return rows
 }
 
-function speedModesJson(discovered: Record<string, readonly ModelSpeedMode[]> | undefined): string | null {
-  if (!discovered || !Object.keys(discovered).length) return null
-  return JSON.stringify(discovered)
+export async function listApiKeys(
+  query: Query, userId: string, workspace: { id: string; kind: 'personal' | 'team'; name: string }, admin = false,
+): Promise<ApiKeysPage> {
+  const workspaceId = workspace.kind === 'team' ? z.uuid().parse(workspace.id) : null
+  const [rows, preferences] = await Promise.all([keyRows(query, userId, workspaceId), apiKeyPreferences(query, userId)])
+  const canShare = workspace.kind === 'team' && admin
+  const page: ApiKeysPage = { keys: [], sharedKeys: [], canShare, ...preferences }
+  for (const row of rows) {
+    const shared = row.workspaceId !== null
+    if (shared && !canShare) page.sharedKeys.push({ ...usableKey(row), ownerName: workspace.name })
+    else page.keys.push({ ...view(row), shared })
+  }
+  return page
 }
 
-/** Surgical SQL expression that updates ONLY `{speedModes}` in `"modelSettings"`, preserving concurrent `models` toggles and clearing stale speed metadata when absent. */
-const SURGICAL_SPEED_MODES_SQL = (param: string, tablePrefix = '') =>
-  `CASE WHEN ${param}::jsonb IS NULL THEN CASE WHEN ${tablePrefix}"modelSettings" IS NULL THEN NULL ELSE ${tablePrefix}"modelSettings" - 'speedModes' END ELSE jsonb_set(COALESCE(${tablePrefix}"modelSettings", '{"autoEnable":true,"models":{}}'::jsonb), '{speedModes}', ${param}::jsonb, true) END`
-
-function parseStoredSpeedModes(settings: ModelSettings | null | undefined): Record<string, readonly ModelSpeedMode[]> | undefined {
-  const raw = settings?.speedModes
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const out: Record<string, readonly ModelSpeedMode[]> = {}
-  for (const [id, list] of Object.entries(raw)) {
-    if (!Array.isArray(list)) continue
-    const modes = list.filter((m): m is ModelSpeedMode => m === 'fast' || m === 'ultrafast')
-    out[id] = modes
-  }
-  return Object.keys(out).length ? out : undefined
-}
-
-/**
- * Checks the key with the provider, then saves it sealed to its owner: a
- * person (a string, or `{ userId }`) or a workspace (`{ workspaceId }`, with
- * `addedBy` recorded). The caller has checked that a workspace's key is added
- * by one of its admins. Multiple keys per preset or custom provider are
- * supported (decision 2026-11-23); pass `replaceId` to rotate a key of the same
- * owner in place.
- * Errors: apiKeyInvalid (401/403), apiKeyUnverifiable (anything else),
- * apiKeyBaseUrlInvalid, apiKeyNotFound, secretsUnavailable. The key is never logged.
- */
-export async function addApiKey(query: Query, ownerInput: string | ApiKeyOwner, input: unknown, options: {
-  env?: Env; fetch?: typeof fetch; resolve?: (host: string) => Promise<string[]>
-  /** Who added a workspace's key; it stays the workspace's when they leave. */
-  addedBy?: string
-} = {}): Promise<ApiKeyView> {
-  const owner = asOwner(ownerInput)
-  const where = ownedBy(owner)
-  const parsed = addApiKeyInput.parse(input)
-  const env = options.env ?? runtimeEnv()
-  const custom = parsed.provider === 'custom' ? parsed : null
-  const baseUrl = custom ? await checkBaseUrl(custom.baseUrl, env, options.resolve) : null
-  // A preset's own protocols are its endpoints (apiKeyProtocols); the column keeps its first, for older readers.
-  const protocol: ApiKeyProtocol = custom ? custom.protocol : apiKeyProtocols({ provider: parsed.provider, protocol: 'anthropic' })[0]
-  const customHeaders = custom?.customHeaders && Object.keys(custom.customHeaders).length ? custom.customHeaders : null
-  const target = modelsTarget({ provider: parsed.provider, baseUrl, protocol, customHeaders })
-  let id: string
-  let endpointChanged = false
-  if (parsed.replaceId) {
-    const existing = (await query.query<{ id: string; provider: ApiKeyProvider; baseUrl: string | null; protocol: ApiKeyProtocol; customHeaders?: unknown }>(
-      `SELECT id,provider,"baseUrl",protocol,to_jsonb(model_api_keys)->'customHeaders' AS "customHeaders" FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [parsed.replaceId, where.value])).rows[0]
-    if (!existing || existing.provider !== parsed.provider) throw new WorkspaceError('apiKeyNotFound')
-    id = existing.id
-    const prevHeaders = parseCustomHeaders(existing.customHeaders) ?? null
-    endpointChanged = existing.provider === 'custom' && (baseUrl !== existing.baseUrl || protocol !== existing.protocol || JSON.stringify(customHeaders) !== JSON.stringify(prevHeaders))
-  } else {
-    id = randomUUID()
-  }
-  const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, aadOwner(owner)), env)
-  const result = await verifyApiKey(target, parsed.apiKey, options.fetch)
-  if (!result.ok) throw new WorkspaceError(result.code === 'invalid' ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
-  // A custom provider's own list, when given, is what its models are; otherwise what the provider listed.
-  const models = custom?.models?.length ? [...new Set(custom.models)] : result.models
-  const speedJson = speedModesJson(result.speedModes)
-  const initialSettings = speedJson ? JSON.stringify({ autoEnable: true, models: {}, speedModes: result.speedModes }) : null
-  // LiteLLM converts Chat Completions to Responses; no native inference probe.
-  const responsesApi = true
-  const name = parsed.name ?? null
-  const personal = 'userId' in owner
-  const customHeadersJson = customHeaders ? JSON.stringify(customHeaders) : null
-  // The conflict target is the row id; the WHERE keeps a rotation inside the same owner.
-  const { rows: [row] } = await query.query<Row>(`INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi","modelSettings","customHeaders")
-    VALUES ($1,$2,$3::uuid,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15::jsonb,$17::jsonb)
-    ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,"baseUrl"=EXCLUDED."baseUrl",protocol=EXCLUDED.protocol,ciphertext=EXCLUDED.ciphertext,iv=EXCLUDED.iv,"keyVersion"=EXCLUDED."keyVersion",last4=EXCLUDED.last4,models=EXCLUDED.models,"modelsError"=NULL,"responsesApi"=EXCLUDED."responsesApi","modelSettings"=${SURGICAL_SPEED_MODES_SQL('$16', 'model_api_keys.')},"customHeaders"=EXCLUDED."customHeaders",daybreak=NULL,"updatedAt"=now()
-    WHERE model_api_keys."ownerId" IS NOT DISTINCT FROM EXCLUDED."ownerId" AND model_api_keys."workspaceId" IS NOT DISTINCT FROM EXCLUDED."workspaceId"
-    RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-  [id, personal ? owner.userId : null, personal ? null : owner.workspaceId, personal ? null : options.addedBy ?? null, parsed.provider, name, baseUrl, protocol,
-    sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(models), responsesApi, initialSettings, speedJson, customHeadersJson])
+// Only the authenticated gateway can read by id alone. Chat and run admission
+// supply eligible owners. Management and refresh are bound to just one.
+async function readKey(query: Query, id: string, scope: ApiKeyOwner | { userId: string; workspaceId: string } | null) {
+  const owner = typeof scope === 'string' ? scope : scope && 'userId' in scope ? scope.userId : null
+  const workspace = scope && typeof scope !== 'string' ? z.uuid().parse(scope.workspaceId) : null
+  const { rows: [row] } = await query.query<Row & Sealed>(
+    `SELECT ${COLUMNS},ciphertext,iv,"keyVersion" FROM model_api_keys
+     WHERE id=$1${scope === null ? '' : ' AND ("ownerId"=$2 OR "workspaceId"=$3)'}`,
+    scope === null ? [id] : [id, owner, workspace],
+  )
   if (!row) throw new WorkspaceError('apiKeyNotFound')
-  if (endpointChanged) await stopRunsUsingApiKeys(query, { keyId: id })
+  return row
+}
+
+/** Bind a provider result or run authorization to its owner, credential and endpoint. */
+function sameTarget(owner: ApiKeyOwner, row: Row & Sealed) {
+  const { column, value } = ownedBy(owner)
+  return {
+    sql: `id=$1 AND ${column}=$2 AND ciphertext=$3 AND iv=$4 AND "keyVersion"=$5
+      AND "baseUrl" IS NOT DISTINCT FROM $6 AND protocol=$7 AND "customHeaders" IS NOT DISTINCT FROM $8::jsonb`,
+    values: [row.id, value, row.ciphertext, row.iv, row.keyVersion, row.baseUrl, row.protocol, row.customHeaders],
+  }
+}
+
+function openKey(row: Row & Sealed, env: Env, forRun = false) {
+  if (forRun && row.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
+  try { return openSecret(row, keyAad(row.id, row), env) } catch (error) {
+    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
+    console.error(`[model-api-keys] open_failed id=${row.id}`)
+    throw new WorkspaceError('apiKeyNotFound', { cause: error })
+  }
+}
+
+function sealApiKeySecret(secret: string, aad: string, env: Env) {
+  try { return sealSecret(secret, aad, env) } catch (error) {
+    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
+    throw error
+  }
+}
+
+/** Change only provider evidence. A toggle made during provider IO must survive. */
+const providerSettings = (param: string) => `(COALESCE("modelSettings", '{"autoEnable":true,"models":{}}'::jsonb)
+  - 'speedModes' - 'modelInfo') || COALESCE(${param}::jsonb, '{}'::jsonb)`
+
+/** The caller checks workspace admin rights. Multiple keys per preset are
+ * supported. A replacement must update an existing row of the same owner and
+ * provider, never insert a key that was deleted while verification ran. */
+export async function addApiKey(
+  pool: Pool, owner: ApiKeyOwner, input: unknown, options: ProviderOptions & { addedBy?: string } = {},
+): Promise<ApiKeyView> {
+  const parsed = addApiKeyInput.parse(input)
+  if (parsed.name === '') throw new WorkspaceError('validationGeneric')
+  if (parsed.replaceId) {
+    return editKey(pool, owner, parsed.replaceId, {
+      ...parsed, name: parsed.name ?? null,
+      customHeaders: parsed.provider === 'custom' ? parsed.customHeaders ?? null : undefined,
+    }, options, parsed.provider)
+  }
+  const id = randomUUID()
+  const ownerId = typeof owner === 'string' ? owner : null
+  const workspaceId = typeof owner === 'string' ? null : z.uuid().parse(owner.workspaceId)
+  const custom = parsed.provider === 'custom' ? parsed : null
+  const baseUrl = custom ? await checkBaseUrl(custom.baseUrl, options) : null
+  const protocol = parsed.provider === 'custom' ? parsed.protocol
+    : API_KEY_PRESET_ENDPOINTS[parsed.provider].endpoints.anthropic ? 'anthropic' : 'openai'
+  const customHeaders = parseCustomHeaders(custom?.customHeaders)
+  const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, { ownerId, workspaceId }), options.env)
+  const result = verifiedModels(await verifyApiKey({ provider: parsed.provider, baseUrl, protocol, customHeaders }, parsed.apiKey, options.fetch))
+  const models = custom?.models?.length ? [...new Set(custom.models)] : result.models
+  const initial = result.evidence ? { autoEnable: true, models: {}, ...result.evidence } : null
+  // LiteLLM converts Chat Completions to Responses. No native inference probe.
+  const { rows: [row] } = await pool.query<Row>(
+    `INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,
+       ciphertext,iv,"keyVersion",last4,models,"responsesApi","modelSettings","customHeaders")
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,true,$14::jsonb,$15::jsonb)
+     RETURNING ${COLUMNS}`,
+    [id, ownerId, workspaceId, workspaceId ? options.addedBy : null, parsed.provider, parsed.name ?? null, baseUrl, protocol,
+      sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(models), initial, customHeaders],
+  )
   return view(row)
 }
 
-/**
- * Updates a key's label, custom endpoint settings, or secret key in place, for
- * its owner (a person, or a workspace through its admin). Preserves
- * enabled-model flags via surgical JSONB updates. When rotating the key or
- * changing a custom endpoint/protocol, revalidates DNS/SSRF and re-verifies
- * against the provider; changing a custom endpoint/protocol stops the runs on
- * the key so none continues against a target it did not start with.
- */
-export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwner, id: string, input: unknown, options: { env?: Env; fetch?: typeof fetch; resolve?: (host: string) => Promise<string[]> } = {}): Promise<ApiKeyView> {
-  z.uuid().parse(id)
-  const where = ownedBy(asOwner(ownerInput))
-  const parsed = updateApiKeyInput.parse(input)
-  const env = options.env ?? runtimeEnv()
-  const { rows: [row] } = await query.query<Row>(`SELECT ${COLUMNS},${EXTRA_COLUMNS} FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  if (!row) throw new WorkspaceError('apiKeyNotFound')
-  const isCustom = row.provider === 'custom'
-  if (!isCustom && (parsed.baseUrl !== undefined || parsed.protocol !== undefined || parsed.models !== undefined || parsed.customHeaders !== undefined)) {
-    throw new WorkspaceError('validationGeneric')
-  }
-  const nextName = parsed.name === undefined ? row.name : (parsed.name && parsed.name.trim() ? parsed.name.trim() : isCustom ? row.name : null)
-  if (isCustom && !nextName) throw new WorkspaceError('validationGeneric')
-  const nextProtocol: ApiKeyProtocol = isCustom && parsed.protocol !== undefined ? parsed.protocol : row.protocol
-  const prevCustomHeaders = isCustom ? parseCustomHeaders(row.customHeaders) ?? null : null
-  const nextCustomHeaders = !isCustom
-    ? null
-    : parsed.customHeaders === undefined
-      ? prevCustomHeaders
-      : parsed.customHeaders && Object.keys(parsed.customHeaders).length
-        ? parsed.customHeaders
-        : null
-  const headersChanged = isCustom && JSON.stringify(nextCustomHeaders) !== JSON.stringify(prevCustomHeaders)
-  const needsVerify = parsed.apiKey !== undefined || (isCustom && (parsed.baseUrl !== undefined || parsed.protocol !== undefined || headersChanged))
-  // Always revalidate a custom endpoint against SSRF/DNS rebinding whenever contacting it or changing baseUrl.
-  const nextBaseUrl = isCustom && (parsed.baseUrl !== undefined || needsVerify)
-    ? await checkBaseUrl(parsed.baseUrl !== undefined ? parsed.baseUrl : row.baseUrl!, env, options.resolve)
-    : row.baseUrl
-  const endpointChanged = isCustom && (nextBaseUrl !== row.baseUrl || nextProtocol !== row.protocol || headersChanged)
-  let nextModels = row.models
-  let nextModelsError = row.modelsError ?? null
-  let speedJson: string | null = null
-  if (needsVerify) {
-    const secretToVerify = parsed.apiKey ?? (await openKey(query, id, env)).apiKey
-    const result = await verifyApiKey(modelsTarget({ provider: row.provider, baseUrl: nextBaseUrl, protocol: nextProtocol, customHeaders: nextCustomHeaders }), secretToVerify, options.fetch)
-    if (!result.ok) throw new WorkspaceError(result.code === 'invalid' ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
-    nextModels = isCustom && parsed.models?.length ? [...new Set(parsed.models)] : (result.models.length || !isCustom ? result.models : row.models)
-    nextModelsError = null
-    speedJson = speedModesJson(result.speedModes)
-  } else if (isCustom && parsed.models !== undefined) {
-    nextModels = [...new Set(parsed.models)]
-  }
-  if (endpointChanged) await stopRunsUsingApiKeys(query, { keyId: id })
-  const customHeadersJson = nextCustomHeaders ? JSON.stringify(nextCustomHeaders) : null
-  let saved: Row | undefined
-  if (parsed.apiKey !== undefined) {
-    const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, row), env)
-    saved = (await query.query<Row>(`UPDATE model_api_keys
-      SET name=$3,"baseUrl"=$4,protocol=$5,ciphertext=$6,iv=$7,"keyVersion"=$8,last4=$9,models=$10::jsonb,"modelsError"=$11,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$12')},"customHeaders"=$13::jsonb,daybreak=NULL,"updatedAt"=now()
-      WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, nextName, nextBaseUrl, nextProtocol, sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])).rows[0]
-  } else if (needsVerify) {
-    saved = (await query.query<Row>(`UPDATE model_api_keys
-      SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$8')},"customHeaders"=$9::jsonb,"updatedAt"=now()
-      WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])).rows[0]
-  } else {
-    saved = (await query.query<Row>(`UPDATE model_api_keys
-      SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"customHeaders"=$8::jsonb,"updatedAt"=now()
-      WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, customHeadersJson])).rows[0]
-  }
-  if (!saved) throw new WorkspaceError('apiKeyNotFound')
-  return view(saved)
+export async function updateApiKey(pool: Pool, owner: ApiKeyOwner, id: string, input: unknown, options: ProviderOptions = {}) {
+  return editKey(pool, owner, z.uuid().parse(id), updateApiKeyInput.parse(input), options)
 }
 
-/**
- * 重新获取模型: asks the provider's /models again with the stored key. A good
- * answer replaces the list (a custom provider that lists nothing keeps the
- * models it was added with); a failed one keeps the last list and records why,
- * for the key's row. Only the key's owner refreshes (a workspace's, through its
- * admin); the key is never returned.
- */
-export async function refreshApiKeyModels(query: Query, ownerInput: string | ApiKeyOwner, id: string, options: { env?: Env; fetch?: typeof fetch; resolve?: (host: string) => Promise<string[]> } = {}): Promise<ApiKeyView> {
-  z.uuid().parse(id)
-  const where = ownedBy(asOwner(ownerInput))
-  const { rowCount } = await query.query(`SELECT 1 FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  if (!rowCount) throw new WorkspaceError('apiKeyNotFound')
-  const env = options.env ?? runtimeEnv()
-  const { row, apiKey } = await openKey(query, id, env)
-  // A custom provider's host is checked again on every refetch: its name may now point at a private address (DNS rebinding).
+/** Endpoint changes stop existing runs. A secret rotation also clears grants
+ * verified with the old credential. Neither operation can change the owner. */
+async function editKey(
+  pool: Pool, owner: ApiKeyOwner, id: string, patch: z.output<typeof updateApiKeyInput>,
+  options: ProviderOptions, replacement?: ApiKeyProvider,
+) {
+  const row = await readKey(pool, id, owner)
+  if (replacement && replacement !== row.provider) throw new WorkspaceError('apiKeyNotFound')
+  const custom = row.provider === 'custom'
+  if (!custom && [patch.baseUrl, patch.protocol, patch.models, patch.customHeaders].some(value => value !== undefined)) {
+    throw new WorkspaceError('validationGeneric')
+  }
+  const name = patch.name === undefined ? row.name : patch.name || (custom ? row.name : null)
+  if (custom && !name) throw new WorkspaceError('validationGeneric')
+  const previous = custom ? parseCustomHeaders(row.customHeaders) : undefined
+  const customHeaders = patch.customHeaders === undefined ? previous : parseCustomHeaders(patch.customHeaders)
+  const headersChanged = !isDeepStrictEqual(previous, customHeaders)
+  const protocol = patch.protocol ?? row.protocol
+  const verify = patch.apiKey !== undefined || patch.baseUrl !== undefined || patch.protocol !== undefined || headersChanged
+  const baseUrl = custom && verify ? await checkBaseUrl(patch.baseUrl ?? row.baseUrl!, options) : row.baseUrl
+  const target = { provider: row.provider, baseUrl, protocol, customHeaders }
+  const sealed = patch.apiKey ? sealApiKeySecret(patch.apiKey, keyAad(id, row), options.env) : null
+  const result = verify
+    ? verifiedModels(await verifyApiKey(target, patch.apiKey ?? openKey(row, options.env), options.fetch))
+    : undefined
+  // An explicit list wins. A replacement can reset an empty custom catalogue,
+  // while a refresh keeps the last known models for that same credential.
+  let models = result?.models
+  if (patch.models && (!result || patch.models.length)) models = [...new Set(patch.models)]
+  else if (custom && !replacement && !models?.length) models = undefined
+  const endpointChanged = baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged
+  const where = sameTarget(owner, row)
+  const save = async (tx: Query) => {
+    if (endpointChanged) {
+      const current = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${where.sql}`, where.values)
+      if (!current.rowCount) throw new WorkspaceError('apiKeyNotFound')
+      await stopRunsUsingApiKeys(tx, { keyId: id })
+    }
+    const { rows: [saved] } = await tx.query<Row>(
+      `UPDATE model_api_keys SET name=$9,"baseUrl"=$10,protocol=$11,"customHeaders"=$12,
+         ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
+         last4=COALESCE($16,last4),daybreak=CASE WHEN $13 IS NULL THEN daybreak END,
+         models=COALESCE($17::jsonb,models),"modelsError"=CASE WHEN NOT $18 THEN "modelsError" END,
+         "modelSettings"=CASE WHEN $18 THEN ${providerSettings('$19')} ELSE "modelSettings" END,
+         "responsesApi"="responsesApi" OR $20,"updatedAt"=now()
+       WHERE ${where.sql} RETURNING ${COLUMNS}`,
+      [...where.values, name, baseUrl, protocol, customHeaders, sealed?.ciphertext, sealed?.iv, sealed?.keyVersion,
+        patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.evidence, Boolean(replacement)],
+    )
+    if (!saved) throw new WorkspaceError('apiKeyNotFound')
+    return view(saved)
+  }
+  return endpointChanged ? withKeyRunLock(pool, id, 'revoke', save) : save(pool)
+}
+
+/** Recheck DNS on every custom refresh. Preserve the last good list on a
+ * provider failure or an empty custom catalogue, including manual toggles. */
+export async function refreshApiKeyModels(query: Query, owner: ApiKeyOwner, id: string, options: ProviderOptions = {}) {
+  const row = await readKey(query, z.uuid().parse(id), owner)
+  const apiKey = openKey(row, options.env)
   let result: ApiKeyVerifyResult
   try {
-    if (row.provider === 'custom') await checkBaseUrl(row.baseUrl!, env, options.resolve)
-    result = await verifyApiKey(modelsTarget(row), apiKey, options.fetch)
+    if (row.provider === 'custom') await checkBaseUrl(row.baseUrl!, options)
+    result = await verifyApiKey(view(row), apiKey, options.fetch)
   } catch (error) {
     if (!(error instanceof WorkspaceError && error.code === 'apiKeyBaseUrlInvalid')) throw error
     result = { ok: false, code: 'unavailable' }
   }
-  const models = result.ok ? (result.models.length || row.provider !== 'custom' ? result.models : row.models) : row.models
-  const responsesApi = result.ok ? true : row.responsesApi
-  const { rows: [saved] } = result.ok
-    ? await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=NULL,"responsesApi"=$4,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$5')},"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-      [id, where.value, JSON.stringify(models), responsesApi, speedModesJson(result.speedModes)])
-    : await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=$4,"responsesApi"=$5,"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-      [id, where.value, JSON.stringify(models), result.code, responsesApi])
-  if (!saved) throw new WorkspaceError('apiKeyNotFound')
-  return view(saved)
+  const models = result.ok && (result.models.length || row.provider !== 'custom') ? result.models : undefined
+  const where = sameTarget(owner, row)
+  const { rows: [saved] } = await query.query<Row>(
+    `UPDATE model_api_keys SET models=COALESCE($9::jsonb,models),"modelsError"=$10::text,
+       "responsesApi"="responsesApi" OR $10::text IS NULL,
+       "modelSettings"=CASE WHEN $10::text IS NULL THEN ${providerSettings('$11')} ELSE "modelSettings" END,"updatedAt"=now()
+     WHERE ${where.sql} RETURNING ${COLUMNS}`,
+    [...where.values, JSON.stringify(models), result.ok ? null : result.code, result.ok ? result.evidence : null],
+  )
+  return view(saved ?? await readKey(query, id, owner))
 }
 
 export interface ApiKeyDaybreakRefreshResult {
@@ -499,180 +263,54 @@ export interface ApiKeyDaybreakRefreshResult {
   key: ApiKeyView
 }
 
-const DAYBREAK_CYBER_MODEL_PATTERN = /(?:^|\/)gpt-[a-z0-9.-]+-cyber$/i
-const DAYBREAK_REPORTED_GPT_PATTERN = /^gpt-[5-9](?:\.\d+)?(?:-[a-z0-9.-]+)?$/i
-const DAYBREAK_NON_CHAT_SUFFIX = /(?:audio|realtime|image|tts|transcribe|search|embedding|moderation|instruct)/i
-
-const DAYBREAK_DENIED_AVAILABILITIES = new Set(['unavailable', 'enrollment_required', 'unavailable_for_model'])
-
-function extractCatalogueDaybreakTiers(item: unknown, id: string): { tiers: DaybreakTier[]; explicit: boolean; denied: boolean } {
-  const tiers = new Set<DaybreakTier>()
-  let explicit = false
-  if (item && typeof item === 'object') {
-    const raw = (item as { available_access_programs?: unknown }).available_access_programs
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      explicit = true
-      const programs = raw as { cyber?: unknown; daybreak_availability?: unknown }
-      if (typeof programs.daybreak_availability === 'string' && DAYBREAK_DENIED_AVAILABILITIES.has(programs.daybreak_availability)) {
-        return { tiers: [], explicit: true, denied: true }
-      }
-      if (Array.isArray(programs.cyber)) {
-        for (const entry of programs.cyber) {
-          if (entry === 'daybreak_blue') tiers.add('blue')
-          else if (entry === 'daybreak_red') tiers.add('red')
-        }
-      }
-    }
-  }
-  if (!explicit && DAYBREAK_CYBER_MODEL_PATTERN.test(id)) tiers.add('red')
-  return { tiers: DAYBREAK_TIERS.filter(tier => tiers.has(tier)), explicit, denied: false }
-}
-
-async function probeDaybreakResponses(
-  fetchImpl: typeof fetch,
-  responsesUrl: string,
-  headers: Record<string, string>,
-  candidates: readonly string[],
-  blue: Set<string>,
-  red: Set<string>,
-): Promise<'invalid' | 'unavailable' | null> {
-  for (const model of candidates) {
-    for (const tier of DAYBREAK_TIERS) {
-      let response: Response
-      try {
-        response = await fetchImpl(responsesUrl, {
-          method: 'POST',
-          headers: { ...headers, 'content-type': 'application/json' },
-          body: JSON.stringify({ model, input: '', max_output_tokens: 16, store: false, access_programs: { cyber: cyberAccessProgram(tier) } }),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10_000),
-          cache: 'no-store',
-        })
-      } catch {
-        return 'unavailable'
-      }
-      discardResponseBody(response)
-      if (response.status === 401) return 'invalid'
-      if (response.ok) (tier === 'blue' ? blue : red).add(model)
-      else if (response.status >= 500 || response.status === 429) return 'unavailable'
-    }
-  }
-  return null
-}
-
-/**
- * Checks an owned OpenAI API key's Trusted Access for Cyber (Daybreak) grants
- * and persists the verified `DaybreakAccess` metadata on `model_api_keys.daybreak`
- * (#3315, matching Capy's per-credential Daybreak refresh).
- * Never logs or exposes the API key; non-OpenAI keys always have no Daybreak access.
- */
+/** Only the owner can refresh an OpenAI key. Never publish stale grants if the
+ * key rotates during provider IO. */
 export async function refreshApiKeyDaybreak(
-  query: Query,
-  ownerId: string,
-  id: string,
-  options: { env?: Env; fetch?: typeof fetch; probeResponses?: boolean; probeModels?: readonly string[]; now?: Date } = {},
+  query: Query, ownerId: string, id: string, options: Pick<ProviderOptions, 'env' | 'fetch'> & { now?: Date } = {},
 ): Promise<ApiKeyDaybreakRefreshResult> {
-  z.uuid().parse(id)
-  const { rowCount } = await query.query('SELECT 1 FROM model_api_keys WHERE id=$1 AND "ownerId"=$2', [id, ownerId])
-  if (!rowCount) throw new WorkspaceError('apiKeyNotFound')
-  const env = options.env ?? runtimeEnv()
+  const row = await readKey(query, z.uuid().parse(id), ownerId)
   const now = options.now ?? new Date()
-  const fetchImpl = options.fetch ?? fetch
-  const { row, apiKey } = await openKey(query, id, env)
-  const priorAccess = parseDaybreakAccess(row.daybreak) ?? { granted: [] }
-  if (row.provider !== 'openai') {
-    const access: DaybreakAccess = { granted: [], checkedAt: now.toISOString() }
-    return { access, key: view(row) }
-  }
-  const preset = API_KEY_PRESET_ENDPOINTS.openai
-  const headers = { authorization: `Bearer ${apiKey}`, accept: 'application/json' }
-  const fetched = await fetchProviderJson(preset.modelsUrl, headers, fetchImpl)
-  if (!fetched.ok) return { access: priorAccess, failure: fetched.code, key: view(row) }
-  if (!Array.isArray(fetched.body.data)) return { access: priorAccess, failure: 'unavailable', key: view(row) }
-
-  const blue = new Set<string>()
-  const red = new Set<string>()
-  const listedIds = new Set<string>()
-  const explicitModels = new Set<string>()
-  for (const item of fetched.body.data) {
-    const rawId = item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined
-    if (typeof rawId !== 'string' || !modelId.safeParse(rawId).success) continue
-    const trimmed = rawId.trim()
-    listedIds.add(trimmed)
-    const extracted = extractCatalogueDaybreakTiers(item, trimmed)
-    if (extracted.explicit) explicitModels.add(trimmed)
-    if (extracted.denied) { blue.delete(trimmed); red.delete(trimmed); continue }
-    if (extracted.tiers.includes('blue')) blue.add(trimmed)
-    if (extracted.tiers.includes('red')) red.add(trimmed)
-  }
-
-  // For listed candidate models where OpenAI /v1/models omitted `available_access_programs`,
-  // run bounded Responses capability checks for blue and red tiers.
-  if (options.probeResponses !== false) {
-    const responsesUrl = preset.chatBaseUrl.replace(/\/+$/, '') + '/responses'
-    const reportedCandidates = [...listedIds].filter(model =>
-      !explicitModels.has(model) && DAYBREAK_REPORTED_GPT_PATTERN.test(model) && !DAYBREAK_NON_CHAT_SUFFIX.test(model))
-    const candidates = (options.probeModels?.length
-      ? options.probeModels.filter(model => listedIds.has(model) && !explicitModels.has(model))
-      : reportedCandidates).slice(0, 8)
-    const probeFailure = await probeDaybreakResponses(fetchImpl, responsesUrl, headers, candidates, blue, red)
-    if (probeFailure) return { access: priorAccess, failure: probeFailure, key: view(row) }
-  }
-
-  const grants: { tier: DaybreakTier; granted: string[] }[] = []
-  if (blue.size) grants.push({ tier: 'blue', granted: [...blue] })
-  if (red.size) grants.push({ tier: 'red', granted: [...red] })
-  const tiers = grants.map(grant => grant.tier)
-  const access: DaybreakAccess = {
-    granted: [...new Set([...blue, ...red])],
-    ...(tiers.length ? { tiers } : {}),
-    ...(grants.length ? { grants } : {}),
-    checkedAt: now.toISOString(),
-  }
-  // Fence the write to the exact sealed credential read before provider IO so a concurrent
-  // key rotation can never be overwritten with stale grants from the previous key.
-  const { rows: [saved] } = await query.query<Row>(
-    `UPDATE model_api_keys SET daybreak=$3::jsonb,"updatedAt"=now()
-     WHERE id=$1 AND "ownerId"=$2 AND ciphertext=$4 AND iv=$5 AND "keyVersion"=$6
-     RETURNING ${COLUMNS},to_jsonb(model_api_keys)->'daybreak' AS daybreak`,
-    [id, ownerId, JSON.stringify(access), row.ciphertext, row.iv, row.keyVersion],
-  )
-  if (!saved) {
-    const { rows: [current] } = await query.query<Row>(
-      `SELECT ${COLUMNS},to_jsonb(model_api_keys)->'daybreak' AS daybreak FROM model_api_keys WHERE id=$1 AND "ownerId"=$2`,
-      [id, ownerId],
-    )
-    if (!current) throw new WorkspaceError('apiKeyNotFound')
-    return { access: parseDaybreakAccess(current.daybreak) ?? { granted: [] }, key: view(current) }
-  }
-  return { access, key: view(saved) }
+  if (row.provider !== 'openai') return { access: { granted: [], checkedAt: now.toISOString() }, key: view(row) }
+  const access = await discoverDaybreak(openKey(row, options.env), now, options.fetch)
+  const where = sameTarget(ownerId, row)
+  const saved = 'code' in access ? undefined : (await query.query<Row>(
+    `UPDATE model_api_keys SET daybreak=$9::jsonb,"updatedAt"=now() WHERE ${where.sql} RETURNING ${COLUMNS}`,
+    [...where.values, access],
+  )).rows[0]
+  // On failure or a stale write only the current, still-owned credential can supply grants.
+  const key = view(saved ?? await readKey(query, id, ownerId))
+  return { access: key.daybreak ?? { granted: [] }, ...('code' in access && { failure: access.code }), key }
 }
 
 /** The owner removes their key (a workspace's, through its admin). Runs on it stop first. */
-export async function removeApiKey(query: Query, ownerInput: string | ApiKeyOwner, id: string): Promise<{ removed: boolean }> {
-  z.uuid().parse(id)
-  const where = ownedBy(asOwner(ownerInput))
-  const { rowCount: owned } = await query.query(`SELECT 1 FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  if (!owned) return { removed: false }
-  // Runs handed this key stop first; the key is gone for them too.
-  await stopRunsUsingApiKeys(query, { keyId: id })
-  const { rowCount } = await query.query(`DELETE FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  return { removed: Boolean(rowCount) }
+export async function removeApiKey(pool: Pool, owner: ApiKeyOwner, id: string) {
+  const { column, value } = ownedBy(owner)
+  const args = [z.uuid().parse(id), value]
+  const predicate = `id=$1 AND ${column}=$2`
+  return withKeyRunLock(pool, id, 'revoke', async tx => {
+    const owned = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${predicate}`, args)
+    if (!owned.rowCount) return { removed: false }
+    await stopRunsUsingApiKeys(tx, { keyId: id })
+    const deleted = await tx.query(`DELETE FROM model_api_keys WHERE ${predicate}`, args)
+    if (!deleted.rowCount) throw new WorkspaceError('apiKeyNotFound')
+    return { removed: true }
+  })
 }
 
-/** Which owner a key id has, for an action that names a key by id alone. Never the key. */
-export async function apiKeyOwnerOf(query: Query, id: string): Promise<{ ownerId: string | null; workspaceId: string | null } | null> {
-  if (!z.uuid().safeParse(id).success) return null
-  const { rows: [row] } = await query.query<{ ownerId: string | null; workspaceId: string | null }>('SELECT "ownerId","workspaceId"::text AS "workspaceId" FROM model_api_keys WHERE id=$1', [id])
-  return row ?? null
+/** Management needs ownership only. Never expose sealed fields to the action. */
+export async function apiKeyOwnerOf(query: Query, id: string) {
+  if (!uuidOrNull(id)) return null
+  const { rows } = await query.query<Pick<Row, 'ownerId' | 'workspaceId'>>(
+    'SELECT "ownerId","workspaceId" FROM model_api_keys WHERE id=$1', [id])
+  return rows[0] ?? null
 }
 
 /** 订阅额度用完后，自动改用 API Key. On unless the person turned it off. */
 export async function apiKeyPreferences(query: Query, ownerId: string) {
-  const { rows: [row] } = await query.query<{ apiKeyAfterQuota: boolean; apiKeyWebSearch?: boolean }>(
-    `SELECT "apiKeyAfterQuota", ${jsonbFlagIsTrueSql('to_jsonb("user")', 'apiKeyWebSearch')} AS "apiKeyWebSearch" FROM "user" WHERE id=$1`, [ownerId],
+  const { rows: [row] } = await query.query<Pick<ApiKeysPage, 'apiKeyAfterQuota' | 'apiKeyWebSearch'>>(
+    'SELECT "apiKeyAfterQuota","apiKeyWebSearch" FROM "user" WHERE id=$1', [ownerId],
   )
-  return { apiKeyAfterQuota: row?.apiKeyAfterQuota ?? true, apiKeyWebSearch: row?.apiKeyWebSearch === true }
+  return row ?? { apiKeyAfterQuota: true, apiKeyWebSearch: false }
 }
 
 export async function setApiKeyWebSearch(query: Query, ownerId: string, on: boolean) {
@@ -680,60 +318,21 @@ export async function setApiKeyWebSearch(query: Query, ownerId: string, on: bool
 }
 
 export async function apiKeyAfterQuota(query: Query, ownerId: string): Promise<boolean> {
-  const { rows: [row] } = await query.query<{ apiKeyAfterQuota: boolean }>('SELECT "apiKeyAfterQuota" FROM "user" WHERE id=$1', [ownerId])
-  return row?.apiKeyAfterQuota ?? true
+  return (await apiKeyPreferences(query, ownerId)).apiKeyAfterQuota
 }
 export async function setApiKeyAfterQuota(query: Query, ownerId: string, on: boolean) {
   await query.query('UPDATE "user" SET "apiKeyAfterQuota"=$2 WHERE id=$1', [ownerId, z.boolean().parse(on)])
 }
 
 /** A key a person's runs may use in a workspace, as the model picker lists it. */
-export interface UsableApiKey extends ApiKeyView {
-  /** The person's id for their own key; the workspace's id for a workspace key. */
-  ownerId: string
-  /** The person's own key. */
-  mine: boolean
-  /** The workspace's own key (工作区连接), usable by every member there. Optional so older fixtures still type-check. */
-  workspace?: boolean
-  /** Server-discovered speed modes per model id (from the provider's /models capability response). */
-  modelSpeedModes?: Record<string, readonly ModelSpeedMode[]>
-}
+export type UsableApiKey = ReturnType<typeof usableKey>
 
-/**
- * The API keys a person's runs may use in a workspace, in the order of
- * orchestration.md § 2 (like Capy, a person's own keys come first, then the
- * workspace's): the person's own keys, while the team admin switch 团队权限 ›
- * 订阅与 API Key is on, then the workspace's own keys. Never another member's
- * personal key (decision 2026-11-27-1740). The model picker's 「API Key」 group
- * reads this.
- */
-export async function usableApiKeys(query: Query, userId: string, workspaceId: string, selectedKeyId?: string): Promise<UsableApiKey[]> {
-  const found = (await query.query<Row>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS} FROM model_api_keys
-    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''} ORDER BY ("ownerId" IS NULL),"createdAt",id`,
-  [userId, uuidOrNull(workspaceId), ...(selectedKeyId ? [selectedKeyId] : [])])).rows
-  // One after the other: a dispatch reads this on its transaction's client. Only a person's own key needs the switch.
-  const ownAllowed = !found.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
-  const rows = ownAllowed ? found : found.filter(row => row.ownerId !== userId)
-  return rows.map(row => {
-    const modelSpeedModes = parseStoredSpeedModes(row.modelSettings)
-    const mine = row.ownerId === userId
-    return {
-      ...view(row), ownerId: mine ? userId : row.workspaceId!, mine, workspace: !mine,
-      models: row.models.filter(id => modelEnabled(row.modelSettings, id)),
-      ...(modelSpeedModes ? { modelSpeedModes } : {}),
-    }
-  })
-}
-
-async function openKey(query: Query, keyId: string, env: Env, forRun = false) {
-  const { rows: [row] } = await query.query<Row & { ciphertext: string; iv: string; keyVersion: number }>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS},ciphertext,iv,"keyVersion" FROM model_api_keys WHERE id=$1`, [keyId])
-  if (!row) throw new WorkspaceError('apiKeyNotFound')
-  if (forRun && row.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
-  try { return { row, apiKey: openSecret(row, keyAad(row.id, row), env) } } catch (error) {
-    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-    console.error(`[model-api-keys] open_failed id=${row.id}`)
-    throw new WorkspaceError('apiKeyNotFound', { cause: error })
-  }
+/** Never another member's key. The admin switch affects only the person's own
+ * keys. Dispatch reads these sequentially on its transaction's client. */
+export async function usableApiKeys(query: Query, userId: string, workspaceId: string | null, selectedKeyId?: string): Promise<UsableApiKey[]> {
+  const rows = await keyRows(query, userId, uuidOrNull(workspaceId), selectedKeyId)
+  const ownAllowed = !rows.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
+  return rows.filter(row => ownAllowed || row.ownerId !== userId).map(usableKey)
 }
 
 /**
@@ -741,17 +340,16 @@ async function openKey(query: Query, keyId: string, env: Env, forRun = false) {
  * 2026-11-15-2000): the run that may use it was checked at claim
  * (`validateRunApiKey`) and is checked again by its gateway token.
  */
-export async function openGatewayApiKey(query: Query, keyId: string, env: Env = runtimeEnv()) {
-  z.uuid().parse(keyId)
-  const { row, apiKey } = await openKey(query, keyId, env, true)
-  const customHeaders = row.provider === 'custom' ? parseCustomHeaders(row.customHeaders) : undefined
-  return { key: view(row), apiKey, features: parseGatewayFeatures(row.features), ...(customHeaders ? { customHeaders } : {}) }
+export async function openGatewayApiKey(query: Query, keyId: string, env?: Env) {
+  const row = await readKey(query, z.uuid().parse(keyId), null)
+  const key = usableKey(row)
+  return { key, apiKey: openKey(row, env, true), features: key.features ?? {}, customHeaders: key.customHeaders }
 }
 
 /** The owner turns request features off for a provider that rejects them (decision 2026-11-15-2000). */
-export async function setApiKeyFeatures(query: Query, ownerInput: string | ApiKeyOwner, id: string, features: GatewayFeatures): Promise<void> {
+export async function setApiKeyFeatures(query: Query, ownerInput: ApiKeyOwner, id: string, features: GatewayFeatures): Promise<void> {
   z.uuid().parse(id)
-  const where = ownedBy(asOwner(ownerInput))
+  const where = ownedBy(ownerInput)
   const parsed = gatewayFeaturesSchema.parse(features)
   const off = Object.fromEntries(Object.entries(parsed).filter(([, on]) => on === false))
   const { rowCount } = await query.query(`UPDATE model_api_keys SET features=$3::jsonb WHERE id=$1 AND ${where.column}=$2`,
@@ -761,13 +359,6 @@ export async function setApiKeyFeatures(query: Query, ownerInput: string | ApiKe
 
 /** A bot's saved API key model (bot_model_choices), with the Agents its threads can run on (§ 3). */
 export interface BotApiKeyChoice { keyId: string; model: string; harnesses: ApiKeyHarness[] }
-
-export async function botApiKeyChoice(query: Query, scope: { ownerId: string; workspaceId: string }, botId: string | null): Promise<BotApiKeyChoice | undefined> {
-  const { rows: [row] } = await query.query<{ apiKeyId: string; apiKeyModel: string; provider: ApiKeyProvider; protocol: ApiKeyProtocol; responsesApi: boolean; baseUrl: string | null }>(
-    `SELECT c."apiKeyId",c."apiKeyModel",k.provider,k.protocol,k."responsesApi",k."baseUrl" FROM bot_model_choices c JOIN model_api_keys k ON k.id=c."apiKeyId"
-    WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3`, [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'])
-  return row && { keyId: row.apiKeyId, model: row.apiKeyModel, harnesses: gatewayKeyHarnesses(row) }
-}
 
 /**
  * Saves a bot's model as one an API key serves. The key must be usable by
@@ -781,36 +372,40 @@ export async function setBotApiKeyChoice(query: Query, scope: { ownerId: string;
     const { rowCount } = await query.query('SELECT 1 FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, scope.ownerId, scope.workspaceId])
     if (!rowCount) throw new WorkspaceError('botNotFound')
   }
-  const key = (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).find(item => item.id === keyId)
+  const [key] = await usableApiKeys(query, scope.ownerId, scope.workspaceId, keyId)
   if (!key || !apiKeyChatBaseUrl(key) || !key.models.includes(modelName)) throw new WorkspaceError('executionModelUnknown')
   if (key.modelsError === 'invalid') {
     if (!key.mine && !await executionMembersActive(scope.workspaceId, [scope.ownerId, key.ownerId])) throw new WorkspaceError('executionModelUnknown')
     throw new WorkspaceError('apiKeyInvalid')
   }
-  await query.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,NULL,$4,$5)
-    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
-  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName])
+  await query.query(`INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+      "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL,pro=false,
+      daybreak=c.daybreak AND (c."apiKeyId",c."apiKeyModel") IS NOT DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+    WHERE (c."apiKeyId",c."apiKeyModel") IS DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+       OR (c.pro AND NOT $6)`,
+  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName, apiKeyCapabilities(key, modelName).pro === true])
   return { keyId, model: modelName, harnesses: gatewayKeyHarnesses(key) }
 }
 
-/**
- * The key and chat endpoint for one model call of a bot chat frozen on it.
- * Checked on every call, so a deleted key, or leaving the workspace whose key it
- * is, stops the chat instead of switching (§ 2). Throws WorkspaceError('apiKeyNotFound').
- */
-export async function openApiKeyForChat(query: Query, userId: string, workspaceId: string, keyId: string, env: Env = runtimeEnv()): Promise<{ apiKey: string; baseUrl: string; keyOwnerId: string; provider: ApiKeyProvider; protocol: ApiKeyProtocol; customHeaders?: Record<string, string>; modelSpeedModes?: Record<string, readonly ModelSpeedMode[]>; daybreak?: DaybreakAccess }> {
+/** Authorize and open the same credential and endpoint on every bot-chat call.
+ * A deleted key or inactive member stops the chat instead of switching keys. */
+export async function openApiKeyForChat(query: Query, userId: string, workspaceId: string, keyId: string, env?: Env) {
   await assertOrganizationModelProvider(workspaceId, 'api-key')
-  z.uuid().parse(keyId)
-  const [usable] = await usableApiKeys(query, userId, workspaceId, keyId)
-  const baseUrl = usable && apiKeyChatBaseUrl(usable)
-  if (!usable || !baseUrl) throw new WorkspaceError('apiKeyNotFound')
-  // A workspace's key serves its active members only.
-  if (usable.workspace && !await executionMembersActive(workspaceId, [userId])) throw new WorkspaceError('apiKeyNotFound')
-  const { row, apiKey } = await openKey(query, keyId, env, true)
-  const modelSpeedModes = parseStoredSpeedModes(row.modelSettings)
-  const daybreak = parseDaybreakAccess(row.daybreak)
-  const customHeaders = row.provider === 'custom' ? parseCustomHeaders(row.customHeaders) : undefined
-  return { apiKey, baseUrl, keyOwnerId: row.ownerId ?? row.workspaceId!, provider: row.provider, protocol: row.protocol, ...(customHeaders ? { customHeaders } : {}), ...(modelSpeedModes ? { modelSpeedModes } : {}), ...(daybreak ? { daybreak } : {}) }
+  const row = await readKey(query, z.uuid().parse(keyId), { userId, workspaceId })
+  const baseUrl = apiKeyChatBaseUrl(row)
+  const allowed = row.ownerId === userId
+    ? await memberKeysAllowed(query, workspaceId)
+    : await executionMembersActive(workspaceId, [userId])
+  if (!baseUrl || !allowed) throw new WorkspaceError('apiKeyNotFound')
+  const { provider, protocol, responsesApi, modelSpeedModes, modelInfo, customHeaders, daybreak, ownerId } = usableKey(row)
+  return {
+    apiKey: openKey(row, env, true), baseUrl, keyOwnerId: ownerId, provider, protocol, responsesApi,
+    ...(customHeaders ? { customHeaders } : {}),
+    ...(modelSpeedModes ? { modelSpeedModes } : {}),
+    ...(modelInfo ? { modelInfo } : {}),
+    ...(daybreak ? { daybreak } : {}),
+  }
 }
 
 const ACTIVE_RUN = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']
@@ -820,7 +415,7 @@ const ACTIVE_RUN = ['queued', 'preparing', 'running', 'paused', 'waiting_input',
  * machine: the run owner's own key, or the key of the workspace the run is in
  * while the owner is an active member there. Never another member's key.
  */
-export async function validateRunApiKey(query: Query, runId: string, keyId: string): Promise<{ ownerId: string; workspaceId: string | null }> {
+export async function validateRunApiKey(query: Pool, runId: string, keyId: string): Promise<{ ownerId: string; workspaceId: string | null }> {
   z.uuid().parse(runId); z.uuid().parse(keyId)
   const { rows: [run] } = await query.query<{ userId: string; botId: string | null; deviceId: string | null; agentDefinition: WorkerDefinitionSnapshot | null; workspaceId: string | null; status: string; stopRequestedAt: Date | null }>(
     `SELECT r."userId",r."botId",r."deviceId",r."agentDefinition",COALESCE(b."workspaceId"::text,r."workspaceId"::text) AS "workspaceId",r.status,r."stopRequestedAt"
@@ -830,16 +425,21 @@ export async function validateRunApiKey(query: Query, runId: string, keyId: stri
   if (run.agentDefinition && run.agentDefinition.apiKey?.keyId !== keyId) throw new WorkspaceError('apiKeyNotFound')
   try { await revalidateExecutionIdentity(query, run) }
   catch (error) { if (error instanceof ExecutionIdentityError) throw new WorkspaceError('apiKeyNotFound', { cause: error }); throw error }
-  const key = await apiKeyOwnerOf(query, keyId)
-  // A person's own key serves their run in a workspace only while the admin switch allows members' own keys.
-  const own = key?.ownerId === run.userId && await memberKeysAllowed(query, run.workspaceId)
-  const workspaceKey = Boolean(key?.workspaceId && run.workspaceId && key.workspaceId === run.workspaceId && run.agentDefinition?.apiKey
-    && await executionMembersActive(run.workspaceId, [run.userId]))
-  if (!key || (!own && !workspaceKey)) throw new WorkspaceError('apiKeyNotFound')
-  const { rows: [state] } = await query.query<{ modelsError: ApiKeyView['modelsError'] }>(`SELECT to_jsonb(k)->>'modelsError' AS "modelsError" FROM model_api_keys k WHERE id=$1`, [keyId])
-  if (state?.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
-  // Recorded so removing the key stops this run (stopRunsUsingApiKeys).
-  await query.query(`INSERT INTO model_api_key_runs ("runId","keyId","workspaceId") VALUES ($1,$2,$3)
-    ON CONFLICT ("runId") DO UPDATE SET "keyId"=EXCLUDED."keyId","workspaceId"=EXCLUDED."workspaceId"`, [runId, keyId, run.workspaceId])
-  return { ownerId: own ? run.userId : key.workspaceId!, workspaceId: run.workspaceId }
+  // Only a frozen assignment can claim the workspace's key.
+  const workspaceId = run.agentDefinition?.apiKey && run.workspaceId && uuidOrNull(run.workspaceId)
+  const key = await readKey(query, keyId, workspaceId ? { userId: run.userId, workspaceId } : run.userId)
+  const allowed = key.workspaceId
+    ? await executionMembersActive(key.workspaceId, [run.userId])
+    : await memberKeysAllowed(query, run.workspaceId)
+  if (!allowed) throw new WorkspaceError('apiKeyNotFound')
+  const target = sameTarget(key.workspaceId ? { workspaceId: key.workspaceId } : run.userId, key)
+  return withKeyRunLock(query, keyId, 'register', async tx => {
+    const { rows: [current] } = await tx.query<Pick<Row, 'modelsError'>>(
+      `SELECT "modelsError" FROM model_api_keys WHERE ${target.sql} AND provider=$9 FOR SHARE`, [...target.values, key.provider])
+    if (!current) throw new WorkspaceError('apiKeyNotFound')
+    if (current.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
+    await tx.query(`INSERT INTO model_api_key_runs ("runId","keyId","workspaceId") VALUES ($1,$2,$3)
+      ON CONFLICT ("runId") DO UPDATE SET "keyId"=EXCLUDED."keyId","workspaceId"=EXCLUDED."workspaceId"`, [runId, keyId, run.workspaceId])
+    return { ownerId: key.workspaceId ?? run.userId, workspaceId: run.workspaceId }
+  })
 }

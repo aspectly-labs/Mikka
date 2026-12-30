@@ -1,7 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { deviceIsOnline } from './device-presence'
-import type { HarnessInfo } from '@mikka/protocol/harness'
+import { deviceIsOnline, type DevicePresence } from './device-presence'
 
 // Where a dispatch runs when the person named the place (decision
 // 2026-11-01-1330-one-thread-per-task, device targets): one of their own
@@ -14,27 +13,24 @@ import type { HarnessInfo } from '@mikka/protocol/harness'
 export type DispatchTarget = 'cloud' | { deviceId: string }
 
 /** Where a run actually runs, as the dispatch result reports it. */
-export type RunPlacement = { kind: 'device'; deviceId: string; name: string } | { kind: 'cloud' }
+type RunPlacement = { kind: 'device'; deviceId: string; name: string } | { kind: 'cloud' }
 
 type Query = Pick<Pool, 'query'>
 
-/**
- * The person's own computer as a dispatch target: its Agent for the first
- * installed harness it has one for. `notFound`: not theirs, removed, or not a
- * computer a person picks (a cloud thread machine). `unavailable`: theirs, but
- * offline or switched off.
- */
+type DeviceAgent = { id: string; harness: string }
+
+/** Read the named computer and its owner's installed Agents together, in dispatch order. */
 export async function targetDevice(query: Query, userId: string, deviceId: string): Promise<
-  { deviceId: string; name: string; agentId: string; harness: string; model?: string } | { error: 'notFound' } | { error: 'unavailable' }> {
-  const { rows: [device] } = await query.query<{ id: string; name: string; enabled: boolean; sessionOpenedAt: Date | null; sessionClosedAt: Date | null; harnesses: HarnessInfo[] | null }>(
-    `SELECT id,name,enabled,"sessionOpenedAt","sessionClosedAt",harnesses FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL`, [deviceId, userId])
+  { deviceId: string; agents: DeviceAgent[] } | { error: 'notFound' | 'unavailable' }> {
+  const { rows: [device] } = await query.query<DevicePresence & { enabled: boolean; agents: DeviceAgent[] | null }>(
+    `SELECT d.id,d.enabled,d."sessionOpenedAt",d."sessionClosedAt",
+       (SELECT jsonb_agg(jsonb_build_object('id',a.id,'harness',a.harness) ORDER BY a."createdAt",a.id)
+        FROM agents a WHERE a."deviceId"=d.id AND a."userId"=d."ownerId"
+          AND d.harnesses @> jsonb_build_array(jsonb_build_object('harness',a.harness,'installed',true))) AS agents
+     FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d."removedAt" IS NULL`, [deviceId, userId])
   if (!device) return { error: 'notFound' }
-  if (!device.enabled || !deviceIsOnline(device)) return { error: 'unavailable' }
-  for (const info of (device.harnesses ?? []).filter(item => item.installed)) {
-    const { rows: [agent] } = await query.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 ORDER BY "createdAt",id LIMIT 1', [userId, device.id, info.harness])
-    if (agent) return { deviceId: device.id, name: device.name, agentId: agent.id, harness: info.harness, ...(info.defaultModelSlot ?? info.models?.[0] ? { model: info.defaultModelSlot ?? info.models?.[0] } : {}) }
-  }
-  return { error: 'unavailable' }
+  if (!device.enabled || !deviceIsOnline(device) || !device.agents) return { error: 'unavailable' }
+  return { deviceId: device.id, agents: device.agents }
 }
 
 /** Where the run is: the person's computer by name, or the cloud (a Bot computer or a thread machine). */
@@ -53,20 +49,11 @@ export function movesThread(target: DispatchTarget | undefined, placement: RunPl
   return target === 'cloud' ? placement.kind !== 'cloud' : placement.kind !== 'device' || placement.deviceId !== target.deviceId
 }
 
-/**
- * The Agent a run on a named computer uses (fail fast, no default): the named
- * one, else the only installed Agent of the model's harness, else the
- * computer's only installed Agent. Several left: agentRequired. None that fits:
- * agentHarnessMissing.
- */
-export function chooseDeviceAgent(agents: readonly { id: string; harness: string }[], installed: ReadonlySet<string>, agentId?: string, harness?: string):
+/** A named Agent must match the model. Without either choice, only a single harness is unambiguous. */
+export function chooseDeviceAgent(agents: readonly DeviceAgent[], agentId?: string, harness?: string):
   { id: string } | { error: 'agentRequired' | 'agentHarnessMissing' } {
-  const usable = agents.filter(agent => installed.has(agent.harness))
-  if (agentId) {
-    const agent = usable.find(item => item.id === agentId)
-    return agent && (!harness || agent.harness === harness) ? { id: agent.id } : { error: 'agentHarnessMissing' }
-  }
-  const matching = harness ? usable.filter(agent => agent.harness === harness) : usable
-  const harnesses = new Set(matching.map(agent => agent.harness))
-  return harnesses.size === 1 ? { id: matching[0].id } : { error: harnesses.size ? 'agentRequired' : 'agentHarnessMissing' }
+  const agent = agents.find(item => (!agentId || item.id === agentId) && (!harness || item.harness === harness))
+  if (!agent) return { error: 'agentHarnessMissing' }
+  if (!agentId && !harness && agents.some(item => item.harness !== agent.harness)) return { error: 'agentRequired' }
+  return { id: agent.id }
 }

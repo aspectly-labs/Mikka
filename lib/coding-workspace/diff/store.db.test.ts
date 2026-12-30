@@ -491,6 +491,24 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       await assert.rejects(() => resolveRunWorktree(pool, pool, f.who, f.runId, f.repoId), code('workspace_not_found'))
     })
 
+    await t.test('relinking a Thread restores the latest snapshot on that review board', async () => {
+      const f = await fixture(), threadId = randomUUID()
+      const { patchThread } = await import('../../thread-lifecycle-owner')
+      const { tokenWorkspace } = await import('../../tokens/principal')
+      const user = { id: f.person.id, [tokenWorkspace]: f.where.id }
+      await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id) VALUES ($1,$2,$3,$4)`,
+        [threadId, f.where.id, f.person.id, f.taskId])
+      await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, f.runId])
+      const { snapshot } = await capture(f)
+      await patchThread(user, threadId, { taskId: null })
+      assert.equal(await latestDiffSnapshot(pool, await scopeFor(f), 'working'), null)
+      await f.write('alpha.txt', 'a later standalone edit\n')
+      const { snapshot: detached } = await capture(f)
+      await patchThread(user, threadId, { taskId: f.taskId })
+      assert.equal((await latestDiffSnapshot(pool, await scopeFor(f)))?.id, snapshot.id)
+      await assert.rejects(() => read(f, detached.id), code('workspace_snapshot_unavailable'))
+    })
+
     await t.test('identical real Git commits from local and GitHub origins, and distinct PRs, retain separate immutable snapshots', async () => {
       const f = await fixture()
       await git(f.worktree, 'add', '--all'); await git(f.worktree, 'commit', '-qm', 'immutable source provenance fixture')

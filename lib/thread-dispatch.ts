@@ -2,8 +2,8 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from './db/schema'
-import { runListChanged } from './live/lists'
 import type { PoolClient } from 'pg'
+import type { TaskDispatchCommand } from './factory/profile-request'
 import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { db, pool } from '@/lib/db'
@@ -11,9 +11,9 @@ import { readRunChain } from '@/lib/threads/read'
 import { sendOwnedRunMessage } from '@/lib/run-control'
 import { continuationNote } from '@/lib/thread-continuation'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
+import { threadRunModel, type RunModel } from './computer/run-model'
 import { jsonbFlagIsTrueSql } from './primitives/jsonb-predicates'
 import { currentTaskThreadRunSql } from './task-thread-run'
-export { continuationNote } from '@/lib/thread-continuation'
 
 // Ordinary dispatch follows the person's primary thread. Explicit forks and
 // side threads on the same task keep independent execution histories.
@@ -36,32 +36,44 @@ export type ThreadDispatch<R extends { runId: string }> =
   | { thread: 'message'; runId: string; threadId: string; status: 'messageSent' | 'alreadyWorking' }
   | (R & { thread: 'continued'; threadId: string; continuesRunId: string })
 
-/** The latest run of the person's thread on the task, with where it ran. */
+/** Placement and model belong to the same selected run, even when another thread uses its Agent. */
 export type TaskThreadRun = {
   threadId?: string | null
   id: string; status: string; stopRequestedAt: Date | null; agentId: string; deviceRepoId: string | null
   botId: string | null; remoteUrl: string | null; harness: string | null; readOnly: boolean
+  runModel: RunModel | null
   allowLocalRecovery?: boolean
   cloud: { workspaceId: string; botId: string } | null
   stopReason: string | null; error: string | null; summary: string | null; lastReply: string | null
 }
 
 type Query = Pick<PoolClient, 'query'>
+type TaskThreadRow = Omit<TaskThreadRun, 'cloud' | 'runModel'> & {
+  cloudWorkspaceId: string | null
+  cloudBotId: string | null
+  modelDefinition: Parameters<typeof threadRunModel>[0]
+}
 const dialect = new PgDialect()
 
 const TASK_THREAD_RUN_SELECT = `SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
       r.thread_id AS "threadId",r.report->>'summary' AS summary,r."lastReply",d."remoteUrl",
       coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,${jsonbFlagIsTrueSql('r."agentDefinition"', 'readOnly')} AS "readOnly",
       (r."agentDefinition"->>'allowLocalRecovery')='true' AS "allowLocalRecovery",
+      jsonb_build_object(
+        'model',r."agentDefinition"->'model','subscription',r."agentDefinition"->'subscription',
+        'apiKey',r."agentDefinition"->'apiKey','modelDispatch',r."agentDefinition"->'modelDispatch',
+        'agentProfile',r."agentDefinition"->'agentProfile','policyCeiling',r."agentDefinition"->'policyCeiling'
+      ) AS "modelDefinition",
       b."workspaceId" AS "cloudWorkspaceId",b."botId" AS "cloudBotId"
     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
     LEFT JOIN device_repos d ON d.id=r."deviceRepoId"
     LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"`
 
-function mapTaskThreadRun(row: Record<string, unknown> | undefined): TaskThreadRun | null {
+function mapTaskThreadRun(row: TaskThreadRow | undefined): TaskThreadRun | null {
   if (!row) return null
-  const { cloudWorkspaceId, cloudBotId, ...rest } = row
-  return { ...rest, cloud: cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null } as TaskThreadRun
+  const { cloudWorkspaceId, cloudBotId, modelDefinition, ...rest } = row
+  const cloud = cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null
+  return { ...rest, cloud, runModel: threadRunModel(modelDefinition) }
 }
 
 /** Queue adapters return execution coordinates. Read back the committed binding
@@ -71,13 +83,17 @@ export async function admittedThreadId(userId: string, issueId: string, runId: s
     JOIN ${issues} ON ${issues.id}=${agentRuns.issueId} AND ${issues.workspaceId}=${agentRuns.workspaceId}
     WHERE ${agentRuns.id}=${runId} AND ${agentRuns.userId}=${userId} AND ${issues.id}=${issueId}`)
   const { rows: [run] } = await pool.query<{ threadId: string | null }>(statement.sql, statement.params)
-  // Legacy roots remain addressable until the #4066 backfill completes.
-  return run?.threadId ?? runId
+  if (!run?.threadId) throw new ActionFailureError('runNotFound')
+  return run.threadId
 }
+
+/** Only the host's observed primary and its immutable thread binding cross admission. */
+export type ThreadReplacement = { runId: string; threadId: string; rootRunId: string }
+type ReplacementTarget = { remoteUrl: string | null; primary: ThreadReplacement }
 
 /** The newest run this person started on the task (a group chat's run is not a task thread). */
 export async function latestTaskRun(query: Query, userId: string, issueId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r."userId"=$1 AND r."issueId"=$2 AND ${currentTaskThreadRunSql}
     ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [userId, issueId])
   return mapTaskThreadRun(run)
@@ -104,20 +120,17 @@ export async function explicitNewThread(userId: string, botId: string | null, so
 /**
  * The one way a dispatch reaches a task. `start` queues a run the usual way
  * (a new thread, or the thread's next run when `previous` is set); its result
- * must carry the new run's id.
+ * must carry the new run's id. Admission commits the predecessor with the run;
+ * a replay must never rewrite a committed link.
  */
-export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never>(userId: string, issueId: string, input: {
+export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never, M extends { error: string } = never>(userId: string, issueId: string, input: {
   note?: string
   /** Host-bound raw owner turn, never a model-generated dispatch note. */
   sourceEventId?: string
-  /** A host receipt bound this exact Task to the explicit creation command. */
-  creation?: { eventId: string; botId: string; workspaceId: string }
-  /** A browser submission already bound its original target before taking the task lock. */
+  command?: TaskDispatchCommand
+  /** A reply must still target its original run after acquiring the task lock. */
   expectedRunId?: string
-  /** Explicit continuation of a finished side thread (kept separate from the primary task thread). */
-  sideRunId?: string
-  /** Explicit continuation of a finished forked thread (kept separate from the primary task thread). */
-  forkRunId?: string
+  sibling?: { runId: string; relation: 'side' | 'fork' }
   /** A selected model applies only to a newly admitted run. */
   requireContinuation?: boolean
   /** The caller asked for a new thread; it is granted only when `explicit()` says the person asked for it. */
@@ -125,64 +138,74 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   /** The dispatch names another place than where the thread ran: moving a thread is a new thread, granted the same way. */
   moves?: (previous: TaskThreadRun) => Promise<boolean>
   explicit?: () => Promise<boolean>
-  /** `replaces`: the thread a new thread replaces, so it can keep that thread's repository when none is named. */
-  start: (previous: TaskThreadRun | null, note: string | undefined, replaces?: TaskThreadRun) => Promise<R | E>
-}): Promise<ThreadDispatch<R> | E> {
+  /** Check the selected thread after receipt replay, before starting a run or sending a message. */
+  checkModel?: (previous: TaskThreadRun | null, working: boolean) => Promise<M | undefined>
+  start: (previous: TaskThreadRun | null, note: string | undefined, replaces?: ReplacementTarget) => Promise<R | E>
+}): Promise<ThreadDispatch<R> | E | M> {
   // An error the caller can act on (no machine, say) queued nothing; it goes back as it is.
   const queued = (result: R | E): result is R => 'runId' in result && typeof result.runId === 'string'
-  return withTaskDispatchLock(userId, issueId, async () => {
-    if (input.creation) {
-      const { eventId, botId, workspaceId } = input.creation
-      // The Factory event and its physical Run commit together. Replaying the
-      // human turn after completion must not start a continuation or send a note.
-      const replay = dialect.sqlToQuery(sql`SELECT r.id, r.thread_id AS "threadId" FROM factory_tasks t
-        JOIN factory_events e ON e."taskId"=t.id AND e.request->>'sourceEventId'=${eventId}
-        JOIN ${agentRuns} r ON r.id::text=e.result->>'runId' AND r."userId"=t."userId"
-          AND r."issueId"=t."issueId" AND r."workspaceId"=t."workspaceId"
-        WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} AND t."workspaceId"=${workspaceId}
-        ORDER BY r."createdAt",r.id LIMIT 1`)
-      const prior = await pool.query<{ id: string; threadId: string | null }>(replay.sql, replay.params)
-      if (prior.rows[0]) {
-        const runId = prior.rows[0].id
-        if (prior.rows[0].threadId) return { thread: 'existing' as const, runId, threadId: prior.rows[0].threadId }
-        const chain = await readRunChain(pool, userId, runId)
-        return { thread: 'existing' as const, runId, threadId: chain?.rootRunId ?? runId }
-      }
+  let pending: string | undefined
+  const root = async (replaces?: ReplacementTarget) => {
+    const refusal = await input.checkModel?.(null, false)
+    if (refusal) return refusal
+    const result = await input.start(null, input.note, replaces)
+    if (!queued(result)) return result
+    const threadId = await admittedThreadId(userId, issueId, result.runId)
+    if ('replayed' in result && result.replayed) {
+      if ('pending' in result && result.pending) pending = result.runId
+      return { thread: 'existing' as const, runId: result.runId, threadId }
     }
-    const previous = input.sideRunId
-      ? await readRelationTaskRun(pool, userId, issueId, input.sideRunId, 'side')
-      : input.forkRunId
-        ? await readRelationTaskRun(pool, userId, issueId, input.forkRunId, 'fork')
-        : await latestTaskRun(pool, userId, issueId)
+    return { ...result, thread: 'new' as const, threadId, ...(replaces ? { replacedThreadId: replaces.primary.threadId } : {}) }
+  }
+  const current = () => input.sibling
+    ? readRelationTaskRun(pool, userId, issueId, input.sibling.runId, input.sibling.relation)
+    : latestTaskRun(pool, userId, issueId)
+  const replay = async () => {
+    if (!input.command) return
+    const { factoryDispatchReceipt } = await import('./factory/task-dispatch')
+    const prior = await factoryDispatchReceipt(pool, userId, issueId, input.command.botId, input.command)
+    if (prior?.pending) pending = prior.runId
+    if (prior?.threadId) return { thread: 'existing' as const, runId: prior.runId, threadId: prior.threadId }
+  }
+  const result = await withTaskDispatchLock(userId, issueId, async () => {
+    const prior = await replay()
+    if (prior) return prior
+    const previous = await current()
     if (input.expectedRunId && previous?.id !== input.expectedRunId) throw new ActionFailureError('threadReplaced')
-    if (!previous) {
-      const result = await input.start(null, input.note)
-      return queued(result) ? { ...result, thread: 'new' as const, threadId: await admittedThreadId(userId, issueId, result.runId) } : result
+    if (!previous) return root()
+    const threadId = previous.threadId
+    if (!threadId) throw new ActionFailureError('threadCannotContinue')
+    const explicit = input.explicit
+    if (!explicit || !(input.newThread || input.moves)) return follow(previous, threadId)
+    // Release the task lock for repository lookup, the owner's decision and
+    // placement. Admission takes it again before changing the observed primary.
+    return async () => {
+      const moves = await input.moves?.(previous)
+      const replace = (input.newThread || moves) && await explicit()
+      const resolved = await withTaskDispatchLock(userId, issueId, async () => {
+        const prior = await replay()
+        if (prior) return prior
+        const latest = await current()
+        if (latest?.id !== previous.id || latest.threadId !== threadId) throw new ActionFailureError('threadReplaced')
+        if (!replace) return follow(latest, threadId)
+      })
+      if (resolved) return resolved
+      const chain = await readRunChain(pool, userId, previous.id)
+      if (chain?.threadId !== threadId) throw new ActionFailureError('threadCannotContinue')
+      return root({ remoteUrl: previous.remoteUrl, primary: { runId: previous.id, threadId, rootRunId: chain.rootRunId } })
     }
-    const chain = previous.threadId ? null : await readRunChain(pool, userId, previous.id)
-    const threadId = previous.threadId ?? chain?.rootRunId ?? previous.id
+  })
+  const outcome = typeof result === 'function' ? await result() : result
+  if (pending && input.command) await (await import('./run-leases')).startThreadMachine(
+    { userId, workspaceId: input.command.workspaceId }, pending, true, 'factoryPending')
+  return outcome
+
+  async function follow(previous: TaskThreadRun, threadId: string) {
     const working = UNFINISHED_RUN_STATUSES.some(status => status === previous.status)
-    // A move is judged even when the caller asked for a new thread: the person naming the other place is what grants it.
-    const moves = await input.moves?.(previous) ?? false
-    const wantsNew = input.newThread || moves
-    if (wantsNew && await (input.explicit?.() ?? Promise.resolve(false))) {
-      // The old thread stops; one thread works on a task at a time.
-      if (working) {
-        if (input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
-        // A previous epoch may already have requested this stop. Queued runs
-        // still need the canonical stop to finish; a flag alone is not an ack.
-        try { await (await import('@/lib/agent-runs')).requestRunStop(userId, previous.id) }
-        catch (error) { if (!(error instanceof ActionFailureError && error.code === 'runChainEnded')) throw error }
-      }
-      const result = await input.start(null, input.note, previous)
-      if (!queued(result)) return result
-      const rootRunId = (chain ?? await readRunChain(pool, userId, previous.id))?.rootRunId ?? previous.id
-      const replaced = await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "threadReplacedBy"=${result.runId}::uuid,"updatedAt"=now() WHERE id=${rootRunId}::uuid AND "userId"=${userId} RETURNING id`)
-      if (replaced.rowCount) { await runListChanged(db, rootRunId); await runChanged(db, rootRunId) }
-      return { ...result, thread: 'new' as const, threadId: await admittedThreadId(userId, issueId, result.runId), replacedThreadId: threadId }
-    }
+    if (working && input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
+    const refusal = await input.checkModel?.(previous, working)
+    if (refusal) return refusal
     if (working) {
-      if (input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
       // Stopping: its next run would race it for the worktree. The person can send again once it has stopped.
       if (previous.stopRequestedAt) throw new ActionFailureError('threadStopping')
       if (!input.note?.trim()) return { thread: 'message' as const, runId: previous.id, threadId, status: 'alreadyWorking' as const }
@@ -192,28 +215,21 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
     }
     const result = await input.start(previous, continuationNote(input.note, previous))
     if (!queued(result)) return result
-    const independentRelation = input.sideRunId ? 'side' : input.forkRunId ? 'fork' : null
-    const continued = independentRelation
-      ? await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "continuesRunId"=${previous.id}::uuid,"threadRelation"=${independentRelation},"updatedAt"=now() WHERE id=${result.runId}::uuid AND "userId"=${userId} AND id<>${previous.id}::uuid RETURNING id`)
-      : await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "continuesRunId"=${previous.id}::uuid,"updatedAt"=now() WHERE id=${result.runId}::uuid AND "userId"=${userId} AND id<>${previous.id}::uuid RETURNING id`)
-    if (continued.rowCount) { await runListChanged(db, result.runId); await runChanged(db, result.runId) }
     return { ...result, thread: 'continued' as const, threadId, continuesRunId: previous.id }
-  })
+  }
 }
 
 /** Read one owned run's placement/context for non-destructive Fork without touching the Task's primary thread. */
 export async function readTaskThreadRun(query: Query, userId: string, runId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r.id=$2 AND r."userId"=$1 AND r.kind<>'group_chat' AND r."deletedAt" IS NULL
     LIMIT 1`, [userId, runId])
   return mapTaskThreadRun(run)
 }
 
 async function readRelationTaskRun(query: Query, userId: string, issueId: string, runId: string, relation: 'side' | 'fork'): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r.id=$3 AND r."userId"=$1 AND r."issueId"=$2 AND r.kind<>'group_chat' AND r."threadRelation"=$4 AND r."deletedAt" IS NULL
     LIMIT 1`, [userId, issueId, runId, relation])
   return mapTaskThreadRun(run)
 }
-
-import { runChanged } from './live/panels'

@@ -155,16 +155,22 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
 
   // Invalid states: failed, blocked, running, or cancelled answer tasks must NEVER report completed/answered.
   const failedAnswer = publicFactoryState({ stage: 'execute', status: 'failed' }, { answered: true, outcome: 'answer', finishedAt: now });
-  assert.equal(failedAnswer.stage, 'implement');
+  assert.equal(failedAnswer.stage, 'triage');
   assert.equal(failedAnswer.completion, undefined);
   assert.equal(failedAnswer.needsYou?.kind, 'failed');
   assert.equal(failedAnswer.workStatus, 'blocked');
 
   const runningAnswer = publicFactoryState({ stage: 'execute', status: 'running' }, { answered: true, outcome: 'answer', createdAt: now });
-  assert.equal(runningAnswer.stage, 'implement');
+  assert.equal(runningAnswer.stage, 'triage');
   assert.equal(runningAnswer.completion, undefined);
   assert.equal(runningAnswer.needsYou, undefined);
   assert.equal(runningAnswer.workStatus, 'working');
+
+  const blocked = publicFactoryState({ stage: 'execute', status: 'blocked', route: { outcome: 'answer' } }, { finishedAt: now });
+  assert.deepEqual(blocked, { stage: 'triage', needsYou: { kind: 'blocked', since: now }, workStatus: 'blocked' });
+  for (const outcome of ['pull_request', 'deliverable', 'detect'] as const) {
+    assert.deepEqual(publicFactoryState({ stage: 'execute', status: 'running' }, { outcome }), { stage: 'implement', workStatus: 'working' });
+  }
 
   const cancelledAnswer = publicFactoryState({ stage: 'execute', status: 'cancelled' }, { answered: true, outcome: 'answer', finishedAt: now });
   assert.equal(cancelledAnswer.stage, 'cancelled');

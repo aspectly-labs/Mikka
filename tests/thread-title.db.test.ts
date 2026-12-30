@@ -1,3 +1,4 @@
+import { seedBoundBot } from './support/workspace-admin-db'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -34,7 +35,7 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     workspacePool = (await import('../lib/workspace-db')).workspacePool
     const { groupDirectory } = await import('../lib/group-conversations-directory')
     const { handleGroup } = await import('../lib/group-conversations-store')
-    const { conversationDirectory, conversationSidebar } = await import('../lib/conversation-directory')
+    const { conversationDirectory } = await import('../lib/conversation-directory')
     const { conversationOrganization } = await import('../lib/conversation-organization')
     const { nameThread, renameThreadTitle } = await import('../lib/thread-title-server')
     const { savePreferences } = await import('../lib/preferences')
@@ -48,11 +49,22 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     const issueId = randomUUID()
     await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,'owner',$2,'修复登录后的工作区前缀和查询参数丢失问题并补充回归测试','{"type":"doc"}','doing','normal')`, [issueId, workspaceId])
     const asked = '排查登录回调里丢失的 workspace 前缀\n补上回归测试'
-    const run = async (extra: { id?: string; continues?: string; prompt?: string; finished?: boolean } = {}) => {
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const { admitWorkThread } = await import('../lib/threads/store')
+    const db = drizzle(pool)
+    const run = async (extra: {
+      id?: string; continues?: string; prompt?: string; finished?: boolean
+      standalone?: boolean; botId?: string; kind?: 'acceptance' | 'group_chat'
+    } = {}) => {
       const id = extra.id ?? randomUUID(), prompt = extra.prompt ?? asked
-      await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength","continuesRunId",report,"finishedAt")
-        VALUES ($1,'owner',$2,$3,$4,$5,$6,0,$7,$8,$9,$10)`, [id, workspaceId, issueId, agentId, extra.finished ? 'succeeded' : 'running', prompt, prompt.length, extra.continues ?? null,
-        extra.finished ? JSON.stringify({ summary: 'Restored the workspace prefix in the callback' }) : null, extra.finished ? new Date() : null])
+      const task = extra.standalone || extra.kind === 'group_chat' ? null : issueId
+      const threadId = extra.kind === 'group_chat' ? null : extra.continues
+        ? (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [extra.continues])).rows[0].thread_id
+        : await admitWorkThread(db, { workspaceId, ownerId: 'owner', issueId: task, botId: extra.botId ?? null, environmentId: null })
+      await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength","continuesRunId",report,"finishedAt",thread_id,"botId",kind)
+        VALUES ($1,'owner',$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11,$12,$13)`, [id, workspaceId, task, agentId, extra.finished ? 'succeeded' : 'running', prompt, prompt.length, extra.continues ?? null,
+        extra.finished ? JSON.stringify({ summary: 'Restored the workspace prefix in the callback' }) : null, extra.finished ? new Date() : null,
+        threadId, extra.botId ?? null, extra.kind ?? 'implement'])
       return id
     }
     const stored = async (id: string) => (await pool.query<{ title: string | null; titleSource: string | null }>('SELECT title, "titleSource" FROM agent_runs WHERE id=$1', [id])).rows[0]
@@ -154,24 +166,26 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual(await organize(third, 'archived', false), { archived: false, pinned: true })
     assert.deepEqual(await organize(second, 'pinned', false), { archived: false, pinned: false })
 
-    const unlinked = await run({ prompt: 'Needle question' })
-    await pool.query(`UPDATE agent_runs SET "issueId"=NULL, "createdAt"=now()-interval '60 days' WHERE id=$1`, [unlinked])
-    const botId=randomUUID(), directoryOtherBot=randomUUID()
-    for (const id of [botId,directoryOtherBot]) await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1::uuid,'owner',$2,$3)`,[id,workspaceId,'QA '+id])
+    const unlinked = await run({ prompt: 'Needle question', standalone: true })
+    await pool.query(`UPDATE agent_runs SET "createdAt"=now()-interval '60 days' WHERE id=$1`, [unlinked])
+    const botId = await seedBoundBot(pool, workspaceId, 'owner')
+    const directoryOtherBot = await seedBoundBot(pool, workspaceId, 'owner')
     const historical=Array.from({length:50},()=>randomUUID())
-    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId",status,prompt,"createdAt","updatedAt")
-      SELECT id,'owner',$2,$3,$4,CASE n WHEN 3 THEN 'waiting_input' WHEN 4 THEN 'running' ELSE 'succeeded' END,
-        'sidebar '||n,now()-n*interval '1 day',now()-n*interval '1 day'
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id)
+      SELECT input.id,$2,'owner',b.id,b."environmentId" FROM unnest($1::uuid[]) input(id) JOIN bots b ON b.id=$3`, [historical, workspaceId, botId])
+    await pool.query(`INSERT INTO agent_runs(thread_id,id,"userId","workspaceId","agentId","botId",status,prompt,"createdAt","updatedAt")
+      SELECT id,id,'owner',$2,$3,$4,CASE n WHEN 3 THEN 'waiting_input' WHEN 4 THEN 'running' ELSE 'succeeded' END,
+        'history '||n,now()-n*interval '1 day',now()-n*interval '1 day'
       FROM unnest($1::uuid[]) WITH ORDINALITY input(id,n)`,[historical,workspaceId,agentId,botId])
-    // The old pin, an explicit question and a live Run outrank newer idle rows.
+    // Pins come first, then activity time regardless of work state.
     await organize(historical[48],'pinned',true)
     await organize(historical[0],'archived',true)
-    const sidebar=async()=> (await conversationSidebar(pool,'owner',workspaceId))[botId]
-    const firstPage=await sidebar()
-    assert.equal(firstPage.items.length,8); assert.equal(firstPage.more,true)
-    assert.deepEqual(firstPage.items.slice(0,3).map(row=>row.id),[historical[48],historical[2],historical[3]])
-    assert.ok(!firstPage.items.some(row=>row.id===historical[0]))
-    const filtered=async(archived=false)=>(await conversationDirectory(pool,'owner',workspaceId,{botId,archived})).items
+    const filtered = async (archived = false) => (await conversationDirectory(pool, 'owner', workspaceId, { botId, archived })).items
+    const firstPage = await filtered()
+    assert.deepEqual(firstPage.slice(0, 4).map(row => [row.id, row.state]), [
+      [historical[48], 'idle'], [historical[1], 'idle'], [historical[2], 'waiting'], [historical[3], 'working'],
+    ])
+    assert.ok(!firstPage.some(row => row.id === historical[0]))
     assert.ok((await filtered(true)).some(row=>row.id===historical[49]),'a 50-day idle row is automatically archived')
     assert.equal((await conversationOrganization(pool,'owner',workspaceId,historical[49]))?.archived,true)
     await organize(historical[49],'archived',false)
@@ -179,7 +193,8 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     // The real preference writer mirrors the typed setting consumed by the directory.
     await savePreferences('owner', { archiveIdleAfterDays: 0 })
     assert.equal((await filtered()).length,49,'off keeps all 49 manually unarchived rows')
-    assert.equal((await conversationDirectory(pool,'owner',workspaceId,{botId:directoryOtherBot})).items.length,0)
+    const otherThreads = async () => (await conversationDirectory(pool, 'owner', workspaceId, { botId: directoryOtherBot })).items.map(row => row.id)
+    assert.deepEqual(await otherThreads(), [])
     // 查看运行: the directory narrows to the threads of tasks one automation's runs made.
     const automation=randomUUID(), otherAutomation=randomUUID()
     for (const id of [automation,otherAutomation]) await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,request_origin,definition,request_definition,status)
@@ -191,17 +206,14 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual(await ofAutomation(otherAutomation),[])
     await pool.query('DELETE FROM user_schedules WHERE id=$1',[automation])
     assert.equal((await pool.query('SELECT source_schedule_id FROM issues WHERE id=$1',[issueId])).rows[0].source_schedule_id,null,'a deleted automation leaves its task unlinked')
-    assert.deepEqual(await conversationSidebar(pool,'other',workspaceId),{})
-    const check = await run({ finished: true })
-    await pool.query(`UPDATE agent_runs SET "botId"=$2, kind='acceptance' WHERE id=$1`, [check, directoryOtherBot])
-    const nested = async () => (await conversationSidebar(pool, 'owner', workspaceId, directoryOtherBot, { nestChecks: true }))[directoryOtherBot].items.map(row => row.id)
-    assert.deepEqual(await nested(), [check])
-    const main = await run()
-    await pool.query(`UPDATE agent_runs SET "botId"=$2 WHERE id=$1`, [main, directoryOtherBot])
-    assert.deepEqual(await nested(), [main])
-    assert.ok((await conversationSidebar(pool, 'owner', workspaceId, directoryOtherBot))[directoryOtherBot].items.some(row => row.id === check))
+    assert.deepEqual((await conversationDirectory(pool, 'other', workspaceId, { botId })).items, [])
+    const check = await run({ finished: true, botId: directoryOtherBot, kind: 'acceptance' })
+    assert.deepEqual(await otherThreads(), [check])
+    const main = await run({ botId: directoryOtherBot })
+    assert.deepEqual(new Set(await otherThreads()), new Set([check, main]))
     await savePreferences('owner', { archiveIdleAfterDays: 3 })
-    assert.equal((await sidebar()).more,false,'three days hides old idle work but preserves pinned/live/restored rows')
+    assert.deepEqual(new Set((await filtered()).map(row => row.id)), new Set([historical[48], historical[1], historical[2], historical[3], historical[49]]),
+      'three days keeps only pinned, recent, live and restored rows')
     await savePreferences('owner', { archiveIdleAfterDays: 30 })
     const search = { search: 'needle' }
     const runUnread = async () => {
@@ -262,13 +274,15 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual((history.body as { messages: { body: string }[] }).messages.map(row => row.body), ['Keep this first message'])
     assert.equal((await groupApi({ id, method: 'GET', resource: 'messages', userId: 'other' })).status, 404)
     assert.equal((await pool.query(`SELECT count(*)::int AS count FROM group_turns WHERE "conversationId"=$1 AND status='queued'`, [id])).rows[0].count, 1)
+    const active = await run({ prompt: 'Named independent chat', kind: 'group_chat' })
+    await pool.query('UPDATE group_turns SET "activeRunId"=$1 WHERE "conversationId"=$2', [active, id])
     const named = { search: 'independent chat' }
     const namedPage = await conversationDirectory(pool, 'owner', workspaceId, named)
     assert.deepEqual(new Set(namedPage.items.map(row => row.id)), new Set([id, multiId]))
+    assert.equal(namedPage.items.find(row => row.id === id)?.state, 'working')
     assert.ok(namedPage.items.every(row => row.kind === 'chat' && row.issueId === null))
-    assert.deepEqual((await conversationDirectory(pool, 'owner', workspaceId, { ...named, botId: secondBot })).items.map(row => row.id), [multiId])
-    assert.deepEqual((await conversationSidebar(pool, 'owner', workspaceId))[secondBot].items.map(row => [row.kind, row.id]), [['chat', multiId]])
-    assert.equal((await conversationSidebar(pool, 'other', workspaceId))[bot], undefined)
+    assert.deepEqual((await conversationDirectory(pool, 'owner', workspaceId, { ...named, botId: secondBot })).items.map(row => [row.kind, row.id]), [['chat', multiId]])
+    assert.deepEqual((await conversationDirectory(pool, 'other', workspaceId, { botId: bot })).items, [])
     assert.deepEqual((await conversationDirectory(pool, 'other', workspaceId, named)).items, [])
     assert.deepEqual((await conversationDirectory(pool, 'owner', foreignWorkspace, named)).items, [])
     const { standaloneOrganization, renameStandalone, regenerateStandalone } = await import('@/lib/standalone-chat-controls')
@@ -296,12 +310,13 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual(await regenerateStandalone(pool, id, 'owner', workspaceId, async () => null), { title: 'Manual chat', regenerated: false })
     assert.equal(await regenerateStandalone(pool, id, 'other', workspaceId, async () => { throw Error('unauthorized model call') }), null)
 
-    // A member's existing group receipt and explicit unread mark also appear in both conversation surfaces.
+    // The directory respects the member's group receipt and explicit unread mark.
     const chatUnread = async () => (await conversationDirectory(pool, 'owner', workspaceId, {search: 'Manual chat'})).items[0].unread
     assert.equal(await chatUnread(), false, 'the owner authored the only message')
     await pool.query(`INSERT INTO chat_preferences ("userId","chatKey","markedUnread") VALUES ('owner',$1,true)`, [id])
     assert.equal(await chatUnread(), true)
-    assert.equal((await conversationSidebar(pool,'owner',workspaceId))[bot].items.find(row => row.id === id)?.unread, true)
+    const byBot = async () => (await conversationDirectory(pool, 'owner', workspaceId, { botId: bot })).items.find(row => row.id === id)
+    assert.equal((await byBot())?.unread, true)
     await pool.query(`UPDATE chat_preferences SET "markedUnread"=false WHERE "userId"='owner' AND "chatKey"=$1`, [id])
 
     // Both storage kinds use one page boundary even when activity timestamps coincide.
@@ -327,21 +342,20 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.equal(cursorKind, 'run')
     assert.deepEqual((await conversationDirectory(pool, 'owner', workspaceId, { ...mixedInput, cursor: legacyCursor })).items, [],
       'a cursor sent by a previous client preserves the old exclusive UUID boundary')
-    // The sidebar, header and archive filter use the same idle clock for a named chat.
+    // The header and the Bot-filtered directory use the same idle clock for a named chat.
     await savePreferences('owner', { archiveIdleAfterDays: 3 })
     await pool.query(`UPDATE conversations SET "createdAt"=now()-interval '10 days',"conversationRestoredAt"=NULL WHERE id=$1`, [id])
     await pool.query(`UPDATE conversation_messages SET "createdAt"=now()-interval '10 days' WHERE "conversationId"=$1`, [id])
     await pool.query(`UPDATE group_turns SET status='complete' WHERE "conversationId"=$1`, [id])
-    const visibleInSidebar = async () => (await conversationSidebar(pool,'owner',workspaceId))[bot]?.items.some(row => row.id === id) ?? false
     assert.deepEqual(await standaloneOrganization(pool,id,'owner',workspaceId), {archived:true,pinned:false})
-    assert.equal(await visibleInSidebar(), false)
+    assert.equal(await byBot(), undefined)
     assert.deepEqual(await change('pinned',true), {archived:false,pinned:true})
-    assert.equal(await visibleInSidebar(), true)
+    assert.ok(await byBot())
     assert.deepEqual(await change('archived',true), {archived:true,pinned:true})
-    assert.equal(await visibleInSidebar(), false)
+    assert.equal(await byBot(), undefined)
     assert.deepEqual(await change('archived',false), {archived:false,pinned:true})
     assert.deepEqual(await change('pinned',false), {archived:false,pinned:false})
-    assert.equal(await visibleInSidebar(), true)
+    assert.ok(await byBot())
 
 
     assert.deepEqual((await pool.query(`SELECT "botId" FROM coordinator_bots WHERE "ownerId"='owner' AND "workspaceId"=$1`, [workspaceId])).rows, [{ botId: bot }])

@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Daemon } from '../src/main'
-import { MemoryServer } from '../src/server-link'
-import { NoSandbox } from '../src/agents/sandbox'
+import { MemoryServer } from './memory-server'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { makeRepo } from './helpers'
 import { createLogger } from '../src/log'
@@ -46,7 +45,7 @@ link.prepareRunToolApproval=async(assignment,signal,check)=>{
 }
 const runId=server.queueRun(device,{issueId:randomUUID(),repoId,baseBranch:'main',harness:'codex',prompt:'COMPUTER_CONFIG_TEST',localComputer:authority,policy:{...defaultRunPolicy(),permissions:{...defaultRunPolicy().permissions,computer_use:'allow'}}})
 let endpoint = ''
-const daemon=await new Daemon({dataDir:join(root,'daemon'),flavor:'dev',link,credential:'synthetic',agentSandbox:new NoSandbox(),harnesses:[{harness:'codex',installed:true,version:'fixture'}],harnessBinaries:{codex:resolve('test/fakes/fake-codex.mjs')},quotaSource:null,log:createLogger({level:'silent'})}).start()
+const daemon=await new Daemon({dataDir:join(root,'daemon'),flavor:'dev',link,credential:'synthetic',harnesses:[{harness:'codex',installed:true,version:'fixture'}],harnessBinaries:{codex:resolve('test/fakes/fake-codex.mjs')},quotaSource:null,log:createLogger({level:'silent'})}).start()
 try {
  await daemon.syncWithServer()
  let text=''

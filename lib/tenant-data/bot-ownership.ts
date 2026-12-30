@@ -3,7 +3,8 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
-import { agentRuns, bots, issues, coordinatorMessages } from '../db/schema'
+import { agentRuns, agents, bots, deviceRepos, devices, issues, coordinatorMessages, threads } from '../db/schema'
+import type { DispatchTaskIntent } from '../task-create-command'
 
 type Query = Pick<PoolClient, 'query'>
 type Actor = {userId: string; workspaceId: string}
@@ -33,11 +34,50 @@ export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: str
   return bot
 }
 
+export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string}, eventId: string) {
+  const { rows: [event] } = await rows<{
+    payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
+    system: boolean; deliveredAt: Date | null; issueId: string | null; activeBot: boolean
+    commandIssueId: string | null; defaultAgent: typeof bots.$inferSelect.defaultAgent
+  }>(q, sql`SELECT e.payload,e.kind<>'user_message' AS system,e."deliveredAt",e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent",b.id IS NOT NULL AS "activeBot"
+    FROM coordinator_events e
+    LEFT JOIN ${bots} b ON b.id=e."botId" AND b."ownerId"=e."userId" AND b."workspaceId"=${scope.workspaceId} AND b."archivedAt" IS NULL
+    LEFT JOIN task_creation_receipts c ON c."taskId"=e."issueId" AND c."userId"=e."userId" AND c."workspaceId"=b."workspaceId"
+      AND c."requestId"::text=e.payload->>'taskCreationRequestId' AND e."deliveredAt" IS NOT NULL AND e.kind='user_message'
+      AND c.fingerprint=encode(sha256(convert_to(((e.payload->'taskCommand') ||
+        jsonb_build_object('sourceEventId',e.id,'botId',e."botId"))::text,'UTF8')),'hex')
+    WHERE e.id=${eventId} AND e."userId"=${scope.ownerId} AND e."botId"=${scope.botId}`)
+  return event
+}
+
 export function readDefaultBot(q: Query, actor: Actor) {
   return rows<{botId: string}>(q, sql`SELECT b.id AS "botId" FROM ${bots} b
     LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"
     WHERE b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND b."archivedAt" IS NULL
     ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`)
+}
+
+/** Continuations need an existing Agent before registration may move it to a replacement device. */
+export async function readBotRuntimeAgent(q: Query, actor: Actor, botId: string, harness: string) {
+  const { rows: [runtime] } = await rows<{agentId: string}>(q, sql`SELECT r."agentId" FROM bot_cloud_runtimes r
+    JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."ownerId" AND a.harness=r.harness
+    WHERE r."botId"=${botId} AND r."ownerId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND r.harness=${harness}`)
+  return runtime?.agentId
+}
+
+export async function readBotTaskRuntime(q: Query, actor: Actor, botId: string, harness: string) {
+  const { rows: [runtime] } = await rows<{
+    botId: string; harness: 'codex' | 'claude_code'; agentId: string; deviceId: string; repoId: string | null
+  }>(q, sql`SELECT r."botId",r.harness,r."agentId",d.id AS "deviceId",repo.id AS "repoId" FROM bot_cloud_runtimes r
+    JOIN ${bots} b ON b.id=r."botId" AND b."ownerId"=r."ownerId" AND b."workspaceId"=r."workspaceId" AND b."archivedAt" IS NULL
+    JOIN bot_desktops desktop ON desktop."botId"=b.id AND desktop."ownerId"=b."ownerId" AND desktop."workspaceId"=b."workspaceId"
+    JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."ownerId" AND a.harness=r.harness
+    JOIN cloud_machines m ON m."deviceId"=a."deviceId" AND m."ownerId"=r."ownerId" AND m."workspaceId"=r."workspaceId"
+    JOIN ${devices} d ON d.id=m."deviceId" AND d."ownerId"=r."ownerId" AND d.kind='cloud' AND d.enabled=true
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."repoId" AND repo."userId"=r."ownerId" AND repo."deviceId"=d.id
+    WHERE r."botId"=${botId} AND r."ownerId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND (${harness}::text='auto' OR r.harness=${harness}) ORDER BY r.harness LIMIT 1`)
+  return runtime
 }
 
 export function lockFreshBotOrRootThreadVisibility(q: Query, actor: Actor, resource: {kind: 'bot' | 'thread'; id: string}) {
@@ -64,15 +104,23 @@ export function lockRunsKeptAfterDeletion(q: Query, userId: string, solo: string
      order by r.id for update of r`)
 }
 
-export function readProjectedBotOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {
-  return rows<T>(q, sql`SELECT e.id AS "sourceId",e.kind,e.tier,e."runId",e."issueId",
-      jsonb_build_object('telegram', e.payload->'telegram', 'verificationCode', e.payload#>'{assessment,verificationCode}') AS payload,m.message,
+// Detach the account before owner-based deletion can cascade into retained work.
+export function releaseRetainedWorkThreads(q: Query, userId: string, runIds: string[]) {
+  return rows(q, sql`UPDATE ${threads} t SET owner_id=NULL, title=NULL
+    FROM ${agentRuns} r WHERE r.id=ANY(${sql.param(runIds)}::uuid[]) AND r.kind<>'group_chat'
+      AND r.thread_id=t.id AND r."workspaceId"=t.workspace_id AND r."userId"=t.owner_id
+      AND t.owner_id=${userId} AND t.kind='work'`)
+}
+
+export function readProjectedTelegramOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {
+  return rows<T>(q, sql`SELECT e.id AS "sourceId",e."issueId",
+      e.payload->'telegram' AS telegram,m.message,
       i."userId" AS "issueOwner",i."workspaceId" AS "issueWorkspace",i."ownershipState",
       jsonb_build_object('type', 'doc', 'attrs', i.content->'attrs') AS "issueContent"
       FROM eve_sessions s JOIN ${bots} b ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
       JOIN eve_turn_sources t ON t.session_id=s.session_id AND t.turn_id=${input.turnId}
       JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=s.owner_id AND e."botId"=s.bot_id AND e."deliveredAt" IS NOT NULL
-        AND e.payload->>'source' IS DISTINCT FROM 'schedule_due'
+        AND e.kind='user_message' AND e.payload->'telegram' IS NOT NULL AND e.payload->>'source' IS DISTINCT FROM 'schedule_due'
       JOIN eve_projection_receipts p ON p.session_id=s.session_id AND p.event_key=t.turn_id
       JOIN ${coordinatorMessages} m ON m."userId"=s.owner_id AND m."botId"=s.bot_id AND m.message->>'mikkaStreamId'=${streamId} AND m.message->>'role'='assistant'
       LEFT JOIN ${issues} i ON i.id=e."issueId"

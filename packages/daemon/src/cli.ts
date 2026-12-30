@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate } from './anonymous-claude-spare'
 // `mikka daemon | daemon login | daemon status` (ADR 0004). The desktop app
 // runs the same entry with `daemon --data-dir <userData>`.
 import { parseArgs } from "node:util"
@@ -18,12 +16,11 @@ import { deviceLogin, registrationLogin } from "./login"
 import { startDaemon } from "./main"
 import { DAEMON_VERSION, daemonPaths, defaultDataDir } from "./paths"
 import { connectDaemonInDataDir, isNoDaemon, type DaemonClient } from "./rpc/client"
-import { MemoryServer, type DeviceRepo, type ServerLink } from "./server-link"
 import { HttpServerLink } from "./server-link-http"
 import type { HostedModelProbe } from "./cloud-model-probe"
 
 const USAGE = `Usage:
-  mikka daemon [--dev] [--no-auto-update] [--data-dir <dir>] [--server <url>|memory] [--mock-speed <n>] [--fixtures-dir <dir>] [--stall-minutes <n>] [--hosted-subscriptions]
+  mikka daemon [--dev] [--no-auto-update] [--data-dir <dir>] [--server <url>] [--mock-speed <n>] [--fixtures-dir <dir>] [--stall-minutes <n>] [--hosted-subscriptions]
   mikka daemon login [--server <url>] [--workspace <id>] [--token <device-token>] [--dev] [--data-dir <dir>]
   mikka daemon status [--dev] [--data-dir <dir>]`
 
@@ -75,7 +72,7 @@ const defaultIO: CliIO = {
 export async function runCli(
   argv: string[],
   io: CliIO = defaultIO,
-  privateConfig?: { taskRegistered?: () => void; protectionBypass?: string; preloadedModels?: HostedModelProbe; initialRunId?: string; collectCliTiming?: boolean; anonymousClaudeCandidate?: AnonymousClaudeCandidate; anonymousCodexCandidate?: AnonymousCodexCandidate }
+  privateConfig?: { taskRegistered?: () => void; protectionBypass?: string; preloadedModels?: HostedModelProbe; initialRunId?: string; collectCliTiming?: boolean }
 ): Promise<number | null> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -199,25 +196,10 @@ export async function runCli(
     return 2
   }
 
-  const serverArg =
-    values.server ?? process.env.MIKKA_PUBLIC_URL ?? SERVER_URLS[flavor]
-  let link: ServerLink
-  let memoryServer: MemoryServer | undefined
-  let credential: string | undefined
-  if (serverArg === "memory") {
-    if (flavor !== "dev") {
-      io.err("--server memory is only allowed with --dev")
-      return 2
-    }
-    memoryServer = new MemoryServer("dev-device")
-    const seed = readJson(daemonPaths(dataDir).devRepos) as
-      { repos?: DeviceRepo[] } | undefined
-    for (const repo of seed?.repos ?? [])
-      memoryServer.addRepo("dev-device", repo)
-    link = memoryServer.link()
-    credential = "dev"
-  } else {
-    link = new HttpServerLink(serverArg, fetch, DAEMON_VERSION, privateConfig?.protectionBypass)
+  const server = values.server ?? process.env.MIKKA_PUBLIC_URL ?? SERVER_URLS[flavor]
+  if (!URL.canParse(server)) {
+    io.err("Expected a server URL")
+    return 2
   }
 
   const log = createLogger({
@@ -231,9 +213,7 @@ export async function runCli(
       dataDir,
       flavor,
       autoUpdate: await managedAutoUpdateRuntime(process.argv[1] ?? "", flavor, !values["no-auto-update"] && !values["hosted-subscriptions"] && !values["e2b-container-runtime"] && !values["e2b-computer"]),
-      link,
-      memoryServer,
-      credential,
+      link: new HttpServerLink(server, fetch, DAEMON_VERSION, privateConfig?.protectionBypass),
       log,
       mockSpeed: speed,
       fixturesDir: values["fixtures-dir"],
@@ -242,7 +222,6 @@ export async function runCli(
       taskRegistered: privateConfig?.taskRegistered,
       preloadedModels: privateConfig?.preloadedModels,
       initialRunId: privateConfig?.initialRunId,
-      anonymousClaudeCandidate: privateConfig?.anonymousClaudeCandidate, anonymousCodexCandidate: privateConfig?.anonymousCodexCandidate,
       collectCliTiming: privateConfig?.collectCliTiming,
       e2bContainerRuntime: values["e2b-container-runtime"],
       cloudComputer: values["e2b-computer"],

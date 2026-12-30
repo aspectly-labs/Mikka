@@ -3,12 +3,12 @@ import { createLiteLLMModel } from './model-gateway/litellm-client'
 import type { LanguageModel } from 'ai'
 import { pool } from './db'
 import { openApiKeyForChat, usableApiKeys } from './model-api-keys'
-import { cyberAccessProgram as wireCyberProgram, daybreakTierFor, type CyberAccessProgram } from './model-capabilities'
+import { cyberAccessProgram as wireCyberProgram, type CyberAccessProgram } from './model-capabilities'
 import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
-import { withModelServiceTier } from './model-effort'
+import { apiKeyCapabilities } from './model-capabilities-server'
 import type { ModelSpeedMode } from './model-routing'
 import { observedModel } from './tracing/ai'
-import { API_KEY_PRESET_ENDPOINTS, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
+import { API_KEY_PRESET_ENDPOINTS, apiKeyChatProvider, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
 
 type V4Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 
@@ -17,25 +17,19 @@ export async function apiKeyNativeSearchBackend(frozen: HostedApiKeySnapshot): P
   if (!key || key.provider === 'custom' || !key.models.includes(frozen.modelId)) return undefined
   const backend = API_KEY_PRESET_ENDPOINTS[key.provider].nativeWebSearch
   if (!backend || (backend === 'openai' && !key.responsesApi)) return undefined
-  const [{ catalogIdFor }, { modelCatalog }] = await Promise.all([import('./model-catalog'), import('./model-catalog-server')])
-  const id = catalogIdFor(frozen.modelId)
-  const model = (await modelCatalog()).find(entry => entry.id === id && entry.vendor === backend)
-  return model?.tags.includes('web-search') ? backend : undefined
+  return key.modelInfo?.[frozen.modelId]?.webSearch ? backend : undefined
 }
 
 async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
-  const { apiKey, baseUrl, provider, protocol, modelSpeedModes, daybreak, customHeaders } = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
-  if (pro && provider !== 'openai') throw new Error('model_pro_unavailable')
-  if (cyberAccessProgram) {
-    const grantedTier = provider === 'openai' ? daybreakTierFor(daybreak, frozen.modelId) : undefined
-    if (!grantedTier || wireCyberProgram(grantedTier) !== cyberAccessProgram) throw new Error('model_daybreak_unavailable')
-  }
-  const credentialProvider = provider === 'anthropic'
-    ? 'anthropic'
-    : provider === 'custom' && protocol === 'gemini'
-      ? 'gemini'
-      : 'openai'
-  const model = createLiteLLMModel(frozen.modelId, {
+  const key = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
+  const { apiKey, baseUrl, provider, protocol, customHeaders } = key
+  const credentialProvider = apiKeyChatProvider(key)
+  const capabilities = apiKeyCapabilities(key, frozen.modelId, credentialProvider)
+  if (pro && !capabilities.pro) throw new Error('model_pro_unavailable')
+  if (cyberAccessProgram && (!capabilities.daybreak || wireCyberProgram(capabilities.daybreak) !== cyberAccessProgram))
+    throw new Error('model_daybreak_unavailable')
+  return createLiteLLMModel(frozen.modelId, {
+    ...(serviceTier && capabilities.speedModes.includes(serviceTier) ? { serviceTier } : {}),
     user: frozen.workspaceId,
     ...(pro ? { pro } : {}),
     ...(cyberAccessProgram ? { cyberAccessProgram } : {}),
@@ -46,22 +40,6 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       ...(customHeaders ? { customHeaders } : {}),
     },
   })
-  if (typeof model === 'string' || model.specificationVersion !== 'v4') throw new Error('subscription_model_unavailable')
-  if (!serviceTier) return model
-  // Verify server-advertised speed support against the exact authorized key and model before encoding the tier.
-  const advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
-  let supported: readonly ModelSpeedMode[] = advertised ?? []
-  if (advertised === undefined) {
-    const { gatewayLiteLlm } = await import('./model-gateway/config')
-    if (gatewayLiteLlm()) {
-      const directMatch = provider === 'openai' || provider === 'anthropic' || (provider === 'custom' && frozen.modelId.includes('/'))
-      if (directMatch) {
-        const { creditsModelSpeedModes } = await import('./model-order')
-        supported = await creditsModelSpeedModes(frozen.modelId)
-      }
-    }
-  }
-  return supported.includes(serviceTier) ? withModelServiceTier(model, serviceTier) : model
 }
 
 /**
@@ -70,7 +48,7 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
  * its next call instead of switching to another credential (orchestration.md § 2).
  * The provider bills the key's owner; Mikka charges no credits (§ 7).
  */
-export async function resolveApiKeyChatModel(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<LanguageModel> {
+export async function resolveApiKeyChatModel(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
   const first = await open(frozen, serviceTier, pro, cyberAccessProgram)
   return observedModel(new Proxy(first, { get(target, property) {
     const member = Reflect.get(target, property, target)

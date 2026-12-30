@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { benchmarkEvidence, createSkillEvaluations, type EvaluationSettings } from './evaluations'
 import { BASELINE_ARTIFACT } from './builtin-skill'
+import { handleImprovement } from './http'
 import { REPORT_BENCHMARK, freezeBenchmarkInstance } from './report-benchmark'
 
 const settings:EvaluationSettings = {harness:'codex',model:'observed-model',policyDigest:'a'.repeat(64),fixtureDigest:'b'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
@@ -39,7 +40,12 @@ test('freeze rejects malformed caller source IDs before opening a transaction',a
   const pool={connect:async()=>{connections++;throw Error('must not connect')}} as unknown as Pool
   const service=createSkillEvaluations(pool,{authorize:async()=>true,queue:async()=>{throw Error('unused')},
     settings:async()=>settings,selectVersion:async()=>{},selectBaseline:async()=>{}})
-  await assert.rejects(service.freezeBenchmark('owner','caller-controlled-sha'),/invalid/)
+  const origin = 'https://preview.example.test'
+  const request = new Request(origin + '/api/self-improvement', { method: 'POST', headers: { origin },
+    body: JSON.stringify({ action: 'freeze_benchmark', sourceRunId: 'caller-controlled-sha' }) })
+  const response = await handleImprovement({} as Parameters<typeof handleImprovement>[0], request, 'owner', undefined, undefined, undefined, service)
+  assert.equal(response.status, 422)
+  assert.deepEqual(await response.json(), { error: 'invalid' })
   assert.equal(connections,0)
 })
 

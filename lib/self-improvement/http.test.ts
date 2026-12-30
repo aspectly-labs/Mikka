@@ -24,10 +24,12 @@ test('registration HTTP boundary accepts only proposal and Factory binding after
   const store = {} as Parameters<typeof handleImprovement>[0]
   assert.equal((await handleImprovement(store, request(registration), null, undefined, undefined, registry)).status, 401)
   assert.equal((await handleImprovement(store, request(registration, 'https://other.test'), 'owner', undefined, undefined, registry)).status, 403)
-  for (const extra of [{ markdown: 'injected' }, { sha: 'a'.repeat(40) }, { path: '../SKILL.md' }, { versionId: randomUUID() }])
+  for (const extra of [{ markdown: 'injected' }, { sha: 'a'.repeat(40) }, { path: '../SKILL.md' }, { versionId: randomUUID() },
+    { binding: { ...binding, revision: 0 } }, { binding: { ...binding, candidateId: 'untrusted' } }])
     assert.equal((await handleImprovement(store, request({ ...registration, ...extra }), 'owner', undefined, undefined, registry)).status, 422)
   assert.equal(calls.length, 0)
-  const response = await handleImprovement(store, request(registration), 'owner', undefined, undefined, registry)
+  const upper = { ...binding, candidateId: binding.candidateId.toUpperCase() }
+  const response = await handleImprovement(store, request({ ...registration, binding: upper }), 'owner', undefined, undefined, registry)
   assert.equal(response.status, 200)
   assert.deepEqual(calls, [['owner', { proposalId: registration.proposalId, binding }]])
   assert.equal(response.headers.get('cache-control'), 'private, no-store')

@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { OperationError, type OperationAuthorize } from './ledger'
+import { OperationError } from './ledger'
 
 const actorSchema = z.object({ userId: z.string().min(1), sessionId: z.string().min(1) }).strict()
 /** actor MUST come from server-side Better Auth getSession, never request JSON.
@@ -14,14 +14,4 @@ export async function requireOperationSession(tx: PoolClient, actor: z.infer<typ
   if (!rows.length) throw new OperationError('operationSessionUnavailable')
   const current = await tx.query('SELECT id FROM "session" WHERE id=$1 AND "expiresAt">clock_timestamp()', [human.sessionId])
   if (!current.rows.length) throw new OperationError('operationSessionUnavailable')
-}
-
-export function withOperationSession(actor: z.infer<typeof actorSchema>, authorizeIntent: OperationAuthorize): OperationAuthorize {
-  const human = actorSchema.parse(actor)
-  if (typeof authorizeIntent !== 'function') throw new OperationError('operationAuthorizationRequired')
-  return async (tx, binding, runId, phase) => {
-    await requireOperationSession(tx, human, binding.ownerId)
-    await authorizeIntent(tx, binding, runId, phase)
-    await requireOperationSession(tx, human, binding.ownerId)
-  }
 }

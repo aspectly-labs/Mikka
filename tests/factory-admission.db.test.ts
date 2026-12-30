@@ -1,6 +1,6 @@
 import { builtinGateway } from '../lib/builtin-gateway/runtime'
 import { factoryResourceWorkspace } from './helpers/factory-resource-boundary'
-import { wireKeys } from '../lib/live/wire-keys.test-support'
+import { wireKeys } from './support/wire-keys'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -48,10 +48,8 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { factoryStore, dispatchFactoryRun, factoryQuestions } = await import('../lib/factory/server')
   const { factoryBinding } = await import('../lib/factory/dispatch')
   const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../lib/factory/transaction')
-  const { questionReference } = await import('../lib/factory/questions/store')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
-  const { previewPersonalScope, changeIssueScopeLocally } = await import('../lib/issue-scope-store')
   const fixtures: Fixture[] = []
 
   async function transaction<T>(f: Fixture, work: (tx: PoolClient) => Promise<T>) {
@@ -121,19 +119,13 @@ test('real Factory admission preserves host scope, policy and transaction owners
     const promoted = await promoteExistingIssueForUser(f.userId, { requestId: randomUUID(), issueId: f.issueId, revision: current.revision, teamId, expectedTeamId: null })
     assert.ok('error' in promoted)
     assert.equal(promoted.error, 'teamIssueAccessDenied', 'a Team in another workspace cannot move the task')
-    // A historical explicit publication policy is a separate generation from
-    // task tenancy. Keep publication blocked, then use the real local disable
-    // action; the test performs no provider I/O and never moves the tenant.
-    await pool.query('UPDATE issues SET "linearSyncPolicy"=\'explicit\',"linearSyncBlocked"=true WHERE id=$1', [f.issueId])
-    const preview = await previewPersonalScope(f.userId, f.issueId)
-    assert.ok('preview' in preview && preview.preview)
-    assert.equal(preview.preview.externalCopyPossible, false, 'no external publication was recorded')
-    // Use the exact store contract behind confirmIssuePersonalScope, including
-    // its preview digest and linked-publication rejection. No trigger override.
-    const retired = await changeIssueScopeLocally(f.userId, { id: f.issueId, revision: preview.preview.revision, scope: 'personal' }, { allowLinkedPersonal: false, confirmation: preview.preview.confirmation })
-    assert.ok('issue' in retired && retired.issue?.linearSyncPolicy === 'disabled', JSON.stringify(retired))
-    assert.deepEqual((await pool.query('SELECT "workspaceId",scope FROM issues WHERE id=$1', [f.issueId])).rows,
-      [{ workspaceId: f.workspaceId, scope: 'workspace' }], 'publication policy changes retain the task tenant')
+    // Advance the historical provider generation without moving the task or starting a publication.
+    const params = [f.issueId, f.workspaceId, current.revision]
+    const [explicit] = (await pool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=true
+      WHERE id=$1 AND "workspaceId"=$2 AND revision=$3 RETURNING "scopeVersion"`, params)).rows
+    const retired = await pool.query(`UPDATE issues SET "linearSyncPolicy"='disabled'
+      WHERE id=$1 AND "workspaceId"=$2 AND revision=$3 RETURNING "workspaceId",scope,"scopeVersion"`, params)
+    assert.deepEqual(retired.rows, [{ workspaceId: f.workspaceId, scope: 'workspace', scopeVersion: explicit.scopeVersion + 1 }])
   }
 
   try {
@@ -154,6 +146,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal(run.agentDefinition.repositoryAdmission.authority, 'owner_credential')
       assert.equal(run.agentDefinition.repositoryAdmission.approvedAt, undefined)
       assert.equal(run.agentDefinition.repositoryAdmission.remoteKey, f.remoteKey)
+      assert.equal(run.origin, 'factory')
       assert.equal(run.dispatchKey, `factory:${f.task.attemptId}`)
       assert.equal(publication.scopeVersion, 1)
       assert.equal(publication.identifier, (await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [f.issueId])).rows[0].issuedIdentifier)
@@ -234,7 +227,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
       const lease = new Date(now.getTime() + 90_000)
       const result = await factoryResourceWorkspace(pool)(f.userId, f.task.id, () =>
         claimLocalRun(pool, child.id, deviceB, lease, undefined, async tx => {
-          await guardFactoryClaim(tx, f.userId, deviceB, child.id, lease.toISOString())
+          await guardFactoryClaim(tx, f.userId, deviceB, child.id)
         }))
       assert.equal(result, 'claimed')
       await reclaim(f.userId, now)
@@ -349,7 +342,8 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal((await rowsFor(f)).publications, 1, 'the real caller commits its queue, assignment and publication together')
     })
 
-    await t.test('caller-owned rollback removes queue, publication, binding and dispatch receipt together', async () => {
+    for (const failure of ['explicit rollback', 'foreign key violation']) await t.test(
+      `caller-owned ${failure} removes queue, publication, binding and dispatch receipt together`, async () => {
       const f = await fixture({ destination: 'selected' })
       const before = await rowsFor(f)
       let runId: string | undefined
@@ -362,6 +356,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
           runId = admitted.runId
           assert.equal((await tx.query('SELECT count(*)::int AS n FROM agent_runs WHERE id=$1', [runId])).rows[0].n, 1)
           assert.deepEqual(await rowsFor(f), before, 'the host adapter must not commit the caller transaction')
+          if (failure === 'foreign key violation') await assert.rejects(tx.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [runId, randomUUID()]), { code: '23503' })
           await rollbackFactoryTransaction(tx)
         } finally { try { await rollbackFactoryTransaction(tx) } finally { forgetFactoryTransaction(tx); tx.release() } }
       })
@@ -519,7 +514,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
         await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,"startedAt"=now(),"finishedAt"=now(),report=$3 WHERE id=$1`,
           [origin.runId, originSessionId, JSON.stringify({ summary: 'Synthetic stopped execution', openQuestions: ['Which task?'], question: { questionId, kind: 'context', question: 'Which task?', options: [] } })])
         const question = await factoryQuestions.record(f.userId, origin.runId)
-        const input = { reference: questionReference(question), answerId: randomUUID(), facts: [{ kind: 'issue' as const, quote: 'Synthetic admission task' }] }
+        const input = { reference: question.reference, answerId: randomUUID(), facts: [{ kind: 'issue' as const, quote: 'Synthetic admission task' }] }
         const locker = await pool.connect()
         let pending: Promise<Awaited<ReturnType<typeof factoryQuestions.answer>>> | undefined
         let settled: Promise<{ accepted: boolean; error?: unknown }> | undefined

@@ -1,5 +1,5 @@
 import { captureRunFailure } from '@mikka/protocol/run-failure'
-import { CLOUD_ERROR_CODES, CloudServiceError } from './cloud-services/errors'
+import { CLOUD_ERROR_STATUS, CloudServiceError } from './cloud-services/errors'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chatFailure, failureMessageKey } from './chat-failure'
@@ -12,7 +12,6 @@ test('native admission and quiet completion require an explicit native failure',
   assert.equal(chatFailure({working:false,error:null,items:[{from:'person'}]})?.kind,'failed','historical legacy failures retain their existing presentation')
 })
 import { readFileSync } from 'node:fs'
-import { chatBalanceRefusal } from './chat-balance'
 
 const enMessages = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'))
 const zhMessages = JSON.parse(readFileSync(new URL('../messages/zh-CN.json', import.meta.url), 'utf8'))
@@ -66,10 +65,11 @@ test('the observed model streaming balance refusal has safe copy and a model rec
 })
 
 test('balance display recognizes the same provider boundary across SDK versions and a bare refusal', () => {
-  assert.equal(chatBalanceRefusal(balance.replace('2.0.80', '2.1.0')), true)
-  assert.equal(chatBalanceRefusal(balance.replace('2.0.80', '3.0.0-beta.1')), true)
-  assert.equal(chatBalanceRefusal('Insufficient Balance'), true)
-  assert.equal(chatBalanceRefusal(null), false)
+  for (const error of [balance.replace('2.0.80', '2.1.0'), balance.replace('2.0.80', '3.0.0-beta.1'), 'Insufficient Balance']) {
+    const failure = chatFailure({ working: false, error })
+    assert.equal(failure?.kind === 'failed' && failure.reason, 'balance')
+  }
+  assert.equal(chatFailure({ working: false, error: null }), null)
 })
 
 test('generic, quoted and tool errors never become a balance state from credit or quota words', () => {
@@ -81,9 +81,7 @@ test('generic, quoted and tool errors never become a balance state from credit o
     'Step "step//@ai-sdk/workflow@2.0.80//doStreamStep" failed after 0 retries: unrelated tool body says Insufficient Balance',
     `${balance} extra diagnostic text`,
   ]) {
-    assert.equal(chatBalanceRefusal(error), false, error)
-    const failure = chatFailure({ working: false, error })!
-    assert.deepEqual(failure, chatBalanceRefusal(error) ? { kind: 'failed', reason: 'balance', rejection: 'disconnected', health: { reason: 'out_of_usage', resetsAt: null } } : { kind: 'failed', raw: error }, error)
+    assert.deepEqual(chatFailure({ working: false, error }), { kind: 'failed', raw: error }, error)
   }
 })
 
@@ -151,7 +149,7 @@ test('a cloud refusal crossing the model streaming step keeps its code and billi
   assert.deepEqual(chatFailure({ working: false, error: observed }),
     { kind: 'failed', cloudCode: 'cloud_quota_exhausted', raw: 'cloud_quota_exhausted' })
   for (const version of ['2.0.80', '2.1.0', '3.0.0-beta.1']) {
-    for (const code of CLOUD_ERROR_CODES) {
+    for (const code of Object.keys(CLOUD_ERROR_STATUS)) {
       const error = `Step "step//@ai-sdk/workflow@${version}//doStreamStep" failed after 0 retries: ${code} (response)`
       const failure = chatFailure({ working: false, error })!
       assert.deepEqual(failure, { kind: 'failed', cloudCode: code, raw: `${code} (response)` })

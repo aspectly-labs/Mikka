@@ -7,13 +7,13 @@ import { factoryReviewPreferences } from '../code-review/configuration';
 import type { CodeReviewConfiguration } from '../code-review/settings-contract';
 import type { DispatchInput, DispatchResult } from '../run-dispatch';
 import { workerDefinitionDigest } from '../agent-kit/worker-digest';
-import { FactoryError, factoryOutcome, factoryOutcomeAllowsGitHubWrite, type FactoryBinding, type FactoryOutcome, type FactoryStage } from './contract';
+import { factoryBinding, FactoryError, factoryOutcome, factoryOutcomeAllowsGitHubWrite, type FactoryBinding, type FactoryOutcome, type FactoryStage } from './contract';
 import { buildFactoryExecutionEnvelope, factoryExecutionEnvelopeSchema, type FactoryExecutionEnvelope } from './execution-envelope';
 import { factoryEventId } from './event-id';
 import { maskFactoryNote } from './note-mask';
 import type { createFactoryStore, FactoryTask, FactorySnapshot } from './store';
 import { factoryDispatchSchema, type FactoryDispatchInput } from './dispatch-schema';
-export { factoryDispatchSchema, type FactoryDispatchInput };
+export { factoryBinding, factoryDispatchSchema, type FactoryDispatchInput };
 export type QueueFactoryRun = (tx: PoolClient, userId: string, input: DispatchInput, sourceRunId?: string) => Promise<DispatchResult>;
 export type FactoryQueueContext = {
   sourceEventId: string
@@ -23,10 +23,11 @@ export type FactoryQueueContext = {
   readOnly?: boolean
   allowGitHubWrite?: boolean
   factoryExecution?: FactoryExecutionEnvelope
+  previousRunId?: string
   questionOriginRunId?: string
   questionHistoryRunId?: string
   /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
-  repositoryThread?: { threadId: string | null; environmentId: string | null }
+  repositoryThread?: { threadId: string; environmentId: string | null }
 }
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;
@@ -44,19 +45,15 @@ function taskExecutionAuthority(task: FactoryTask) {
 }
 /** Installed by the owning consumer; no model may select a callback or gate. */
 export interface FactoryDispatchAdapters {
+  previousRunId?: string;
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;
   configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { preservePrompt?: true; reviewConfig?: CodeReviewConfiguration }>>>;
-  replay?: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>>>;
   freeze: (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>;
 }
 export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
   configure: {
     spec: async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]);},
     execute: factoryRepairBrief, review: configureFactoryCheck, verify: configureFactoryCheck,
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),false);},
-  },
-  replay: {
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),true);},
   },
   freeze: async(tx,task,id)=>{
     const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
@@ -87,10 +84,6 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
 export interface FactoryDispatchResult extends FactorySnapshot {
   runId: string; replayed: boolean; binding: FactoryBinding;
 }
-export const factoryBinding = (task: FactoryTask): FactoryBinding => ({
-  taskId: task.id, issueId: task.issueId, attemptId: task.attemptId,
-  candidateId: task.candidateId, revision: task.revision,
-});
 function fail(code: string): never { throw new FactoryError(code); }
 /** Task -> issue/access -> run. The existing queue writes through this transaction.
  * Ledger, queue, server configuration, frozen definition and binding commit together. */
@@ -110,6 +103,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       const task = await store.lockTask(tx, userId, binding.taskId);
       if (task.issueId !== binding.issueId) fail('factoryNotFound');
       if (['cancelled','revoked'].includes(task.status)) fail('factoryStopped');
+      if (task.stage === 'monitor') fail('factoryTransition');
       const eventId = factoryEventId('dispatch-v2', binding.attemptId);
       const { rows: [receipt] } = await tx.query<{ same: boolean; result: FactoryDispatchResult }>(
         'SELECT request=$3::jsonb AS same,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
@@ -117,20 +111,15 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       if (receipt) {
         if (!receipt.same) fail('factoryReplayMismatch');
         if (task.revision !== receipt.result.binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
-        // A monitor replay must retain its original, still-valid publication
-        // binding. This validates the frozen run without granting new authority.
-        const replay = adapters.replay?.[task.stage];
-        if (task.stage === 'monitor' && !replay) fail('factoryDispatchAdapterRequired');
-        await replay?.(tx,task,receipt.result.runId);
         if (!existing) await commitFactoryTransaction(tx);
         return { ...receipt.result, replayed: true };
       }
       if (task.revision !== binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
-      if (task.status !== 'pending' || !['spec','execute','review','verify','monitor'].includes(task.stage)) fail('factoryTransition');
+      if (task.status !== 'pending' || !['spec','execute','review','verify'].includes(task.stage)) fail('factoryTransition');
       const configure = adapters.configure[task.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);
-      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
+      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(adapters.previousRunId ? {previousRunId:adapters.previousRunId} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
       await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ requestEpoch: task.sourceEventId })]);
       const configured = await configure(tx,task,queued.runId);
       const handoff = await persistFactoryHandoff(tx, task);

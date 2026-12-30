@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { markdownDiff } from '../lib/artifacts/diff'
-import { withActivitySession } from './fixtures/activity-runtime.mjs'
+import { measured } from './helpers/read-metrics'
+import { activityFixtureSession, withActivitySession } from './fixtures/activity-runtime.mjs'
 import { dbUrl, seedAgent, seedBot, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic concurrency, and immutable history against PostgreSQL', { skip: !dbUrl }, async t => {
@@ -76,14 +76,14 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
       'INSERT INTO artifacts (id,"userId","workspaceId",kind,engine,"externalId","artifactType",title,"runId","latestVersion") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1)',
       [id, userId, wsId, kind, engine, engine === 'open_artifact' ? `oa_${id}` : null, engine === 'open_artifact' ? 'docs' : kind, 'Scoped doc', opts.runId ?? null],
     )
-    await pool.query(
+    if (engine === 'native') await pool.query(
       'INSERT INTO artifact_versions (id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES ($1,$2,1,$3,$4,$5,$6,$7)',
       [randomUUID(), id, `${userId}/${id}/v1.md`, content, createHash('sha256').update(content).digest('hex'), Buffer.byteLength(content), authorName],
     )
     return { id, content }
   }
 
-  const md = await seedArtifact({ kind: 'markdown', runId })
+  const md = await seedArtifact({ runId, authorName: 'Design QA', content: '# Plan\n\n' + 'Draft paragraph.\n'.repeat(1000) })
   const html = await seedArtifact({ kind: 'html' })
   const openDoc = await seedArtifact({ kind: 'markdown', engine: 'open_artifact' })
   const acceptance = await seedArtifact({ kind: 'markdown', runId })
@@ -93,6 +93,7 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
   const factoryCandidateId = randomUUID()
   const factoryAttemptId = randomUUID()
   const factoryEventId = randomUUID()
+  const recording = { captureId: randomUUID(), kind: 'video', title: 'Review' }
   issueIds.push(acceptanceIssueId)
   await pool.query(
     'INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority,scope) VALUES ($1,$2,$3,\'Acceptance task\',\'{"type":"doc"}\',\'todo\',\'normal\',\'personal\')',
@@ -124,8 +125,9 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
       [factoryTaskId, factoryCandidateId],
     )
     await fixtureClient.query(
-      'INSERT INTO factory_acceptance_artifacts ("taskId","artifactId","candidateId","runId",sha256) VALUES ($1,$2,$3,$4,$5)',
-      [factoryTaskId, acceptance.id, factoryCandidateId, runId, createHash('sha256').update(acceptance.content).digest('hex')],
+      'INSERT INTO factory_acceptance_artifacts ("taskId","artifactId","candidateId","runId",sha256,media) VALUES ($1,$2,$3,$4,$5,$6)',
+      [factoryTaskId, acceptance.id, factoryCandidateId, runId, createHash('sha256').update(acceptance.content).digest('hex'),
+        JSON.stringify([recording, { captureId: 'invalid', kind: 'image' }])],
     )
     await fixtureClient.query('COMMIT')
   } catch (error) {
@@ -135,7 +137,7 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     fixtureClient.release()
   }
 
-  await t.test('owner edits a run-created Markdown artifact into immutable v2 while preserving v1, diff, and run provenance', async () => {
+  await t.test('owner edits a run-created Markdown artifact into immutable v2 while preserving v1 and run provenance', async () => {
     const edited = '# Plan\n\n- Step 1\n- Step 2 (human edit)\n'
     const saved = await as(owner, () => actions.saveArtifactVersion(md.id, {
       title: 'Updated Plan',
@@ -149,10 +151,13 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     assert.equal(saved.kind, 'markdown')
     assert.equal(saved.authorName, 'Synthetic')
     assert.equal(saved.authorHarness, null)
+    assert.deepEqual(saved.artifact?.live, { ownerId: owner, workspaceId: workspace.id })
     assert.equal(saved.artifact?.latestVersion, 2)
     assert.equal(saved.artifact?.versions.length, 2)
+    assert.equal(saved.artifact?.versions[0].authorName, 'Codex')
     assert.equal(saved.artifact?.versions[0].authorHarness, 'codex')
     assert.equal(saved.artifact?.versions[1].authorName, 'Synthetic')
+    assert.equal(saved.artifact?.versions[1].createdAt, saved.createdAt)
     assert.equal(saved.artifact?.versions[1].authorHarness, null)
     assert.equal(saved.artifact?.versions[1].authorColor, null)
     assert.equal(saved.artifact?.versions[1].authorShape, null)
@@ -161,9 +166,6 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     const v2 = await as(owner, () => actions.getArtifactText(md.id, 2))
     assert.equal(v1, md.content)
     assert.equal(v2, edited)
-    const diff = markdownDiff(v1!, v2!)
-    assert.match(diff, /\uE000Step\uE001/)
-    assert.match(diff, /\uE000\(human\uE001 \uE000edit\)\uE001/)
 
     // Human edits must not be attributed as agent run submissions.
     const submissions = await runArtifactSubmissions(pool, owner, [runId])
@@ -178,18 +180,49 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     }))
     assert.deepEqual(stale, { error: 'artifactVersionConflict', params: { currentVersion: 2 } })
 
-    const next = await as(owner, () => actions.saveArtifactVersion(md.id, {
-      content: '# Plan v3\n\nFinalized.',
-      expectedVersion: 2,
-    }))
+    const next = await as(owner, () => {
+      activityFixtureSession().user.name = ''
+      return actions.saveArtifactVersion(md.id, { content: '# Plan v3\n\nFinalized.', expectedVersion: 2 })
+    })
     assert.ok(!('error' in next), JSON.stringify(next))
     assert.equal(next.version, 3)
     assert.equal(next.title, 'Updated Plan', 'omitted title retains existing title')
+    assert.equal(next.authorName, `${owner}@example.invalid`)
+  })
+
+  await t.test('owner reads the header and ordered history in one snapshot without loading the bodies', async () => {
+    let snapshots = 0
+    const read = await measured(() => store.readArtifact({ id: owner, [tokenWorkspace]: workspace.id }, md.id), sql => {
+      if (/\b(artifacts|artifact_versions)\b/i.test(sql)) snapshots++
+    })
+    assert.equal(read.value?.latestVersion, 3)
+    assert.deepEqual(read.value?.versions.map(v => v.version), [1, 2, 3])
+    assert.equal(read.value?.botId, botId)
+    assert.equal(read.value?.shared, false)
+    assert.equal(snapshots, 1, 'no intervening save between the header and history')
+    assert.ok(read.statements <= 4, 'workspace access, artifact, run author and workspace bot visuals')
+    assert.ok(read.resultBytes < Buffer.byteLength(md.content), 'even the first body exceeds the metadata budget')
+  })
+
+  await t.test('a shared report retains its history and omits all owner-only metadata', async () => {
+    const link = await store.createShare(owner, acceptance.id, 'link')
+    assert.ok(link)
+    const report = await store.readArtifact(owner, acceptance.id)
+    assert.equal(report?.shared, true)
+    assert.equal(report?.acceptanceTaskId, factoryTaskId)
+    assert.deepEqual(report?.media, [recording])
+    const shared = await store.sharedArtifact(link.token)
+    assert.ok(shared)
+    assert.deepEqual(shared.versions, report?.versions)
+    assert.equal(shared.content, acceptance.content)
+    for (const key of ['userId', 'workspaceId', 'botId', 'shared', 'acceptanceTaskId', 'media', 'issueKey']) {
+      assert.equal(key in shared, false, key)
+    }
   })
 
   await t.test('unauthorized users, wrong workspaces, and non-editable artifacts fail closed without mutating DB', async () => {
     const unsigned = await actions.saveArtifactVersion(md.id, { content: '# Anon' })
-    assert.equal('error' in unsigned && unsigned.error, 'authRequired')
+    assert.deepEqual(unsigned, { error: 'authRequired', params: undefined })
 
     for (const userId of [member, outsider]) {
       const denied = await as(userId, () => actions.saveArtifactVersion(md.id, { content: '# Hijack' }), userId === outsider ? other.id : workspace.id)
@@ -208,12 +241,13 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
 
     for (const blocked of [html.id, openDoc.id, acceptance.id]) {
       const result = await as(owner, () => actions.saveArtifactVersion(blocked, { content: '# Blocked edit' }))
-      assert.equal('error' in result && result.error, 'artifactNotEditable', `expected artifactNotEditable for ${blocked}`)
+      assert.deepEqual(result, { error: 'artifactNotEditable', params: undefined }, `expected artifactNotEditable for ${blocked}`)
     }
 
+    assert.deepEqual((await store.readArtifact(owner, openDoc.id))?.versions, [], 'hosted documents have no native versions')
     const counts = await pool.query<{ id: string; count: number }>(
       'SELECT "artifactId" AS id, count(*)::int AS count FROM artifact_versions WHERE "artifactId"=ANY($1::uuid[]) GROUP BY "artifactId"',
-      [[html.id, openDoc.id, acceptance.id, foreign.id]],
+      [[html.id, acceptance.id, foreign.id]],
     )
     for (const row of counts.rows) {
       assert.equal(row.count, 1, `non-editable or foreign artifact ${row.id} must still have 1 version`)

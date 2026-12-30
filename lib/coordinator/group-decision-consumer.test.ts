@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import test, { mock } from 'node:test'
 import { createHash } from 'node:crypto'
 import { DECISION_MODEL } from './decision'
 import { invokeDecision } from './decide'
 import { createGroupJudgment } from './group-judgment'
 import { GroupJudgmentPendingError } from './group-correction'
-import { MockLanguageModelV3 } from 'ai/test'
+import { MockLanguageModelV3, MockLanguageModelV4 } from 'ai/test'
 import { replayGroupDecision, summarizeGroupDecisionReplay } from './group-decision-replay'
 // Explicit server/billing fixtures; the REST payload remains synthetic.
 let billingScope = { workspaceId: 'fixture-workspace', ownerId: 'fixture-owner' }
-mock.module(new URL('../abuse/context.ts',import.meta.url).href,{namedExports:{hostedBillingScope:{getStore:()=>billingScope}}})
+mock.method(hostedBillingScope, 'getStore', () => billingScope)
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{canUseMikkaPaid:async()=>{},hostedUsage:{reserve:async()=>{},settle:async()=>{}}}})
 mock.module(new URL('../abuse/alerts.ts',import.meta.url).href,{namedExports:{checkAbuseAlerts:async()=>{}}})
 mock.module(new URL('../credit-shares.ts',import.meta.url).href,{namedExports:{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)}})
@@ -128,19 +129,18 @@ test('actual structured generation distinguishes public/private output and valid
   await assert.rejects(groupRuntime.generate(members[0], { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members }))
 })
 
-test('Bot group generation reuses frozen binding references and streaming, without a paid-default fallback', async t => {
+test('Bot group streams use the frozen subscription or API key and its effort, without a paid-default fallback', async t => {
   const { groupRuntime } = await import('./group-runtime')
-  const actualSnapshot = await import('../subscription-model-snapshot')
   const workspaceId = '00000000-0000-4000-8000-000000000003'
   const scope = { ownerId: 'fixture-owner', workspaceId, botId: a }
-  const selection = { type: 'subscription' as const, bindingId: '00000000-0000-4000-8000-000000000004', ...scope,
-    consumerId: a, connectionId: '00000000-0000-4000-8000-000000000005', connectionRevision: 1, modelId: 'fixture-bot-model', route: 'openai_siwc' as const }
-  // The snapshot has consumerId; botId is a host scope field, not persisted data.
-  const { botId: _botId, ...safeSelection } = selection
-  let refusal = false, invalid = false, streams = 0
+  const identity = { ownerId: scope.ownerId, workspaceId, consumerId: a, modelId: 'fixture-bot-model' }
+  const subscription = { ...identity, type: 'subscription' as const, bindingId: '00000000-0000-4000-8000-000000000004',
+    connectionId: '00000000-0000-4000-8000-000000000005', connectionRevision: 1, route: 'codex_cpa' as const }
+  const key = { ...identity, type: 'api_key' as const, keyId: '00000000-0000-4000-8000-000000000006' }
+  let selection: typeof subscription | typeof key = subscription
+  let refusal = false, invalid = false
   let streamError: unknown
-  const streamModel = new MockLanguageModelV3({ doStream: async () => {
-    streams++
+  const streamModel = new MockLanguageModelV4({ doStream: async () => {
     return { stream: new ReadableStream({ start(controller) {
       controller.enqueue({ type: 'stream-start', warnings: [] })
       if (streamError) { controller.enqueue({type:'error',error:streamError});controller.close();return }
@@ -155,11 +155,15 @@ test('Bot group generation reuses frozen binding references and streaming, witho
     mock.module(new URL('../bot-model-selection.ts', import.meta.url).href, { namedExports: { freezeBotModel: async (actual: unknown) => {
       assert.deepEqual(actual, scope)
       if (refusal) throw Object.assign(Error('binding required'), { code: 'binding_required' })
-      return { harness: 'ai_sdk', model: safeSelection.modelId, modelSelection: { ...safeSelection, ...(invalid ? { bearer: 'fixture-must-be-rejected' } : {}) }, secret: 'fixture-must-not-be-persisted' }
+      return { harness: 'ai_sdk', model: selection.modelId, effort: selection.type === 'subscription' ? 'xhigh' : 'high',
+        modelSelection: { ...selection, ...(invalid ? { bearer: 'fixture-must-be-rejected' } : {}) }, secret: 'fixture-must-not-be-persisted' }
     } } }),
-    mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime: () => { throw Error('No external subscription access in fixture') }, authorizeSubscriptionWorkspace: async () => {} } }),
-    mock.module(new URL('../subscription-model-snapshot.ts', import.meta.url).href, { namedExports: { ...actualSnapshot, resolveFrozenHostedModel: async (actual: unknown, frozen: unknown) => {
-      assert.deepEqual(actual, scope); assert.deepEqual(frozen, { harness: 'ai_sdk', model: safeSelection.modelId, modelSelection: safeSelection }); return streamModel
+    mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime: () => ({
+      model: async () => streamModel,
+    }), authorizeSubscriptionWorkspace: async () => {} } }),
+    mock.module(new URL('../model-api-key-chat.ts', import.meta.url).href, { namedExports: { resolveApiKeyChatModel: async (actual: unknown) => {
+      assert.deepEqual(actual, key)
+      return streamModel
     } } }),
   ]
   const previous = billingScope
@@ -167,23 +171,28 @@ test('Bot group generation reuses frozen binding references and streaming, witho
   billingScope = { workspaceId, ownerId: scope.ownerId }
   const bot = { ...members[0], memberType: 'bot' as const }
   const client = { query: () => { throw Error('No unbound database query in model fixture') } } as unknown as import('pg').PoolClient
-  const frozen = await groupRuntime.prepareBot!(bot, { ownerId: scope.ownerId, workspaceId }, client)
-  assert.deepEqual(frozen, { harness: 'ai_sdk', model: safeSelection.modelId, modelSelection: safeSelection })
-  assert.deepEqual(await groupRuntime.generate(bot, { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members, modelRuntime: frozen }), { text: 'streamed Bot reply', mentions: [], privateTo: null })
-  assert.equal(streams, 1)
+  const prepare = () => groupRuntime.prepareBot!(bot, billingScope, client)
+  const input = { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members }
+  const frozen = await prepare()
+  assert.deepEqual(frozen, { harness: 'ai_sdk', model: identity.modelId, modelSelection: subscription, effort: 'xhigh' })
+  selection = key
+  assert.deepEqual(await groupRuntime.generate(bot, { ...input, modelRuntime: frozen }), { text: 'streamed Bot reply', mentions: [], privateTo: null })
+  await groupRuntime.generate(bot, { ...input, modelRuntime: await prepare() })
+  await groupRuntime.generate(bot, { ...input, modelRuntime: { ...frozen, effort: undefined } })
+  assert.deepEqual(streamModel.doStreamCalls.map(call => call.providerOptions?.openaiCompatible?.reasoningEffort), ['xhigh', 'high', undefined])
   streamError = Object.assign(new Error('private provider detail'), { statusCode: 503 })
-  await assert.rejects(groupRuntime.generate(bot, { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members, modelRuntime: frozen }), error => error === streamError)
+  await assert.rejects(groupRuntime.generate(bot, { ...input, modelRuntime: frozen }), error => error === streamError)
   streamError = undefined
-  const callsBeforeRefusal = streams
-  await assert.rejects(groupRuntime.generate(bot, { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members }), /model_unavailable/)
+  const callsBeforeRefusal = streamModel.doStreamCalls.length
+  await assert.rejects(groupRuntime.generate(bot, input), /model_unavailable/)
   refusal = true
-  await assert.rejects(groupRuntime.prepareBot!(bot, { ownerId: scope.ownerId, workspaceId }, client), { code: 'binding_required' })
+  await assert.rejects(prepare(), { code: 'binding_required' })
   refusal = false; invalid = true
-  await assert.rejects(groupRuntime.prepareBot!(bot, { ownerId: scope.ownerId, workspaceId }, client))
-  assert.equal(streams, callsBeforeRefusal, 'refusal or an invalid frozen reference never reaches a fallback model')
+  await assert.rejects(prepare())
+  assert.equal(streamModel.doStreamCalls.length, callsBeforeRefusal, 'refusal or an invalid frozen reference never reaches a fallback model')
 })
 
-test('group bot model freezes and resolves Daybreak access programs for subscription and BYOK routes', async (t) => {
+test('group bot model freezes speed and Daybreak access on the selected subscription or BYOK route', async (t) => {
   const scope = { ownerId: 'owner-daybreak', workspaceId: '10000000-0000-4000-8000-000000000099', botId: members[0].id }
   const subscriptionSelection = {
     type: 'subscription' as const,
@@ -214,6 +223,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
         freezeBotModel: async () => ({
           harness: 'ai_sdk',
           model: activeSelection.modelId,
+          ...(activeSelection.type === 'api_key' ? { pro: true } : { effort: 'max', serviceTier: 'ultrafast' }),
           modelSelection: activeSelection,
           cyberAccessProgram: 'daybreak_red',
           secret: 'must-be-stripped',
@@ -249,10 +259,11 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
     harness: 'ai_sdk',
     model: 'gpt-6-luna',
     modelSelection: subscriptionSelection,
+    effort: 'max', serviceTier: 'ultrafast',
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenSub, new AbortController().signal)
-  assert.deepEqual(runtimeCalls[0], [false, false, { modelRequestPolicy: { codexCyberAccessProgram: 'daybreak_red' } }])
+  assert.deepEqual(runtimeCalls[0], [false, false, { modelRequestPolicy: { codexServiceTier: 'ultrafast', codexCyberAccessProgram: 'daybreak_red' } }])
   assert.deepEqual(resolvedRuntimes[0], frozenSub)
 
   activeSelection = byokSelection
@@ -260,7 +271,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
   assert.deepEqual(frozenByok, {
     harness: 'ai_sdk',
     model: 'gpt-6-cyber',
-    modelSelection: byokSelection,
+    modelSelection: byokSelection, pro: true,
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenByok, new AbortController().signal)

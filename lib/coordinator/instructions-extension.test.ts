@@ -8,13 +8,15 @@ import { overrideDeploymentSwitch } from '../deployment-switches'
 import { SCHEDULE_INSTRUCTIONS } from '../schedules/instructions'
 import {
   cachedContextLines,
-  instructionsWithBot,
-  instructionsWithEnvironment,
   instructionsWithPersonal,
   instructionsWithWorkspace,
   promptWithCachedContext,
-  sanitizeStandingInstructions,
 } from './context'
+import {
+  instructionsWithBot,
+  instructionsWithEnvironment,
+  sanitizeStandingInstructions,
+} from './prompt-parts'
 import { withCoordinatorPresentation } from './native-prompt'
 
 const owner = 'synthetic-ws-f-owner'
@@ -31,6 +33,7 @@ let workspaceText = ''
 let envText = ''
 let botText = ''
 let personalText = ''
+let missingBot = false
 let scopedError: Error | null = null
 
 const forbidden = () => { throw new Error('Unexpected database or external side effect in pure WS-F test') }
@@ -39,24 +42,21 @@ const stub = (path: string, namedExports: Record<string, unknown>) => mock.modul
 stub('./prompt-context.ts', {
   loadProductPromptContext: async () => ({ memory: '', personalInstructions: personalText, memoryEnabled: false }),
 })
-stub('./environment-instructions.ts', {
-  instructionsWithEnvironment,
+stub('./workspace-instructions.ts', {
   readScopedPromptInstructionsForBot: async (who: string, id: string) => {
     assert.equal(who, owner)
     assert.equal(id, botId)
     if (scopedError) throw scopedError
-    return { environmentId: envText ? 'env-1' : null, environmentInstructions: envText, botInstructions: botText }
+    if (missingBot) return undefined
+    return {
+      name: 'Harbor',
+      workspaceInstructions: workspaceText,
+      environmentId: envText ? 'env-1' : null,
+      environmentInstructions: envText,
+      botInstructions: botText,
+    }
   },
 })
-stub('./workspace-instructions.ts', {
-  readWorkspaceInstructionsForBot: async (who: string, id: string) => {
-    assert.equal(who, owner)
-    assert.equal(id, botId)
-    if (scopedError) throw scopedError
-    return workspaceText
-  },
-})
-stub('./bot-instructions.ts', { botInstructions: forbidden, instructionsWithBot })
 stub('./personal-instructions.ts', {
   withPersonalInstructionText: async (_who: string, base: string, text: string) => instructionsWithPersonal(base, text),
 })
@@ -88,6 +88,7 @@ beforeEach(() => {
   botText = ''
   personalText = ''
   scopedError = null
+  missingBot = false
 })
 
 test('XML delimiter sanitization strips opening and closing instruction tags across all levels', () => {
@@ -161,15 +162,24 @@ test('composeEveInstructions merges Platform -> Workspace -> Environment -> Bot 
   assert.match(next, /<bot_instructions>\nUPDATED_BOT_RULE\n<\/bot_instructions>/)
 })
 
+test('a live host uses the name from the admitted Bot without a second database read', async () => {
+  botText = 'HARBOR_RULE'
+  const prompt = await composeEveInstructions(owner, botId)
+  assert.match(prompt, /You are Harbor, one of the person's bots in Mikka/)
+  assert.match(prompt, /<bot_instructions>\nHARBOR_RULE\n<\/bot_instructions>/)
+  assert.doesNotMatch(await composeEveInstructions(owner, botId, snapshot), /You are Harbor/)
+})
+
 test('missing Bot falls back to personal context, while revoked workspace membership fails closed', async () => {
   personalText = 'Personal fallback'
-  scopedError = new ActionFailureError('botNotFound')
+  missingBot = true
   const fallback = await composeEveInstructions(owner, botId, snapshot)
   assert.match(fallback, /Synthetic frozen host policy/)
   assert.match(fallback, /Personal fallback/)
   assert.doesNotMatch(fallback, /<environment_instructions>|<bot_instructions>/)
 
   const membershipRefused = new ActionFailureError('workspaceAccessDenied')
+  missingBot = false
   scopedError = membershipRefused
   await assert.rejects(composeEveInstructions(owner, botId, snapshot), error => error === membershipRefused)
 })

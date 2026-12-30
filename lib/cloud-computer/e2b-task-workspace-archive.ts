@@ -1,20 +1,16 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { once } from 'node:events'
-import { PassThrough } from 'node:stream'
 import type { Sandbox } from 'e2b'
 import { z } from 'zod'
 import { portableTaskWorkspaceReceiptSchema as receiptSchema } from '@mikka/protocol/device'
-import { artifactStorage } from '../artifacts/storage'
 import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
-import { verifyTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
+import { openVerifiedWorkspaceArchive } from './task-workspace-archive-store'
 import { cancelQuietly } from './machine-types'
 
 const directory = '/home/user/.mikka/worker'
-export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, user: 'root' | 'user') =>
   sandbox.commands.run(command, {
@@ -22,44 +18,6 @@ const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, use
   })
     // boundary-fallback: E2B sandbox may already be expired or unreachable when cleaning temp archive files
     .catch(() => undefined)
-
-export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, receipt: z.infer<typeof receiptSchema>, mask: Masker) {
-  const reader = source.getReader()
-  const validation = new PassThrough()
-  const checked = verifyTaskArchive(validation, mask)
-  const rejected = checked.then(() => new Promise<never>(() => {}))
-  // boundary-fallback: prevent unhandled rejection on auxiliary race promise when stream aborts before verifyTaskArchive settles
-  void rejected.catch(() => undefined)
-  const digest = createHash('sha256')
-  let size = 0
-  const abort = async () => {
-    validation.destroy()
-    await cancelQuietly(reader)
-  }
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await Promise.race([reader.read(), rejected])
-        if (done) {
-          validation.end()
-          await checked
-          if (size !== receipt.size || digest.digest('hex') !== receipt.sha256) throw new Error('Portable task workspace checksum mismatch')
-          controller.close()
-          return
-        }
-        size += value.length
-        if (size > receipt.size) throw new Error('Portable task workspace size mismatch')
-        digest.update(value)
-        if (!validation.write(value)) await Promise.race([once(validation, 'drain'), rejected])
-        controller.enqueue(value)
-      } catch (error) {
-        await abort()
-        controller.error(error)
-      }
-    },
-    cancel: abort,
-  })
-}
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, mask: Masker, signal: AbortSignal) {
@@ -86,10 +44,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
     const info = await sandbox.files.getInfo(sealed, { user: 'root', requestTimeoutMs: 10_000, signal })
     if (info.size !== receipt.size) throw new Error('Portable task workspace size mismatch')
     const readSealed = () => sandbox.files.read(sealed, { user: 'root', format: 'stream', requestTimeoutMs: 20_000, signal })
-    const verified = checkedWorkspaceStream(await readSealed(), receipt, mask).getReader()
-    try { while (!(await verified.read()).done) { /* verify all bytes before storage */ } }
-    finally { await cancelQuietly(verified) }
-    return { manifest: { id, ...receipt }, stream: await readSealed(), dispose }
+    return { manifest: { id, ...receipt }, stream: await openVerifiedWorkspaceArchive(readSealed, receipt, mask), dispose }
   } catch (error) {
     await dispose()
     throw error

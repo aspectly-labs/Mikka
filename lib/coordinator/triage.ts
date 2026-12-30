@@ -6,10 +6,6 @@ export interface TriageEvent {
   id?: string; userId?: string; botId?: string | null; runId?: string | null; issueId?: string | null; createdAt?: Date
   observedRun?: { id: string; status: string; finishedAt: Date | string | null } | null
 }
-/** Exact delivery of the person's input is transport, not a semantic classification. */
-export function ruleTier(event: TriageEvent): CoordinatorEventTier | null {
-  return event.kind === 'user_message' ? 'attention' : null
-}
 export function triageState(event: TriageEvent): Record<string, string> {
   const { images: _images, ...payload } = event.payload
   const text = JSON.stringify(payload)
@@ -41,15 +37,4 @@ export function triageQuestions(_event: TriageEvent): [DecisionQuestion & { type
 }
 export function tierFromDecision(answer: DecisionAnswer | undefined): CoordinatorEventTier | null {
   return answer?.type === 'choice' && ['attention','result','background'].includes(answer.choice) ? answer.choice as CoordinatorEventTier : null
-}
-export function eventsForInbox<T extends { createdAt: Date }>(waking: readonly T[], background: readonly T[], limit: number): T[] {
-  return [...waking.slice(0, limit), ...background.slice(0, Math.max(0, limit - waking.length))]
-    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-}
-
-/** A machine-selected task request gets its own turn; do not blend two requests. */
-export function isolateTaskRequest<T extends { kind: string; payload: Record<string, unknown> }>(waking: readonly T[]): T[] {
-  const index = waking.findIndex(event => event.kind === 'user_message' && event.payload.taskDestination !== undefined)
-  if (index < 0) return [...waking]
-  return index === 0 ? waking.slice(0, 1) : waking.slice(0, index)
 }

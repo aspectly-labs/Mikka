@@ -8,9 +8,8 @@ import { Pool } from 'pg'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { improvementTestDatabase } from './test-database'
 import { createSkillAssignments } from './assignments'
-import { createSkillComparisonCollector } from './comparison-collector'
-import { createRegisteredSkillEvaluator } from './registered-evaluation'
-import { syntheticDecision } from './testing/evaluation-fixture'
+import { createConfiguredSkillEvaluator } from './registered-evaluation'
+import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
 import { createSkillEvaluations, type EvaluationSettings } from './evaluations'
 import { assertFactoryTransaction } from '../factory/transaction'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
@@ -28,6 +27,7 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
     await admin.query(`CREATE SCHEMA "${schema}"`)
     target.searchParams.set('options',`-c search_path=${schema}`)
     const pool=new Pool({connectionString:target.toString(),max:5})
+    t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
     t.after(async()=>{await pool.end();await admin.end()})
     const dir=new URL('../../drizzle/',import.meta.url)
     for(const name of orderMigrations((await readdir(dir)).filter(n=>n.endsWith('.sql'))))
@@ -51,8 +51,7 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       'the accepted legacy source has no frozen model, so fallback selection needs the real transaction owner')
     const settings:EvaluationSettings={harness:'codex',model:'synthetic-model',policyDigest:'b'.repeat(64),fixtureDigest:'c'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
     let queueCalls=0,failSelection=false
-    const loadComparison=createSkillComparisonCollector(pool,authorize,async()=>{throw Error('No stored object in this synthetic fixture')})
-    const assess=createRegisteredSkillEvaluator({loadComparison,modelEvaluationEnabled:true,invokeDecision:syntheticDecision('improved')})
+    const assess=createConfiguredSkillEvaluator(syntheticDecision('improved'), {MIKKA_SKILL_MODEL_EVALUATION:'1'})
     service=createSkillEvaluations(pool,{authorize,assess,settings:async()=>settings,
       queue:async(tx,u,input)=>{
         assertFactoryTransaction(tx)
@@ -136,12 +135,15 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
     let quality:Awaited<ReturnType<typeof service.trainingQuality>>
     try {
       await qualityTx.query('BEGIN')
-      quality=await service.trainingQuality(qualityTx,userId,[{id:feedback.id,runId:run.id,reportDigest:digest(trainingReport)}])
+      const sources=[{id:feedback.id,runId:run.id,reportDigest:digest(trainingReport)}]
+      quality=await service.trainingQuality(qualityTx,userId,sources)
       assert.equal(quality.instanceId,instance.id)
       assert.equal(quality.fields.command.missing,1)
-      await assert.rejects(service.trainingQuality(qualityTx,userId,[{id:feedback.id,runId:run.id,reportDigest:'f'.repeat(64)}]),/sourceMismatch/)
-      await qualityTx.query('ROLLBACK')
-    } finally {qualityTx.release()}
+      assert.deepEqual(await service.trainingQuality(qualityTx,userId,sources,quality),quality)
+      await assert.rejects(service.trainingQuality(qualityTx,userId,[{...sources[0],reportDigest:'f'.repeat(64)}],quality),/sourceMismatch/)
+      allowed=false
+      await assert.rejects(service.trainingQuality(qualityTx,userId,sources,quality),/notFound/)
+    } finally {allowed=true;await qualityTx.query('ROLLBACK');qualityTx.release()}
     const proposalId=randomUUID(),taskId=randomUUID(),attemptId=randomUUID(),candidateId=randomUUID(),eventId=randomUUID()
     await pool.query(`INSERT INTO improvement_scorers(digest,id,version,definition) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[SCORER_DIGEST,SCORER.id,SCORER.version,JSON.stringify(SCORER)])
     await pool.query(`INSERT INTO improvement_proposals(id,"userId",bucket,fingerprint,"issueId","scorerDigest",candidate,result,status)
@@ -183,9 +185,12 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       await settle(next.runId,index>=REPORT_BENCHMARK.evaluationCaseIds.length)
     }
     assert.equal((await service.dispatchNext(userId,evaluation.id)).complete,true)
-    const result=await service.compare(userId,evaluation.id)
+    // PostgreSQL accepts mixed-case UUIDs. Their spelling must not change an immutable judgment.
+    const mixedCaseId = evaluation.id.replace(/[a-f]/, digit => digit.toUpperCase())
+    const result=await service.compare(userId,mixedCaseId)
     assert.equal(result.passed,true)
     assert.deepEqual(await service.compare(userId,evaluation.id),result)
+    assert.equal(result.evaluationId,evaluation.id)
     // Reorder heap rows physically: replay identities remain ordered by immutable case identity.
     await pool.query('CREATE INDEX evaluation_reorder_fixture ON improvement_benchmark_runs("caseId" DESC,arm DESC)')
     await pool.query('CLUSTER improvement_benchmark_runs USING evaluation_reorder_fixture')

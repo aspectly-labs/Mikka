@@ -53,7 +53,6 @@ export const updateDevicePolicyInput = z.object({
   { message: 'At least one policy field must be provided.' },
 )
 
-export type UpdateDevicePolicyInput = z.infer<typeof updateDevicePolicyInput>
 
 const safeLocalPath = z.string().trim().min(1).max(1024).refine(
   value => !Array.from(value).some(char => char.charCodeAt(0) < 32)
@@ -112,7 +111,6 @@ export const upsertDeviceRepositoryInput = z.object({
   { message: 'repoKey or repository is required.' },
 )
 
-export type UpsertDeviceRepositoryInput = z.infer<typeof upsertDeviceRepositoryInput>
 
 export const patchDeviceRepositoryInput = z.object({
   id: z.uuid().optional(),
@@ -140,7 +138,6 @@ export const deleteDeviceRepositoryInput = z.object({
   { message: 'id or repoKey is required.' },
 )
 
-export type DeleteDeviceRepositoryInput = z.infer<typeof deleteDeviceRepositoryInput>
 
 export interface DeviceRepositoryItem {
   id: string

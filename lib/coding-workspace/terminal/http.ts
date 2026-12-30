@@ -1,10 +1,10 @@
 import 'server-only'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomUUID } from 'node:crypto'
-import type { PoolClient } from 'pg'
 import { TerminalError, terminalInputSchema, terminalResizeSchema, TERMINAL_INPUT_BYTES } from '@mikka/protocol/coding-terminal'
 import { logCodedError } from '@mikka/protocol/coded-error'
-import { taskReviewAuthority, withTaskReviewAuthority, ReviewAuthorityError, type TaskReviewAuthority, type ReviewAuthorityExpectation } from '../review-authority'
+import { ReviewAuthorityError, type TaskReviewAuthority } from '../review-authority'
+import { taskReviewAuthority, withTaskReviewAuthority } from '../http'
 import { beginReviewSession, readReviewSession, closeReviewSession, revokeReviewSession } from '../review-sessions'
 import { resumeReviewMachine } from '../review-machine'
 import { prepareTerminal, existingTerminal, terminalRequest } from './runtime'
@@ -13,7 +13,7 @@ import { terminalGrant, type TerminalLease, type TerminalPrepared } from './wire
 export const HEADERS = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
 type Dependencies = {
   authority: typeof taskReviewAuthority
-  authorized: <T>(request: Request, taskId: string, work: (scope: TaskReviewAuthority, client: PoolClient) => Promise<T>, expected?: ReviewAuthorityExpectation) => Promise<T>
+  authorized: typeof withTaskReviewAuthority
   begin: typeof beginReviewSession; read: typeof readReviewSession; close: typeof closeReviewSession; revoke: typeof revokeReviewSession
   resume: typeof resumeReviewMachine; prepare: typeof prepareTerminal; existing: typeof existingTerminal
   request: typeof terminalRequest; grant: typeof terminalGrant
@@ -83,9 +83,9 @@ export function relayTerminal(response: Response, onEnded: () => Promise<void>, 
         if (/(?:^|\n)event: ended\r?\n/.test(buffer)) ended = true
         controller.enqueue(value.value)
       } catch {
-        if (!cancelled) controller.close()
         await reader.cancel().catch(() => undefined)
         reader.releaseLock()
+        if (!cancelled) controller.close()
       }
     },
     async cancel() { cancelled = true; abort.abort(); await reader.cancel().catch(() => undefined); reader.releaseLock() },

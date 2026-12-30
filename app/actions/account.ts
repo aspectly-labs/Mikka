@@ -14,7 +14,7 @@ import { appOrigin } from '@/lib/mcp/resource'
 import { withBasePath } from '@/lib/base-path'
 import { AVATAR_MAX_BYTES, checkAvatarFile } from '@/lib/account/avatar-file'
 import { saveAvatar } from '@/lib/account/avatar'
-import { endSignedInDevice, listSignedInDevices, sessionTokenFor, type SignedInDevice } from '@/lib/account/sessions'
+import { listSignedInDevices, sessionTokenFor, type SignedInDevice } from '@/lib/account/sessions'
 import { EXPORT_LINK_TTL_MS, releaseExport, reserveExport } from '@/lib/account/export'
 import { accountMailConfigured, sendAccountMail } from '@/lib/account/mail'
 import { listSharedArtifacts, type SharedArtifactLink } from '@/lib/account/shared-links'
@@ -65,7 +65,7 @@ export async function updateDisplayName(name: string): Promise<ActionResult<{ na
 /**
  * 「更换」头像: a FormData with the picture under `avatar` (PNG, JPEG or WebP,
  * at most 200 KB; the client shrinks it to 256 px first). Returns the new
- * `user.image` path; show it through avatarImageSrc (lib/default-avatar.ts).
+ * `user.image` path.
  */
 export async function uploadAvatar(form: FormData): Promise<ActionResult<{ image: string }>> {
   return runAction(async () => {
@@ -96,8 +96,8 @@ export async function getPasswordStatus(): Promise<ActionResult<{ hasPassword: b
  * 「修改密码」: needs the current password. With `revokeOtherSessions` every
  * other device is signed out; this one stays signed in.
  */
-async function changePasswordBody(input: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean }): Promise<ActionResult<{ revokedOtherSessions: boolean }>> {
-  return runAction(async () => {
+export async function changePassword(input: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean }): Promise<ActionResult<{ revokedOtherSessions: boolean }>> {
+  return withFreshSession(() => runAction(async () => {
     const parsed = z.object({ currentPassword: z.string().min(1).max(128), newPassword: z.string(), revokeOtherSessions: z.boolean().optional() }).safeParse(input)
     if (!parsed.success) throw new ActionFailureError('passwordIncorrect')
     checkNewPassword(parsed.data.newPassword)
@@ -112,12 +112,12 @@ async function changePasswordBody(input: { currentPassword: string; newPassword:
       throw passwordFailure(error) ?? error
     }
     return { revokedOtherSessions: revokeOtherSessions }
-  })
+  }))
 }
 
 /** 「设置密码」 for an account without one (Google/GitHub only), so it can also sign in with email and password. */
-async function setPasswordBody(input: { newPassword: string }): Promise<ActionResult<{ hasPassword: true }>> {
-  return runAction(async () => {
+export async function setPassword(input: { newPassword: string }): Promise<ActionResult<{ hasPassword: true }>> {
+  return withFreshSession(() => runAction(async () => {
     const parsed = z.object({ newPassword: z.string() }).safeParse(input)
     if (!parsed.success) throw new ActionFailureError('passwordTooShort')
     checkNewPassword(parsed.data.newPassword)
@@ -128,7 +128,7 @@ async function setPasswordBody(input: { newPassword: string }): Promise<ActionRe
       throw passwordFailure(error) ?? error
     }
     return { hasPassword: true as const }
-  })
+  }))
 }
 
 function checkNewPassword(value: string) {
@@ -156,28 +156,27 @@ export async function listSessions(): Promise<ActionResult<{ sessions: SignedInD
 }
 
 /** Signs one other device out. The current device signs out with 「退出登录」 instead. */
-async function revokeSessionBody(sessionId: string): Promise<ActionResult<{ revoked: true }>> {
-  return runAction(async () => {
+export async function revokeSession(sessionId: string): Promise<ActionResult<{ revoked: true }>> {
+  return withFreshSession(() => runAction(async () => {
     const parsed = z.string().min(1).max(200).safeParse(sessionId)
     if (!parsed.success) throw new ActionFailureError('sessionNotFound')
     const { user, session, headers: requestHeaders } = await requireSession()
     if (parsed.data === session.id) throw new ActionFailureError('sessionIsCurrent')
-    if (!await sessionTokenFor(user.id, parsed.data)) throw new ActionFailureError('sessionNotFound')
-    // A phone may rotate its session at any moment: end its refresh credential first, then revoke every
-    // session that credential still backs, by the tokens they have now (a renewed one, or a replacement).
-    for (const token of await endSignedInDevice(user.id, parsed.data)) await auth.api.revokeSession({ body: { token }, headers: requestHeaders })
+    const token = await sessionTokenFor(user.id, parsed.data)
+    if (!token) throw new ActionFailureError('sessionNotFound')
+    await auth.api.revokeSession({ body: { token }, headers: requestHeaders })
     return { revoked: true as const }
-  })
+  }))
 }
 
 /** 「退出其他所有设备」: every session of this account except this one. */
-async function revokeOtherSessionsBody(): Promise<ActionResult<{ revoked: number }>> {
-  return runAction(async () => {
+export async function revokeOtherSessions(): Promise<ActionResult<{ revoked: number }>> {
+  return withFreshSession(() => runAction(async () => {
     const { user, session, headers: requestHeaders } = await requireSession()
     const before = await listSignedInDevices(user.id, session.id)
     await auth.api.revokeOtherSessions({ headers: requestHeaders })
     return { revoked: before.filter(device => !device.current).length }
-  })
+  }))
 }
 
 /**
@@ -185,8 +184,8 @@ async function revokeOtherSessionsBody(): Promise<ActionResult<{ revoked: number
  * JSON. The link works for 24 hours and only while signed in as them. One
  * request per hour. Says it was sent only once the email provider accepted it.
  */
-async function requestDataExportBody(): Promise<ActionResult<{ email: string; expiresAt: string; downloadPath?: string }>> {
-  return runAction(async () => {
+export async function requestDataExport(): Promise<ActionResult<{ email: string; expiresAt: string; downloadPath?: string }>> {
+  return withFreshSession(() => runAction(async () => {
     const { user } = await requireSession()
     const reservation = await reserveExport(user.id)
     if (!reservation.ok) throw new ActionFailureError('dataExportRateLimited', { minutes: reservation.retryAfterMinutes })
@@ -207,7 +206,7 @@ async function requestDataExportBody(): Promise<ActionResult<{ email: string; ex
       throw new ActionFailureError('emailDeliveryFailed')
     }
     return { email: user.email, expiresAt }
-  })
+  }))
 }
 
 /** 「已共享的链接」: the person's artifacts with live share links. Stop one with stopSharingArtifact (app/actions/artifacts.ts). */
@@ -224,8 +223,8 @@ export async function listSharedLinks(): Promise<ActionResult<{ links: SharedArt
  * email. Refused while they are the only active admin of a workspace others belong to.
  * On success this browser is signed out; send the person to the sign-in page.
  */
-async function deleteAccountBody(input: { email: string }): Promise<ActionResult<{ deleted: true; receipt?: { id: string; warnings: string[] } }>> {
-  return runAction(async () => {
+export async function deleteAccount(input: { email: string }): Promise<ActionResult<{ deleted: true; receipt?: { id: string; warnings: string[] } }>> {
+  return withFreshSession(() => runAction(async () => {
     const { user, headers: requestHeaders } = await requireSession(true)
     const typed = z.object({ email: z.string().max(320) }).safeParse(input)
     if (!typed.success || typed.data.email.trim().toLowerCase() !== user.email.toLowerCase()) throw new ActionFailureError('accountEmailMismatch')
@@ -243,13 +242,5 @@ async function deleteAccountBody(input: { email: string }): Promise<ActionResult
       return undefined
     })
     return { deleted: true as const, ...(outcome.receipt ? { receipt: outcome.receipt } : {}) }
-  })
+  }))
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function changePassword(...args: Parameters<typeof changePasswordBody>) { return withFreshSession(() => changePasswordBody(...args)) }
-export async function setPassword(...args: Parameters<typeof setPasswordBody>) { return withFreshSession(() => setPasswordBody(...args)) }
-export async function revokeSession(...args: Parameters<typeof revokeSessionBody>) { return withFreshSession(() => revokeSessionBody(...args)) }
-export async function revokeOtherSessions(...args: Parameters<typeof revokeOtherSessionsBody>) { return withFreshSession(() => revokeOtherSessionsBody(...args)) }
-export async function requestDataExport(...args: Parameters<typeof requestDataExportBody>) { return withFreshSession(() => requestDataExportBody(...args)) }
-export async function deleteAccount(...args: Parameters<typeof deleteAccountBody>) { return withFreshSession(() => deleteAccountBody(...args)) }

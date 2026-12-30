@@ -5,7 +5,6 @@ import { prepareCloudQuestionRecovery, queueCloudQuestionContinuation, wakeCloud
 import { queueLocalQuestionContinuation } from './questions/queue-local-continuation';
 import "server-only";
 import { deploymentSwitch } from '@/lib/deployment-switches'
-import { createSkillActivationAdapters } from "../self-improvement/activation";
 import { ImprovementError } from "../self-improvement/contract";
 import { FactoryError } from "./contract";
 import { factoryAuthorize } from "./authorize";
@@ -23,13 +22,7 @@ import { factoryCheckIndependent } from './check-independence';
 import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
 import { createFactoryMerges, githubMergeApi } from "./merge";
 import { factoryCheckGates } from "./checks";
-import { createFactoryMonitor, createFactoryMonitorRunConsumer, monitorGate } from "./monitor";
-import { reconcileFactoryCheck } from "./reconcile-check";
-import { appendMonitorEvidence } from "./monitor-evidence";
 import type { FactoryAuthorize } from "./store";
-import { configuredMonitorProbes } from "./monitor-probe";
-import { runtimeEnv } from '@/lib/env/server';
-import { monitorWorkspacePartition } from "./monitor-fingerprint";
 import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
 // Resolve the effective human tenant; background work uses persisted task authority.
@@ -57,7 +50,6 @@ export const factoryGates = {
   ...factoryCheckGates,
   approval: approvalGate,
   publish: publishGate,
-  monitor: monitorGate,
 };
 const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: factoryGates, onTransition: syncFactoryPresentation });
 export const dispatchCompletedFactoryTask = automaticFactoryDispatch(pool);
@@ -71,41 +63,27 @@ export const factoryApprovals = createFactoryApprovals(
   pool,
   authorize,
   factoryHumanStore,
-  createSkillActivationAdapters({
+  {
     readRegisteredCandidate: async (...args) =>
       (await import("../self-improvement/server")).skillRegistry.readRegisteredCandidate(...args),
     passingEvaluation: async (...args) =>
       (await import("../self-improvement/server")).skillEvaluations.passingEvaluation(...args),
-  }),
-  { codeCandidatesMerge: true },
+  },
 );
 export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
-export const factoryMonitorWorkspaceKey: Parameters<typeof createFactoryMonitor>[3] = async (userId, issueId, tx) => {
-    const {
-      rows: [issue],
-    } = await tx.query(
-      'SELECT i.scope,i."workspaceId",l."teamSyncId" FROM issues i LEFT JOIN linear_issue_links l ON l."issueId"=i.id WHERE i.id=$1 AND i."ownershipState"=\'bound\'',
-      [issueId],
-    );
-    if (!issue?.workspaceId) throw new FactoryError('factoryNotFound');
-    return monitorWorkspacePartition({
-      userId,
-      issueId,
-      workspaceId: issue.workspaceId,
-      issueScope: issue.scope,
-      linearTeamSyncId: issue.teamSyncId ?? null,
-    });
-  };
 export const factoryMonitorIssueLinks = createFactoryMonitorIssueLinks(pool, authorize,
   async (...args) => (await import('../github/user-access')).readAuthorizedIssue(...args));
 
 import { queueFactoryRun } from "@/lib/agent-runs";
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryDispatchAdapters } from "./dispatch";
-import { createFactoryQuestions, type QuestionSkillGuards } from "./questions/store";
-export const questionSkillAssignments: QuestionSkillGuards = {
+import { createFactoryQuestions } from "./questions/store";
+import type { QuestionHost } from "./questions/resume";
+export const questionHost: Required<QuestionHost> = {
+  afterContinuation: (userId, result) => wakeCloudQuestionContinuation(pool, userId, result),
+  beforeRecovery: (userId, scope) => prepareCloudQuestionRecovery(pool, userId, scope),
   lockAnswer: async (userId,questionId,tx) => {
-    // This is only a lock-order hint. owned()/fence() revalidate the exact
+    // This is only a lock-order hint. locked reads revalidate the exact
     // question, task and origin before a continuation can be created.
     const {rows:[question]}=await tx.query('SELECT "originRunId" FROM factory_questions WHERE id=$1 AND "userId"=$2',[questionId,userId]);
     if (!question) throw new FactoryError("factoryNotFound");
@@ -139,7 +117,6 @@ export const questionSkillAssignments: QuestionSkillGuards = {
     }
   },
 };
-import { createFactoryReconciler } from "./reconcile";
 
 export function factoryDispatchForStore(store: typeof factoryStore, botId: string | null, configure?: FactoryDispatchAdapters['configure']) {
   return createFactoryDispatch(pool, store,
@@ -156,36 +133,8 @@ const dispatchFactoryRunWithinWorkspace = factoryDispatchForStore(factoryStore, 
 export const dispatchFactoryRun: typeof dispatchFactoryRunWithinWorkspace = (...args) =>
   backgroundWorkspace(args[0], factoryBackgroundReference(args[1], 'taskId'), () => dispatchFactoryRunWithinWorkspace(...args), args[2]);
 
-export const factoryMonitor = createFactoryMonitor(
-  pool,
-  factoryStore,
-  authorize,
-  factoryMonitorWorkspaceKey,
-  appendMonitorEvidence,
-  configuredMonitorProbes(runtimeEnv()),
-  null,
-  backgroundWorkspace,
-);
-export const factoryQuestions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(
-  pool,
-  authorize,
-  factoryStore,
-  dispatchFactoryRun,
-  questionSkillAssignments,
-  undefined,
-  (userId,result)=>wakeCloudQuestionContinuation(pool,userId,result),
-  (userId,scope)=>prepareCloudQuestionRecovery(pool,userId,scope),
-), null);
-export const reconcileFactoryRuns = createFactoryReconciler(
-  pool,
-  factoryStore,
-  factoryQuestions,
-  {review:reconcileFactoryCheck,verify:reconcileFactoryCheck,monitor:createFactoryMonitorRunConsumer(factoryMonitor)},
-  null,
-  undefined,
-  backgroundWorkspace,
-);
-
+export const factoryQuestions = bindFactoryQuestionsWorkspace(pool,
+  createFactoryQuestions(pool, factoryStore, dispatchFactoryRun, questionHost), null);
 export function factoryRoutingEnabled() {
   return deploymentSwitch('factoryRouting');
 }

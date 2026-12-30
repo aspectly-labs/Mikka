@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, before, beforeEach, mock, test } from 'node:test'
+import { asSchema } from 'ai'
 import { createIssueInput, requestIssueInput, updateIssueInput } from './issue-input'
 import { DEFAULT_AGENT_DEFINITION } from '@/lib/agent-kit/builtin'
 import { AGENT_TOOL_IDS, SCHEDULE_TOOL_IDS } from '@/lib/agent-kit/registry'
@@ -14,7 +15,7 @@ const updated = mock.fn(async () => ({ id: 'updated' }))
 const dispatched = mock.fn(async () => ({ runId: 'queued' }))
 const readIssue = mock.fn(async (..._args: unknown[]) => ({ id: 'read-issue' }))
 const scheduled = mock.fn(async (..._args: unknown[]) => ({ id: 'schedule' }))
-mock.module('@/workflows/coordinator/steps', { namedExports: { createIssue: created, updateIssue: updated, dispatchRun: dispatched, getIssue: readIssue, scheduleCommand: scheduled } })
+mock.module('@/workflows/coordinator/steps', { namedExports: { createIssue: created, updateIssue: updated, dispatchRun: dispatched, dispatchComputerThread: dispatched, getIssue: readIssue, scheduleCommand: scheduled } })
 mock.module('@/workflows/coordinator/agent-kit-steps', { namedExports: {} })
 mock.module('@/lib/composio-actions', { namedExports: { createComposioAITools: () => ({}), createGoogleAITools: () => ({}) } })
 let registry: typeof import('@/workflows/coordinator/tools')
@@ -32,23 +33,23 @@ test('issue tools default on; only an explicit kill switch turns them off', () =
   process.env.MIKKA_ISSUE_TOOLS_ENABLED = '0'
   try { assert.equal(issueMutationsEnabled(), true, 'the old variable no longer decides') }
   finally { if (previous === undefined) delete process.env.MIKKA_ISSUE_TOOLS_ENABLED; else process.env.MIKKA_ISSUE_TOOLS_ENABLED = previous }
-  const unset = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true })
+  const unset = registry.coordinatorTools('owner', COORDINATOR_BOT)
   assert.ok(unset.create_issue)
   assert.ok(unset.update_issue)
 })
 
 test('the kill switch removes the tools and never widens a frozen execution grant', () => {
   overrideDeploymentSwitch('issueTools', false)
-  const disabled = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true })
+  const disabled = registry.coordinatorTools('owner', COORDINATOR_BOT)
   assert.equal(disabled.create_issue, undefined)
   assert.equal(disabled.update_issue, undefined)
   assert.doesNotMatch(COORDINATOR_INSTRUCTIONS, /When task mutation tools are available|Respect the machine selected in a new-task request/)
   type Execution = NonNullable<NonNullable<Parameters<typeof registry.coordinatorTools>[3]>['execution']>
   const executionFor = (effectiveTools: string[]) => ({ id: 'execution', snapshot: { effectiveTools } }) as unknown as Execution
-  assert.deepEqual(Object.keys(registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true,  execution: executionFor(['create_issue', 'get_issue']) })), ['get_issue'])
+  assert.deepEqual(Object.keys(registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution: executionFor(['create_issue', 'get_issue']) })), ['get_issue'])
   overrideDeploymentSwitch('issueTools', true)
-  assert.deepEqual(Object.keys(registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true,  execution: executionFor(['get_issue']) })), ['get_issue'])
-  assert.throws(() => registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true,  execution: executionFor(['unregistered_tool']) }))
+  assert.deepEqual(Object.keys(registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution: executionFor(['get_issue']) })), ['get_issue'])
+  assert.throws(() => registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution: executionFor(['unregistered_tool']) }))
 })
 
 test('issue tools are available in the default definition and global capability registry', () => {
@@ -59,7 +60,7 @@ test('issue tools are available in the default definition and global capability 
 })
 
 test('GitHub discovery accepts an exact schema lookup and its bounded page cursor without adding call arguments', () => {
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT)
   const schema = tools.github_tools!.inputSchema as unknown as { safeParse(input: unknown): { success: boolean } }
   assert.equal(schema.safeParse({ tool: 'actions_run_trigger', cursor: 'x'.repeat(4096) }).success, true)
   assert.equal(schema.safeParse({ cursor: 'x'.repeat(4097) }).success, false)
@@ -68,7 +69,7 @@ test('GitHub discovery accepts an exact schema lookup and its bounded page curso
 
 test('scheduled reads cannot request write tools and retain their trusted read scope', async () => {
   const scope = { holder: 'holder', turnId: 'turn', callId: 'scope-call' }
-  const tools = registry.createCoordinatorRegistry('owner', 'bot', scope, { readOnly: true, readToolIds: ['get_issue', 'create_issue', 'stop_run'] })
+  const tools = registry.coordinatorTools('owner', 'bot', scope, { readOnly: true, readToolIds: ['get_issue', 'create_issue', 'stop_run'] })
   assert.deepEqual(Object.keys(tools), ['get_issue'])
   const input = { issueId: '550e8400-e29b-41d4-a716-446655440000' }
   await tools.get_issue!.execute!(input, { toolCallId: 'scheduled-read', messages: [], context: {} })
@@ -78,14 +79,14 @@ test('scheduled reads cannot request write tools and retain their trusted read s
 test('scheduled read restrictions narrow a frozen grant before instrumentation', () => {
   type Execution = NonNullable<NonNullable<Parameters<typeof registry.coordinatorTools>[3]>['execution']>
   const execution = { id: 'execution', snapshot: { effectiveTools: ['create_issue', 'dispatch_run', 'get_issue', 'web_search', 'schedule_create'] } } as unknown as Execution
-  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true,  execution, readOnly: true, readToolIds: ['get_issue', 'create_issue'] })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution, readOnly: true, readToolIds: ['get_issue', 'create_issue'] })
   assert.deepEqual(Object.keys(tools), ['get_issue'])
 })
 
 test('schedule tools use the host source event and SDK call identity', async () => {
   const sourceEventId = 'b4000000-0000-4000-8000-000000000004'
   const scope = { holder: 'holder', turnId: 'turn', callId: 'scope-call' }
-  const tools = registry.createCoordinatorRegistry('owner', 'bot', scope, { sourceEventId })
+  const tools = registry.coordinatorTools('owner', 'bot', scope, { sourceEventId })
   for (const name of SCHEDULE_TOOL_IDS) {
     assert.ok(DEFAULT_AGENT_DEFINITION.tools.includes(name))
     assert.ok((AGENT_TOOL_IDS as readonly string[]).includes(name))
@@ -116,7 +117,7 @@ test('schemas allow a human assignee and reject execution identities and workspa
 
 test('mutations preserve the host user, Bot and scope and forward the SDK tool call id', async () => {
   const scope = { holder: 'holder', turnId: 'turn', callId: 'scope-call' }
-  const tools = registry.createCoordinatorRegistry('owner', 'bot', scope)
+  const tools = registry.coordinatorTools('owner', 'bot', scope)
   const options = { toolCallId: 'durable-call', messages: [], context: {} }
   await tools.create_issue!.execute!({ title: 'Requested task' }, options)
   await tools.update_issue!.execute!({ issueId: '550e8400-e29b-41d4-a716-446655440000', status: 'doing' }, options)
@@ -126,7 +127,7 @@ test('mutations preserve the host user, Bot and scope and forward the SDK tool c
 
 test('create tool forwards only the host-provided request event, never a model argument', async () => {
   const eventId = 'b4000000-0000-4000-8000-000000000004'
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true,  taskEventId: eventId })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId: eventId })
   const options = { toolCallId: 'event-call', messages: [], context: {} }
   assert.equal(createIssueInput.safeParse({ title: 'Task', taskEventId: 'forged' }).success, false)
   await tools.create_issue!.execute!({ title: 'Task' }, options)
@@ -135,24 +136,36 @@ test('create tool forwards only the host-provided request event, never a model a
 
 test('ordinary issue creation receives the original host request; model input cannot supply it', async () => {
   const sourceEventId = 'b4000000-0000-4000-8000-000000000007'
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { sourceEventId })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { sourceEventId })
   await tools.create_issue!.execute!({title:'Requested task'}, {toolCallId:'new-sdk-id',messages:[],context:{}})
   assert.deepEqual(created.mock.calls.at(-1)!.arguments,['owner',{title:'Requested task'},'new-sdk-id',undefined,COORDINATOR_BOT,undefined,sourceEventId])
   assert.equal(createIssueInput.safeParse({title:'Task',sourceEventId:'forged'}).success,false)
 })
 
-test('dispatch uses the same host event as task creation and exposes no event argument to the model', async () => {
-  const eventId = 'b4000000-0000-4000-8000-000000000004'
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true,  taskEventId: eventId })
-  const input = { issueId: 'b4000000-0000-4000-8000-000000000005', agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository' }
-  await tools.dispatch_run!.execute!(input, { toolCallId: 'dispatch', messages: [], context: {} })
-  assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', {...input,requestKey:'dispatch:dispatch'}, undefined, COORDINATOR_BOT, undefined, eventId])
-  assert.equal(tools.request_repository_push_approval, undefined, 'agents push with the person\'s own GitHub credential; Mikka asks for no approval')
+test('both dispatch tools keep the original task event separate from the current owner message', async () => {
+  const taskEventId = 'b4000000-0000-4000-8000-000000000004'
+  const desktop = { issueId: 'b4000000-0000-4000-8000-000000000005', harness: 'codex' as const }
+  const input = { issueId: desktop.issueId, agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository', model: { harness: desktop.harness } }
+  for (const sourceEventId of [undefined, 'b4000000-0000-4000-8000-000000000007']) {
+    const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId, sourceEventId, computerEnabled: true })
+    const source = sourceEventId ? { sourceEventId } : {}
+    for (const [tool, args, toolCallId] of [[tools.dispatch_run!, input, 'dispatch'], [tools.dispatch_bot_computer!, desktop, 'desktop']] as const) {
+      const parsed = await asSchema(tool.inputSchema).validate!({ ...args, sourceEventId: taskEventId, taskEventId, requestEventId: taskEventId })
+      assert.ok(parsed.success)
+      assert.deepEqual(parsed.value, args)
+      await tool.execute!(parsed.value, { toolCallId, messages: [], context: {} })
+    }
+    assert.deepEqual(dispatched.mock.calls.slice(-2).map(call => call.arguments), [
+      ['owner', { ...input, requestKey: 'dispatch:dispatch', ...source }, undefined, COORDINATOR_BOT, undefined, taskEventId],
+      ['owner', { ...desktop, botId: COORDINATOR_BOT, ...source }, 'desktop', undefined, undefined, COORDINATOR_BOT, taskEventId],
+    ])
+    assert.equal(tools.request_repository_push_approval, undefined, 'agents push with the person\'s own GitHub credential; Mikka asks for no approval')
+  }
 })
 
 test('one task, one thread: dispatch takes newThread from the model but the person\'s message only from the host', async () => {
   const sourceEventId = 'b4000000-0000-4000-8000-000000000007'
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true, sourceEventId })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { sourceEventId })
   const dispatch = tools.dispatch_run!
   // Retrying or adding information goes to the existing thread; only an explicit request may start another.
   assert.match(String(dispatch.description), /one thread at a time/)
@@ -168,7 +181,7 @@ test('one task, one thread: dispatch takes newThread from the model but the pers
 })
 
 test('dispatch takes a named place: one of the person\'s computers by id, or the cloud, and reports where it runs', async () => {
-  const tools = registry.createCoordinatorRegistry('owner', COORDINATOR_BOT, undefined, { coordinator: true })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT)
   const dispatch = tools.dispatch_run!
   const schema = dispatch.inputSchema as unknown as { safeParse(input: unknown): { success: boolean } }
   const base = { issueId: 'b4000000-0000-4000-8000-000000000005', repo: 'example/repository', model: { harness: 'claude_code' as const } }

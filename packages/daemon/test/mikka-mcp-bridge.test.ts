@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { prepareMikkaMcpBridge } from '../src/agents/mikka-mcp-bridge'
 import { prepareRunContextFiles, runMcpBackendContext } from '../src/agents/run-context'
-import { runMcp } from '../src/agents/run-apps'
+import { runMcpOptions } from '../src/agents/run-apps'
 
 const sdkRequire = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'))
 const { Client } = sdkRequire('@modelcontextprotocol/sdk/client/index.js')
@@ -52,11 +52,13 @@ it('binds once through a real isolated worker and uses the original handoff hand
 })
 it('failed context validation permanently consumes binding and drains its worker', async () => {
   const f = fixture(), bridge = prepareMikkaMcpBridge({ repositorySelection: true })
-  await connect(bridge)
-  await expect(bridge.bind({ ...f.config, repositoryRoot: join(f.root, 'missing') }, f.authority)).rejects.toThrow()
+  const client = await connect(bridge)
+  await expect(bridge.bind({ ...f.config, repositoryRoot: join(f.root, 'missing') }, f.authority)).rejects.toThrow(/^Mikka MCP binding unavailable$/)
   expect(bridge.bound).toBe(false)
-  await expect(bridge.bind(f.config, f.authority)).rejects.toThrow()
+  await expect(bridge.bind({ ...f.config, repositoryRoot: f.root }, f.authority)).rejects.toThrow('Mikka MCP binding unavailable')
   await bridge.close()
+  await expect(client.callTool({ name: 'submit', arguments: { summary: 'refused' } })).rejects.toMatchObject({ code: -32603 })
+  expect(existsSync(f.config.handoffFile)).toBe(false)
 })
 it('revokes an in-flight business call without blocking the SDK event loop', async () => {
   const f = fixture(), bridge = prepareMikkaMcpBridge({ decisionCatalogue: catalogue })
@@ -115,7 +117,7 @@ async function tracedBridge(parent?: string) {
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('fixture listener')
   const options = { harness: 'claude_code' as const, worktree: f.root, runDir: join(f.root, 'run'), privateDir: f.root,
-    mcp: runMcp({ url: `http://127.0.0.1:${address.port}/api/mcp`, token: 'mkw_' + 'A'.repeat(43),
+    ...runMcpOptions({ url: `http://127.0.0.1:${address.port}/api/mcp`, token: 'mkw_' + 'A'.repeat(43),
       decisionCatalogue: JSON.parse(catalogue) }, parent ? { traceparent: parent } : undefined) }
   const files = prepareRunContextFiles(options)
   const context = runMcpBackendContext(options, files, { PATH: process.env.PATH, MIKKA_DECISION_MCP_TRACEPARENT: secondParent })

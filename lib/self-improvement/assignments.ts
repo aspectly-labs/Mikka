@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { z } from 'zod'
 import { skillAssignmentReceiptSchema } from '@mikka/protocol/skill'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
@@ -7,7 +8,6 @@ import { digest, ImprovementError } from './contract'
 import { currentSkillEligibility, lockSkillScope, resolveSkillVersion, type SkillEvaluationAuthorization } from './registry'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
-import type { MailboxTransactionGuard } from '@/lib/mailbox-transaction-guard'
 
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
 type EvaluationPurpose = { purpose: 'evaluation'; evaluationId: string }
@@ -16,13 +16,6 @@ interface AssignmentDeps {
   pool: Pool
   authorize: Authorize
   authorizeEvaluation?: SkillEvaluationAuthorization
-}
-
-async function runAssignmentTx<T>(pool: Pool, work: (tx: PoolClient) => Promise<T>, guard?: MailboxTransactionGuard) {
-  if (guard) return writeTransaction(pool, work, { guard })
-  const tx = await pool.connect()
-  try { await tx.query('BEGIN'); const result = await work(tx); await tx.query('COMMIT'); return result }
-  catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
 }
 
 async function loadOwnedAssignmentRun(deps: AssignmentDeps, tx: PoolClient, userId: string, runId: string, lockRun = false) {
@@ -162,7 +155,7 @@ async function preflightAssignment(deps: AssignmentDeps, userId: string, runId: 
   }
   if (selection.userId !== userId) throw new ImprovementError('notFound')
   if (!supportsArtifacts) throw new ImprovementError('workerCapabilityRequired')
-  return runAssignmentTx(deps.pool, async tx => {
+  return withPoolTransaction(deps.pool, async tx => {
     const version = await resolveSelectedSkill(deps, tx, userId, await loadOwnedAssignmentRun(deps, tx, userId, runId), selection)
     if (version.artifact.registryId === 'mikka-team' && !supportsTeam) throw new ImprovementError('workerCapabilityRequired')
     return version
@@ -181,7 +174,7 @@ async function recordAssignmentClaim(
   const prepared = await preflightAssignment(deps, userId, runId, supportsArtifacts, supportsTeam)
   const teamGuard = prepared?.artifact.registryId === 'mikka-team'
     ? (await import('./team-skills')).teamSkillMembershipGuard(userId, prepared.artifact.versionId) : undefined
-  return runAssignmentTx(deps.pool, async tx => {
+  const claim = async (tx: PoolClient) => {
     const { rows: [selection] } = await tx.query('SELECT * FROM improvement_skill_selections WHERE "runId"=$1', [runId])
     if (!selection) return {}
     if (!supportsArtifacts) throw new ImprovementError('workerCapabilityRequired')
@@ -203,7 +196,8 @@ async function recordAssignmentClaim(
       parsed.repoId !== run.deviceRepoId || parsed.deviceId !== deviceId || parsed.leaseExpiresAt !== leaseExpiresAt ||
       digest(parsed.artifact) !== digest(version.artifact)) throw new ImprovementError('conflict')
     return { skills: [version.skill], skillReceipt: parsed }
-  }, teamGuard)
+  }
+  return teamGuard ? writeTransaction(deps.pool, claim, { guard: teamGuard }) : withPoolTransaction(deps.pool, claim)
 }
 
 async function lockQuestionAssignment(deps: AssignmentDeps, userId: string, issueId: string, runId: string, tx: PoolClient) {
@@ -223,7 +217,7 @@ async function lockQuestionAssignment(deps: AssignmentDeps, userId: string, issu
 
 async function revalidateAssignment(deps: AssignmentDeps, userId: string, runId: string, receiptId: string, supportsArtifacts: boolean, supportsTeam = false) {
   if (!supportsArtifacts) throw new ImprovementError('workerCapabilityRequired')
-  return runAssignmentTx(deps.pool, async tx => {
+  return withPoolTransaction(deps.pool, async tx => {
     const run = await loadOwnedAssignmentRun(deps, tx, userId, runId)
     if (!['preparing', 'running', 'waiting_input', 'finishing'].includes(run.status) || !run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now())
       throw new ImprovementError('runUnavailable')
@@ -240,18 +234,18 @@ export function createSkillAssignments(pool: Pool, authorize: Authorize, authori
   return {
     selectBaseline: (userId: string, runId: string, existingTransaction?: PoolClient) => {
       const work = async (tx: PoolClient) => persistSkillSelection(deps, tx, userId, await loadOwnedAssignmentRun(deps, tx, userId, runId), BASELINE_ARTIFACT.versionId)
-      return existingTransaction ? work(existingTransaction) : runAssignmentTx(pool, work)
+      return existingTransaction ? work(existingTransaction) : withPoolTransaction(pool, work)
     },
     selectTeam: async (userId: string, runId: string, versionId: string) => {
       if (!z.uuid().safeParse(versionId).success) throw new ImprovementError('invalid')
       const { teamSkillRunScope, teamSkillMembershipGuard } = await import('./team-skills')
-      return runAssignmentTx(pool, async tx => {
+      return writeTransaction(pool, async tx => {
         const run = await loadOwnedAssignmentRun(deps, tx, userId, runId)
         const scope = await teamSkillRunScope(tx, userId, run)
         const visible = await tx.query(`SELECT 1 FROM improvement_team_skill_metadata WHERE "versionId"=$1 AND "workspaceId"=$2`, [versionId, scope.workspaceId])
         if (!visible.rowCount) throw new ImprovementError('notFound')
         return persistSkillSelection(deps, tx, userId, run, versionId)
-      }, teamSkillMembershipGuard(userId, versionId))
+      }, { guard: teamSkillMembershipGuard(userId, versionId) })
     },
     // Internal only: the benchmark service owns the transaction and frozen run binding.
     selectVersion: async (userId: string, runId: string, versionId: string, purpose: EvaluationPurpose, tx: PoolClient) => {
@@ -267,7 +261,7 @@ export function createSkillAssignments(pool: Pool, authorize: Authorize, authori
         if (!latest || latest.operation !== 'activate') throw new ImprovementError('sourceRequired')
         return persistSkillSelection(deps, tx, userId, run, latest.versionId, { purpose: 'active', evaluationId: null })
       }
-      return existingTransaction ? work(existingTransaction) : runAssignmentTx(pool, work)
+      return existingTransaction ? work(existingTransaction) : withPoolTransaction(pool, work)
     },
     // Match dispatch -> selection and scope -> run ordering before Factory locks the origin.
     lockQuestion: (userId: string, issueId: string, runId: string, tx: PoolClient) => lockQuestionAssignment(deps, userId, issueId, runId, tx),

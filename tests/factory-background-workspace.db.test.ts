@@ -154,6 +154,21 @@ test('background Factory transactions use persisted tenants before the APP pool 
     assert.equal((await controls.query('SELECT title FROM issues WHERE id=$1', [a.issueId])).rows[0].title, 'Writer completed before background checkout')
   })
 
+  await t.test('bot-scoped questions.settle fails closed before acquiring another bot workspace lease', async () => {
+    const questionId = randomUUID(), originRunId = randomUUID(), continuationRunId = randomUUID()
+    await controls.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","continuationRunId")
+      VALUES($1,$2,$3,$4,$5,'execute',$6,'sess-beta',1,'{}','context','q','{}','resuming','r',$7,$8)`,
+      [questionId, owner, b.issueId, b.task.id, b.task.attemptId, originRunId, b.sourceEventId, continuationRunId])
+    const checkouts = mock.method(workspace, 'connect')
+    try {
+      await assert.rejects(runtime.questions.settle(owner, continuationRunId), error => code(error) === 'factoryNotFound')
+      assert.equal(checkouts.mock.callCount(), 0)
+    } finally {
+      checkouts.mock.restore()
+      await controls.query('DELETE FROM factory_questions WHERE id=$1', [questionId])
+    }
+  })
+
   await t.test('existing APP work needs its exact live lease and Profile COMMIT borrows it without another checkout', async () => {
     const before = await state(), tx = await pool.connect()
     try {
@@ -309,7 +324,7 @@ test('background Factory transactions use persisted tenants before the APP pool 
     const id = await run(alpha)
     let guarded = false
     const result = await behindWorkspaceWriter(() => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60000), undefined, async tx => {
-      await guardFactoryClaim(tx, owner, deviceId, id, new Date(Date.now() + 60000).toISOString())
+      await guardFactoryClaim(tx, owner, deviceId, id)
       guarded = true
     }))
     assert.equal(result, 'claimed'); assert.equal(guarded, true)
@@ -337,7 +352,7 @@ test('background Factory transactions use persisted tenants before the APP pool 
     assert.deepEqual(await state(), before)
   })
 
-  await t.test('retained Factory history of a deleted author never re-enters monitor or watchdog batches', async () => {
+  await t.test('retained Factory history of a deleted author never re-enters watchdog batches', async () => {
     const retired = await seedUser(controls, 'factory-retired')
     const shared = (await seedWorkspace(controls, retired, [{ userId: retired, role: 'admin' }, { userId: stranger, role: 'member' }])).id
     const retainedAgent = await seedAgent(controls, retired)
@@ -379,32 +394,16 @@ test('background Factory transactions use persisted tenants before the APP pool 
     await controls.query('DELETE FROM "user" WHERE id=$1', [retired])
     assert.deepEqual(await history(), before, 'passed and blocked results remain historical facts')
 
-    const [{ sweepFactoryMonitor }, { createFactoryMonitor }, { sweepFactoryWatchdog }, { factoryMonitorWorkspaceKey }] = await Promise.all([
-      import('../lib/factory/monitor-sweep'), import('../lib/factory/monitor'), import('../lib/factory/watchdog'),
-      import('../lib/factory/server'),
-    ])
-    let monitorScopes = 0, admissions = 0, authorizations = 0, runtimeReads = 0, dispatches = 0, watchdogWakes = 0
-    assert.deepEqual(await sweepFactoryMonitor(pool, () => {
-      monitorScopes++
-      return { reconcile: async () => ({ observed: 0 }) }
-    }, { deadline: Date.now() + 5000 }), { enabled: true, scopes: 0, observed: 0, failed: 0, deferred: 0 })
-    const boundary: import('../lib/factory/background-workspace').FactoryWorkspaceBoundary = async (userId, taskId, work, existing) => {
-      admissions++
-      return factoryTaskWorkspaceBoundary(pool, null)(userId, taskId, work, existing)
-    }
-    const monitor = createFactoryMonitor(pool, factoryRuntimeForBot(null).store, async () => {
-      authorizations++
-      throw new Error('Deleted authors must be excluded before execution authorization')
-    }, factoryMonitorWorkspaceKey, undefined, [], null, boundary)
-    assert.deepEqual(await monitor.reconcile(retired), { observed: 0 })
+    const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
+    let runtimeReads = 0, dispatches = 0, watchdogWakes = 0
     assert.deepEqual(await sweepFactoryWatchdog(pool, {
       runtime: botId => { runtimeReads++; return factoryRuntimeForBot(botId) },
       dispatch: async () => { dispatches++; return undefined },
       wake: async () => { watchdogWakes++ },
     }, new Date(), Date.now() + 5000, { userId: retired, runId: retained[1].runId }),
     { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 })
-    assert.deepEqual({ monitorScopes, admissions, authorizations, runtimeReads, dispatches, watchdogWakes },
-      { monitorScopes: 0, admissions: 0, authorizations: 0, runtimeReads: 0, dispatches: 0, watchdogWakes: 0 })
+    assert.deepEqual({ runtimeReads, dispatches, watchdogWakes },
+      { runtimeReads: 0, dispatches: 0, watchdogWakes: 0 })
     await wakes.flush()
     assert.deepEqual(wakes.calls, priorWakes, 'historical reads schedule no Coordinator wake')
     assert.deepEqual(await history(), before, 'background scans do not rewrite completed or blocked history')

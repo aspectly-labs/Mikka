@@ -15,6 +15,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
+import { verifyGatewayToken } from '../lib/model-gateway/token'
 
 /** 82 here (about 90 in production) before the run policy was resolved once per model admission, now 52. */
 const MAX_CONTEXT_STATEMENTS = 55
@@ -88,7 +89,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
   const connectionId = randomUUID(), model = 'fixture-opus'
   const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] }
   await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject",quota,"modelCatalog") VALUES ($1,$2,$3,'claude','connected',1,$4,$5,'synthetic-subject',$6,$7)`,
-    [connectionId, userId, workspaceId, `synthetic-${connectionId}`, 'a'.repeat(64), JSON.stringify(quota), JSON.stringify({ revision: '1', models: [model] })])
+    [connectionId, userId, workspaceId, `synthetic-${connectionId}`, 'a'.repeat(64), JSON.stringify(quota), JSON.stringify({ revision: '1', models: [model, 'fixture-later'] })])
   const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), remote = `https://github.com/mikka-ci/route-queries-${randomUUID()}.git`
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Runner','cloud',true,$3,now(),$4,now())`, [deviceId, userId, DAEMON_PROTOCOL_VERSION, JSON.stringify(harnesses)])
   await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,\'claude_code\',$4)', [agentId, userId, deviceId, `synthetic-${agentId}`])
@@ -99,9 +100,11 @@ test('a cloud run\'s subscription context read stays within its statement budget
   await pool.query('INSERT INTO bot_desktops ("botId","workspaceId","ownerId",display) VALUES ($1,$2,$3,1)', [botId, workspaceId, userId])
   // Ordinary fresh tasks use the Bot's recorded executor identity; a parent Agent alone is not a grant.
   await pool.query('INSERT INTO bot_cloud_runtimes ("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES ($1,$2,$3,$4,$5,$6)', [botId, workspaceId, userId, 'claude_code', agentId, repoId])
-  await bindAgentToConnection(pool, { ownerId: userId, workspaceId }, agentId, 'claude_code', connectionId, model)
+  const bindingId = await bindAgentToConnection(pool, { ownerId: userId, workspaceId }, agentId, 'claude_code', connectionId, model)
   const queued = await queueCloudRun(pool, { userId, workspaceId }, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Read', body: '', model, readOnly: true })
   const worker = await threadMachines.start({ userId, workspaceId }, queued.runId)
+  const later = await bindAgentToConnection(pool, { ownerId: userId, workspaceId }, agentId, 'claude_code', connectionId, 'fixture-later')
+  assert.notEqual(later, bindingId, 'the Agent has a newer binding by the time the worker claims the run')
   const headers = { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${worker.token}` }
   const params = { params: Promise.resolve({ deviceId: worker.deviceId, runId: queued.runId }) }
 
@@ -116,6 +119,16 @@ test('a cloud run\'s subscription context read stays within its statement budget
   })
   const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
   assert.equal(claim.status, 200, JSON.stringify(await claim.clone().json()))
+  const assignment = await claim.json()
+  assert.equal(assignment.harness, 'claude_code')
+  assert.equal(assignment.model, model)
+  assert.deepEqual(assignment.subscriptionBinding, { bindingId, ownerId: userId, workspaceId, consumerId: agentId, route: 'claude_code_cli' })
+  assert.equal(assignment.subscriptionContext.modelId, model)
+  assert.equal(assignment.subscriptionLease, undefined)
+  assert.deepEqual(await verifyGatewayToken(pool, assignment.modelCredential.key), {
+    runId: queued.runId, ownerId: userId, workspaceId, harness: 'claude_code', model, source: { kind: 'subscription', deviceId: worker.deviceId },
+  })
+  assert.deepEqual((await pool.query('SELECT "bindingId" FROM byos_native_runs WHERE "runId"=$1', [queued.runId])).rows, [{ bindingId }])
 
   const context = () => subscriptionRoute.POST(new Request(`http://127.0.0.1/v1/devices/${worker.deviceId}/runs/${queued.runId}/subscription`,
     { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'context' }) }), params)

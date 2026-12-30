@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { AuthResult } from 'eve/channels/auth'
+import type { ChannelOnSubscribe } from 'eve/experimental/channels'
 import { db, pool } from '../db'
 import { agentRuns, agents, issues, runPublications } from '../db/schema'
 import { eveEventSubscriptionsEnabled } from './integration-events'
@@ -191,24 +192,28 @@ export async function stopThreadPullRequest(run: WorkerRun) {
   return { status: 'stopped' as const }
 }
 
-export async function authorizedThreadPrSubscription(auth: AuthResult | null | undefined, sessionId: string, input: unknown) {
+/** Only an ordinary subscription may fall through to the channel's other authorization checks. */
+export async function authorizedThreadPrSubscription({ auth, sessionId, subscription, event }: Parameters<ChannelOnSubscribe>[0] & { event?: Event }, githubEvent = true) {
   const command = subscriptionCommand(auth)
-  if (!command) return null
+  if (!command) return undefined
+  if (!githubEvent) return false
   let binding: Binding | null
   try {
     binding = await healthyBinding(scopeFromAuth(auth), command)
   } catch (error) {
-    if (error instanceof Error && (error.message === 'botNotFound' || ('code' in error && error.code === 'workspaceAccessDenied'))) return null
+    if (error instanceof Error && (error.message === 'botNotFound' || ('code' in error && error.code === 'workspaceAccessDenied'))) return false
     throw error
   }
-  if (!binding || binding.session_id !== sessionId || binding.stopped_at) return null
-  const scope = z.object({ owner: z.string(), repo: z.string(), number: z.number().optional() }).safeParse(input)
+  if (!binding || binding.session_id !== sessionId || binding.stopped_at) return false
+  const scope = z.object({ owner: z.string(), repo: z.string(), number: z.number().optional() }).safeParse(subscription.input)
   const { owner, repo } = githubRepository(binding.remote_key)
-  return scope.success && scope.data.owner === owner && scope.data.repo === repo &&
-    (scope.data.number === undefined || scope.data.number === binding.pull_number) ? binding : null
+  if (!scope.success || scope.data.owner !== owner || scope.data.repo !== repo ||
+    (scope.data.number !== undefined && scope.data.number !== binding.pull_number)) return false
+  if (event) await deliverThreadPrSubscription(binding, event)
+  return true
 }
 
-export async function deliverThreadPrSubscription(binding: Binding, event: Event) {
+async function deliverThreadPrSubscription(binding: Binding, event: Event) {
   const name = event.name.replace(/^github\./, '')
   const payload = z.object({ payload: z.record(z.string(), z.unknown()) }).safeParse(event.data)
   if (!payload.success) return

@@ -181,6 +181,7 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
 
   const origin = alias => `(CASE WHEN ${alias}."questionContinuation"->>'originRunId' ~ ${UUID_RE} THEN (${alias}."questionContinuation"->>'originRunId')::uuid END)`
   const parentCond = (child, parent) => `${parent}.id IN (${origin(child)}, ${child}."retryOf", ${child}."continuesRunId")
+    AND ${parent}.kind <> 'group_chat'
     AND ${parent}."userId" = ${child}."userId"
     AND ${parent}."issueId" IS NOT DISTINCT FROM ${child}."issueId"
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
@@ -203,7 +204,7 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
         r."questionContinuation",
         0 AS depth
       FROM agent_runs r
-      WHERE r.thread_id IS NULL AND ${scopeClause}
+      WHERE r.thread_id IS NULL AND r.kind <> 'group_chat' AND ${scopeClause}
       UNION
       SELECT
         u.start_id,

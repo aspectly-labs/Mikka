@@ -1,4 +1,3 @@
-import { nativeCoordinatorClaimSchema, nativeCoordinatorToolResultSchema, type NativeCoordinatorCommand } from "@mikka/protocol/coordinator"
 import { WORKSPACE_REQUEST_HEADER, type WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
@@ -61,9 +60,6 @@ import {
   DEVICE_SESSION_VERSION,
   COMMANDS_SKIP_PARAM,
   devicePaths,
-  fsPaths,
-  fsRequestsResponse,
-  type FsResult,
   deviceRegistered,
   deviceReposResponse,
   deviceGatewaySchema,
@@ -80,7 +76,6 @@ import {
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
-  type RunCommand,
   type RunCheckpoint,
   type RunCompletion,
   type RunPatch,
@@ -168,13 +163,8 @@ export function serverUrl(base: string, path: string): URL {
 }
 
 export class HttpServerLink implements ServerLink {
-  private readonly runControls = new Set<ToolApprovalGate>()
   private readonly upgradeListeners = new Set<(latest?: string) => void>()
 
-  /** Wake local waiters; the same push drains authoritative stop commands. */
-  invalidateRunControls() {
-    for (const gate of this.runControls) gate.invalidate()
-  }
   onUpgradeRequired(listener: (latest?: string) => void) {
     this.upgradeListeners.add(listener)
   }
@@ -236,9 +226,8 @@ export class HttpServerLink implements ServerLink {
         try { check(); return true } catch { return false }
       },
     })
-    this.runControls.add(gate)
     const abort = () => gate.revoke()
-    gate.onRevoke(() => { this.runControls.delete(gate); signal.removeEventListener('abort', abort) })
+    gate.onRevoke(() => signal.removeEventListener('abort', abort))
     if (signal.aborted) gate.revoke()
     else signal.addEventListener('abort', abort, { once: true })
     return gate
@@ -251,21 +240,6 @@ export class HttpServerLink implements ServerLink {
     return createRunDrive({ assignment, signal, endpoint: serverUrl(this.baseUrl, '/api/mcp'), root: joinPath(process.env.HOME || homedir(), '.mikka', 'drive'),
       fetch: (url, init) => this.taskFetch(assignment.runId, 'task_data', url, init),
       headers: { [CLIENT_VERSION_HEADER]: this.clientVersion, ...deviceSessionHeaders, ...(this.protectionBypass ? { 'x-vercel-protection-bypass': this.protectionBypass } : {}) } })
-  }
-  async claimCoordinator(deviceId: string, signal: AbortSignal) {
-    const response = await this.send("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ operation: "claim" },this.credential,{ signal })
-    if (response.status === 404) return null // Optional rollout / older server.
-    if (response.status === 401) throw new SessionRejectedError()
-    if (!response.ok) throw new ServerUnreachableError(response.status)
-    return nativeCoordinatorClaimSchema.parse(await response.json()).job
-  }
-
-  async coordinatorCommand(deviceId: string, turnId: string, command: NativeCoordinatorCommand, signal: AbortSignal): Promise<void> {
-    await this.call("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ body: { operation: "submit",turnId,command },signal })
-  }
-
-  async coordinatorToolResult(deviceId: string, turnId: string, callId: string, signal: AbortSignal) {
-    return this.call("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ body: { operation: "result",turnId,callId },signal,schema: nativeCoordinatorToolResultSchema })
   }
 
   /** Device session, set by `registerDevice`. */
@@ -602,37 +576,17 @@ export class HttpServerLink implements ServerLink {
 
   async fetchCommands(
     deviceId: string,
-    waitSeconds: number,
-    {
-      signal,
-      skipRuns = [],
-      onQueuedRuns,
-      updates,
-      onUpdates,
-      workspaceSkip = [],
-      onWorkspaceRequests,
-      onMcpChecks,
-    }: FetchCommandsOptions = {}
-  ): Promise<RunCommand[]> {
-    const response = await this.call(
+    { signal, skipRuns = [], updates, workspaceSkip = [] }: FetchCommandsOptions = {}
+  ) {
+    return this.call(
       "GET",
       devicePaths.commands(
         checkId(deviceId),
-        waitSeconds,
         skipRuns.map(checkId),
         updates && { daemonLatest: updates.daemonLatest, skipDeviceCommands: updates.skipDeviceCommands?.map(checkId) }
       ) + (workspaceSkip.length ? `&skipWorkspaceRequests=${workspaceSkip.map(checkId).join(',')}` : ''),
-      {
-        schema: runCommandsResponse,
-        timeoutMs: (waitSeconds + 15) * 1000,
-        signal,
-      }
+      { schema: runCommandsResponse, signal }
     )
-    if (response.queuedRuns?.length) onQueuedRuns?.(response.queuedRuns)
-    if (response.workspaceRequests?.length) onWorkspaceRequests?.(response.workspaceRequests)
-    if (response.mcpChecks?.length) onMcpChecks?.(response.mcpChecks)
-    if (response.daemonVersions || response.deviceCommands?.length) onUpdates?.({ daemonVersions: response.daemonVersions, deviceCommands: response.deviceCommands ?? [] })
-    return response.commands
   }
 
   async answerWorkspaceRead(deviceId: string, requestId: string, receipt: WorkspaceReadReceipt, options: { expiresAt: string; signal?: AbortSignal }) {
@@ -659,31 +613,6 @@ export class HttpServerLink implements ServerLink {
     await this.call("POST", devicePaths.commandsAck(checkId(deviceId)), {
       body: { delivered, ...(refusedSteers.length ? { refusedSteers } : {}) },
     })
-  }
-
-  async fetchFsRequests(
-    deviceId: string,
-    waitSeconds: number,
-    { signal }: { signal?: AbortSignal } = {}
-  ) {
-    const response = await this.call(
-      "GET",
-      fsPaths.requests(checkId(deviceId), waitSeconds),
-      {
-        schema: fsRequestsResponse,
-        timeoutMs: (waitSeconds + 15) * 1000,
-        signal,
-      }
-    )
-    return response.requests
-  }
-
-  async answerFsRequest(deviceId: string, requestId: string, result: FsResult) {
-    await this.call(
-      "POST",
-      fsPaths.respond(checkId(deviceId), checkId(requestId)),
-      { body: result }
-    )
   }
 
   async completeRun(runId: string, completion: RunCompletion) {

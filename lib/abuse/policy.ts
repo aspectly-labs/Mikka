@@ -3,7 +3,6 @@ import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 /** USD accounting uses integer microdollars. The one-off card allowance is no longer
  * granted (decision 2026-11-15-1900); its size stays for reading old grants and history. */
 export const FREE_ALLOWANCE_MICRO_USD = 1_000_000
-export const MICRO_USD_PER_POINT = 10_000 // Billing conversion: 100 points = USD 1.
 export const HOSTED_CALL_TIMEOUT_MS = 120_000
 /**
  * Estimated maximum cost one hosted call holds while in flight. Output is capped
@@ -31,6 +30,8 @@ export class PaidResourceError extends CodedError<PaidResourceCode> {
     this.name = 'PaidResourceError'
   }
 }
+/** The private converter rejected a stale reservation before contacting LiteLLM. */
+export class UnsentModelRoleError extends PaidResourceError {}
 const positive = (value: string | undefined, fallback: number) => {
   const n = Number(value)
   return Number.isInteger(n) && Number.isSafeInteger(n * 10_000) && n > 0

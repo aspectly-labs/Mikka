@@ -11,7 +11,7 @@ const eligible = target && isE2eTarget(target) && process.env.MIKKA_DATABASE_URL
 if (!eligible && process.env.REQUIRE_DB === '1') throw new Error('Rule regression requires matching isolated loopback *_e2e databases')
 
 mock.module(new URL('../default-model.ts', import.meta.url).href, { namedExports: {
-  defaultModelTarget: async () => ({ kind: 'hosted' }), defaultModelAvailable: async () => true,
+  defaultModelAvailable: () => true,
 } })
 let refuseDelivery = true
 const handedOff: string[] = []
@@ -33,7 +33,7 @@ mock.module(new URL('../eve/server-client.ts', import.meta.url).href, { namedExp
 test('rule completion persists through the real store and wakes Eve, retaining retryability on a delivery error', { skip: !eligible }, async t => {
   await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, db, pool }, schema, store, wake, { deliverRunCompletion }, { eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('./store'), import('./wake'), import('./run-completion-delivery'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./triage-store'), import('./wake'), import('./run-completion-delivery'), import('drizzle-orm'),
   ])
   const request = createRequestDatabaseScope(target!)
   const owner = `rule-persistence-${randomUUID()}`

@@ -1,5 +1,6 @@
 import { DAEMON_PROTOCOL_VERSION, DAEMON_RPC_ERRORS } from "@mikka/protocol"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { ErrorCodes } from "vscode-jsonrpc/node"
 
 import { Daemon } from "../src/main"
 import { DaemonAlreadyRunningError } from "../src/lock"
@@ -8,7 +9,7 @@ import {
   connectDaemonInDataDir,
   isProtocolMismatch,
 } from "../src/rpc/client"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir } from "./helpers"
 
 const CLIENT = { name: "test", version: "0" }
@@ -72,10 +73,41 @@ describe("local RPC handshake", () => {
     )
   })
 
+  it("rejects empty messages before looking up the run", async () => {
+    const client = await connectDaemonInDataDir(dataDir, CLIENT)
+    const runId = "missing"
+    await expect(
+      client.request("runs.send", { runId, text: "" })
+    ).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: [{ path: ["text"] }],
+    })
+    await expect(
+      client.request("runs.send", { runId, text: "hello" })
+    ).rejects.toMatchObject({
+      code: DAEMON_RPC_ERRORS.runNotFound,
+      data: { runId },
+    })
+    client.close()
+  })
+
   it("keeps one device id across workspaces and forgets the credential on sign-out", async () => {
     const ws1 = "0199f000-0000-7000-8000-000000000001"
     const ws2 = "0199f000-0000-7000-8000-000000000002"
     const client = await connectDaemonInDataDir(dataDir, CLIENT)
+    await expect(
+      client.request("device.setCredential", {
+        credential: "cred-a",
+        workspaceId: "invalid",
+      })
+    ).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: [{ path: ["workspaceId"] }],
+    })
+    expect(await client.request("daemon.status")).toMatchObject({
+      signedIn: false,
+      workspaceId: null,
+    })
     await client.request("device.setCredential", {
       credential: "cred-a",
       workspaceId: ws1,

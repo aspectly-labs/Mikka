@@ -18,6 +18,7 @@
  */
 import type { HarnessInfo, SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import type { CloudModelState } from './cloud-template-models'
+import { isCatalogId, presetCatalogId } from './model-catalog'
 
 export type OrderHarness = 'claude_code' | 'codex'
 export type RunLocation = 'cloud' | 'local'
@@ -91,7 +92,7 @@ export function deviceModel(device: PoolDevice, entry: OrderEntry): string | nul
 }
 
 export type DeviceStage = 'off' | 'offline' | 'notInstalled' | 'needsUpdate' | 'subscriptionRuntimeUnavailable' | 'ready'
-export const DEVICE_STAGES: readonly DeviceStage[] = ['off', 'offline', 'notInstalled', 'needsUpdate', 'subscriptionRuntimeUnavailable', 'ready']
+const DEVICE_STAGES: readonly DeviceStage[] = ['off', 'offline', 'notInstalled', 'needsUpdate', 'subscriptionRuntimeUnavailable', 'ready']
 
 /** What a device can do for an entry whatever its 参与调度 or whether it is online (those come first in deviceStage). */
 export function deviceSupport(device: Pick<PoolDevice, 'harnesses'>, entry: OrderEntry): Exclude<DeviceStage, 'off' | 'offline'> {
@@ -186,15 +187,25 @@ export function effectiveAgentHarness(
   return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
 }
 
-type ModelOffer = Pick<OrderCandidate, 'harness' | 'model'>
+type ModelOffer = Omit<StoredEntry, 'id'> & { provider: string }
+
+/** A literal ID wins across credentials. Only an authorized key's own native model
+ * can match a qualified ID, with the same saved source order as a native pick. */
+export function pickedModelEntries(entries: readonly StoredEntry[], candidates: readonly ModelOffer[], model: string) {
+  const listed = entries.filter(entry => entry.model === model)
+  if (listed.length) return listed
+  const direct = candidates.filter(candidate => candidate.model === model)
+  if (direct.length || !isCatalogId(model)) return direct
+  const aliases = candidates.filter(candidate => candidate.source.kind === 'api_key' && presetCatalogId(candidate.provider, candidate.model) === model)
+  const keys = new Set(aliases.map(entryKey))
+  const saved = entries.filter(entry => entry.source.kind === 'api_key' && keys.has(entryKey(entry)))
+  return saved.length ? saved : aliases
+}
 
 /** An explicitly selected model may be available outside the saved order. */
-export function threadModelHarness(order: { entries: readonly ModelOffer[]; preferredHarness: OrderHarness },
+export function threadModelHarness(order: { entries: readonly StoredEntry[]; preferredHarness: OrderHarness },
   model?: string, candidates: readonly ModelOffer[] = []) {
-  if (!model) return effectiveAgentHarness(order.entries, order.preferredHarness)
-  const selected = order.entries.filter(entry => entry.model === model)
-  return effectiveAgentHarness(selected.length ? selected : candidates.filter(entry => entry.model === model),
-    order.preferredHarness)
+  return effectiveAgentHarness(model ? pickedModelEntries(order.entries, candidates, model) : order.entries, order.preferredHarness)
 }
 
 export function planDispatch(input: {
@@ -270,86 +281,20 @@ export function planDispatch(input: {
   return { kind: 'none', reason: runnable.length ? 'noDevice' : 'unavailable', skipped }
 }
 
-/**
- * The only model word written in code (decision 2026-11-02-1400, Alex): how an
- * untouched list puts Claude Code's opus first. It matches reported model ids
- * and names; a model nothing reported is never added.
- */
-const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
-  { harness: 'claude_code', words: ['opus'] },
-]
-
 export interface OrderCandidate { harness: OrderHarness; model: string; name: string; source: CredentialSource }
 
-/** A catalogue may include historical releases. Only untouched defaults collapse
- * those releases; the complete catalogue remains available for manual choices.
- * Compare versions within a family and credential, never across accounts or tiers
- * (a new Opus does not retire Haiku, nor does a new Sol retire Luna). Catalogue
- * order breaks ties, so its recommended alias wins over an equivalent snapshot. */
-export function latestDefaultCandidates<T extends OrderCandidate>(candidates: readonly T[]): T[] {
-  const release = (model: string): { family: string; version: number[] } | undefined => {
-    const id = model.toLowerCase().replace(/^(?:anthropic|openai)\//, '').replace(/-\d{8}$/, '').replace(/-\d{4}-\d{2}-\d{2}$/, '')
-    const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d+))?$/.exec(id)
-    if (claude) return { family: `claude:${claude[1]}`, version: [Number(claude[2]), Number(claude[3] ?? 0)] }
-    const legacyClaude = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable)$/.exec(id)
-    if (legacyClaude) return { family: `claude:${legacyClaude[3]}`, version: [Number(legacyClaude[1]), Number(legacyClaude[2] ?? 0)] }
-    const gpt = /^gpt-(\d+)(?:\.(\d+))?(?:-([a-z][a-z0-9-]*))?$/.exec(id)
-    if (gpt) return { family: `gpt:${gpt[3] ?? 'default'}`, version: [Number(gpt[1]), Number(gpt[2] ?? 0)] }
-  }
-  const selected = new Map<string, { candidate: T; version: number[] }>()
-  const families = new Map<T, string>()
-  for (const candidate of candidates) {
-    const current = release(candidate.model)
-    if (!current) continue
-    const source = sourceId(candidate.source)
-    const key = `${candidate.harness}\u0000${candidate.source.kind}\u0000${source}\u0000${current.family}`
-    families.set(candidate, key)
-    const previous = selected.get(key)
-    if (!previous || current.version[0] > previous.version[0] || (current.version[0] === previous.version[0] && current.version[1] > previous.version[1])) {
-      selected.set(key, { candidate, version: current.version })
-    }
-  }
-  return candidates.filter(candidate => {
-    const family = families.get(candidate)
-    return family === undefined || selected.get(family)?.candidate === candidate
-  })
-}
-
 /**
- * Single-Agent default selection for an untouched list (decision 2026-11-02-1400,
- * narrowed to one Agent per decision 2026-11-17-1800 / #4074):
- * - Claude Code: opus first (subscription before API key), else first reported model.
- * - Codex: first reported model (subscription before API key).
- * Never mixes another Agent's models into this Agent's default list.
- */
-function defaultOrderForAgent(all: readonly OrderCandidate[], harness: OrderHarness): OrderCandidate[] {
-  const candidates = all.filter(candidate => candidate.harness === harness)
-  const bySource = (items: readonly OrderCandidate[]) => [
-    ...items.filter(item => item.source.kind === 'subscription'),
-    ...items.filter(item => item.source.kind !== 'subscription'),
-  ]
-  const ordered = bySource(candidates)
-  for (const preference of DEFAULT_ORDER_PREFERENCE) {
-    if (preference.harness !== harness) continue
-    const match = ordered.find(candidate =>
-      preference.words.some(word => `${candidate.model} ${candidate.name}`.toLowerCase().includes(word)),
-    )
-    if (match) return [match]
-  }
-  return ordered[0] ? [ordered[0]] : []
-}
-
-/**
- * The untouched list: a default for each Agent, kept apart (decision 2026-11-05-0400,
- * decision 2026-11-17-1800). Each Agent has its own independent default; switching
- * `preferred` only decides which Agent owns multi-Agent API-key offers.
+ * Each Agent starts with its first eligible subscription offer, then its first
+ * key offer if no subscription is available. Preserve catalogue order within
+ * each source. The preferred Agent owns offers shared across Agents.
  */
 export function defaultOrderByAgent(all: readonly OrderCandidate[], preferred: OrderHarness = 'claude_code'): OrderCandidate[] {
-  const seen = new Set<string>()
   const scoped = onPreferredAgent(all, preferred)
-  return (['claude_code', 'codex'] as const)
-    .flatMap(harness => defaultOrderForAgent(scoped, harness))
-    .filter(candidate => { const key = entryKey(candidate); if (seen.has(key)) return false; seen.add(key); return true })
+  return (['claude_code', 'codex'] as const).flatMap(harness => {
+    const offers = scoped.filter(candidate => candidate.harness === harness)
+    const first = offers.find(candidate => candidate.source.kind === 'subscription') ?? offers[0]
+    return first ? [first] : []
+  })
 }
 
 /** The model and credential, whatever the Agent. */

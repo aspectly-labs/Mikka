@@ -2,6 +2,7 @@ import pg from 'pg'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createApprovedWrites } from './approved-writes'
+import { createApprovedWriteDiscovery } from './write-discovery'
 import { approvedWriteHandler } from './write-http'
 import { makeSnapshot, digest } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
@@ -30,7 +31,7 @@ try {
  for (const name of ['20261025043000_pending_actions.sql','20261028143920_operation_ledger.sql','20261028143921_approved_write_binding.sql','20261027164515_workspace_computer_policy.sql','20261029010447_workspace_computer_policy_allow.sql','20261029043646_agent_external_write_policy.sql','20261029043647_workspace_external_write_policy.sql','20261030204751_workspace_computer_policy_default_allow.sql']) await scopedPool.query(await readFile(new URL('../../drizzle/'+name,import.meta.url),'utf8'))
 const owner='fixture-owner', runId=randomUUID(), revision=randomUUID(), action='append_notion_paragraph', actor={userId:owner,sessionId:'fixture-session'}
 const definition={...DEFAULT_AGENT_DEFINITION,tools:[action]}
-const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})
+const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'mikka-planning'})
 let writes=0, uncertain=false
 const provider:WriteProvider={name:'synthetic',prepare:async()=>({accountId:'account',version:'v1'}),execute:async ({beforeSend})=>{await beforeSend();writes++;if (uncertain) throw Error('synthetic transport lost');return {providerObjectId:'fixture',evidenceDigest:'a'.repeat(64)}},lookup:async()=>null}
 const input={page_id:randomUUID(),text:'fixture'}
@@ -64,15 +65,33 @@ const run={ownerId:owner,botId:null,workspaceId:null,runId}
  // A receipt is written running, then done, with no decision time.
  const receipt=(await scopedPool.query('select status,"decidedAt",error from pending_actions where id=$1',[allowed.actionId])).rows[0]
  assert.deepEqual(receipt,{status:'done',decidedAt:null,error:null})
+ const handler = approvedWriteHandler(
+   { api: { getSession: async () => ({ user: { id: owner }, session: { id: actor.sessionId } }) } },
+   (name, context) => createApprovedWrites(scopedPool, provider, name, context),
+   createApprovedWriteDiscovery(scopedPool),
+ )
+ const post = (body: unknown) => handler(new Request('https://fixture.invalid/api/approved-writes', {
+   method: 'POST', headers: { origin: 'https://fixture.invalid', cookie: 'fixture=1' }, body: JSON.stringify(body),
+ }))
+ const history = await post({ op: 'list' })
+ assert.equal(history.status, 200)
+ assert.equal((await history.json()).items[0].id, allowed.actionId)
+ const unresolved = await post({ op: 'list', unresolvedOnly: true })
+ assert.equal(unresolved.status, 200)
+ assert.deepEqual((await unresolved.json()).items, [])
+ const view = await post({ op: 'view', action, id: allowed.actionId })
+ assert.equal(view.status, 200)
+ assert.equal((await view.json()).status, 'done')
  // A proposal from before ADR 2026-11-27-1615 that still waits is replayed as
  // declined and never sent, and the retired HTTP decision decides nothing.
  const legacyKey=randomUUID(), legacyId=randomUUID()
  const legacyBinding={...(await scopedPool.query('select "operationBinding" from pending_actions where id=$1',[allowed.actionId])).rows[0].operationBinding}
  await scopedPool.query('insert into pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) values ($1,$2,$3,$4,$5,$6,null,\'pending\')',[legacyId,owner,action,input,legacyKey,{...legacyBinding,run:{...legacyBinding.run,decision:'ask'}}])
  assert.deepEqual(await service.writeFromRun(input,legacyKey),{status:'declined',actionId:legacyId});assert.equal(writes,1)
- const handler=approvedWriteHandler({api:{getSession:async()=>({user:{id:owner},session:{id:actor.sessionId}})}},(name,context)=>createApprovedWrites(scopedPool,provider,name,context))
- const decide=await handler(new Request('https://fixture.invalid/api/approved-writes',{method:'POST',headers:{origin:'https://fixture.invalid',cookie:'fixture=1'},body:JSON.stringify({op:'decide',action,id:legacyId,approve:true})}))
- assert.equal(decide.status,409);assert.deepEqual(await decide.json(),{error:'pendingActionUnavailable'});assert.equal(writes,1)
+ const decide = await post({ op: 'decide', action, id: legacyId, approve: true })
+ assert.equal(decide.status, 400)
+ assert.deepEqual(await decide.json(), { error: 'invalidWriteRequest' })
+ assert.equal(writes, 1)
  assert.equal((await scopedPool.query('select status from pending_actions where id=$1',[legacyId])).rows[0].status,'pending')
  const concurrentKey=randomUUID()
  const simultaneous=await Promise.all(Array.from({length:4},()=>service.writeFromRun(input,concurrentKey)))
@@ -85,7 +104,7 @@ const run={ownerId:owner,botId:null,workspaceId:null,runId}
  await service.writeFromRun(input,unknownKey);assert.equal(writes,3)
  assert.equal((await scopedPool.query('select status from pending_actions where "intentKey"=$1',[unknownKey])).rows[0].status,'running')
  const botId=randomUUID(),workspaceId=randomUUID(),botRun=randomUUID(),botRevision=randomUUID()
- const botSnapshot=makeSnapshot(botRevision,1,definition,'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})
+ const botSnapshot=makeSnapshot(botRevision,1,definition,'host',{harness:'ai_sdk',model:'mikka-planning'})
  await scopedPool.query('insert into agent_kit_heads(owner_id,bot_key,workspace_id,active_version,external_write_permissions) values($1,$2,$3,$4,$5)',[owner,botId,workspaceId,botRevision,{[action]:'allow'}])
  await scopedPool.query('insert into agent_kit_versions values($1,$2,$3,$4,$5)',[owner,botId,botRevision,definition,digest(definition)])
  await scopedPool.query('insert into agent_kit_executions values($1,$2,$3,$4,$5,$6)',[owner,botId,botRun,'running',botSnapshot,botRevision])

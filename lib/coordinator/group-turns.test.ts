@@ -1,35 +1,26 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { runFailureSchema } from '@mikka/protocol/run-failure'
 import { EventEmitter, getEventListeners } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test, { type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { Client, Pool, type PoolClient } from 'pg'
 import { handleGroup, type GroupRequest } from '../group-conversations-store'
-import { closeGroupTurnSession, groupGenerationFailure, GroupJudgmentPendingError, groupsWithPendingTurns, hasPendingGroupTurn, processGroupTurn, runGroupRounds, trackGroupGeneration, untilStopped, type GroupAgent, type GroupRuntime } from './group-turns'
-import { checkedCorrection, checkedRoute } from './group-correction'
+import { groupGenerationFailure, groupsWithPendingTurns, processGroupTurn, untilStopped, type GroupRuntime } from './group-turns'
+import { closeGroupTurnSession, runGroupRounds, trackGroupGeneration } from './group-turn-rounds'
+import { checkedCorrection, GroupJudgmentPendingError } from './group-correction'
 import { createGroupJudgment } from './group-judgment'
 import { DECISION_MODEL, type DecisionAnswer } from './decision'
 import type { DecisionExecution } from './decide'
-import { UnknownMentionError, routingInput } from './group-routing'
+import { UnknownMentionError, type RoutingMember } from './group-routing'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { groupTurnSessionOptions, openGroupTurnSession } from './group-turn-session'
 import { GROUP_TURN_STOP_CHANNEL, listenOn } from '../db/listen'
 
 const a = randomUUID(), b = randomUUID(), outsider = randomUUID()
-const members: GroupAgent[] = [a,b].map((id,i) => ({ id, name: `Agent ${i}`, description: `role ${i}` }))
+const members: RoutingMember[] = [a,b].map((id,i) => ({ id, name: `Agent ${i}`, description: `role ${i}` }))
 const message = { text: 'everyone', mentions: [] }
 const receipt: DecisionExecution = {executionId:'synthetic-execution',modelId:DECISION_MODEL,providerGenerationId:'synthetic-generation',startedAt:'2026-01-01T00:00:00.000Z',completedAt:'2026-01-01T00:00:01.000Z',requestDigest:'a'.repeat(64),imageDigests:[],vision:'no-image-input'}
-test('group history reads do not start a worker; only a successful send schedules one', async () => {
-  const source = await readFile(new URL('../group-conversations-route.ts', import.meta.url), 'utf8')
-  const start = source.indexOf("if (resource === 'messages' && id")
-  assert.notEqual(start, -1)
-  const after = source.slice(start, source.indexOf('return RouteResponse.json(result.body', start))
-  assert.match(after, /request\.method === 'POST'/)
-  assert.match(after, /afterJob\('after:group-turn'/)
-  assert.doesNotMatch(after, /request\.method === 'GET'|hasPendingGroupTurn/)
-})
 
 test('group session uses the same database/role/TLS and only bypasses the documented Neon transaction pooler',()=>{
   const source=new URL('postgresql://ep-group-pooler.c-7.us-east-2.aws.neon.tech/app?sslmode=require')
@@ -150,12 +141,12 @@ test('root explicit mentions all receive direct delivery; autonomous followups s
   assert.deepEqual(revokedGenerated,[a],'membership removal still takes effect before direct generation')
 })
 test('failure clears generating status and does not synthesize a response', async () => {
-  const statuses: (string|null)[] = [], outcomes: (string|undefined)[] = []
+  const statuses: (string|null)[] = []
   await assert.rejects(runGroupRounds({ by: 'mention', responders: [a] }, message, {
-    async eligible() { return members }, async status(id,outcome) { statuses.push(id); outcomes.push(outcome) },
+    async eligible() { return members }, async status(id) { statuses.push(id) },
     async generate() { throw new Error('provider failed') }, async publish() { assert.fail('must not publish') },
   }), /provider failed/)
-  assert.deepEqual(statuses, [a,null]); assert.deepEqual(outcomes,[undefined,'failed'])
+  assert.deepEqual(statuses, [a,null])
 })
 
 test('private peer rounds stay bounded and never become another public responder context', async () => {
@@ -375,8 +366,7 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
       async route(input,_,__,corrections) {
         routeCalls.push(input.text)
         if (input.text === 'later') {
-          assert.equal(corrections.length,1); assert.equal(corrections[0].wrongId,a); assert.equal(corrections[0].rightId,b)
-          assert.match(routingInput(input,members,corrections), /Past routing mistakes/)
+          assert.deepEqual(corrections, [{ message: 'first', wrongId: a, rightId: b }])
         }
         return {by:'model',responders:[a],confidence:1}
       },
@@ -398,40 +388,38 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
     releasePending = unblock
     const running = processGroupTurn(scoped,id,blocked); await waiting
     assert.deepEqual(initialClaims,['owner'], 'the sender who created this group is authorized once for the initial roster')
-    // Match #79 9760e912's existing owner + working + live lease predicate.
-    const activeRuns = async (owner = 'owner', now = new Date()) => (await scoped.query(`SELECT id,"agentId","userId","workspaceId",kind FROM agent_runs WHERE "userId"=$1 AND status IN ('preparing','running','waiting_input','finishing') AND "leaseExpiresAt">$2`, [owner,now])).rows
-    const active = await activeRuns()
-    assert.equal(active.length,1); assert.equal(active[0].agentId,a); assert.equal(active[0].kind,'group_chat')
-    assert.equal(active[0].workspaceId, workspaceId, 'task-free status rows inherit the persisted conversation tenant')
-    // Exercise the current main reader and HTTP response against the actual bridge row.
+    // Group chat status stays strictly on group_turns: running a group turn inserts 0 agent_runs rows.
+    const groupChatRunCount = async () => (await scoped.query(`SELECT count(*)::int AS n FROM agent_runs WHERE kind='group_chat'`)).rows[0].n
+    assert.equal(await groupChatRunCount(), 0, 'running a group turn creates 0 group_chat agent_runs rows')
+    assert.deepEqual((await scoped.query(`SELECT status,"agentId","activeRunId" FROM group_turns WHERE "messageId"=$1`, [root])).rows[0], { status: 'running', agentId: a, activeRunId: null })
+    // Exercise the real active-agent reader and HTTP response against group_turns directly.
     const [{ drizzle }, schema, { listActiveAgents, activeAgentsResponse }] = await Promise.all([import('drizzle-orm/node-postgres'), import('../db/schema'), import('../active-agents')])
     const db = drizzle(scoped, { schema })
     const request = new Request('http://local/api/agent/sessions/active')
     const copy = { pleaseSignIn: 'sign in', unavailable: 'unavailable', noParameters: 'no params', groupNotFound: 'group 404' }
     const response = await activeAgentsResponse(request, 'owner', user => listActiveAgents(db, user), copy)
     assert.equal(response.status, 200)
-    const body = await response.json() as { agents: { id: string; runId: string }[] }
-    assert.equal(body.agents.length, 1); assert.equal(body.agents[0].id, a); assert.equal(body.agents[0].runId, active[0].id)
+    const body = await response.json() as { agents: { id: string; runId: string | null }[] }
+    assert.equal(body.agents.length, 1); assert.equal(body.agents[0].id, a); assert.equal(body.agents[0].runId, null)
+    assert.equal((await listActiveAgents(db, 'owner', new Date(), workspaceId)).length, 1)
+    assert.equal((await listActiveAgents(db, 'owner', new Date(), randomUUID())).length, 0, 'active group agent stays scoped to its conversation workspace')
     const otherResponse = await activeAgentsResponse(request, 'member', user => listActiveAgents(db, user), copy)
     assert.deepEqual(await otherResponse.json(), { agents: [] })
-    assert.equal((await activeRuns('member')).length,0); assert.equal((await activeRuns('outsider')).length,0)
-    assert.equal((await activeRuns('owner',new Date(Date.now()+61000))).length,0) // crash cannot leave perpetual active status
+    assert.deepEqual(await listActiveAgents(db, 'outsider'), [])
+    assert.deepEqual(await listActiveAgents(db, 'owner', new Date(Date.now() + 61000)), [], 'crash cannot leave perpetual active status')
     const laterRoot = await send(id,'not you',[b])
     assert.equal(await processGroupTurn(scoped,id,runtime),false) // same-conversation contender cannot generate
     const status = await handleGroup(scoped,directory,{...base,method:'GET',resource:'messages',id},true)
     assert.equal((status.body as {agentStatus:{agentId:string}}).agentStatus.agentId,a)
     assert.equal((await handleGroup(scoped,directory,{...base,userId:'outsider',method:'GET',resource:'messages',id},true)).status,404)
-    // The minute sweep and a history read see a group's pending turn; once it ran, neither does.
-    assert.equal(await hasPendingGroupTurn(scoped,other),false)
+    assert.equal((await groupsWithPendingTurns(scoped)).includes(other),false)
     await send(other,'independent',[a])
-    assert.equal(await hasPendingGroupTurn(scoped,other),true)
     assert.ok((await groupsWithPendingTurns(scoped)).includes(other))
     assert.equal(await processGroupTurn(scoped,other,runtime),true)
-    assert.equal(await hasPendingGroupTurn(scoped,other),false)
     assert.equal((await groupsWithPendingTurns(scoped)).includes(other),false)
     unblock(); assert.equal(await running,true)
-    assert.equal((await activeRuns()).length,0)
-    assert.equal((await scoped.query('SELECT status FROM agent_runs WHERE id=$1',[active[0].id])).rows[0].status,'succeeded')
+    assert.deepEqual(await listActiveAgents(db, 'owner'), [])
+    assert.equal(await groupChatRunCount(), 0)
     assert.equal(await processGroupTurn(scoped,id,runtime),true)
     assert.deepEqual(routeCalls,['first']) // direct mention never routes
     await send(id,'later'); assert.equal(await processGroupTurn(scoped,id,{...runtime}),true) // new runtime loads persisted correction
@@ -474,27 +462,20 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
     await assert.rejects(processGroupTurn(scoped,id,{...runtime,async generate() {throw new Error('private provider detail must not persist')}}), /private provider detail/)
     const failure = (await scoped.query('SELECT status,error,"agentId" FROM group_turns WHERE "messageId"=$1',[failed])).rows[0]
     assert.deepEqual(failure,{status:'failed',error:'generation_failed_not_replayed',agentId:null})
-    assert.equal((await activeRuns()).length,0)
-    assert.equal((await scoped.query('SELECT status FROM agent_runs ORDER BY "startedAt" DESC LIMIT 1')).rows[0].status,'failed')
+    assert.deepEqual(await listActiveAgents(db, 'owner'), [])
+    assert.equal(await groupChatRunCount(), 0)
     const recovery = await send(id,'after error',[a])
     assert.equal(await processGroupTurn(scoped,id,runtime),true) // error released the session lock
     assert.equal((await scoped.query('SELECT status FROM group_turns WHERE "messageId"=$1',[recovery])).rows[0].status,'complete')
     const interrupted = await send(id,'interrupted',[a])
     const unrelated = randomUUID()
     await scoped.query(`INSERT INTO agent_runs (id,"userId","agentId",kind,status,"startedAt","leaseExpiresAt") VALUES ($1,'owner',$2,'implement','running',now(),now()-interval '1 second')`,[unrelated,a])
-    const interruptedRun = randomUUID()
-    await scoped.query(`INSERT INTO agent_runs (id,"userId","agentId",kind,status,"startedAt","leaseExpiresAt") VALUES ($1,'owner',$2,'group_chat','running',now(),now()+interval '60 seconds')`,[interruptedRun,a])
-    await scoped.query(`UPDATE group_turns SET status='running',"agentId"=$2,"activeRunId"=$3 WHERE "messageId"=$1`,[interrupted,a,interruptedRun])
+    await scoped.query(`UPDATE group_turns SET status='running',"agentId"=$2 WHERE "messageId"=$1`,[interrupted,a])
     assert.equal(await processGroupTurn(scoped,id,runtime),false)
-    assert.equal((await activeRuns()).length,0)
-    const interruptedState = (await scoped.query('SELECT status,"failureDetails" FROM agent_runs WHERE id=$1',[interruptedRun])).rows[0]
-    assert.equal(interruptedState.status,'failed')
-    const interruptedFailure = runFailureSchema.parse(interruptedState.failureDetails)
-    assert.equal(interruptedFailure.code,'run_failed')
-    assert.equal(interruptedFailure.runId,interruptedRun)
-    assert.equal(interruptedFailure.providerMessage,undefined)
+    assert.deepEqual(await listActiveAgents(db, 'owner'), [])
+    assert.equal(await groupChatRunCount(), 0)
     assert.equal((await scoped.query('SELECT status FROM agent_runs WHERE id=$1',[unrelated])).rows[0].status,'running')
-    assert.equal((await scoped.query('SELECT error,"agentId" FROM group_turns WHERE "messageId"=$1',[interrupted])).rows[0].error,'interrupted_generation_not_replayed')
+    assert.deepEqual((await scoped.query('SELECT status,error,"agentId","activeRunId" FROM group_turns WHERE "messageId"=$1',[interrupted])).rows[0], { status: 'failed', error: 'interrupted_generation_not_replayed', agentId: null, activeRunId: null })
     // An unavailable or uncertain route never silently selects a lead.
     const unavailableRuntime: GroupRuntime = {...runtime, async route() { throw new GroupJudgmentPendingError() }}
     const emptyGroup = await handleGroup(scoped,directory,{...base,body:JSON.stringify({workspaceId,title:'No available agents',members:[]})},true)
@@ -570,10 +551,10 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
       throw signal.reason
     }}),true)
     assert.ok(aborted,'the reply in flight is aborted')
-    assert.deepEqual((await scoped.query('SELECT status,error,"agentId" FROM group_turns WHERE "messageId"=$1',[stoppedRoot])).rows[0],{status:'failed',error:'stopped',agentId:null})
+    assert.deepEqual((await scoped.query('SELECT status,error,"agentId","activeRunId" FROM group_turns WHERE "messageId"=$1',[stoppedRoot])).rows[0],{status:'failed',error:'stopped',agentId:null,activeRunId:null})
     assert.equal((await scoped.query('SELECT count(*)::int n FROM conversation_messages WHERE "replyToId"=$1',[stoppedRoot])).rows[0].n,0)
     assert.deepEqual((await scoped.query('SELECT source,kind FROM group_decision_feedback WHERE "messageId"=$1', [stoppedRoot])).rows, [{ source: 'human_cancellation', kind: 'cancelled_turn' }])
-    assert.equal((await scoped.query(`SELECT status FROM agent_runs WHERE kind='group_chat' ORDER BY "createdAt" DESC LIMIT 1`)).rows[0].status,'stopped')
+    assert.equal(await groupChatRunCount(), 0, 'stopping a group turn creates 0 group_chat agent_runs rows')
     const page = await handleGroup(scoped,directory,{...base,method:'GET',resource:'messages',id},true)
     assert.equal((page.body as {stopped:boolean;agentStatus:unknown}).stopped,true); assert.equal((page.body as {agentStatus:unknown}).agentStatus,null)
     // A reply that finishes as the stop lands is not posted either; the next message is answered as usual.
@@ -842,7 +823,7 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
       } finally { barrier.release(); await work.catch(() => {}); barrier.restore() }
     })
 
-    await t.test('two conversations owned by the same person persist distinct task-free Run tenants', async () => {
+    await t.test('two conversations owned by the same person keep tenant-scoped status on group_turns with 0 agent_runs rows', async () => {
       const otherWorkspaceId = randomUUID()
       const otherDirectory: typeof directory = async (w,u,selected=[]) => w === otherWorkspaceId && u === 'owner'
         && selected.every(member => member.memberType === 'user' ? member.memberId === 'owner' : members.some(agent => agent.id === member.memberId))
@@ -856,23 +837,20 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
       })},true)
       assert.equal(sent.status,201)
       const messageId = (sent.body as {id:string}).id
-      let seenRunId: string | undefined
+      let checkedActive = false
       assert.equal(await processGroupTurn(scoped,groupId,{...runtime,
         authorized:(w,u)=>otherDirectory(w,u),
         async generate(agent,input) {
-          const {rows:[run]}=await scoped.query(`SELECT r.id,r."workspaceId",r."issueId",r."botId" FROM group_turns t
-            JOIN agent_runs r ON r.id=t."activeRunId" WHERE t."messageId"=$1`,[messageId])
-          assert.ok(run)
-          assert.equal(run.workspaceId,otherWorkspaceId)
-          assert.equal(run.issueId,null); assert.equal(run.botId,null)
-          seenRunId=run.id
+          assert.deepEqual((await scoped.query(`SELECT "agentId","activeRunId" FROM group_turns WHERE "messageId"=$1`,[messageId])).rows,[{agentId:a,activeRunId:null}])
+          assert.equal((await listActiveAgents(db,'owner',new Date(),otherWorkspaceId)).length,1)
+          assert.equal((await listActiveAgents(db,'owner',new Date(),workspaceId)).length,0)
+          assert.equal(await groupChatRunCount(),0)
+          checkedActive = true
           return runtime.generate(agent,input)
         },
       }),true)
-      assert.ok(seenRunId)
-      assert.deepEqual((await scoped.query('SELECT "workspaceId",status FROM agent_runs WHERE id=$1',[seenRunId])).rows,
-        [{workspaceId:otherWorkspaceId,status:'succeeded'}])
-      assert.equal((await scoped.query('SELECT "workspaceId" FROM agent_runs WHERE id=$1',[active[0].id])).rows[0].workspaceId,workspaceId)
+      assert.ok(checkedActive)
+      assert.equal(await groupChatRunCount(),0)
     })
 
     assert.ok(generated.includes('first')); assert.ok(laterRoot)
@@ -1166,27 +1144,29 @@ test('correction facts come from model judgment and reject uncertain or invalid 
   assert.deepEqual(checkedCorrection({ kind: 'correction', rightId: b }, prior, members), { message: 'previous', wrongId: a, rightId: b })
 })
 
-
-test('model route preserves its choice and rejects uncertain or non-member output', () => {
-  assert.deepEqual(checkedRoute({kind:'route',responders:[b,a],confidence:0.42},members), {by:'model',responders:[b,a],confidence:0.42})
-  assert.throws(() => checkedRoute({kind:'uncertain',responders:[],confidence:0},members), GroupJudgmentPendingError)
-  assert.throws(() => checkedRoute({kind:'route',responders:[outsider],confidence:1},members), GroupJudgmentPendingError)
-  assert.throws(() => checkedRoute({kind:'route',responders:[a,a],confidence:1},members), GroupJudgmentPendingError)
-})
-
-
 test('decision adapter retains each sequential host receipt and refuses missing, inconsistent or invalid answers', async () => {
   const seen: { purpose: string; text: string; names: string[] }[] = []
   let calls=0
   const invoke=async (purpose:string,input:import('./decision').DecisionInput,questions:import('./decision').DecisionQuestion[]) => {
     seen.push({purpose,text:typeof input === 'string' ? input : input.text,names:questions.map(q=>q.name)})
-    const values:Record<string,string>={responder_0:b,responder_1:'end',correction:'yes',target:b}
-    const entries=questions.map(q=>[q.name,{type:'choice' as const,name:q.name,choice:values[q.name]}] as const)
+    const values: Record<string, string> = { responder_0: b, responder_1: a, correction: 'yes', target: b }
+    const entries = questions.map(({ name }) => [name, {
+      type: 'choice' as const, name, choice: values[name], confidence: name === 'responder_0' ? 0.42 : 1,
+    }] as const)
     return {answers:new Map(entries),execution:{...receipt,executionId:`adapter-${++calls}`,providerGenerationId:`adapter-generation-${calls}`}}
   }
   const judge = createGroupJudgment(invoke,'group-route-v0')
-  const route=await judge.route(message,members,a,[])
-  assert.equal(route.action,'reply');assert.equal(route.policyVersion,'group-route-v0');assert.deepEqual(route.responders,[b])
+  const current = { ...message, recent: [{ author: 'Alex', text: 'shipping today' }] }
+  const corrections = [{ message: 'CI broke', wrongId: a, rightId: b }]
+  const route = await judge.route(current, members, a, corrections)
+  const supplied = JSON.parse(seen[0].text)
+  assert.deepEqual(supplied.message, current)
+  assert.deepEqual(supplied.corrections, corrections)
+  assert.ok(route.by === 'model')
+  assert.equal(route.confidence, 0.42)
+  assert.equal(route.action, 'reply')
+  assert.equal(route.policyVersion, 'group-route-v0')
+  assert.deepEqual(route.responders, [b, a])
   assert.equal(route.decisions?.length,2);assert.equal(route.execution?.executionId,'adapter-1')
   assert.deepEqual(seen.slice(0,2).map(call=>call.names),[['responder_0'],['responder_1']])
   const input = {previous:{message:'earlier',responderId:a},current:message,members}

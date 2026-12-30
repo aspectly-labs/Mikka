@@ -1,12 +1,13 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Daemon } from '../src/main'
 import { runCli } from '../src/cli'
 import { createLogger } from '../src/log'
 import { daemonPaths } from '../src/paths'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { connectDaemonInDataDir } from '../src/rpc/client'
+import { RpcServer } from '../src/rpc/server'
 import { writeJsonAtomic } from '../src/fs-util'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 
@@ -26,10 +27,16 @@ function daemon(dataDir: string) {
   const link = server.link()
   const register = vi.spyOn(link, 'registerDevice')
   const process = new Daemon({ dataDir, flavor: 'prod', link, harnesses: [{ harness: 'mock', installed: true, version: 'fixture' }],
-    quotaSource: null, log: createLogger({ level: 'silent' }) })
+    quotaSource: null, agentSandbox: null, log: createLogger({ level: 'silent' }) })
   daemons.push(process)
   return { process, register, link, server }
 }
+
+it('rejects a non-URL server without creating a device credential in dev', async () => {
+  const root = tempDir()
+  expect(await runCli(['daemon', '--dev', '--server', 'memory', '--data-dir', root], io)).toBe(2)
+  expect(existsSync(daemonPaths(root).device)).toBe(false)
+})
 
 it('keeps the no-daemon login persisted for a later normal start', async () => {
   const root = tempDir()
@@ -50,10 +57,13 @@ it.each([undefined, oldCredential])('hands login to a daemon paused after readin
   let release!: () => void, entered!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const paused = new Promise<void>(resolve => { entered = resolve })
-  // This is the production await after PID publication/device-file read and
-  // before rpc.listen. No service-manager timing or arbitrary sleep is used.
-  vi.spyOn(Daemon.prototype as unknown as { createAgentSandbox(): Promise<null> }, 'createAgentSandbox')
-    .mockImplementation(async () => { entered(); await gate; return null })
+  // Pause after PID publication and the initial device-file read, just before accepting RPC.
+  const listen = RpcServer.prototype.listen
+  vi.spyOn(RpcServer.prototype, 'listen').mockImplementationOnce(async function (this: RpcServer) {
+    entered()
+    await gate
+    return listen.call(this)
+  })
   const { process, register } = daemon(root)
   const startup = process.start()
   await paused
@@ -86,7 +96,6 @@ it.each(['replace', 'clear', 'workspace'] as const)('discards an in-flight regis
   const workspaceId = '11111111-1111-4111-8111-111111111111'
   const nextWorkspaceId = '22222222-2222-4222-8222-222222222222'
   writeJsonAtomic(daemonPaths(root).device, { credential: oldCredential, workspaceId })
-  vi.spyOn(Daemon.prototype as unknown as { createAgentSandbox(): Promise<null> }, 'createAgentSandbox').mockResolvedValue(null)
   const { process, register, link, server } = daemon(root)
   let release!: () => void, entered!: () => void, releaseNext!: () => void, enteredNext!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })

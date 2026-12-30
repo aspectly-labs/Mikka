@@ -1,3 +1,5 @@
+import { subscriptionModelId } from '../hosted-model-selection'
+import { intersectRunPolicy } from '../run-assignment-policy'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import type { ExecutionIdentity } from '../execution-identity'
 import type { RunTraceContext } from '@mikka/protocol/trace-context'
@@ -11,7 +13,7 @@ import type { RepositoryAdmission } from '../repository-admission'
 import { mcpAuthoritySchema, type McpAuthority } from '../plugins/contracts'
 import type { OrderEntry, RunLocation } from '../model-order-plan'
 import { runPolicySchema, type RunPolicy } from '@mikka/protocol/agent-policy'
-import { modelTier, supportedModelEfforts, type FrozenModelRoutingSnapshot } from '../model-routing'
+import type { FrozenModelRoutingSnapshot } from '../model-routing'
 
 /** Host-recorded model choice, distinct from the CLI's explicit model argument. */
 export interface WorkerModelDispatch {
@@ -23,25 +25,21 @@ export interface WorkerModelDispatch {
   /** The model was not named: the task followed the dispatching chat's own
    * (decision 2026-11-15-1630). Still pinned like a pick, never swapped silently. */
   followed?: true
-  /** The reasoning effort the request asked for (an automation's), host-checked against the model. */
+  /** Task or workspace reasoning effort verified against this model’s capabilities. */
   effort?: import('../model-routing').ModelRoutingEffort
-  /** The serving speed tier (fast / ultrafast), server-verified against real model capabilities before dispatch. */
+  /** Responses Pro selected for this run. */
   pro?: true
   serviceTier?: import('../model-routing').ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on this exact route (#3315). */
   cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
 }
 
-/**
- * Converts a resolved dispatch target into the frozen `WorkerModelDispatch` stored on the run.
- * Preserves server-verified `serviceTier` and applies workspace `defaultEffort` when neither
- * an explicit Agent Profile effort nor a per-task effort overrides it.
- */
+/** Freeze the options authorized for this exact route by the dispatcher. */
 export function workerModelDispatchFromTarget(
   target: {
     entry: OrderEntry
-    effort?: import('../model-routing').ModelRoutingEffort
     pro?: true
+    effort?: import('../model-routing').ModelRoutingEffort
     serviceTier?: import('../model-routing').ModelSpeedMode
     cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
   },
@@ -49,18 +47,16 @@ export function workerModelDispatchFromTarget(
     mode: WorkerModelDispatch['mode']
     location?: WorkerModelDispatch['location']
     followed?: WorkerModelDispatch['followed']
-    profileEffort?: import('../model-routing').ModelRoutingEffort
   },
 ): WorkerModelDispatch {
-  // Explicit profile effort wins over workspace defaultEffort (claim reads modelDispatch.effort ?? agentProfile.effort).
-  const effort = target.pro || options.profileEffort ? undefined : target.effort
   return {
     mode: options.mode,
     ...(options.location ? { location: options.location } : {}),
     entry: target.entry,
     ...(options.followed ? { followed: options.followed } : {}),
-    ...(effort ? { effort } : {}),
-    ...(target.pro ? { pro: true } : target.serviceTier ? { serviceTier: target.serviceTier } : {}),
+    ...(target.effort ? { effort: target.effort } : {}),
+    ...(target.pro ? { pro: true } : {}),
+    ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
     ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
   }
 }
@@ -126,6 +122,10 @@ export interface WorkerDefinitionSnapshot {
   delegation?: { parentRunId: string }
 }
 
+export function workerSubscriptionSnapshot(binding: { id: string; modelId: string; route: string }) {
+  return { bindingId: z.uuid().parse(binding.id), modelId: subscriptionModelId.parse(binding.modelId), route: binding.route }
+}
+
 /** Captured atomically with dispatch, not retroactively inferred from a renamed Agent. */
 export function freezeWorkerDefinition(input: { harness: Harness; instructions: string; prompt: string; parent: DefinitionSnapshot | null; executionId: string | null; model?: string; modelDispatch?: WorkerModelDispatch; agentProfile?: AgentProfileSelection; policyCeiling?: RunPolicy; pinnedDeviceId?: string; allowLocalRecovery?: true; subscription?: { id: string; modelId: string; route: string } | null; apiKey?: { keyId: string; model: string } | null; credits?: { model: string } | null; mailboxEnabled?: boolean; mailboxScope?: WorkerMailboxScope; readOnly?: boolean }): WorkerDefinitionSnapshot {
   if (Boolean(input.parent) !== Boolean(input.executionId)) throw new Error('agentWorkerParentIncomplete')
@@ -133,7 +133,7 @@ export function freezeWorkerDefinition(input: { harness: Harness; instructions: 
   if (input.credits && input.harness !== 'codex' && input.harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
   if (input.apiKey && input.harness !== 'codex' && input.harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
   const apiKey = input.apiKey ? { keyId: z.uuid().parse(input.apiKey.keyId), model: z.string().trim().min(1).max(128).parse(input.apiKey.model) } : undefined
-  const subscription = input.subscription ? { bindingId:z.uuid().parse(input.subscription.id),modelId:z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).parse(input.subscription.modelId),route:input.subscription.route } : undefined
+  const subscription = input.subscription ? workerSubscriptionSnapshot(input.subscription) : undefined
   if (subscription && subscription.route !== (input.harness === 'codex' ? 'codex_cli' : input.harness === 'claude_code' ? 'claude_code_cli' : null)) throw new Error('agentWorkerSubscriptionMismatch')
   if (subscription && input.model && input.model !== subscription.modelId) throw new Error('agentWorkerSubscriptionMismatch')
   // Explicit dispatches already carry the provider model from their exact
@@ -167,42 +167,78 @@ export function freezeWorkerDefinition(input: { harness: Harness; instructions: 
   }
 }
 
+/**
+ * Preserve the source's standing permissions. The replacement run supplies the
+ * admitted model, credential and placement, never a replacement task brief.
+ */
+export function providerContinuationDefinition(
+  source: WorkerDefinitionSnapshot, admitted: WorkerDefinitionSnapshot, prompt: string, policyCeiling?: RunPolicy,
+): WorkerDefinitionSnapshot {
+  const { apiKey: _key, subscription: _subscription, executionIdentity: _identity, repositoryAdmission: _admission,
+    allowLocalRecovery: _local, profileOriginRunId: _profileOrigin, taskCompute: _compute, taskMachine: _placement,
+    modelDispatch: previous, ...standing } = structuredClone(source)
+  const route = admitted.modelDispatch
+  if (!route?.entry) throw new Error('agentWorkerDispatchRequired')
+  const modelDispatch = workerModelDispatchFromTarget({ ...route, entry: route.entry }, {
+    mode: 'preference', location: previous?.location, followed: previous?.followed,
+  })
+  if (route.routing) modelDispatch.routing = structuredClone(route.routing)
+  const definition: WorkerDefinitionSnapshot = {
+    ...standing, harness: admitted.harness, model: admitted.model, modelSource: admitted.modelSource,
+    cliModelSelection: 'explicit', promptDigest: digest(prompt), modelDispatch,
+    ...(admitted.apiKey ? { apiKey: admitted.apiKey } : {}),
+    ...(admitted.subscription ? { subscription: admitted.subscription } : {}),
+    ...(admitted.repositoryAdmission ? { repositoryAdmission: admitted.repositoryAdmission } : {}),
+    ...(admitted.taskCompute ? { taskCompute: admitted.taskCompute } : {}),
+    ...(admitted.taskMachine ? { taskMachine: admitted.taskMachine } : {}),
+    ...(source.allowLocalRecovery && admitted.allowLocalRecovery ? { allowLocalRecovery: true } : {}),
+  }
+  if (definition.agentProfile) definition.agentProfile.targetEntry = structuredClone(route.entry)
+  if (policyCeiling) definition.policyCeiling = intersectRunPolicy(policyCeiling, source.policyCeiling)
+  definition.definitionDigest = workerDefinitionDigest(definition)
+  return definition
+}
+
 /** A transport retry changes its task brief, never its standing definition or parent identity. */
 export function retryWorkerDefinition(snapshot: WorkerDefinitionSnapshot | null | undefined, prompt: string): WorkerDefinitionSnapshot | null {
   return snapshot ? { ...structuredClone(snapshot),promptDigest:digest(prompt) } : null
 }
 
-/**
- * A quota continuation's definition: the same Agent and parent, frozen on the
- * person's API key instead of the subscription whose quota ran out.
- */
-export function apiKeyWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt: string, apiKey: { keyId: string; model: string }): WorkerDefinitionSnapshot {
-  const { subscription: _subscription, apiKey: _apiKey, ...rest } = structuredClone(snapshot)
-  const key = { keyId: z.uuid().parse(apiKey.keyId), model: z.string().trim().min(1).max(128).parse(apiKey.model) }
-  const modelDispatch = apiKeyModelDispatch(rest.modelDispatch, key)
-  return {
-    ...rest, model: key.model, cliModelSelection: 'explicit', modelSource: 'api_key', apiKey: key, promptDigest: digest(prompt),
+/** Switch only the credential and its route. A new source grants neither
+ * the previous native session's Profile exception nor its paid options. */
+export function quotaWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt: string, target: { keyId: string; model: string } | { credits: string }): WorkerDefinitionSnapshot {
+  const { subscription: _binding, apiKey: _key, credits: _credits, profileOriginRunId: _origin, modelDispatch: previous, ...standing } = structuredClone(snapshot)
+  const { harness, agentProfile } = standing
+  if (harness !== 'codex' && harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
+  const model = 'credits' in target ? target.credits : z.string().trim().min(1).max(128).parse(target.model)
+  const key = 'keyId' in target ? { keyId: z.uuid().parse(target.keyId), model } : undefined
+  const entry: OrderEntry = key ? apiKeyEntry(harness, key) : { id: `credits:${harness}:${model}`, harness, model, source: { kind: 'credits' } }
+  const modelDispatch = key ? apiKeyModelDispatch(previous, key) : workerModelDispatchFromTarget({ entry }, { mode: 'picked', location: previous?.location })
+  if (agentProfile) agentProfile.targetEntry = entry
+  const definition: WorkerDefinitionSnapshot = {
+    ...standing, model, cliModelSelection: 'explicit', promptDigest: digest(prompt),
+    ...(key ? { modelSource: 'api_key', apiKey: key } : { modelSource: 'credits', credits: { model } }),
     ...(modelDispatch ? { modelDispatch } : {}),
-    definitionDigest: workerDefinitionDigest({ ...rest, model: key.model, modelDispatch, subscription: undefined, apiKey: key }),
   }
+  definition.definitionDigest = workerDefinitionDigest(definition)
+  return definition
+}
+
+function apiKeyEntry(harness: OrderEntry['harness'], key: { keyId: string; model: string }): OrderEntry {
+  return { id: `api_key:${harness}:${key.model}:${key.keyId}`, harness, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
 }
 
 /** A quota switch retains the person's choice policy, but names the key actually used. */
 function apiKeyModelDispatch(dispatch: WorkerModelDispatch | undefined, key: { keyId: string; model: string }): WorkerModelDispatch | undefined {
   if (!dispatch) return undefined
-  const frozen = structuredClone(dispatch)
-  const entry = frozen.entry
-  if (entry && (entry.source.kind !== 'api_key' || entry.source.keyId !== key.keyId || entry.model !== key.model)) {
-    delete frozen.pro
-    delete frozen.cyberAccessProgram
-    frozen.entry = { ...entry, id: `api_key:${entry.harness}:${key.model}:${key.keyId}`, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
-    if (frozen.routing && frozen.routing.model !== key.model) {
-      const { effort, ...previous } = frozen.routing
-      frozen.routing = { ...previous, model: key.model, harness: entry.harness, tier: modelTier(key.model), reason: 'list_order', previousModel: previous.model,
-        ...(effort && supportedModelEfforts(key.model, entry.harness).includes(effort) ? { effort } : {}) }
-    }
+  if (dispatch.routing && dispatch.routing.model !== key.model) throw new Error('agentWorkerApiKeyMismatch')
+  const { entry, mode, location, followed } = dispatch
+  if (entry?.source.kind === 'api_key' && entry.source.keyId === key.keyId && entry.model === key.model) return structuredClone(dispatch)
+  // A new credential has not authorized the original route's effort, speed or paid modes.
+  return {
+    mode, ...(location ? { location } : {}), ...(followed ? { followed } : {}),
+    ...(entry ? { entry: apiKeyEntry(entry.harness, key) } : {}),
   }
-  return frozen
 }
 
 /** Match a claimed run's subscription without following a later Agent edit. */

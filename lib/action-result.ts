@@ -104,8 +104,6 @@ export const ACTION_ERROR_CODES = [
   'runChainEnded',
   'threadStopping',
   'threadWorking',
-  'chatRevisionUnavailable',
-  'chatRevisionBusy',
   'threadDeliveryUnavailable',
   'threadPlanChanged',
   'planTaskRequired',
@@ -149,21 +147,7 @@ export const ACTION_ERROR_CODES = [
   'issueOperationInvalid',
   'issueUnavailable',
   'issuePreferenceLimit',
-  'issueScopeInvalid',
-  'issueScopeTeamRequired',
-  'issueScopeOwnerOnly',
-  'taskCommentNotFound',
-  'taskCommentInvalid',
-  'taskInlineFilesEditorRequired',
   'taskInlineFilesDuplicateUnavailable',
-  'taskCommentAuthorOnly',
-  'taskCommentDeleteForbidden',
-  'taskCommentDeleted',
-  'taskCommentReadOnly',
-  'taskCommentReactionInvalid',
-  'taskCommentReactionLimit',
-  'issueScopeInLinear',
-  'issueScopeConfirmationRequired',
   'teamIssueInvalid',
   'teamIssueAccessDenied',
   'teamIssueRequestConflict',
@@ -188,8 +172,6 @@ export const ACTION_ERROR_CODES = [
   'projectPropertyInvalid',
   'projectNotFound',
   'pullPinLimit',
-  'savedViewLimit',
-  'savedViewNotFound',
   'projectRepositoryDenied',
   'projectDependencyReaderUnavailable',
   'projectEnvironmentUnavailable',
@@ -228,7 +210,6 @@ export const ACTION_ERROR_CODES = [
   'timeZoneInvalid',
   'personalInstructionsTooLong',
   'dailySuggestionsNeedMemory',
-  'suggestionSourceInvalid',
   'avatarInvalidType',
   'avatarTooLarge',
   'passwordIncorrect',
@@ -250,7 +231,6 @@ export const ACTION_ERROR_CODES = [
   'workspaceIconInvalid',
   'workspaceDeleteNameMismatch',
   'workspaceHasActiveSubscription',
-  'workspaceCannotRemoveSelf',
   'workspaceTransferTargetInvalid',
   'botTransferBusy',
   'botTransferNameConflict',
@@ -305,7 +285,7 @@ export type ActionErrorCode = (typeof ACTION_ERROR_CODES)[number]
 
 export type ActionErrorParams = Record<string, string | number>
 
-export interface ActionFailure<E extends string = ActionErrorCode> {
+interface ActionFailure<E extends string = ActionErrorCode> {
   error: E
   params?: ActionErrorParams
   /** Stable operation ID for retrying a team action, including unknown outcomes. */

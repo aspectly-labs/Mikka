@@ -12,6 +12,7 @@ const deliverToEve = mock.fn(async (_request: Request, _path?: string) => new Re
 mock.module(new URL('../../../../lib/eve-service-proxy.ts', import.meta.url).href, { namedExports: { proxyEveRequest: deliverToEve } })
 const callbacks: Array<() => Promise<void>> = []
 const refresh = mock.fn(async (_event: string, _payload: unknown) => {})
+const refreshCheck = mock.fn(async (_check: unknown) => {})
 const wakeSuite = mock.fn(async (_suite: unknown) => 1)
 const wakePull = mock.fn(async (_event: unknown, _deliveryKey: string) => false)
 const notifications = [{ userId: 'owner', source: 'github', externalId: 'comment:7' }]
@@ -19,7 +20,7 @@ const readNotifications = mock.fn(async (_event: string, _payload: unknown) => n
 const ingest = mock.fn(async (_notifications: unknown[]) => {})
 mock.module('@/lib/server-runtime/server', { namedExports: { after: (callback: () => Promise<void>) => callbacks.push(callback) } })
 const heavyModules = ['lib/github/publication-webhook.ts', 'lib/github/ci-suite-wake.ts', 'lib/github/pull-request-wake.ts', 'lib/suggestions/sources.ts', 'lib/suggestions/store.ts']
-mock.module(new URL('../../../../lib/github/publication-webhook.ts', import.meta.url).href, { namedExports: { refreshPublishedPullRequest: refresh } })
+mock.module(new URL('../../../../lib/github/publication-webhook.ts', import.meta.url).href, { namedExports: { refreshPublishedPullRequest: refresh, refreshPublishedCheck: refreshCheck } })
 mock.module(new URL('../../../../lib/github/ci-suite-wake.ts', import.meta.url).href, { namedExports: { wakeLinkedCiSuite: wakeSuite } })
 mock.module(new URL('../../../../lib/github/pull-request-wake.ts', import.meta.url).href, { namedExports: { wakePullRequestThreads: wakePull } })
 mock.module(new URL('../../../../lib/suggestions/sources.ts', import.meta.url).href, { namedExports: { githubWebhookNotifications: readNotifications } })
@@ -46,6 +47,7 @@ beforeEach(() => {
   deliverToEve.mock.mockImplementation(async () => new Response(null, { status: 202 }))
   callbacks.length = 0
   refresh.mock.resetCalls()
+  refreshCheck.mock.resetCalls()
   refresh.mock.mockImplementation(async () => {})
   wakeSuite.mock.resetCalls()
   wakeSuite.mock.mockImplementation(async () => 1)
@@ -184,19 +186,37 @@ test('pull-request actions that change nothing stored stop before any background
 
 test('verified repository-bound check and status events use publication ingestion without notification work', async () => {
   const repository = { full_name: 'o/r' }, sha = 'a'.repeat(40), at = '2026-11-09T14:00:00Z'
-  for (const [event, payload] of [
-    ['check_run', { action: 'completed', repository, check_run: { id: 1, name: 'CI', head_sha: sha, app: { id: 1 }, check_suite: { id: 100 }, status: 'completed', conclusion: 'success', started_at: at, completed_at: at } }],
-    ['status', { repository, id: 2, context: 'deploy', state: 'pending', sha, updated_at: at }],
+  for (const [event, payload, key, id, state] of [
+    ['check_run', { action: 'completed', repository, check_run: { id: 1, name: 'CI', head_sha: sha, app: { id: 1 }, check_suite: { id: 100 }, status: 'completed', conclusion: 'success', started_at: at, completed_at: at, pull_requests: [] } }, '["check",1,100,"CI"]', 1, 'passed'],
+    ['status', { repository, id: 2, context: 'deploy', state: 'pending', sha, updated_at: at }, '["status","deploy"]', 2, 'pending'],
   ] as const) {
     assert.equal((await POST(request(event, payload, 'sha256=invalid'))).status, 401)
     assert.equal((await POST(request(event, payload))).status, 202)
+    assert.equal(refreshCheck.mock.callCount(), 0)
     await callbacks.shift()!()
-    assert.deepEqual(refresh.mock.calls.at(-1)!.arguments, [event, payload])
+    assert.deepEqual(refreshCheck.mock.calls.map(call => call.arguments[0]), [{
+      repository: 'o/r', headSha: sha, key, check: { id, state, at: '2026-11-09T14:00:00.000Z' },
+    }])
+    refreshCheck.mock.resetCalls()
   }
   assert.equal(readNotifications.mock.callCount(), 0)
   assert.equal(ingest.mock.callCount(), 0)
 })
 
+test('failed check storage is logged after the signed response and rejects a forwarded delivery for retry', async t => {
+  const { dispatchVerifiedGitHubWebhook } = await import('../../../../lib/github/webhook-dispatch')
+  const body = JSON.stringify({ repository: { full_name: 'o/r' }, id: 2, context: 'deploy', state: 'success', sha: 'a'.repeat(40), updated_at: '2026-11-09T14:00:00Z' })
+  const failure = new Error('storage unavailable')
+  const reject = async () => { throw failure }
+  refreshCheck.mock.mockImplementationOnce(reject)
+  const logged = t.mock.method(console, 'error', () => {})
+  assert.equal((await POST(rawRequest('status', body))).status, 202)
+  await callbacks.shift()!()
+  assert.equal(logged.mock.callCount(), 1)
+  refreshCheck.mock.mockImplementationOnce(reject)
+  await assert.rejects(dispatchVerifiedGitHubWebhook('status', body, { deliveryId: 'forwarded' }), failure)
+  assert.equal(callbacks.length, 0)
+})
 
 test('signed completed suite is durably enqueued before webhook ACK, without per-job wakeups', async () => {
   const hint = {

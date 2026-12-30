@@ -25,7 +25,6 @@ test('a local Factory question preserves the original Profile, worker definition
   const { queueTaskRun } = await import('../lib/factory/queue-local')
   const { AgentProfileStore, resolveAgentProfileDispatch } = await import('../lib/factory/agent-profile')
   const { factoryQuestions } = await import('../lib/factory/server')
-  const { questionReference } = await import('../lib/factory/questions/store')
   const { sendThreadMessage } = await import('../lib/thread-continue')
   const github = githubAppStub()
   github.install('octo/repo', { contents: 'write', pull_requests: 'write' })
@@ -114,7 +113,7 @@ test('a local Factory question preserves the original Profile, worker definition
     "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`, [initial.runId, nativeSessionId,
     JSON.stringify({ summary: 'Synthetic CLI handoff', question: { questionId, kind: 'decision', question: 'Continue with the same worker?', options: [] } })])
   const question = await factoryQuestions.record(owner, initial.runId)
-  await factoryQuestions.escalate(owner, { reference: questionReference(question), eventId: randomUUID(), reason: 'The Owner decides.' })
+  await factoryQuestions.escalate(owner, { reference: question.reference, eventId: randomUUID(), reason: 'The Owner decides.' })
   const edited = await profiles.update(profileScope, profile.id, profile.version, {
     ...selection.agentProfile.definition, enabled: false, instructions: 'Version two: future selections only.',
   })
@@ -284,7 +283,7 @@ test('a local Factory question preserves the original Profile, worker definition
     assert.equal((await pool.query('SELECT "bindingId" FROM byos_native_runs WHERE "runId"=$1', [next.id])).rows[0].bindingId, bindingId)
   })
 
-  await t.test('a normally admitted Bot-owned local task resumes through its scoped runtime', async () => {
+  await t.test('a normally admitted Bot-owned local task resumes through its scoped runtime', async botTest => {
     const { chatBotId } = await import('../lib/coordinator/coordinator-bot')
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
     const botId = await chatBotId(owner, null, workspace.id)
@@ -306,7 +305,7 @@ test('a local Factory question preserves the original Profile, worker definition
       summary: 'Synthetic Bot CLI handoff', question: { questionId: qid, kind: 'decision', question: 'Continue this Bot task?', options: [] },
     })])
     const recorded = await questions.record(owner, source.id)
-    await questions.escalate(owner, { reference: questionReference(recorded), eventId: randomUUID(), reason: 'The Owner decides.' })
+    await questions.escalate(owner, { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' })
     await pool.query('UPDATE agents SET instructions=$2 WHERE id=$1', [agentId, 'Later Bot tasks receive different instructions.'])
     const submissionId = randomUUID()
     const accepted = await sendThreadMessage(owner, source.id, text, human, submissionId)
@@ -324,6 +323,33 @@ test('a local Factory question preserves the original Profile, worker definition
     assert.deepEqual(await sendThreadMessage(owner, source.id, text, human, submissionId), accepted)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2',
       [owner, scopedIssueId])).rows[0].n, 2, 'one original and one continuation')
+
+    await botTest.test('a successful strict continuation accepts new work and ordinary Retry keeps that Thread', async () => {
+      const { threadActionSession } = await import('./support/thread-action-request')
+      const { sendIssueThreadReply } = await import('../app/actions/agents')
+      const session = await threadActionSession(owner, workspace.id)
+      let previous = child.id
+      for (const [status, text, retryOriginalSession] of [['succeeded', 'Add the next requirement.', undefined], ['failed', 'Retry', true]] as const) {
+        await pool.query(`UPDATE agent_runs SET status=$2,"sessionId"=$3,"finishedAt"=now() WHERE id=$1`, [previous, status, sid])
+        if (previous === child.id) await questions.settle(owner, previous)
+        const send = () => session.run(() => sendIssueThreadReply({ issueId: scopedIssueId, runId: source.id, text, retryOriginalSession }))
+        if (retryOriginalSession) {
+          // Hold admission constant while the latest attempt is a Goal.
+          const goal = { id: randomUUID(), objective: 'Finish the work', tokenBudget: null }
+          await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{codexGoal}',$2) WHERE id=$1`, [previous, goal])
+          assert.equal((await send()).error, 'threadCannotContinue')
+          await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'codexGoal' WHERE id=$1`, [previous])
+        }
+        const reply = await send()
+        assert.equal(reply.error, undefined)
+        assert.ok(reply.sent && reply.continued)
+        assert.deepEqual((await pool.query(`SELECT r.thread_id,r."continuesRunId",r.status,r."questionContinuation",m.text,m.origin,m."userId"
+          FROM agent_runs r JOIN run_messages m ON m."runId"=r.id WHERE r.id=$1`, [reply.runId])).rows, [{
+          thread_id: source.thread_id, continuesRunId: previous, status: 'queued', questionContinuation: null, text, origin: 'owner', userId: owner,
+        }])
+        previous = reply.runId
+      }
+    })
   })
 
 })

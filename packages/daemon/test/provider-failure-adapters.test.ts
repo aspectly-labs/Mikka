@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { ClaudeAdapter } from "../src/adapters/claude"
 import { CodexAdapter } from "../src/adapters/codex"
 import type { AgentEvent, AgentSession, ExitEvent } from "../src/adapters/types"
-import { NoSandbox } from "../src/agents/sandbox"
+import { spawnCli } from "../src/agents/child"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { buildChildEnv } from "../src/env"
 import { createLogger } from "../src/log"
@@ -43,7 +43,7 @@ it('waits for the real Claude process exit before emitting terminal safety evide
 it("reports a refused Codex steer without queuing it or exposing native diagnostics", async () => {
   const binary = resolve(import.meta.dirname, "fakes/fake-codex.mjs")
   const runId = "refused-steer"
-  const adapter = new CodexAdapter({ stateDir: tempDir(), binary, sandbox: new NoSandbox() })
+  const adapter = new CodexAdapter({ stateDir: tempDir(), binary, spawnCli })
   const session = await adapter.start({
     runId, cwd: await makeRepo(), prompt: "WAIT for input",
     toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
@@ -68,10 +68,10 @@ async function run(harness: "claude_code" | "codex", scenario: Record<string, un
   chmodSync(binary, 0o755)
   const adapter = harness === "claude_code"
     ? new ClaudeAdapter({ stateDir, binary })
-    : new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+    : new CodexAdapter({ stateDir, binary, spawnCli })
   const session = await adapter.start({
     runId, cwd: await makeRepo(), prompt: typeof scenario === "string" ? scenario : "PROVIDER_DIAGNOSTIC " + JSON.stringify(scenario),
-    credential: { kind: "provider", protocol: harness === "claude_code" ? "anthropic" : "openai", baseUrl: "https://provider.example.test", key: "fixture-private-model-key" },
+    modelCredential: { kind: "provider", protocol: harness === "claude_code" ? "anthropic" : "openai", baseUrl: "https://provider.example.test", key: "fixture-private-model-key" },
     toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
     env: buildChildEnv(), log: createLogger({ level: "silent" }),
   })

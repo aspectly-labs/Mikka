@@ -18,11 +18,11 @@ const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVI
 before(async () => {
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.test'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = secret
-  mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
+  mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
     assert.equal(input.query.disableCookieCache, true)
     sessionHeaders = input.headers
     return owner ? { user: { id: owner }, session: { id: `session-${owner}` } } : null
-  } } } } })
+  } } })
   // Route/codec fixture only. The real membership, SSO and revocation barriers
   // are exercised without authorization mocks in live-authority.db.test.ts.
   mock.module(new URL('../task-workspace.ts', import.meta.url).href, { namedExports: { activeTaskWorkspaces: async (reader: { id: string }, workspaceId: string) => {
@@ -33,7 +33,6 @@ before(async () => {
   mock.module(new URL('../enterprise/live-authority.ts', import.meta.url).href, { namedExports: { workspaceLiveTicket: async (
     scope: { ownerId: string; workspaceId: string }, sessionId: string, config: Parameters<typeof liveTicket>[1],
   ) => ({ status: 'allowed', ticket: liveTicket(scope, config, Date.now(), sessionId) }) } })
-  mock.module(new URL('../request-log.ts', import.meta.url).href, { namedExports: { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_name: string, handler: (request: Request) => Promise<Response>) => handler } })
   route = await import('../../app/api/live/ticket/route')
 })
 
@@ -91,16 +90,14 @@ test('native session bearer uses the same membership boundary without trusting a
   assert.equal((await request(workspace, { authorization })).status, 401)
 })
 
-test('only the actual personal home receives a bounded routing proof from the selected workspace', async () => {
+test('personal and team reads only issue the selected live ticket', async () => {
   owner = 'scope-owner'; memberships.add(`${owner}:${workspace}`); memberships.add(`${owner}:${second}`)
   personalHomes.add(`${owner}:${workspace}`)
   const before = membershipReads.length
   const home = await (await request()).json()
-  assert.ok(home.homeScope)
-  assert.equal(home.homeScope.ownerId, owner)
-  assert.equal(home.homeScope.workspaceId, workspace)
-  assert.equal(home.homeScope.expiresAt, home.expiresAt)
-  assert.match(home.homeScope.token, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/)
+  assert.equal(home.homeScope, undefined)
+  assert.equal(typeof home.protocol, 'string')
+  assert.equal(deviceGatewayTicketValid(`live:${liveChannelId({ ownerId: owner, workspaceId: workspace })}`, home.protocol, secret), true)
   assert.equal(membershipReads.length, before + 1)
   const team = await (await request(second)).json()
   assert.equal(typeof team.protocol, 'string')

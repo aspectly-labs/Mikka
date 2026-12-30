@@ -10,7 +10,6 @@ import { overrideDeploymentSwitch } from '../deployment-switches'
  * a model that replays a recorded turn, and the steps behind the tools
  * mocked. Each scenario checks what the model is told, that the recorded
  * call fits the tool's schema, and which step it reaches with which input.
- * The live-model version of these scenarios is scripts/coordinator-eval.mts.
  */
 const OWNER = 'alex'
 const COORDINATOR_BOT = '00000000-0000-4000-8000-0000000c0de1'
@@ -63,7 +62,7 @@ const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0
 /** Replays `turn` one model step at a time, through the real tools; returns what the model was told and the reply. */
 async function play(userText: string, turn: Recorded[], options: { computerEnabled?: boolean; githubContext?: string } = {}) {
   const { githubContext, ...runtimeOptions } = options
-  const tools: ToolSet = registry.createCoordinatorRegistry(OWNER, COORDINATOR_BOT, undefined, { coordinator: true, ...runtimeOptions })
+  const tools: ToolSet = registry.coordinatorTools(OWNER, COORDINATOR_BOT, undefined, { ...runtimeOptions })
   const system = await systemPrompt(options.computerEnabled, githubContext)
   let index = 0
   const model = new MockLanguageModelV3({ doGenerate: async () => {
@@ -104,7 +103,7 @@ test('「派给 Codex」: the Agent alone is a valid choice; no model id is aske
   const { system } = await play('这个派给 Codex', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka', model: { harness: 'codex' } } }])
   assert.match(system, /pass model with harness only; never ask them for a model id/)
   assert.deepEqual((calls[0].input as { model: unknown }).model, { harness: 'codex' })
-  const schema = registry.createCoordinatorRegistry(OWNER, COORDINATOR_BOT, undefined, { coordinator: true }).dispatch_run.inputSchema as unknown as { safeParse: (value: unknown) => { success: boolean } }
+  const schema = registry.coordinatorTools(OWNER, COORDINATOR_BOT).dispatch_run.inputSchema as unknown as { safeParse: (value: unknown) => { success: boolean } }
   assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'codex' } }).success, true)
   assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'gemini' } }).success, false)
   // Decision 2026-11-17-1800: the Agent is a required parameter, so the model must name it.
@@ -149,7 +148,7 @@ test('standalone file work on the Bot computer has a repositoryless route for ei
 })
 
 test('no rule left that asks for what is already known', () => {
-  const tools = registry.createCoordinatorRegistry(OWNER, COORDINATOR_BOT, undefined, { coordinator: true, computerEnabled: true })
+  const tools = registry.coordinatorTools(OWNER, COORDINATOR_BOT, undefined, { computerEnabled: true })
   const text = [instructions, ...Object.values(tools).map(tool => String(tool.description ?? ''))].join('\n')
   for (const stale of [
     /if the workspace is ambiguous, ask the person/,
@@ -161,7 +160,7 @@ test('no rule left that asks for what is already known', () => {
 })
 
 test('how to present choice cards is said once, in the prompt; tools and events only point at it', async () => {
-  const tools = registry.createCoordinatorRegistry(OWNER, COORDINATOR_BOT, undefined, { coordinator: true, computerEnabled: true })
+  const tools = registry.coordinatorTools(OWNER, COORDINATOR_BOT, undefined, { computerEnabled: true })
   assert.match(instructions, /When a tool result or event carries structured choices \(result\.card, or a card an \[Event\] gives you\), ask the person concisely in plain Markdown/)
   for (const [name, entry] of Object.entries(tools)) assert.doesNotMatch(String(entry.description ?? ''), /each option keeps its value and action/, `${name} repeats the card recipe`)
   const { eventPrompt } = await import('./context')
@@ -187,7 +186,7 @@ test('more work on a task goes to its thread; a new thread only when the person 
 })
 
 // Alex's own words, from the Acme production thread (2026-11-03). Recorded turns: these check what the model is told
-// and that what it should do reaches the host as it should; the live-model version is scripts/coordinator-eval.mts.
+// and that what it should do reaches the host as it should.
 const MIKKA_SITE = 'On phones, the How it works section on the Mikka site is cut off. Can you fix it?'
 const acmeCandidates = [
   { fullName: 'alexj11324/Mikka', description: 'Mikka app: bots, threads and the Coordinator', homepage: 'https://app.mikka.example', usedByThisWorkspace: true },
@@ -250,7 +249,7 @@ test(`screen work on a named site still names it to the sub-agent: 「${MIKKA_SI
 })
 
 test('the prompt teaches judgment with neutral names; it never contains the eval\'s sentences or the real repositories', async () => {
-  const tools = registry.createCoordinatorRegistry(OWNER, COORDINATOR_BOT, undefined, { coordinator: true, computerEnabled: true })
+  const tools = registry.coordinatorTools(OWNER, COORDINATOR_BOT, undefined, { computerEnabled: true })
   const text = [instructions, ...Object.values(tools).map(tool => String(tool.description ?? '')), JSON.stringify(Object.fromEntries(await Promise.all(Object.entries(tools).map(async ([name, tool]) => [name, await asSchema(tool.inputSchema).jsonSchema]))))].join('\n')
   assert.match(text, /every word kept \(e\.g\. acme_tools, the Acme docs\)/, 'the parameter descriptions are read too')
   for (const leaked of [/Mikka site/i, /mikka-web/i, /mikka-enterprise/i, /How it works/i, /It's in the/i, /Mikka_test/, /alexj11324\/Mikka/i, /octo-web|octo-api/i, /landing page|docs site/i]) assert.doesNotMatch(text, leaked)

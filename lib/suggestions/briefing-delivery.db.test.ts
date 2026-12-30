@@ -17,11 +17,27 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   t.mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after: (work: () => Promise<unknown>) => { scheduled.push(work()) } } })
   t.mock.module('../coordinator/wake', { namedExports: { wakeCoordinator: async (userId: string) => { direct.push(userId) } } })
   const provider = await import('../composio')
-  t.mock.module('../composio', { namedExports: { ...provider, getComposio: () => null } })
-  t.mock.module('../coordinator/decide', { namedExports: { decide: async () => null } })
+  const gmailReads: string[] = []
+  t.mock.module('../composio', { namedExports: {
+    ...provider,
+    getComposio: () => ({
+      connectedAccounts: { list: async () => ({ items: [{ id: 'fixture-gmail', status: 'ACTIVE', toolkit: { slug: 'gmail' } }] }) },
+      triggers: { listTypes: async () => ({ items: [] }), listActive: async () => ({ items: [] }) },
+    }),
+    runComposioAction: async (owner: string) => {
+      gmailReads.push(owner)
+      return { accountId: 'fixture-gmail', data: { messages: [] } }
+    },
+  } })
+  let duringSelection: (() => Promise<void>) | undefined
+  t.mock.module('../coordinator/decide', { namedExports: { decide: async () => {
+    if (!duringSelection) return null
+    await duringSelection()
+    return new Map(['item0', 'item1', 'item2'].map(name => [name, { name, type: 'predicate', probability: 1 }]))
+  } } })
   let visitor: string | undefined
   t.mock.module('../api-auth', { namedExports: { getApiSession: async () => visitor ? { user: { id: visitor } } : null } })
-  const [{ pool }, { workspacePool }, { coordinatorWakeTransport }, { bootstrapSuggestions }, cron, suggestions] = await Promise.all([
+  const [{ db, pool }, { workspacePool }, { coordinatorWakeTransport }, { bootstrapSuggestions }, cron, suggestions] = await Promise.all([
     import('../db'), import('../workspace-db'), import('../coordinator/wake-after-commit'), import('./sources'),
     import('../../app/api/cron/briefings/route'), import('../../app/api/suggestions/route'),
   ])
@@ -37,7 +53,7 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   t.after(async () => {
     if (secret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = secret
     delete coordinatorWakeTransport.wake
-    for (const table of ['coordinator_events', 'briefings', 'suggestions', 'user_time_zones']) await pool.query(`DELETE FROM ${table} WHERE "userId"=ANY($1::text[])`, [people])
+    for (const table of ['coordinator_events', 'briefings', 'suggestions', 'user_time_zones', 'suggestion_trigger_checks']) await pool.query(`DELETE FROM ${table} WHERE "userId"=ANY($1::text[])`, [people])
     await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [people])
     await (await import('../builtin-gateway/runtime')).builtinGateway()?.stop()
     await Promise.all([pool.end(), workspacePool.end()])
@@ -62,11 +78,36 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   const waits = [daily, lazy, first].map(owner => new Promise<void>(resolve => { wakeReady.set(owner, resolve) }))
   const { recordTimeZone } = await import('./store')
   await recordTimeZone(daily, timeZone)
-  await recordTimeZone(empty, timeZone)
   const cronRequest = new Request('http://localhost/api/cron/briefings', { headers: { authorization: 'Bearer local-briefing-route-fixture' } })
+  const reject = `reject_briefing_${randomUUID().replaceAll('-', '')}`
+  await pool.query(`ALTER TABLE coordinator_events ADD CONSTRAINT ${reject} CHECK ("userId" <> '${daily}' OR kind <> 'daily_briefing') NOT VALID`)
+  try {
+    const failed = await (await cron.GET(cronRequest)).json()
+    assert.equal(failed.failed, 1)
+    assert.equal((await pool.query('SELECT 1 FROM briefings WHERE "userId"=$1', [daily])).rowCount, 0, 'a failed handoff leaves the day eligible for retry')
+  } finally {
+    await pool.query(`ALTER TABLE coordinator_events DROP CONSTRAINT ${reject}`)
+  }
+  const dismissed = randomUUID(), snoozed = randomUUID()
+  for (const id of [dismissed, snoozed]) {
+    await pool.query(`INSERT INTO suggestions(id,"userId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
+      VALUES($1,$2,'github',$3,'review','Withheld',true,'rule',now())`, [id, daily, id])
+  }
+  duringSelection = async () => {
+    await pool.query('UPDATE suggestions SET "dismissedAt"=now() WHERE id=$1', [dismissed])
+    await pool.query(`INSERT INTO inbox_snoozes("workspaceId","userId","itemType","itemId","snoozedUntil")
+      SELECT id,$1,'suggestion',$2,now()+interval '1 day' FROM mikka_workspaces WHERE "userId"=$1 AND kind='personal'`, [daily, snoozed])
+    await pool.query(`UPDATE suggestions SET "actionTitle"='Review updated change' WHERE "userId"=$1 AND title='Review fixture'`, [daily])
+  }
+  await recordTimeZone(empty, timeZone)
   const result = await (await cron.GET(cronRequest)).json()
+  duringSelection = undefined
+  assert.equal(result.written, 1)
   assert.equal(result.pushed, 1)
   assert.equal(result.empty, 1)
+  const { rows: [{ payload }] } = await pool.query(`SELECT payload FROM coordinator_events WHERE "userId"=$1 AND kind='daily_briefing'`, [daily])
+  assert.equal(payload.total, 3)
+  assert.deepEqual(payload.items.map((item: { title: string }) => item.title), ['Review updated change'])
   assert.equal((await (await cron.GET(cronRequest)).json()).pushed, 0)
   visitor = lazy
   const list = new Request('http://localhost/api/suggestions?tz=' + encodeURIComponent(timeZone))
@@ -74,10 +115,14 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   assert.equal((await suggestions.GET(list)).status, 200)
   assert.equal((await pool.query('SELECT 1 FROM briefings WHERE "userId"=$1', [lazy])).rowCount, 0)
   const refresh = () => suggestions.POST(new Request(list.url, { method: 'POST', headers: { origin: new URL(list.url).origin } }))
+  assert.deepEqual((await Promise.all([refresh(), refresh()])).map(response => response.status), [204, 204])
   assert.equal((await refresh()).status, 204)
-  assert.equal((await refresh()).status, 204)
-  await bootstrapSuggestions(first, 'composio', timeZone)
-  await bootstrapSuggestions(first, 'composio', timeZone)
+  const { userPreferences } = await import('../db/schema')
+  await db.insert(userPreferences).values({ userId: first, suggestionSources: { gmail: false } })
+  await bootstrapSuggestions(first, timeZone)
+  await bootstrapSuggestions(first, timeZone)
+  await bootstrapSuggestions(empty, timeZone)
+  assert.deepEqual(gmailReads, [empty], 'only the connected owner without a Gmail opt-out may fetch mail')
   await Promise.all(waits)
   await Promise.all(scheduled)
   assert.deepEqual(committed.sort(), [daily, lazy, first].sort())

@@ -44,9 +44,9 @@ The release planner reads the reviewed frontend SHA from `overlaySource` in the 
 
 ## Archived iOS client and shared API
 
-The [native iOS client](design/mobile.md) is archived. Its source remains at `mobile-next/apps/mobile` in private `mikka-hosted-ui`. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
+The [native iOS client](design/mobile.md) is archived. Its source was under `mobile-next/apps/mobile` in `mikka-hosted-ui`. The native build and OTA workflows have been removed. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
 
-Mikka still owns `app/api/mobile/**`, its `lib/mobile-*.ts` logic and the `tests/mobile-*.test.ts` contracts. Preserve compatibility for active Web and Electron callers and existing installations.
+The [shared API contract](design/work-domain-api.md#files-and-shared-browser-endpoints) lists the remaining `/api/mobile` paths. Web and Electron still use image reads and browser sign-in. Existing subscribers can inspect and revoke push bindings.
 
 ## Historical renderer
 

@@ -67,26 +67,22 @@ function sanitizeMediaType(raw: string): string {
 
 function isSafeDownloadRedirectUrl(raw: string): boolean {
   if (/[\r\n\0]/.test(raw)) return false
-  try {
-    const parsed = new URL(raw)
-    if (parsed.username || parsed.password) return false
-    if (parsed.protocol === 'https:') return true
-    return !isProductionEnv() && parsed.protocol === 'http:' && (
-      parsed.hostname === LOCALHOST_HOSTNAME
-      || parsed.hostname === LOOPBACK_IPV4
-      || parsed.hostname === LOOPBACK_IPV6_BRACKETED
-    )
-  } catch {
-    return false
-  }
+  const parsed = URL.parse(raw)
+  if (!parsed || parsed.username || parsed.password) return false
+  if (parsed.protocol === 'https:') return true
+  return !isProductionEnv() && parsed.protocol === 'http:' && (
+    parsed.hostname === LOCALHOST_HOSTNAME
+    || parsed.hostname === LOOPBACK_IPV4
+    || parsed.hostname === LOOPBACK_IPV6_BRACKETED
+  )
 }
 
 type P = { id: string }
 
-export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
+export const GET = defineRoute<'session', 'pat-scoped', P>(
   {
     route: '/api/chat/attachments/[id]',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
     onWorkspaceError: () => fileNotFoundResponse(),
@@ -165,13 +161,12 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
   },
 )
 
-export const DELETE = defineRoute<'mobile-or-session', 'pat-scoped', P, unknown, undefined, 'optional'>(
+export const DELETE = defineRoute<'session', 'pat-scoped', P, unknown, undefined, 'optional'>(
   {
     route: '/api/chat/attachments/[id]',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
-    write: true,
     idempotency: 'optional',
     onOriginFailure: () => routeJson(
       attachErrorContract({ error: 'originNotAllowed' }, toMikkaErrorContract('WORKSPACE_ACCESS_DENIED')),

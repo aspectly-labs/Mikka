@@ -12,9 +12,9 @@ import { currentRecording, failRecording, finishRecording, markRecordingStarted,
 // thread's call with its device credential; which desktop, machine and owner
 // come from the run's binding here, never from the call.
 
-type Runtime = Pick<typeof provider, 'connectComputer' | 'captureScreenshot' | 'startScreenRecording' | 'stopScreenRecording' | 'discardScreenRecording'>
+type Runtime = Pick<typeof provider, 'connectComputer' | 'captureScreenshot' | 'startScreenRecording' | 'stopScreenRecording'>
 /** The device relaying the call: a cloud worker scoped to one workspace. */
-export interface ScreenCaller { userId: string; workspaceId: string; deviceId: string; tokenId: string }
+interface ScreenCaller { userId: string; workspaceId: string; deviceId: string; tokenId: string }
 
 const LIVE = ['preparing', 'running', 'waiting_input', 'finishing']
 /** A recording's slot outlives its limit by this much before it counts as abandoned. */

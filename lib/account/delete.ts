@@ -1,4 +1,4 @@
-import { readBotsKeptAfterDeletion, lockRunsKeptAfterDeletion } from '@/lib/tenant-data/bot-ownership'
+import { readBotsKeptAfterDeletion, lockRunsKeptAfterDeletion, releaseRetainedWorkThreads } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import type { PoolClient } from 'pg'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
@@ -78,7 +78,7 @@ const KEPT_FACTORY_TABLES = ['factory_evidence_reads', 'factory_approvals', 'fac
 
 /** Kept tenant history is independent of a Bot or a former membership.
  * These ids retain data only; every credential and execution lease still goes. */
-export interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifacts: string[]; factoryTasks: string[]; events: string[]; mailboxes: string[] }
+interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifacts: string[]; factoryTasks: string[]; events: string[]; mailboxes: string[] }
 type TaskRetention = Pick<Plan, 'solo' | 'shared' | 'keptIssueIds'>
 
 async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {
@@ -297,6 +297,7 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
     "pushApproved"=false,"leaseToken"=null,"leaseExpiresAt"=null,"updatedAt"=now()
     where "runId"=any($1::uuid[]) and "userId"=$2 and status not in ('published','blocked','skipped')`, [kept.runs, userId])
   if (kept.runs.length) {
+    await releaseRetainedWorkThreads(client, userId, kept.runs)
     await client.query(`update agent_tool_approvals set status='cancelled',"decidedAt"=coalesce("decidedAt",now())
       where "runId"=any($1::uuid[]) and "userId"=$2 and status in ('pending','approved')`, [kept.runs, userId])
   }

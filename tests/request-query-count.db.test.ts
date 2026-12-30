@@ -23,15 +23,15 @@ async function counted<T>(work: () => Promise<T>) {
   finally { statements = null }
 }
 
-test('the polled routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled, timeout: 180_000 }, async t => {
+test('the list routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled, timeout: 180_000 }, async t => {
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { loadWorkspaceContext } = await import('../lib/workspace-access')
-  const { pollBotChatSummaries } = await import('../app/actions/coordinator')
+  const { listBotsForWorkspace } = await import('../app/actions/bots')
   const { pollIssues } = await import('../app/actions/issues')
-  const { getModelOrder } = await import('../app/actions/model-order')
+  const { changeModelOrder, getModelOrder } = await import('../app/actions/model-order')
   const profilesRoute = await import('../app/api/factory/agent-profiles/route')
   const tasksRoute = await import('../app/api/factory/tasks/route')
   const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
@@ -44,7 +44,7 @@ test('the polled routes read with a fixed number of queries, whatever the number
     const agent = randomUUID()
     await pool.query('insert into agents(id,"userId",name,harness) values($1,$2,$3,$4)', [agent, owner, 'Fixture agent', 'codex'])
     const bots: string[] = [], tasks: string[] = []
-    // A bot whose last reply cites a thread (run) on a task and the task itself, as the bot list shows them.
+    // Newer replies with task and thread citations must stay outside the Bot list read.
     const addBot = async () => {
       const bot = randomUUID(), issue = randomUUID(), run = randomUUID(), index = bots.length
       bots.push(bot); tasks.push(issue)
@@ -54,14 +54,17 @@ test('the polled routes read with a fixed number of queries, whatever the number
       await pool.query('insert into coordinator_messages(id,"userId","botId",position,message) values($1,$2,$3,1,$4)', [randomUUID(), owner, bot, JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: `Started [[run:${run}]] for [[issue:${issue}]]` }] })])
     }
     for (let index = 0; index < 2; index++) await addBot()
-    await as(() => pollBotChatSummaries())
-    const twoBots = await counted(() => as(() => pollBotChatSummaries()))
+    const listBots = () => as(() => listBotsForWorkspace(workspaceId))
+    await listBots()
+    const twoBots = await counted(listBots)
+    assert.equal(twoBots.value.length, 2)
     for (let index = 0; index < 6; index++) await addBot()
-    const eightBots = await counted(() => as(() => pollBotChatSummaries()))
-    assert.equal(Object.keys(eightBots.value.items).length, 8)
-    for (const [index, bot] of bots.entries()) assert.match(eightBots.value.items[bot].line ?? '', new RegExp(`Fix thing ${index}.*Task ${index}`), 'each cited thread and task is named')
-    assert.equal(eightBots.queries, twoBots.queries, 'summaries: the same queries for 2 and 8 bots')
-    assert.ok(eightBots.queries <= 14, `summaries: ${eightBots.queries} queries`)
+    const eightBots = await counted(listBots)
+    assert.deepEqual(eightBots.value.map(bot => bot.id).sort(), [...bots].sort())
+    assert.doesNotMatch(JSON.stringify(eightBots.value), /Started|Fix thing|Task [0-9]/)
+    assert.doesNotMatch(JSON.stringify(eightBots.queryShapes), /coordinator_messages|coordinator_sessions|coordinator_events|conversation_reads|chat_preferences/)
+    assert.equal(eightBots.queries, twoBots.queries, 'the same queries for 2 and 8 bots')
+    assert.ok(eightBots.queries <= 14, `Bot list: ${eightBots.queries} queries`)
 
     // Two subscriptions, an API key and a computer: what 模型与订阅 and Agent Profiles read.
     const allowance = (provider: string) => JSON.stringify({ vendor: provider === 'claude' ? 'claude_code' : 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })
@@ -102,6 +105,27 @@ test('the polled routes read with a fixed number of queries, whatever the number
     assert.ok(fourProfiles.queries - oneProfile.queries <= 6, `agent-profiles: ${oneProfile.queries} queries for one Profile, ${fourProfiles.queries} for four`)
     if (fourProfiles.queries > 28) t.diagnostic(JSON.stringify({ read: 'agent-profiles', queryShapes: fourProfiles.queryShapes }))
     assert.ok(fourProfiles.queries <= 28, `agent-profiles: ${fourProfiles.queries} queries`)
+
+    const saveRouting = async (enabled: boolean) => {
+      const { value, queryShapes, queries } = await counted(() => as(() => changeModelOrder({ kind: 'autoRouting', enabled }, workspaceId)))
+      assert.ok(!value.error)
+      assert.equal(value.autoModelRouting, enabled)
+      const commit = queryShapes.findLastIndex(({ command }) => command === 'COMMIT')
+      assert.ok(commit >= 0)
+      // Count the scoped key list separately from the credential status join.
+      const keyReads = queryShapes.slice(commit + 1).filter(({ command, tables }) =>
+        command === 'SELECT' && tables.length === 1 && tables[0] === 'model_api_keys')
+      t.diagnostic(JSON.stringify({ read: 'model-order-save', queries, keyReads: keyReads.length }))
+      assert.equal(keyReads.length, 1, 'candidates and credential count share one key list after commit')
+      return value
+    }
+    const withKey = await saveRouting(false)
+    assert.equal(withKey.credentials, 3)
+    assert.ok(withKey.candidates.some(({ source }) => source.kind === 'api_key'))
+    await pool.query('delete from model_api_keys where "ownerId"=$1', [owner])
+    const withoutKey = await saveRouting(true)
+    assert.equal(withoutKey.credentials, 2)
+    assert.ok(!withoutKey.candidates.some(({ source }) => source.kind === 'api_key'))
 
     // Factory tasks of one task across three bots and the unscoped chat, each from its own chat's message.
     const issue = tasks[0]
@@ -149,7 +173,7 @@ test('the polled routes read with a fixed number of queries, whatever the number
     assert.equal(issues.value.items?.length, tasks.length)
     assert.ok(issues.queries <= 10, `issues poll: ${issues.queries} queries`)
     t.diagnostic(JSON.stringify({
-      summaries: { bots: 8, queries: eightBots.queries, bytes: eightBots.bytes },
+      botList: { bots: 8, queries: eightBots.queries, bytes: eightBots.bytes },
       modelOrder: { queries: order.queries, bytes: order.bytes },
       agentProfiles: { profiles: 4, queries: fourProfiles.queries, bytes: fourProfiles.bytes },
       factoryTasks: { tasks: listed.length, queries: fourScopes.queries, bytes: fourScopes.bytes },
@@ -157,6 +181,7 @@ test('the polled routes read with a fixed number of queries, whatever the number
     }))
   } finally {
     if (prior === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = prior
+    await pool.query('delete from model_order_settings where "ownerId"=$1', [owner])
     for (const statement of [
       'delete from factory_attempts where "taskId" in (select id from factory_tasks where "userId"=$1)', 'delete from factory_events where "taskId" in (select id from factory_tasks where "userId"=$1)',
       'delete from factory_tasks where "userId"=$1', 'delete from factory_agent_profile_versions where "ownerId"=$1', 'delete from factory_agent_profiles where "ownerId"=$1',

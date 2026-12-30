@@ -20,7 +20,7 @@ type BlockReason = 'question' | 'quota' | 'run' | 'failed' | 'dependency' | 'fla
 /** The person's own say, kept in the task's metadata (`lib/issue-metadata.ts`). */
 export type BlockFlag = { blocked: boolean; runId: string | null }
 
-/** The task's newest thread as far as 受阻 needs it (`listTaskRuns`). */
+/** The task's newest thread as far as 受阻 needs it (`pollTaskRuns`). */
 export type BlockRun = { runId: string; status: string; outcome: ThreadOutcome | null }
 
 export type BlockIssue = {
@@ -60,11 +60,3 @@ export function taskBlock(issue: BlockIssue, run: BlockRun | undefined, isOpen: 
   }
   return flag?.blocked ? { reason: 'flagged' } : null
 }
-
-/** The flag that moves a task out of 受阻 now: what its newest thread says is set aside until a newer one runs. */
-export function clearedBlock(run: Pick<BlockRun, 'runId'> | undefined): BlockFlag {
-  return { blocked: false, runId: run?.runId ?? null }
-}
-
-/** The flag that moves a task into 受阻 by hand. */
-export const FLAGGED_BLOCK: BlockFlag = { blocked: true, runId: null }

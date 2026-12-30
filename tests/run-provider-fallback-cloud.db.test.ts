@@ -27,10 +27,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   const lifecycleStarts: { actor: { userId: string; workspaceId: string }; previousRunId: string | null; runId: string; providerContinuation: boolean }[] = []
-  mock.module('workflow/api', { namedExports: { start: async (_workflow: unknown, args: [{ userId: string; workspaceId: string }, string | null, string, boolean]) => {
+  const start = mock.fn(async (_workflow: unknown, args: [{ userId: string; workspaceId: string }, string | null, string, boolean]) => {
     lifecycleStarts.push({ actor: args[0], previousRunId: args[1], runId: args[2], providerContinuation: args[3] })
     return { runId: 'synthetic-lifecycle' }
-  } } })
+  })
+  mock.module('workflow/api', { namedExports: { start } })
 
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
@@ -39,7 +40,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const workers = ['claude_code', 'codex'].map(harness => ({ harness, installed: true, subscriptionBroker: true, toolApproval: true }))
   const machines = await fakeThreadMachines(pool, workers)
   const { threadMachineProvider, ensureThreadMachine, threadMachineAction } = await import('../lib/cloud-computer/thread-machines')
-  const { botRuntimeProvisioner, ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
+  const { ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
   const { chooseCloudRunModel } = await import('../lib/computer/run-model')
   const { queueCloudRun } = await import('../lib/computer/queue-run')
   const { ensureDeviceRepository } = await import('../lib/device-repositories')
@@ -56,8 +57,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const resources = await import('../lib/project-resources/store')
   const { createOwnedBot } = await import('../lib/bot-create')
   const users: string[] = [], workspaces: string[] = []
-  const provisions = new Map<string, number>()
-  const realProvision = botRuntimeProvisioner.provision
   type Placement = { userId: string; botId: string; issueId: string; agentId: string; deviceId: string; deviceRepoId: string }
   const launchPlacements = new Map<string, Placement>()
   const createFixtureMachine = threadMachineProvider.create
@@ -69,31 +68,17 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     launchPlacements.set(metadata.runId, placement)
     return createFixtureMachine(template, operationId, metadata, ownerId)
   }
-  // Registration is the real metadata-only implementation. Count calls so a
-  // sleeping parent cannot silently trigger another registration or wake.
-  botRuntimeProvisioner.provision = async (database, actor, botId) => {
-    provisions.set(botId, (provisions.get(botId) ?? 0) + 1)
-    await realProvision(database, actor, botId)
-  }
   t.after(async () => {
-    botRuntimeProvisioner.provision = realProvision
     machines.restore()
     try {
       await pool.query('DELETE FROM coordinator_events WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM thread_machines WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM run_publications WHERE "userId"=ANY($1)', [users])
-      await pool.query('UPDATE agent_runs SET "retryOf"=NULL WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_order_entries WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM bot_cloud_runtimes WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM bot_desktops WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM cloud_machines WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM device_tokens WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM device_repos WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
@@ -188,6 +173,31 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       providerFailure: { kind: 'balance', retryable: false, status: 402, code: 'payment_required' } },
   })
 
+  const flags = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASKS_DISABLED', 'MIKKA_TASK_MACHINE_PLAN_LIMITS',
+    'MIKKA_TASK_MACHINE_BRIDGE_TOKEN', 'E2B_BYO_COMPUTER_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS']
+  const defaults = flags.map(key => process.env[key])
+  t.afterEach(() => flags.forEach((key, index) => {
+    const value = defaults[index]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }))
+
+  await t.test('a replay after a failed Cloudflare launch starts the same committed child', async () => {
+    const f = await fixture('provider-cloudflare-replay')
+    Object.assign(process.env, { NODE_ENV: 'test', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: randomBytes(32).toString('hex'),
+      MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-task-provider': 'cloudflare' }) })
+    start.mock.mockImplementationOnce(async () => { throw new Error('workflow unavailable') })
+    await assert.rejects(complete(f.actor, f.runId), /workflow unavailable/)
+    const [child] = await children(f.runId)
+    assert.equal(child.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'cloudflare_sponsored')
+    await complete(f.actor, f.runId)
+    assert.deepEqual((await children(f.runId)).map(run => run.id), [child.id])
+    assert.deepEqual(lifecycleStarts.filter(item => item.runId === child.id), [
+      { actor: f.actor, previousRunId: f.runId, runId: child.id, providerContinuation: true },
+    ])
+    assert.equal(networkAttempts, 0)
+  })
+
   await t.test('portable workspace authority skips read-only runs and transfers a stopped Cloudflare address', async () => {
     const { previousTaskComputeSource, cloudflareTaskMachineSource } = await import('../lib/cloud-computer/task-compute-provider')
     const { recordSponsoredTaskAllocation } = await import('../lib/cloud-computer/sponsored-lifecycle')
@@ -232,10 +242,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.deepEqual(await machine(prior), { sandboxId: null, operationId: priorOperationId, lifecycle: { portableWorkspaceCapture: 'ready' } })
   })
 
-  await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async t => {
+  await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async () => {
     const f = await fixture('provider-thread-children')
     await threadMachineAction(pool, f.actor, f.runId, 'end')
-    const { moveThread, spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
+    const { moveThread } = await import('../lib/thread-lifecycle-owner')
+    const { spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const user = { id: f.actor.userId, [tokenWorkspace]: f.actor.workspaceId }
     const messageId = randomUUID()
@@ -253,13 +264,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(copied?.text, 'Keep this branch point')
     assert.ok(launchPlacements.has(fork.id), 'a device-backed fork must start its bound cloud machine')
 
-    const flags = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASKS_DISABLED'] as const
-    const previous = flags.map(key => process.env[key])
-    t.after(() => flags.forEach((key, index) => {
-      const value = previous[index]
-      if (value === undefined) delete process.env[key]
-      else Object.assign(process.env, { [key]: value })
-    }))
     Object.assign(process.env, { NODE_ENV: 'test', MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-task-provider': 'cloudflare' }), MIKKA_CLOUDFLARE_TASKS_DISABLED: '1' })
     const replay = await spawnThread(user, f.runId, opts)
     assert.equal(replay?.id, fork.id)
@@ -271,18 +275,57 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-task-provider': 'e2b' })
     await threadMachineAction(pool, f.actor, fork.id, 'end')
     const side = await spawnThread(user, f.runId, { relation: 'side', fromMessageId: messageId })
-    assert.equal(side?.sourceMessageId, messageId)
-    assert.equal(side?.agentDefinition.taskCompute.provider, 'e2b')
-    assert.ok(launchPlacements.has(side!.id))
+    assert.ok(side)
+    assert.equal(side.sourceMessageId, messageId)
+    assert.equal(side.agentDefinition.taskCompute.provider, 'e2b')
+    assert.ok(launchPlacements.has(side.id))
     const source = await row(f.runId)
     assert.deepEqual(source.agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
 
     assert.equal(await moveThread(user, f.runId, { deviceId: f.localDeviceId }), true)
+    assert.equal((await spawnThread(user, f.runId, opts))?.id, fork.id)
     const localFork = await spawnThread(user, f.runId, { relation: 'fork', mode: 'summary' })
     assert.equal(localFork?.deviceId, f.localDeviceId)
     assert.equal(localFork?.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'local_device')
     assert.equal(localFork?.agentDefinition.taskCompute, undefined)
     assert.deepEqual((await row(f.runId)).agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
+
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [side.id])
+    await complete(f.actor, side.id)
+    const retries = await children(side.id)
+    assert.equal(retries.length, 1)
+    const [retry] = retries
+    assert.ok(retry.thread_id)
+    assert.equal(retry.thread_id, (await row(side.id)).thread_id)
+    assert.notEqual(retry.thread_id, source.thread_id)
+    assert.equal(retry.parentRunId, null)
+    assert.equal(retry.threadRelation, 'side')
+    assert.equal((await latestTaskRun(pool, f.actor.userId, f.issueId))?.id, f.runId)
+  })
+
+  await t.test('a fork from an earlier attempt launches on the latest cloud binding with the selected model', async () => {
+    const f = await fixture('moved-thread-child')
+    await threadMachineAction(pool, f.actor, f.runId, 'end')
+    const { moveThread } = await import('../lib/thread-lifecycle-owner')
+    const { spawnThread } = await import('../lib/thread-lifecycle')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const user = { id: f.actor.userId, [tokenWorkspace]: f.actor.workspaceId }
+    assert.equal(await moveThread(user, f.runId, { deviceId: f.localDeviceId }), true)
+    const local = await row(f.runId)
+    const latest = await seedRun(pool, { ...f.actor, threadId: local.thread_id, retryOf: f.runId, botId: f.botId, issueId: f.issueId,
+      agentId: local.agentId, deviceId: local.deviceId, deviceRepoId: local.deviceRepoId })
+    assert.equal(await moveThread(user, f.runId, { deviceId: 'cloud' }), true)
+    const input = { relation: 'fork' as const, idempotencyKey: randomUUID() }
+    const fork = await spawnThread(user, f.runId, input)
+    assert.ok(fork)
+    assert.equal(fork.parentRunId, f.runId)
+    assert.equal(fork.agentDefinition.apiKey.keyId, f.first.id)
+    assert.ok(launchPlacements.has(fork.id))
+
+    await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1', [latest])
+    assert.equal((await spawnThread(user, f.runId, input))?.id, fork.id)
+    await assert.rejects(spawnThread(user, f.runId, { relation: 'side' }), { status: 409, message: 'Cloud thread authority unavailable' })
   })
 
   await t.test('owner cloud Fork never replaces a busy Factory task and admits an idle sibling through the same Factory', async nested => {
@@ -461,19 +504,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     }
   })
 
-  await t.test('new cloud task SKUs honor the effective plan on both providers', async t => {
+  await t.test('new cloud task SKUs honor the effective plan on both providers', async () => {
     const f = await fixture('provider-plan-geometry')
     const { rows: [target] } = await pool.query<{ agentId: string; deviceId: string }>(`SELECT a.id AS "agentId",a."deviceId"
       FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r.harness='claude_code'`, [f.botId])
     const repository = await ensureDeviceRepository(f.actor.userId, target.deviceId, f.remote!)
-    const variables = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_TASK_MACHINE_PLAN_LIMITS', 'MIKKA_TASK_MACHINE_BRIDGE_TOKEN',
-      'E2B_BYO_COMPUTER_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS'] as const
-    const saved = variables.map(key => process.env[key])
-    t.after(() => variables.forEach((key, index) => {
-      const value = saved[index]
-      if (value === undefined) delete process.env[key]
-      else Object.assign(process.env, { [key]: value })
-    }))
     Object.assign(process.env, { NODE_ENV: 'test', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: 'synthetic-plan-fixture',
       MIKKA_TASK_MACHINE_PLAN_LIMITS: JSON.stringify({ free: { vcpu: 1, ramGib: 4 }, enterprise: { vcpu: 2, ramGib: 8 } }) })
     const queueFor = async (provider: 'e2b' | 'cloudflare') => {
@@ -567,7 +602,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       assert.deepEqual((await pool.query('SELECT "runId" FROM thread_machines WHERE "ownerId"=$1 ORDER BY "runId"', [f.actor.userId])).rows, beforeMachineIds)
       assert.deepEqual(await parentSnapshot(f.actor), beforeParent)
       assert.equal(lifecycleStarts.length, beforeLaunches); assert.equal(launchPlacements.size, beforePlacements)
-      assert.equal(provisions.get(f.botId), 1)
       assert.equal(preparationCalls, 0, 'stopped recovery does not select or prepare another runtime on replay')
       assert.equal(networkAttempts, 0)
     } finally { observed.restore() }
@@ -633,7 +667,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
         error => error instanceof Error && 'status' in error && error.status === 404 && error.message === 'Thread unavailable')
       assert.deepEqual(await snapshot(), before, 'resource refusal preserves both historical Run rows, the receipt, tokens and VM custody')
       assert.equal(lifecycleStarts.length, beforeLaunches); assert.equal(launchPlacements.size, beforePlacements)
-      assert.equal(provisions.get(f.botId), 1); assert.equal(networkAttempts, 0)
+      assert.equal(networkAttempts, 0)
     } finally { park.mock.restore(); start.mock.restore(); connect.mock.restore() }
   })
 
@@ -757,7 +791,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(child.deviceRepoId, machine.repoId)
     assert.notEqual(child.deviceId, moved.deviceId, 'a task uses its own machine, not its parent\'s')
     assert.notEqual(child.deviceId, f.localDeviceId)
-    assert.equal(provisions.get(f.botId), 1, 'the parent is not reprovisioned for provider recovery')
     assert.equal(lifecycleStarts.filter(item => item.runId === child.id).length, 1, 'handoff does not start a second lifecycle')
     assert.equal(networkAttempts, 0)
   })
@@ -901,7 +934,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(original.report.modelFallback.reasons.find((entry: { choice: { model: string } }) => entry.choice.model === 'fixture-claude-b')?.reason, 'noDevice')
     assert.deepEqual(await children(f.runId), [])
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM agent_runs WHERE "userId"=$1 AND "deviceId"=$2', [f.actor.userId, f.localDeviceId])).rows[0].count, 0)
-    assert.equal(provisions.get(f.botId), 2, 'the real registration rejects the disabled identity')
     assert.deepEqual(await parentSnapshot(f.actor), beforeParent, 'refusal cannot rewrite disabled parent metadata')
     assert.equal(networkAttempts, 0)
   })

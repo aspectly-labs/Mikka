@@ -15,7 +15,7 @@ import { acquireWorkspaceMembership } from '../lib/workspace-membership-guard'
 import { acquireHostedQuota } from '../lib/governance/hosted-quota'
 import { acceptHumanInvitation, updateHumanMembership } from '../lib/governance/member-admission'
 import { HostedUsageStore } from '../lib/abuse/store'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
@@ -28,7 +28,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
   const target = new URL(url!); target.pathname = `/${name}`
   const pool = new Pool({ connectionString: target.toString(), max: 10 })
   const quotaPool = new Pool({ connectionString: target.toString(), max: 5 })
-  const db = drizzle(pool, { schema: workspaceSchema })
+  const db = drizzle(pool)
   try {
     await pool.query(`CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,"userId" text NOT NULL,name varchar(120) NOT NULL,slug varchar(64) UNIQUE,"taskPrefix" varchar(4),icon text,kind text NOT NULL DEFAULT 'team',"createdAt" timestamptz NOT NULL DEFAULT now(), "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid NOT NULL,"userId" text NOT NULL,name text NOT NULL,email text NOT NULL,role text NOT NULL,status text NOT NULL DEFAULT 'active',"createdAt" timestamptz NOT NULL DEFAULT now(),PRIMARY KEY("workspaceId","userId"));
@@ -119,20 +119,26 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       assert.equal((await db.transaction(tx => lockWorkspaceEntitlements(tx, id, 'cloud'))).entitlements.plan, 'free')
     })
 
-    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async () => {
+    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async t => {
+      const edition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      t.after(() => {
+        if (edition === undefined) delete process.env.MIKKA_EDITION
+        else process.env.MIKKA_EDITION = edition
+      })
       const id = await workspace(7)
       const input = { workspaceId: id, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'operator-fixture' }
-      const preview = await provisionWorkspacePlan(pool, input, { mode: 'cloud' })
+      const preview = await provisionPlan(pool, 'workspace', input)
       assert.equal(preview.applied, false)
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0)
       assert.equal((await pool.query('select count(*)::int as n from workspace_audit_outbox where "workspaceId"=$1', [id])).rows[0].n, 0)
       await pool.query('alter table workspace_audit_outbox add constraint fixture_refuse_audit check (false) not valid')
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }))
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }))
       await pool.query('alter table workspace_audit_outbox drop constraint fixture_refuse_audit')
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0, 'audit failure rolls the entitlement grant back')
-      await provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true })
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
-      const down = await provisionWorkspacePlan(pool, { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { mode: 'cloud', apply: true })
+      await provisionPlan(pool, 'workspace', input, { apply: true })
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
+      const down = await provisionPlan(pool, 'workspace', { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { apply: true })
       assert.equal(down.overLimit, false)
       assert.equal(down.activeHumans, 7)
       assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 7)
@@ -141,8 +147,8 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       assert.equal(events.length, 2)
       assert.equal(events[0].payload.action, 'workspace.entitlements_changed')
       assert.deepEqual(events.map(row => row.payload.metadata.toPlan), ['pro', 'free'])
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, source: 'license' }, { mode: 'cloud', apply: true }), GovernanceError)
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, workspaceId: await workspace(1, 'personal') }, { mode: 'cloud', apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, source: 'license' }, { apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, workspaceId: await workspace(1, 'personal') }, { apply: true }), GovernanceError)
     })
 
     await t.test('the plan lease takes workspace before membership, so a concurrent suspension does not deadlock', async () => {
@@ -197,6 +203,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       await pool.query(await readFile(new URL('../drizzle/20261122084255_hosted_usage_turn_ref.sql', import.meta.url), 'utf8'))
       await pool.query(await readFile(new URL('../drizzle/20261123210000_hosted_usage_platform_funded.sql', import.meta.url), 'utf8'))
       await pool.query(await readFile(new URL('../drizzle/20261126035203_cloudflare_compute_measurements.sql', import.meta.url), 'utf8'))
+      await pool.query(await readFile(new URL('../drizzle/20261227052200_metronome_usage.sql', import.meta.url), 'utf8'))
       await pool.query(`ALTER TABLE hosted_usage ADD COLUMN IF NOT EXISTS "purchasedAllocations" jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof("purchasedAllocations") = 'object')`)
       const id = await workspace(1)
       await db.insert(workspaceEntitlements).values({ workspaceId: id, plan: 'pro', source: 'cloud', seatLimit: 20 })

@@ -1,4 +1,4 @@
-import { seedBoundBot } from './support/workspace-admin-db'
+import { seedBoundBot, seedWorkRun } from './support/workspace-admin-db'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
@@ -48,15 +48,17 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
     machines = await fakeThreadMachines(pool, harnesses)
     const actual = await import('../lib/cloud-computer/thread-machines')
     let pause: (id: string) => Promise<void> = async () => { throw new Error('Unexpected provider pause') }
-    // Only the provider pause/log IO is controlled. Real machine locks, SQL,
+    // Only the provider pause IO is controlled. Real machine locks, SQL,
     // revocation, normal admission, Factory adoption and claim remain active.
     mock.module('../lib/cloud-computer/thread-machines.ts', { namedExports: { ...actual,
-      parkThreadMachine: (db: Parameters<typeof actual.parkThreadMachine>[0], actor: Parameters<typeof actual.parkThreadMachine>[1], runId: string, _pause: unknown, _tail: unknown, existing?: import('pg').PoolClient) =>
-        actual.parkThreadMachine(db, actor, runId, id => pause(id), async () => null, existing),
+      parkThreadMachine: (db: Parameters<typeof actual.parkThreadMachine>[0], actor: Parameters<typeof actual.parkThreadMachine>[1], runId: string, _pause: unknown, existing?: import('pg').PoolClient) =>
+        actual.parkThreadMachine(db, actor, runId, id => pause(id), existing),
     } })
     const { reclaimLostRuns, latestCheckpoint } = await import('../lib/run-leases')
 
-    async function fixture(destination?: 'cloud', automatic = true, projectResources = false) {
+    async function fixture({ destination, automatic = true, projectResources, fork }: {
+      destination?: 'cloud'; automatic?: boolean; projectResources?: boolean; fork?: boolean
+    } = {}) {
       const id = randomUUID(), userId = `cloud-handoff-${id}`, workspaceId = randomUUID(), botId = randomUUID(), issueId = randomUUID()
       const parentDevice = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), keyId = randomUUID(), deviceB = randomUUID(), agentB = randomUUID()
       const remoteKey = `v2/github.com/mikka-ci/cloud-handoff-${id}`, remoteUrl = `https://github.com/mikka-ci/cloud-handoff-${id}.git`
@@ -81,11 +83,12 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await seedBoundBot(pool, workspaceId, userId, { id: botId, name: 'Cloud handoff Bot', environmentId: resources?.environment?.id })
       await pool.query('INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,1)', [botId, workspaceId, userId])
       await pool.query('INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,\'codex\',$4,$5)', [botId, userId, workspaceId, agentId, repoId])
-      const sourceEventId = randomUUID()
-      await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, userId, botId, issueId,
+      const forkParentRunId = fork ? await seedWorkRun(pool, { userId, workspaceId, issueId, agentId, botId }) : undefined
+      const sourceEventId = fork ? undefined : randomUUID()
+      if (sourceEventId) await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, userId, botId, issueId,
         JSON.stringify({ text: 'Keep the current goal and receipts.', ...(destination ? { taskDestination: { kind: destination } } : {}) })])
       const actor = { userId, workspaceId }
-      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, sourceEventId, ...(automatic ? { allowLocalRecovery: true } : {}), title: 'Cloud handoff task', body: 'Keep the current goal and receipts.', model: 'gpt-5', apiKey: { keyId, model: 'gpt-5' }, idempotencyKey: randomUUID() })
+      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, sourceEventId, forkParentRunId, ...(automatic ? { allowLocalRecovery: true } : {}), title: 'Cloud handoff task', body: 'Keep the current goal and receipts.', model: 'gpt-5', apiKeyId: keyId, idempotencyKey: randomUUID() })
       const physical = await machines!.start(actor, runId)
       const now = new Date()
       await pool.query('UPDATE agent_runs SET status=\'running\',"startedAt"=$2,"leaseExpiresAt"=$3,"sessionId"=\'cloud-native-session\' WHERE id=$1', [runId, new Date(now.getTime() - 180_000), new Date(now.getTime() - 1_000)])
@@ -97,13 +100,13 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       const { token } = await issueRunToken({ id: runId, userId })
       assert.equal(source.agentDefinition.repositoryAdmission.deviceId, physical.deviceId, 'normal cloud provisioning relocated the admitted receipt')
       assert.notEqual(physical.deviceId, parentDevice)
-      return { userId, workspaceId, botId, issueId, runId, deviceB, agentB, keyId, agentId, repoId, source, task, machine, now, token, resources, remoteKey }
+      return { userId, workspaceId, botId, issueId, runId, forkParentRunId, deviceB, agentB, keyId, agentId, repoId, source, task, machine, now, token, resources, remoteKey }
     }
 
     for (const mutation of ['repository', 'environment-revision', 'environment-archive', 'project-archive', 'legacy-environment', 'legacy-branch'] as const)
       await t.test(`lost cloud Run refuses ${mutation} before a child or any VM handoff`, async () => {
         const legacy = mutation.startsWith('legacy-')
-        const f = await fixture(undefined, true, !legacy)
+        const f = await fixture({ projectResources: !legacy })
         let resources = f.resources
         if (legacy) {
           const definition = structuredClone(f.source.agentDefinition)
@@ -130,8 +133,8 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
           'the expired source may record its legal terminal fact without authorizing another execution')
       })
 
-    await t.test('Cloud→B confirms one provider pause before exposing one fresh local receipt, then adopts the same current epoch', async () => {
-      const f = await fixture()
+    for (const fork of [false, true]) await t.test(`Cloud→B ${fork ? 'fork' : 'primary'} confirms one pause before exposing one local receipt in the same epoch`, async () => {
+      const f = await fixture({ fork })
       assert.equal(f.source.agentDefinition.allowLocalRecovery, true)
       const beforeWorkflows = cloudWorkflows
       let pauses = 0
@@ -146,6 +149,13 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       assert.equal(child.deviceId, f.deviceB, 'the actual source must be handed to local B, not another cloud child')
       assert.equal(child.agentId, f.agentB)
       assert.equal(child.attempt, 2)
+      assert.equal(f.source.parentRunId, fork ? f.forkParentRunId : null)
+      assert.ok(f.source.thread_id)
+      assert.equal(child.thread_id, f.source.thread_id)
+      assert.equal(child.parentRunId, null)
+      assert.equal(child.threadRelation, fork ? 'fork' : null)
+      const { latestTaskRun } = await import('../lib/thread-dispatch')
+      assert.equal((await latestTaskRun(pool, f.userId, f.issueId))?.id, fork ? f.forkParentRunId : child.id)
       assert.equal(pauses, 1)
       assert.equal(cloudWorkflows, beforeWorkflows)
       assert.equal(child.agentDefinition.repositoryAdmission.deviceId, f.deviceB)
@@ -204,7 +214,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0].status, 'blocked')
     })
     for (const mode of ['explicit', 'legacy'] as const) await t.test(`${mode} Cloud placement keeps the existing cloud retry without acquiring a local recovery grant`, async () => {
-      const f = await fixture(mode === 'explicit' ? 'cloud' : undefined, mode !== 'legacy')
+      const f = await fixture({ destination: mode === 'explicit' ? 'cloud' : undefined, automatic: mode !== 'legacy' })
       assert.equal(f.source.agentDefinition.allowLocalRecovery, undefined)
       let pauses = 0
       pause = async () => { pauses++ }
@@ -256,7 +266,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
         VALUES ($1,$2,$3,$4,$4,'historical-answer',$4,'rerun','Historical answer.',$5,$5,$6)`, [id, f.userId, f.workspaceId, f.runId, text, sourceEventId])
       const actor = { userId: f.userId, workspaceId: f.workspaceId }
       const input = { botId: f.botId, issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, sourceEventId, threadRunId: f.runId,
-        title: 'Cloud handoff task', body: text, model: 'gpt-5', apiKey: { keyId: f.keyId, model: 'gpt-5' }, idempotencyKey: `coordinator:thread:${f.runId}:${sourceEventId}` }
+        title: 'Cloud handoff task', body: text, model: 'gpt-5', apiKeyId: f.keyId, idempotencyKey: `coordinator:thread:${f.runId}:${sourceEventId}` }
       const { runId } = await queueFactoryCloudRun(pool, actor, input)
       assert.notEqual(runId, f.runId)
       const { rows: [version] } = await pool.query(`SELECT v."resultRunId", r."continuesRunId", r.status FROM thread_reply_versions v
@@ -295,7 +305,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, f.userId, f.botId, f.issueId,
         JSON.stringify({ text: 'Continue under the latest owner request.', source: 'thread_continuation', previousRunId: f.runId, ...(explicitCloud ? { taskDestination: { kind: 'cloud' } } : {}) })])
       const input = { botId: f.botId, issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, sourceEventId, threadRunId: f.runId, allowLocalRecovery: true as const,
-        title: 'Cloud handoff task', body: 'Continue under the latest owner request.', model: 'gpt-5', apiKey: { keyId: f.keyId, model: 'gpt-5' }, idempotencyKey: randomUUID() }
+        title: 'Cloud handoff task', body: 'Continue under the latest owner request.', model: 'gpt-5', apiKeyId: f.keyId, idempotencyKey: randomUUID() }
       const actor = { userId: f.userId, workspaceId: f.workspaceId }
       const continued = await queueFactoryCloudRun(pool, actor, input)
       const next = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [continued.runId])).rows[0]

@@ -5,8 +5,6 @@ import test from 'node:test'
 import type { Pool } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured, readMetrics } from './helpers/read-metrics'
-import { mergeList } from '../lib/list-poll'
-import { mergeChat } from '../lib/coordinator/chat-poll'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import type { ActionResult } from '../lib/action-result'
 
@@ -45,11 +43,11 @@ async function warmIdentifierPools(pools: { app: Pool; workspace: Pool }) {
   }
 }
 
-test('detail and activity revalidate current access while returning only changed content and history summaries', { skip: !enabled }, async t => {
+test('detail and activity revalidate current access and bound the history page to authorized metadata', { skip: !enabled }, async t => {
   const { db, pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
-  const { getIssue, saveIssue, listIssueVersions, pollIssue, pollIssueVersionSummaries, pollIssueActivityPage, loadEarlierIssueActivity, promoteIssueToTeam } = await import('../app/actions/issues')
+  const { getIssue, saveIssue, listIssueVersions, pollIssue, pollIssueActivityPage, loadEarlierIssueActivity, promoteIssueToTeam } = await import('../app/actions/issues')
   const { syncCoordinatorChat } = await import('../app/actions/coordinator')
   const { getIssueTeam, setIssueTeam } = await import('../app/actions/team-relations')
   const owner = `detail-cache-${randomUUID()}`, stranger = `detail-stranger-${randomUUID()}`
@@ -72,9 +70,9 @@ test('detail and activity revalidate current access while returning only changed
     await read(() => getIssue(id)) // connection startup and setup are outside measurement
 
     const legacy = await measured(() => read(async () => ({ detail: await getIssue(id), history: await listIssueVersions(id) })))
-    const cold = await measured(() => read(async () => ({ detail: successful(await pollIssue(id)), history: successful(await pollIssueVersionSummaries(id)) })))
+    const cold = await measured(() => read(async () => ({ detail: successful(await pollIssue(id)), history: successful(await pollIssueActivityPage(id)) })))
     const detail = cold.value.detail, history = cold.value.history
-    assert.ok(detail.issue && history.snapshot && !('unchanged' in history.snapshot))
+    assert.ok(detail.issue && !history.snapshot.unchanged)
     assert.equal(successful(legacy.value.detail).issue.canSteer, true)
     assert.equal(detail.issue.canSteer, true)
     const snapshot = history.snapshot
@@ -84,13 +82,14 @@ test('detail and activity revalidate current access while returning only changed
     assert.equal(detail.issue.content.content?.[0].content?.[0].text, content.content[0].content[0].text)
     assert.ok(cold.resultBytes * 5 < legacy.resultBytes, `cold summary path ${cold.resultBytes} JSON bytes vs legacy ${legacy.resultBytes}`)
 
-    const conditional = () => read(async () => ({ detail: successful(await pollIssue(id, detail.version)), history: successful(await pollIssueVersionSummaries(id, snapshot.version, snapshot.positions)) }))
+    const conditional = () => read(async () => ({ detail: successful(await pollIssue(id, detail.version)), history: successful(await pollIssueActivityPage(id, snapshot.version)) }))
     const warm = await measured(conditional)
-    assert.equal(warm.value.detail.unchanged, true)
-    assert.ok('unchanged' in warm.value.history.snapshot)
-    assert.ok(warm.resultBytes * 5 < legacy.resultBytes)
     const restored = await measured(conditional)
-    assert.equal(restored.value.detail.unchanged, true)
+    for (const hit of [warm, restored]) {
+      assert.equal(hit.value.detail.unchanged, true)
+      assert.deepEqual(hit.value.history.snapshot, { version: snapshot.version, unchanged: true })
+      assert.ok(hit.resultBytes * 5 < legacy.resultBytes)
+    }
 
     // A metadata write without touching updatedAt is still observed.
     await pool.query('update issues set title=$2 where id=$1', [id, 'Renamed without timestamp'])
@@ -110,36 +109,29 @@ test('detail and activity revalidate current access while returning only changed
     await pool.query('insert into issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id) values($1,$2,$3,51,$4,$5,$6,$7,$8,$3)',
       [newVersion, id, owner, 'Newest activity', JSON.stringify(changedBody), 'done', 'normal', 'user'])
     await pool.query('update issues set revision=51 where id=$1', [id])
-    const delta = await measured(() => read(async () => successful(await pollIssueVersionSummaries(id, snapshot.version, snapshot.positions))))
-    assert.ok(delta.value.snapshot && !('unchanged' in delta.value.snapshot))
-    const changedHistory = delta.value.snapshot
-    assert.equal(changedHistory.delta, true)
-    assert.deepEqual(changedHistory.items.map(row => row.id), [newVersion])
+    const updated = await measured(() => read(async () => successful(await pollIssueActivityPage(id, snapshot.version))))
+    const changedHistory = updated.value.snapshot
+    assert.ok(!changedHistory.unchanged)
+    assert.deepEqual(changedHistory.items.map(row => row.id), [newVersion, ...snapshot.items.map(row => row.id)])
     assert.equal(changedHistory.items[0].descriptionChanged, true, 'body change is detected without returning the body')
-    const combined = mergeList(snapshot.items, changedHistory)
-    assert.equal(combined.length, 51, 'the creation stays beside the fifty-version window')
-    assert.ok(combined.some(version => version.revision === 1))
-    assert.equal(combined[0].id, newVersion)
-    const fullSummary = successful(await read(() => pollIssueVersionSummaries(id)))
-    assert.ok(fullSummary.snapshot && !('unchanged' in fullSummary.snapshot))
-    assert.deepEqual(combined, fullSummary.snapshot.items)
+    assert.ok(!changedHistory.items[0].content.content)
+    assert.ok(updated.resultBytes * 5 < legacy.resultBytes)
 
     await pool.query('update "user" set name=$2 where id=$1', [owner, 'Renamed activity actor'])
-    const actorChanged = successful(await read(() => pollIssueVersionSummaries(id, changedHistory.version, changedHistory.positions)))
-    assert.ok(actorChanged.snapshot && !('unchanged' in actorChanged.snapshot))
+    const actorChanged = successful(await read(() => pollIssueActivityPage(id, changedHistory.version)))
+    assert.ok(!actorChanged.snapshot.unchanged)
     assert.equal(actorChanged.snapshot.items[0].actor?.name, 'Renamed activity actor', 'profile-dependent summaries invalidate without a new version')
 
     await pool.query('insert into issue_versions(id,"issueId","userId",revision,title,content,status,priority) values($1,$2,$3,52,$4,$5,$6,$7)',
       [randomUUID(), id, owner, 'Another change', JSON.stringify(changedBody), 'done', 'normal'])
-    const paged = successful(await read(() => pollIssueVersionSummaries(id, changedHistory.version, changedHistory.positions)))
-    assert.ok(paged.snapshot && !('unchanged' in paged.snapshot))
-    const window = mergeList(combined, paged.snapshot)
-    assert.equal(window.length, 52, 'older activity is retained instead of being displaced by new revisions')
-    assert.equal(window.at(-1)?.revision, 1)
-    assert.ok(window.some(row => row.revision === 2))
+    const { snapshot: page } = successful(await read(() => pollIssueActivityPage(id, actorChanged.snapshot.version)))
+    assert.ok(!page.unchanged)
+    assert.equal(page.items.length, 52, 'new activity keeps the creation revision on the first page')
+    assert.equal(page.items.at(-1)?.revision, 1)
+    assert.ok(page.items.some(row => row.revision === 2))
 
     assert.equal((await actAs(stranger, () => pollIssue(id, bodyChanged.version))).error, 'issueNotFound')
-    assert.equal((await actAs(stranger, () => pollIssueVersionSummaries(id, snapshot.version, snapshot.positions))).error, 'issueNotFound')
+    assert.equal((await actAs(stranger, () => pollIssueActivityPage(id, snapshot.version))).error, 'issueNotFound')
     assert.equal((await actAs(stranger, () => loadEarlierIssueActivity(id, 2, snapshot.items[0].id))).error, 'issueNotFound')
     assert.equal((await actAs(stranger, () => pollIssueActivityPage(id))).error, 'issueNotFound')
     // 100 displayed transitions need their 101st predecessor; the 102nd
@@ -159,7 +151,6 @@ test('detail and activity revalidate current access while returning only changed
     await pool.query('update issues set revision=202 where id=$1', [id])
     const first = successful(await read(() => pollIssueActivityPage(id)))
     assert.ok(!first.snapshot.unchanged)
-    assert.equal(first.snapshot.items.length, 100)
     assert.equal(first.snapshot.hasMore, true)
     assert.equal(first.snapshot.items[0].revision, 202)
     assert.equal(first.snapshot.items.length, 100, 'the response never exposes a 101st visible row')
@@ -167,13 +158,9 @@ test('detail and activity revalidate current access while returning only changed
     assert.equal(edge.revision, 103)
     assert.equal(first.snapshot.predecessor?.revision, 102, 'private predecessor is the actual adjacent prior revision')
     assert.equal(edge.descriptionChanged, true, 'SQL derives the page-boundary change against its predecessor')
-    const { deriveIssueActivity } = await import('../lib/issue-activity')
-    assert.ok(deriveIssueActivity(first.snapshot.items, [], Infinity, first.snapshot.predecessor).some(event => event.source?.kind === 'revision' && event.source.revision === 103), 'oldest page event can be derived using its predecessor')
-    const sentinel = first.snapshot.items.at(-1)!
-    assert.equal(sentinel.revision, 103)
-    const second = successful(await read(() => loadEarlierIssueActivity(id, sentinel.revision, sentinel.id)))
+    assert.equal(first.snapshot.predecessor?.descriptionChanged, false, 'the predecessor is compared with the next older row')
+    const second = successful(await read(() => loadEarlierIssueActivity(id, edge.revision, edge.id)))
     assert.ok(second.page)
-    assert.equal(second.page.items.length, 100)
     assert.equal(second.page.items[0].revision, 102)
     assert.equal(second.page.hasMore, true)
     assert.equal(second.page.items.length, 100, 'older response never exposes a 101st visible row')
@@ -204,17 +191,32 @@ test('detail and activity revalidate current access while returning only changed
     const promotion = await withActivitySession(owner, () => promoteIssueToTeam({ requestId: randomUUID(), issueId: sharedId, revision: 1, teamId, expectedTeamId: null }), workspaceId)
     assert.ok('issue' in promotion && promotion.issue, JSON.stringify(promotion))
     assert.equal(promotion.issue.workspaceId, workspaceId)
-    const shared = successful(await readShared(() => pollIssue(sharedId)))
-    assert.ok(shared.issue)
+    const { loadIssueDocument, upsertThreadMessage, encodedIssueDocument } = await import('../lib/task-comments/issue-document')
+    const doc = loadIssueDocument(null, createdShared.issue.content)
+    upsertThreadMessage(doc, { threadId: 'discussion-existing', messageId: 'first', author: 'Owner', authorUserId: owner, body: 'Existing discussion', at: new Date().toISOString() })
+    await pool.query('insert into issue_documents("issueId","userId",state) values ($1,$2,$3)', [sharedId, owner, encodedIssueDocument(doc)])
+    const prior = successful(await readShared(() => pollIssue(sharedId)))
+    assert.ok(prior.issue?.canSteer)
+    assert.equal(prior.issue?.readOnlyDiscussions?.[0].messages[0].body, 'Existing discussion')
+
+    // Factory progress changes the stored discussion without editing the task.
+    upsertThreadMessage(doc, { threadId: 'factory-task', messageId: 'stage', author: 'Bot', body: 'Review complete', at: new Date().toISOString() })
+    const state = encodedIssueDocument(doc)
+    doc.destroy()
+    await pool.query('update issue_documents set state=$2,"updatedAt"=now() where "issueId"=$1', [sharedId, state])
+    const shared = successful(await readShared(() => pollIssue(sharedId, prior.version)))
+    assert.notEqual(shared.version, prior.version)
+    assert.ok(shared.issue?.canSteer)
+    assert.deepEqual(shared.issue.content.content, createdShared.issue.content.content)
+    assert.deepEqual(shared.issue.readOnlyDiscussions?.map(thread => thread.messages[0].body), ['Existing discussion', 'Review complete'])
+    const warmShared = await measured(() => readShared(() => pollIssue(sharedId, shared.version)))
+    assert.equal(successful(warmShared.value).unchanged, true)
+    assert.ok(warmShared.resultBytes > 0 && warmShared.resultBytes < Buffer.byteLength(state),
+      `warm poll returned ${warmShared.resultBytes} database row bytes vs ${Buffer.byteLength(state)} stored discussion bytes`)
+    const member = successful(await readShared(() => getIssue(sharedId))).issue
+    assert.equal(member.canSteer, true)
+    assert.equal(member.readOnlyDiscussions, undefined)
     await t.test('an explicit read-only grant invalidates an editable cursor and supplies the persisted discussion without seeding the document', async () => {
-      assert.equal(shared.issue?.canSteer, true)
-      assert.equal(successful(await readShared(() => getIssue(sharedId))).issue.canSteer, true)
-      const { loadIssueDocument, upsertThreadMessage, encodedIssueDocument } = await import('../lib/task-comments/issue-document')
-      const doc = loadIssueDocument(null, createdShared.issue!.content)
-      upsertThreadMessage(doc, { threadId: 'discussion-existing', messageId: 'first', author: 'Owner', authorUserId: owner, body: 'Existing discussion', at: new Date().toISOString() })
-      const state = encodedIssueDocument(doc)
-      doc.destroy()
-      await pool.query('insert into issue_documents("issueId","userId",state) values ($1,$2,$3)', [sharedId, owner, state])
       await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [sharedId])
       await pool.query("insert into resource_access_grants(\"resourceKind\",\"resourceId\",\"subjectKind\",\"subjectId\",capabilities) values('task',$1,'account',$2,ARRAY['canReadContent'])", [sharedId, stranger])
       try {
@@ -224,7 +226,7 @@ test('detail and activity revalidate current access while returning only changed
         assert.equal(reader.canSteer, false)
         assert.equal(reader.readOnlyDiscussions, undefined)
         assert.equal(successful(await withActivitySession(owner, () => getIssue(sharedId), workspaceId)).issue.canSteer, true)
-        assert.equal(next.issue?.readOnlyDiscussions?.[0].messages[0].body, 'Existing discussion')
+        assert.deepEqual(next.issue?.readOnlyDiscussions, shared.issue?.readOnlyDiscussions)
         assert.equal(successful(await readShared(() => pollIssue(sharedId, next.version))).unchanged, true)
         assert.ok((await readShared(() => saveIssue({ id: sharedId, revision: next.issue!.revision, title: 'Not allowed', status: 'todo', priority: 'normal', content }))).error)
         assert.equal((await pool.query('select state from issue_documents where "issueId"=$1', [sharedId])).rows[0].state, state)
@@ -233,9 +235,8 @@ test('detail and activity revalidate current access while returning only changed
         await pool.query("update resource_access_policies set visibility='shared' where kind='task' and id=$1", [sharedId])
       }
     })
-    const sharedHistory = successful(await readShared(() => pollIssueVersionSummaries(sharedId)))
-    assert.ok(sharedHistory.snapshot && !('unchanged' in sharedHistory.snapshot))
-    const sharedSnapshot = sharedHistory.snapshot
+    const { snapshot: sharedSnapshot } = successful(await readShared(() => pollIssueActivityPage(sharedId)))
+    assert.ok(!sharedSnapshot.unchanged)
     await pool.query('insert into bots(id,"ownerId","workspaceId",name) values($1,$2,$3,$4)', [botId, stranger, workspaceId, 'Citation cache fixture'])
     await pool.query('insert into coordinator_messages(id,"userId","botId",position,message) values($1,$2,$3,1,$4)',
       [randomUUID(), stranger, botId, JSON.stringify({ role: 'assistant', content: `Read [[issue:${sharedId}]]` })])
@@ -250,12 +251,11 @@ test('detail and activity revalidate current access while returning only changed
     const deletedChat = successful(await readChat(botId, previousChat.version, continuation))
     assert.ok(deletedChat.chat && 'unchanged' in deletedChat.chat)
     assert.deepEqual(deletedChat.chat.metadata?.sources, {})
-    assert.deepEqual(mergeChat(previousChat, deletedChat.chat)?.sources, {})
     await pool.query('update issues set content=$2 where id=$1', [sharedId, JSON.stringify(createdShared.issue.content)])
     await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspaceId, stranger])
     assert.equal((await readShared(() => getIssue(sharedId))).error, 'issueNotFound')
     assert.equal((await readShared(() => pollIssue(sharedId, shared.version))).error, 'issueNotFound')
-    assert.equal((await readShared(() => pollIssueVersionSummaries(sharedId, sharedSnapshot.version, sharedSnapshot.positions))).error, 'issueNotFound')
+    assert.equal((await readShared(() => pollIssueActivityPage(sharedId, sharedSnapshot.version))).error, 'issueNotFound')
     assert.equal((await readShared(() => pollIssueActivityPage(sharedId))).error, 'issueNotFound')
     assert.equal((await readShared(() => loadEarlierIssueActivity(sharedId, 2, sharedSnapshot.items[0].id))).error, 'issueNotFound')
     assert.equal((await readChat(botId, previousChat.version, continuation)).error, 'botNotFound', 'revoked workspace membership denies the chat and its cached citations')
@@ -587,11 +587,11 @@ test('detail and activity revalidate current access while returning only changed
     })
 
     await pool.query('update issues set content=jsonb_set(content,\'{attrs}\',$2::jsonb) where id=$1', [id, JSON.stringify({ mikka: { deletedAt: new Date().toISOString() } })])
-    const deletion = await measured(() => read(async () => ({ detail: await pollIssue(id, bodyChanged.version), history: await pollIssueVersionSummaries(id, snapshot.version, snapshot.positions) })))
+    const deletion = await measured(() => read(async () => ({ detail: await pollIssue(id, bodyChanged.version), history: await pollIssueActivityPage(id, snapshot.version) })))
     assert.equal(deletion.value.detail.error, 'issueNotFound')
     assert.equal(deletion.value.history.error, 'issueNotFound')
     t.diagnostic(JSON.stringify({ event: 'read_cache_measurement', surface: 'task-detail-and-activity', scope: 'data-read-path_not_page_http', historyRows: 50,
-      legacyReload: readMetrics(legacy), cold: readMetrics(cold), warmKnown: readMetrics(warm), reloadRestored: readMetrics(restored), oneRowDelta: readMetrics(delta), detailChange: readMetrics(changed), deletion: readMetrics(deletion) }))
+      legacyReload: readMetrics(legacy), cold: readMetrics(cold), warmKnown: readMetrics(warm), reloadRestored: readMetrics(restored), oneRowDelta: readMetrics(updated), detailChange: readMetrics(changed), deletion: readMetrics(deletion) }))
   } finally {
     await pool.query('delete from agent_runs where "userId"=any($1::text[])', [[owner, stranger]])
     await pool.query('delete from agents where "userId"=any($1::text[])', [[owner, stranger]])
@@ -614,9 +614,9 @@ test('detail and activity revalidate current access while returning only changed
 })
 
 test('chat readers advertise the authorized bot tenant for live delivery', { skip: !enabled }, async t => {
-  const { pool } = await import('../lib/db')
+  const { db, pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
-  const { getCoordinatorChat, syncCoordinatorChat } = await import('../app/actions/coordinator')
+  const { coordinatorHistory, pollCoordinatorChat, stopCoordinatorTurn, syncCoordinatorChat } = await import('../app/actions/coordinator')
   const { botChatTargets } = await import('../lib/live/chats')
   const owner = `chat-scope-owner-${randomUUID()}`, peer = `chat-scope-peer-${randomUUID()}`
   const home = randomUUID(), team = randomUUID(), peerHome = randomUUID()
@@ -645,7 +645,8 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
     await t.test('team full, cold and unchanged reads match the writer and never the personal home', async () => {
       const [writer] = await botChatTargets(pool, workspacePool, owner, teamBot)
       assert.deepEqual(writer.scope, { ownerId: owner, workspaceId: team })
-      const full = await read(owner, team, () => getCoordinatorChat(teamBot))
+      const full = await read(owner, team, () => pollCoordinatorChat(teamBot))
+      assert.ok('items' in full && full.items.length > 0)
       const cold = successful(await read(owner, team, () => syncCoordinatorChat(teamBot))).chat
       assert.ok(!('unchanged' in cold))
       assert.ok(cold.version)
@@ -660,7 +661,7 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
     await t.test('a personal bot retains its own authorized personal channel', async () => {
       const [writer] = await botChatTargets(pool, workspacePool, owner, personalBot)
       assert.deepEqual(writer.scope, { ownerId: owner, workspaceId: home })
-      const full = await read(owner, home, () => getCoordinatorChat(personalBot))
+      const full = await read(owner, home, () => pollCoordinatorChat(personalBot))
       const incremental = successful(await read(owner, home, () => syncCoordinatorChat(personalBot))).chat
       for (const chat of [full, incremental]) {
         assert.deepEqual({ ownerId: chat.live?.ownerId, workspaceId: chat.live?.workspaceId }, writer.scope)
@@ -672,9 +673,32 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
         const denied = await read(userId, workspaceId, () => syncCoordinatorChat(botId))
         assert.ok(denied.error)
         assert.equal('chat' in denied, false)
-        await assert.rejects(() => read(userId, workspaceId, () => getCoordinatorChat(botId)))
+        await assert.rejects(() => read(userId, workspaceId, () => pollCoordinatorChat(botId)))
       }
       assert.deepEqual(await botChatTargets(pool, workspacePool, peer, teamBot), [])
+    })
+
+    await t.test('only the owner can stop a pending turn and page through the resulting transcript', async () => {
+      const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+      const prompt = 'Review the release notes'
+      await recordPersonalSubmission(db, owner, prompt, { botId: teamBot, submissionId: randomUUID() })
+      const before = successful(await read(owner, team, () => syncCoordinatorChat(teamBot))).chat
+      assert.equal((await read(peer, team, () => stopCoordinatorTurn(teamBot))).error, 'botNotFound')
+      assert.deepEqual(await read(owner, team, () => stopCoordinatorTurn(teamBot)), { stopped: true })
+      const after = successful(await read(owner, team, () => syncCoordinatorChat(teamBot, before.version))).chat
+      assert.ok('items' in after)
+      assert.deepEqual(after.items.map(item => [item.text, !!item.stopped]), [
+        ['Committed fixture reply', false], [prompt, false], ['', true],
+      ])
+      const tail = await read(owner, team, () => coordinatorHistory(teamBot, after.items.at(-1)!.position, 2))
+      assert.deepEqual(tail.items, after.items.slice(1))
+      assert.ok(tail.historyBefore)
+      assert.equal(tail.historyBefore, after.items[1].position)
+      const through = tail.historyBefore - 1
+      await assert.rejects(() => read(peer, team, () => coordinatorHistory(teamBot, through, 2)), { code: 'botNotFound' })
+      const earlier = await read(owner, team, () => coordinatorHistory(teamBot, through, 2))
+      assert.deepEqual(earlier.items, after.items.slice(0, 1))
+      assert.equal(earlier.historyBefore, undefined)
     })
 
     await t.test('membership revocation also rejects a previously valid chat version', async () => {
@@ -684,7 +708,7 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
       const denied = await read(owner, team, () => syncCoordinatorChat(teamBot, before.version))
       assert.ok(denied.error)
       assert.equal('chat' in denied, false)
-      await assert.rejects(() => read(owner, team, () => getCoordinatorChat(teamBot)))
+      await assert.rejects(() => read(owner, team, () => pollCoordinatorChat(teamBot)))
       assert.deepEqual(await botChatTargets(pool, workspacePool, owner, teamBot), [])
     })
   } finally {

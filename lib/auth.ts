@@ -12,7 +12,6 @@ import { authOAuthProxyOptions, authEffectiveTrustedOrigins, authSignInMethods, 
 import { disabledEmailOtpPaths, mikkaTwoFactor, publicOtpError } from './auth-email-otp'
 import { createAuthEmail, type AuthMailContext } from '@/lib/auth-email'
 import { mikkaCookies } from '@/lib/auth-cookies'
-import { mobileRefresh } from '@/lib/auth-mobile-refresh'
 import { afterJob } from '@/lib/background'
 import { githubVerifiedProfile } from '@/lib/auth-github-profile'
 import { githubSignInClient } from '@/lib/github/app-config'
@@ -29,9 +28,6 @@ import { completeEnterpriseSignIn, enterpriseIdentityModels, enterpriseSessionFi
 import { assertTwoFactorManagement, completeTwoFactorVerification, twoFactorSessionFields } from '@/lib/enterprise/two-factor'
 import { assertTwoFactorCanBeDisabled } from '@/lib/governance/organization-security'
 import { DEFAULT_LOCAL_DEV_ORIGIN, getNodeEnv, isDevelopmentEnv, readEnv, runtimeEnv } from '@/lib/env'
-
-/** The iOS app's URL scheme: OAuth returns here, and its requests carry it as their origin. */
-export { MOBILE_APP_ORIGIN } from '@/lib/auth-config'
 
 export const { github: githubEnabled, google: googleEnabled } = authSignInMethods(runtimeEnv())
 export const authBaseURL = appOrigin
@@ -230,8 +226,6 @@ export const auth = betterAuth({
       disableJwtPlugin: true,
       prefix: { opaqueAccessToken: 'mka_', refreshToken: 'mkr_' },
     }),
-    // The iOS app's refresh credentials (/mobile-refresh/*): a short access session, rotated by a single-use refresh token.
-    mobileRefresh({ database: pool }),
     // Authentication may still revoke/replace cookies; publish the final journal last.
     mikkaCookies(),
   ],

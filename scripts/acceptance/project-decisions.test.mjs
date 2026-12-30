@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import {
-  AcceptanceError, CASES, MARKER, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
+  AcceptanceError, CASES as definitions, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
   decisionProof, discoverActions, publicFailure, readChatState, runProjectDecisionsAcceptance, smallArtifactBytes, successfulRelease, triggerGuard, workerReleaseProof,
 } from './project-decisions.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
@@ -12,9 +12,10 @@ import { releaseVersionGuard } from './rpc-actions.mjs'
 
 const SHA = 'a'.repeat(40)
 const OWNER = 'synthetic-owner'
+const CASES = definitions.map(item => ({ ...item, model: 'remote-' + item.provider }))
 const id = n => '10000000-0000-4000-8000-' + n.toString(16).padStart(12, '0')
 const WS = id(1), PROJECT = id(2), ISSUE = id(3), BOT = id(4), RUN = id(5)
-const KEY = id(6), CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
+const CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
 const EPOCH = Date.parse('2026-11-04T12:00:00Z')
 const env = (mode = 'preflight') => ({
   GITHUB_REPOSITORY: REPOSITORY, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch',
@@ -30,7 +31,7 @@ const release = kind => ({
   id: kind === 'web' ? 11 : 12, name: kind === 'web' ? 'Web deploy' : 'E2B additive runtime release',
   path: kind === 'web' ? '.github/workflows/web-deploy.yml' : '.github/workflows/e2b-official-runtime.yml',
   head_sha: SHA, head_branch: 'main', head_repository: { full_name: REPOSITORY },
-  event: kind === 'web' ? 'push' : 'workflow_run', status: 'completed', conclusion: 'success', head_commit: { message: 'Add project decisions ' + MARKER },
+  event: kind === 'web' ? 'push' : 'workflow_run', status: 'completed', conclusion: 'success',
 })
 const workerJobs = ({ runId = 12, runAttempt = 1, headSha = SHA, published = true, inputsEvaluated = true } = {}) => [
   { id: 101, run_id: runId, run_attempt: runAttempt, head_sha: headSha, name: 'test', status: 'completed', conclusion: 'success', steps: [] },
@@ -72,19 +73,13 @@ const dispatchRun = ({ id: runId = 12, runAttempt = 2, headSha = SHA } = {}) => 
   head_repository: { id: 1427517699, full_name: REPOSITORY },
 })
 
-test('trigger gate binds manual main SHA and explicitly marked successful main Web deploy only', () => {
+test('trigger gate binds the manual main SHA and refuses automatic model spend', () => {
   assert.deepEqual(triggerGuard(env(), event()), { revision: SHA, mode: 'preflight' })
-  const automatic = { ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }
-  assert.equal(triggerGuard(automatic, { workflow_run: release('web') }).mode, 'active')
+  assert.throws(() => triggerGuard({ ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }, { workflow_run: release('web') }), /trigger_rejected/)
   for (const changed of [
     { GITHUB_REPOSITORY: 'other/repo' }, { GITHUB_REF: 'refs/pull/1/merge' }, { GITHUB_EVENT_NAME: 'pull_request' },
     { GITHUB_SHA: 'b'.repeat(40) }, { MIKKA_EXPECTED_DEPLOYMENT_SHA: 'main' }, { MIKKA_PROJECT_DECISIONS_MODE: 'all' },
   ]) assert.throws(() => triggerGuard({ ...env(), ...changed }, event()))
-  for (const changed of [
-    { head_sha: 'b'.repeat(40) }, { event: 'pull_request' }, { head_branch: 'feature' },
-    { head_repository: { full_name: 'fork/Mikka' } }, { conclusion: 'failure' }, { status: 'in_progress' },
-    { name: 'Other workflow' }, { head_commit: { message: 'ordinary change' } },
-  ]) assert.throws(() => triggerGuard(automatic, { workflow_run: { ...release('web'), ...changed } }), /trigger_rejected/)
 })
 
 test('a canonical aspectly-labs/Mikka dispatch attests against its own receipts; the old repository name is refused', async () => {
@@ -107,8 +102,6 @@ test('a canonical aspectly-labs/Mikka dispatch attests against its own receipts;
   // The repository moved: the old name is no longer the canonical one.
   assert.throws(() => triggerGuard({ ...canonical, GITHUB_REPOSITORY: 'alexj11324/Mikka' }, event()), /trigger_rejected/)
   assert.equal(successfulRelease([{ ...release('worker'), head_repository: { full_name: 'alexj11324/Mikka' } }], SHA, 'worker'), null)
-  const automatic = { ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }
-  assert.throws(() => triggerGuard(automatic, { workflow_run: { ...release('web'), head_repository: { full_name: 'alexj11324/Mikka' } } }), /trigger_rejected/)
   await assert.rejects(runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: { ...attestation(), repository: 'alexj11324/Mikka' },
     fetchImpl: () => assert.fail('network before attestation') }), /attestation_required/)
 })
@@ -294,9 +287,13 @@ test('errors project provider 402 without raw error details', () => {
   assert.deepEqual(publicFailure(new Error('private-password')), { status: 'failed', code: 'acceptance_failed' })
 })
 
-const names = ['saveProject', 'listProjects', 'saveIssue', 'moveIssueToProject', 'getIssueThread', 'changeModelOrder']
 const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
-  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
+  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
+  getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
+  syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
+  pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
+const names = Object.keys(refs)
+const reads = ['model-order.getModelOrder', 'model-api-keys.getApiKeys', 'bots.listWorkspaceBots']
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
 // The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
@@ -404,27 +401,21 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, paidFallback = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
-    id: id(20 + index), model: item.model, harness: item.harness, credentialOwnerId: OWNER,
-    source: item.kind === 'api_key' ? { kind: 'api_key', keyId: KEY } : { kind: 'subscription', connectionId: item.provider === 'claude' ? CLAUDE : CODEX },
+    id: id(20 + index), model: item.model, harness: item.harness, provider: item.provider, credentialOwnerId: OWNER,
+    source: { kind: 'subscription', connectionId: item.provider === 'claude' ? CLAUDE : CODEX },
   }))
   let entries = sources.map(value => ({ ...value }))
   const projects = [], issues = [], bots = [], calls = [], sequence = []
-  const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries: entries.map(entry => ({
-    ...entry, ...(entry.model === 'deepseek-flash' && !providerFailureAtChat ? { block: { reason: 'balance' } } : {}),
-  })), candidates: sources, cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
-  const menu = bot => ({
-    groups: [
-      { kind: 'apiKey', options: [{ id: 'apikey:' + KEY + ':deepseek-flash', modelId: 'deepseek-flash', provider: 'deepseek' }] },
-      { kind: 'subscription', options: [
-        { id: CLAUDE, modelId: 'claude-haiku-5-5', provider: 'claude' },
-        { id: CODEX, modelId: 'gpt-6-luna', provider: 'codex' },
-      ] },
-    ], current: bot?.chosen ? { modelId: bot.item.model, kind: bot.item.kind === 'api_key' ? 'apiKey' : 'subscription', available: true } : null,
-  })
+  const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries, candidates: sources,
+    cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
+  const groups = sources.map(({ provider, model, source }) => ({ kind: 'subscription', provider,
+    options: [{ id: source.connectionId, provider, modelId: model, route: { source: 'subscription', connectionId: source.connectionId } }] }))
+  const menu = bot => ({ groups, current: bot?.chosen ? { ...groups.find(group => group.provider === bot.item.provider).options[0],
+    chosen: true, kind: 'subscription', available: true } : null })
   const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId, bot.verifyId].includes(runId))
   const task = bot => ({
     task: { id: bot.taskId, issueId: bot.issueId, userId: OWNER, botId: bot.id, revision: 1, sourceEventId: id(90),
@@ -449,7 +440,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       url: '/mikka/api/artifacts/' + bot.artifactId + '/versions/1/download' }] : [] }
   }
   const records = bot => {
-    if (!bot?.sent || (providerFailureAtChat && bot.item.kind === 'api_key')) return []
+    if (!bot?.sent || (providerFailureAtChat && bot.item.provider === 'claude')) return []
     const base = { projectId: bot.projectId, workspaceId: WS, issueId: bot.issueId, ownerId: OWNER,
       captureMode: 'live', provenance: 'recorded', recordStatus: 'active', reason: 'private-reason', summary: 'private-summary',
       runId: bot.runId, recordedBy: { kind: 'agent', id: bot.runId, userId: OWNER, botId: bot.id, runId: bot.runId,
@@ -469,7 +460,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
   async function fetchImpl(input, init) {
     const url = new URL(input), path = url.pathname.replace(/^\/mikka/, ''), method = init.method ?? 'GET'
     const body = init.body ? JSON.parse(init.body) : undefined
-    calls.push({ path, method })
+    calls.push({ path, method, action: body?.action })
     assert.equal(url.origin, ORIGIN)
     assert.equal(init.redirect, 'error')
     assert.equal(init.headers.authorization, undefined)
@@ -485,8 +476,21 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       assert.equal(init.headers['x-mikka-rpc'], '1')
       assert.equal(body.version, 1)
       const name = names.find(name => refs[name] === body.action), args = decode(body.args)
-      assert.ok(active || ['listProjects', 'getIssueThread'].includes(name), 'preflight must not mutate')
+      if (reads.includes(body.action)) {
+        assert.deepEqual(args, [WS])
+        if (body.action === 'model-order.getModelOrder') return rpc(order())
+        if (body.action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback })
+        return rpc({ bots: [{ status: 'idle', runningThreads: 0 }] })
+      }
+      assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
       const value = args[0]
+      if (name === 'pollThreads') {
+        assert.deepEqual(args, [])
+        const version = 'a'.repeat(32)
+        const items = standalone === true || (standalone === 'restore' && bots.some(bot => bot.sent)) ? [{ id: id(999), botId: null, status: 'paused' }] : []
+        return rpc({ items, positions: items.map(({ id }) => ({ id, version })), version,
+          live: { ownerId: OWNER, workspaceId: WS } })
+      }
       if (name === 'listProjects') return rpc(projects)
       if (name === 'saveProject') {
         const project = { ...value, id: ids(), userId: OWNER, issueIds: [], revision: 1 }; projects.push(project); return rpc({ project })
@@ -505,43 +509,72 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         Object.assign(issue, { projectId: project.id, revision: issue.revision + 1 })
         return rpc({ issue })
       }
-      if (name === 'getIssueThread') return rpc({ thread: { rootRunId: args[1], modelFallback: [] }, chunks: [] })
+      if (name === 'getBotModelMenu' || name === 'chooseBotModel') {
+        const bot = bots.find(bot => bot.id === value)
+        if (name === 'chooseBotModel') bot.chosen = true
+        else assert.equal(args[1], WS)
+        return rpc(menu(bot))
+      }
+      if (name === 'stopCoordinatorTurn') return rpc({ stopped: true })
+      if (name === 'syncCoordinatorChat') {
+        const bot = bots.find(bot => bot.id === value)
+        const failed = providerFailureAtChat && bot?.sent && bot.item.provider === 'claude'
+        return rpc({ chat: { botId: value, working: false, error: failed ? 'private-provider-error-sentinel' : null,
+          items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
+      }
+      if (name === 'listConversations') {
+        if (incompleteCleanup === 'directory') return rpc({ items: [], cursor: 'more' })
+        const bot = bots.find(bot => bot.id === value.botId)
+        assert.equal(value.archived, 'any')
+        const visible = bot.sent && !(providerFailureAtChat && bot.item.provider === 'claude')
+        return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId, threadId: bot.threadId, issueId: bot.issueId }] : [], cursor: null })
+      }
+      if (name === 'getIssueThread') {
+        const bot = botForRun(args[1])
+        sequence.push('working:' + bot.item.id)
+        const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
+        assert.equal(args[0], bot.issueId)
+        return rpc({ thread: { issueId: bot.issueId, threadId: bot.threadId, ownedByCurrentUser: true,
+          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+      }
+      if (name === 'replyToThread') {
+        const bot = bots.find(row => row.threadId === value.threadId)
+        assert.ok(bot, 'steer a persisted thread, never a run ID')
+        assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
+        assert.equal(value.expectedOwnerId, OWNER)
+        assert.equal(value.expectedWorkspaceId, WS)
+        bot.token = /Direction token ([a-f0-9-]{36})/.exec(value.text)?.[1]
+        assert.ok(bot.token)
+        assert.equal(value.requestId, bot.token)
+        bot.steered = true; sequence.push('steered:' + bot.item.id)
+        return rpc({ sent: true, continued: false, runId: bot.runId })
+      }
+      if (name === 'stopThread') {
+        const bot = botForRun(value.expectedLatestRunId)
+        assert.equal(value.threadId, bot.threadId)
+        assert.notEqual(value.threadId, value.expectedLatestRunId)
+        bot.stopped = true
+        return rpc({ stoppedRunIds: [value.expectedLatestRunId] })
+      }
       if (name === 'changeModelOrder') {
         if (value.kind === 'remove') entries = entries.filter(entry => entry.id !== value.id)
         if (value.kind === 'add') entries.push(...value.entries.map(entry => ({ ...entry, id: id(orderCounter++), credentialOwnerId: OWNER })))
         if (value.kind === 'reorder') entries = value.ids.map(key => entries.find(entry => entry.id === key))
+        if (lostModelReceipt) throw new Error('response lost after commit')
         return rpc(order())
       }
     }
-    if (path === '/api/settings/model-order') return Response.json(order())
-    if (path === '/api/settings/api-keys') return Response.json({ keys: [{ id: KEY, provider: 'deepseek' }] })
     if (path === '/api/subscriptions') return Response.json({ connections: [
       { id: CLAUDE, provider: 'claude', state: 'connected', paused: false },
       { id: CODEX, provider: 'codex', state: 'connected', paused: false },
     ] })
-    if (path === '/api/mobile/threads') return Response.json({ threads: [] })
-    if (path === '/api/settings/workspace-bots') return Response.json({ bots: [{ status: 'idle', runningThreads: 0 }] })
     if (path === '/api/bots' && method === 'GET') return Response.json([{ id: BOT, name: 'Smoke Bot', ownerId: OWNER, workspaceId: WS }, ...bots])
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
-        taskId: ids(), runId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
+        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
-    }
-    if (path === '/api/mobile/model') {
-      const bot = bots.find(bot => bot.id === (body?.bot ?? url.searchParams.get('bot')))
-      if (method === 'PUT') bot.chosen = true
-      return Response.json(menu(bot))
-    }
-    if (path === '/api/mobile/chat/stop') return Response.json({ stopped: true })
-    if (path === '/api/mobile/chat' && method === 'GET') {
-      const bot = bots.find(bot => bot.id === url.searchParams.get('bot'))
-      const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
-      // stopChatTurn leaves a failed turn's lastError in the normal ChatView.
-      return Response.json({ botId: bot?.id, enabled: true, working: false, error: failed ? 'private-provider-error-sentinel' : null,
-        failure: failed ? { kind: 'failed' } : null, items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [],
-        sources: {}, artifacts: {}, reactions: {} })
     }
     if (path === '/api/agents/eve/v1/session' && method === 'POST') {
       const bot = bots.find(bot => bot.id === url.searchParams.get('botId'))
@@ -553,11 +586,11 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
     }
     if (path === '/api/factory/tasks') {
       const bot = bots.find(bot => bot.issueId === url.searchParams.get('issueId'))
-      return Response.json({ issueId: url.searchParams.get('issueId'), tasks: bot?.sent && !(providerFailureAtChat && bot.item.kind === 'api_key') ? [{ id: bot.taskId }] : [] })
+      return Response.json({ issueId: url.searchParams.get('issueId'), tasks: bot?.sent && !(providerFailureAtChat && bot.item.provider === 'claude') ? [{ id: bot.taskId }] : [] })
     }
     if (/^\/api\/factory\/tasks\/[^/]+$/.test(path)) {
       const bot = bots.find(bot => bot.taskId === path.split('/').at(-1))
-      if (method === 'POST') bot.cancelled = true
+      if (method === 'POST' && incompleteCleanup !== 'task') bot.cancelled = true
       return Response.json(task(bot))
     }
     if (path.startsWith('/api/projects/')) {
@@ -568,26 +601,6 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       const runId = path.split('/')[3], bot = botForRun(runId)
       return Response.json(evidence(bot, runId))
     }
-    if (path.startsWith('/api/mobile/bots/')) {
-      const bot = bots.find(bot => bot.id === path.split('/').at(-1))
-      return Response.json({ threads: bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key') ? [{ id: bot.runId }] : [] })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+\/stop$/.test(path)) {
-      botForRun(path.split('/')[4]).stopped = true
-      return Response.json({ stopped: true })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+$/.test(path)) {
-      const bot = botForRun(path.split('/')[4])
-      if (method === 'GET') {
-        sequence.push('working:' + bot.item.id)
-        return Response.json({ working: !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped })
-      }
-      assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
-      bot.token = /Direction token ([a-f0-9-]{36})/.exec(body.text)?.[1]
-      assert.ok(bot.token)
-      bot.steered = true; sequence.push('steered:' + bot.item.id)
-      return Response.json({ queued: true }, { status: 202 })
-    }
     if (path.startsWith('/api/artifacts/')) {
       const bot = bots.find(bot => bot.artifactId === path.split('/')[3])
       return new Response('project-decisions:' + bot.name + '\nroute=revised\n' + bot.token + '\n')
@@ -597,29 +610,72 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
   return { calls, sequence, projects, bots, fetchImpl, now: () => tick, wait: async ms => { tick += ms } }
 }
 
-test('DeepSeek balance blocker is independent; preflight checks both subscriptions and signs out', async () => {
+test('preflight checks both subscriptions and signs out without paid cases', async () => {
   const f = fixture()
   const report = await runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: attestation(), ...f })
-  assert.deepEqual(report.cases.map(item => item.status), ['blocked', 'ready', 'ready'])
-  assert.equal(report.cases[0].code, 'source_blocked')
-  assert.equal(report.cases[0].block, 'balance')
-  assert.equal(report.status, 'partial')
+  assert.deepEqual(report.cases.map(item => [item.case, item.status]), [['official_claude', 'ready'], ['official_codex', 'ready']])
+  assert.equal(report.status, 'ready')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
-  assert.ok(f.calls.every(call => call.method === 'GET' || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
+  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [...reads, refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
   for (const secret of ['private-password-sentinel', 'private-cookie-sentinel', env().SMOKE_OWNER_EMAIL])
     assert.ok(!JSON.stringify(report).includes(secret))
+})
+
+test('a paused standalone owner run blocks fixture creation and model changes even with idle Bots', async () => {
+  const f = fixture({ active: true, standalone: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
+  assert.equal(report.cases[0].code, 'workspace_busy')
+  assert.equal(f.projects.length, 0)
+  assert.equal(f.calls.some(call => call.action === refs.changeModelOrder), false)
+})
+
+test('an incomplete directory or a Factory task between attempts blocks restoration and later cases', async () => {
+  for (const incompleteCleanup of ['directory', 'task']) {
+    const f = fixture({ active: true, noWorking: true, incompleteCleanup })
+    const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+      ...f, newId: () => DIRECTION })
+    const failed = report.cases[0]
+    assert.equal(failed.code, 'cleanup_incomplete')
+    assert.equal(failed.cleanup.state, 'incomplete')
+    assert.equal(failed.cleanup.orderRestored, false)
+    assert.equal(f.bots.length, 1)
+    const afterSend = f.calls.slice(f.calls.findIndex(call => call.path === '/api/agents/eve/v1/session'))
+    assert.equal(afterSend.some(call => call.action === refs.changeModelOrder), false)
+  }
+})
+
+test('a lost first model-order receipt cannot claim restoration or authorize a second change', async () => {
+  const f = fixture({ active: true, lostModelReceipt: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[0]
+  assert.equal(failed.code, 'order_restore_conflict')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.calls.filter(call => call.action === refs.changeModelOrder).length, 1)
+  assert.equal(f.bots.length, 1)
+})
+
+test('independent work arriving during a case also blocks model restoration', async () => {
+  const f = fixture({ active: true, standalone: 'restore' })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[0]
+  assert.equal(failed.cleanup.state, 'stopped_evidence_retained')
+  assert.equal(failed.cleanup.failure.code, 'workspace_busy')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.bots.length, 1)
 })
 
 test('active subscriptions need working-time steering, same-run decisions, one Bot record and verified artifacts', async () => {
   const f = fixture({ active: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'source_blocked'], ['pass', undefined], ['pass', undefined]])
-  assert.equal(report.status, 'partial', 'blocked DeepSeek is never called a pass')
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['pass', undefined], ['pass', undefined]])
+  assert.equal(report.status, 'pass')
   assert.equal(report.botRecord.actor, 'bot')
   assert.equal(f.bots.filter(bot => bot.botRecord).length, 1)
-  for (const result of report.cases.slice(1)) {
+  for (const result of report.cases) {
     assert.equal(result.midRun.observedWorking, true)
     assert.deepEqual(result.decisions.map(decision => decision.kind), ['choose', 'redirect'])
     assert.equal(result.decisions[1].source.id, result.runId)
@@ -633,6 +689,36 @@ test('active subscriptions need working-time steering, same-run decisions, one B
 })
 
 
+
+for (const [missing, status, code] of [
+  ['redirect', 'blocked', 'task_timeout'], ['choose', 'failed', 'decision_direction'], ['confirm', 'blocked', 'bot_decision_missing'],
+]) test(`losing the ${missing} record before verification finishes cannot pass or leave a partial decision receipt`, async () => {
+  const f = fixture({ active: true })
+  let redirectReads = 0
+  const fetchImpl = async (url, init) => {
+    const response = await f.fetchImpl(url, init), bot = f.bots[0]
+    if (!bot?.steered) return response
+    if (!redirectReads && url.pathname.endsWith('/tasks/' + bot.taskId)) {
+      const state = await response.json()
+      state.attempts.find(attempt => attempt.stage === 'verify').status = 'running'
+      return Response.json(state)
+    }
+    if (!url.pathname.endsWith('/' + bot.projectId + '/decisions')) return response
+    const snapshot = await response.json()
+    if (snapshot.decisions.some(row => row.kind === 'redirect') && ++redirectReads > 1) {
+      snapshot.decisions = snapshot.decisions.filter(row => row.kind !== missing)
+      await f.wait(600000)
+    }
+    return Response.json(snapshot)
+  }
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, fetchImpl, newId: () => DIRECTION })
+  assert.equal(redirectReads, 2)
+  assert.equal(report.cases[0].status, status)
+  assert.equal(report.cases[0].code, code)
+  assert.equal(report.cases[0].decisions, undefined)
+  assert.equal(report.cases[1].status, 'pass')
+})
 
 test('a promotion after the version check cannot move fixture reads or writes to another release', async () => {
   // Two releases of the same commit publish the same action names (a rerun gets
@@ -656,7 +742,7 @@ test('a promotion after the version check cannot move fixture reads or writes to
   }
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, fetchImpl, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'source_blocked'], ['pass', undefined], ['pass', undefined]])
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['pass', undefined], ['pass', undefined]])
   assert.equal(report.actionDiscovery.deploymentId, OLD)
   assert.ok(promotedAt > 0, 'the current release changed during the run')
   const scoped = call => call.path.startsWith('/mikka/api/') && call.path !== '/mikka/api/version' && !call.path.startsWith('/mikka/api/auth/')
@@ -705,38 +791,49 @@ test('the release guard fixes build and apiBuild at the first check', () => {
 })
 
 test('chat reader accepts only its normal route and shape while preserving live control state', async () => {
-  const view = { items: [{ text: 'private-chat-body' }], working: false, error: 'private-chat-error', failure: { kind: 'failed' },
+  const view = { botId: BOT, items: [{ from: 'coordinator', text: 'private-chat-body' }], working: false, error: 'private-chat-error',
     streamRunId: 'wrun_live_workflow' }
-  const request = async path => {
-    assert.equal(path, '/api/mobile/chat?bot=' + BOT)
-    return Response.json(view)
+  const action = async (name, args) => {
+    assert.equal(name, 'syncCoordinatorChat')
+    assert.deepEqual(args, [BOT])
+    return { chat: view }
   }
-  assert.deepEqual(await readChatState(request, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
-  assert.deepEqual(await readChatState(async () => Response.json({ ...view, working: true, failure: null }), BOT),
+  assert.deepEqual(await readChatState(action, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
+  assert.deepEqual(await readChatState(async () => ({ chat: { ...view, working: true } }), BOT),
     { working: true, streamRunId: 'wrun_live_workflow', failed: false })
   await assert.rejects(readChatState(async () => { throw Error('must not request another path') }, '../other'), /bot_scope/)
   for (const status of [401, 403, 500])
-    await assert.rejects(readChatState(async () => Response.json(view, { status }), BOT),
-      error => error.message === 'http_refused' && publicFailure(error).httpStatus === status)
-  for (const value of [{ error: 'private-envelope' }, { ...view, items: null }, { ...view, working: 'false' },
-    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, failure: { kind: 'unexpected' } }])
-    await assert.rejects(readChatState(async () => Response.json(value), BOT), /response_invalid/)
-  for (const failure of [{ kind: 'hosted', code: 'points_exhausted' }, { kind: 'subscription', notice: 'quota' },
-    { kind: 'wake', code: 'wake_exhausted' }, { kind: 'failed' }])
-    assert.equal((await readChatState(async () => Response.json({ ...view, failure }), BOT)).failed, true)
+    await assert.rejects(readChatState(async () => { throw new AcceptanceError('action_refused', 'blocked', { httpStatus: status }) }, BOT),
+      error => error.message === 'action_refused' && publicFailure(error).httpStatus === status)
+  for (const value of [{ error: 'private-envelope' }, { ...view, botId: id(120) }, { ...view, items: null }, { ...view, working: 'false' },
+    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, items: [{ from: 'unknown' }] }])
+    await assert.rejects(readChatState(async () => ({ chat: value }), BOT), /response_invalid/)
+  for (const [items, failed] of [
+    [[], false], [[{ from: 'person' }], true], [[{ from: 'person' }, { from: 'event' }], true],
+    [[{ from: 'person', native: true }], false], [[{ from: 'person', pending: true }], false],
+    [[{ from: 'person' }, { from: 'coordinator' }], false],
+  ]) assert.equal((await readChatState(async () => ({ chat: { ...view, items, error: null } }), BOT)).failed, failed)
 })
 
 
-test('historical provider errors in a normal ChatView do not block cleanup or later subscriptions', async () => {
+test('the driver refuses a paid fallback before model selection or dispatch', async () => {
+  const f = fixture({ active: true, paidFallback: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
+  assert.deepEqual(report.cases.map(item => item.code), ['paid_fallback_enabled', 'paid_fallback_enabled'])
+  assert.equal(f.bots.length, 0)
+  assert.equal(f.calls.some(call => call.action === refs.changeModelOrder || call.action === refs.chooseBotModel), false)
+})
+
+test('a provider error in the first subscription cannot block cleanup or the second subscription', async () => {
   const f = fixture({ active: true, providerFailureAtChat: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'provider_refused'], ['pass', undefined], ['pass', undefined]])
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'provider_refused'], ['pass', undefined]])
   assert.equal(report.cases[0].providerStatus, undefined, 'a chat failure cannot prove an upstream HTTP status')
   assert.equal(report.cases[0].cleanup.state, 'stopped_evidence_retained')
   assert.equal(report.cases[0].cleanup.orderRestored, true)
   assert.equal(report.cases[0].cleanup.failure, undefined)
-  assert.deepEqual(f.sequence.filter(item => item.startsWith('sent:')), ['sent:api_deepseek', 'sent:official_claude', 'sent:official_codex'])
+  assert.deepEqual(f.sequence.filter(item => item.startsWith('sent:')), ['sent:official_claude', 'sent:official_codex'])
   assert.equal(report.sessionClosed, true)
   for (const forbidden of ['private-provider-error-sentinel', 'private-user-message-sentinel'])
     assert.ok(!JSON.stringify(report).includes(forbidden))
@@ -746,10 +843,12 @@ test('an ended thread cannot pass as mid-run steering and does not stop the othe
   const f = fixture({ active: true, noWorking: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.equal(report.cases[1].code, 'mid_run_window_missed')
-  assert.equal(report.cases[1].status, 'blocked')
+  assert.equal(report.cases[0].code, 'mid_run_window_missed')
+  assert.equal(report.cases[0].status, 'blocked')
+  assert.equal(f.bots.find(bot => bot.item.id === 'official_claude').stopped, true)
+  assert.equal(report.cases[0].cleanup.orderRestored, true)
   assert.ok(!f.sequence.includes('steered:official_claude'))
-  assert.equal(report.cases[2].status, 'pass')
+  assert.equal(report.cases[1].status, 'pass')
 })
 
 test('artifact download enforces a small byte bound before retaining arbitrary model output', async () => {
@@ -761,8 +860,8 @@ test('native message admission requires HTTP 202 and its actual receipt', async 
   for (const options of [{ submitStatus: 200 }, { invalidSubmitReceipt: true }]) {
     const f = fixture({ active: true, ...options })
     const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
-    assert.equal(report.cases.slice(1).every(row => row.status === 'blocked'), true)
-    assert.equal(report.cases.slice(1).every(row => row.code === (options.submitStatus ? 'http_refused' : 'response_invalid')), true)
+    assert.equal(report.cases.every(row => row.status === 'blocked'), true)
+    assert.equal(report.cases.every(row => row.code === (options.submitStatus ? 'http_refused' : 'response_invalid')), true)
     assert.equal(report.sessionClosed, true)
   }
 })

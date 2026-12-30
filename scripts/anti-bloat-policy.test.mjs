@@ -66,8 +66,8 @@ function createGitFixture(t) {
   return { root, git, write, commit, run }
 }
 
-test('countLines and isProductionSourcePath follow POSIX line counts and strict lib/ + app/ scoping', () => {
-  assert.deepEqual(SCAN_ROOTS, ['lib', 'app'])
+test('countLines and isProductionSourcePath follow POSIX line counts and production source scoping', () => {
+  assert.deepEqual(SCAN_ROOTS, ['lib', 'app', 'packages/daemon/src', 'packages/protocol/src', 'apps/desktop/src'])
   assert.equal(countLines(''), 0)
   assert.equal(countLines('const a = 1'), 1)
   assert.equal(countLines('const a = 1\n'), 1)
@@ -80,6 +80,12 @@ test('countLines and isProductionSourcePath follow POSIX line counts and strict 
   assert.equal(isProductionSourcePath('lib/eve/host-authorization.mjs'), true)
   assert.equal(isProductionSourcePath('app/api/v1/threads/route.ts'), true)
   assert.equal(isProductionSourcePath('app/page.tsx'), true)
+  assert.equal(isProductionSourcePath('apps/desktop/src/preload/index.ts'), true)
+  assert.equal(isProductionSourcePath('packages/daemon/src/mikka-mcp.mjs'), true)
+  assert.equal(isProductionSourcePath('packages/protocol/src/device.ts'), true)
+  assert.equal(isProductionSourcePath('apps/desktop/build/config.ts'), false)
+  assert.equal(isProductionSourcePath('packages/daemon/src/adapters/acp.node-test.ts'), false)
+  assert.equal(isProductionSourcePath('packages/protocol/src/test-fixtures/subscription.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.test.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.db.test.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.test.mjs'), false)
@@ -442,6 +448,83 @@ test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and inv
   assert.ok(validateBaselineSchema(badFallbacks).some(p => p.includes('boundaryFallbacks["lib/c.ts"]')))
 })
 
+test('runtime debt is measured from Git, never added to the writable lib/app baseline', t => {
+  const f = createGitFixture(t)
+  const daemon = 'packages/daemon/src/legacy.ts'
+  const desktop = 'apps/desktop/src/preload/index.ts'
+  const protocol = 'packages/protocol/src/a schema.mts'
+  f.write('lib/clean.ts', makeLines(1))
+  f.write(daemon, makeLines(451))
+  f.write(desktop, 'try { use() } catch {}\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 121))
+  f.write('apps/desktop/src/locale.ts', "export const title = '测试⚡'\n")
+  f.write('packages/daemon/src/demo.node-test.ts', makeLines(500))
+  const wrote = f.run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  assert.match(wrote.stdout, /scanned 5 files in \d+ms/)
+  const saved = readFileSync(join(f.root, BASELINE_PATH), 'utf8')
+  assert.deepEqual(JSON.parse(saved).summary, { filesScanned: 1, totalProductionLines: 1 })
+  assert.match(f.run().stderr, /cannot read runtime sources from HEAD/)
+  f.commit('real runtime sources with pre-existing debt')
+  const base = f.git('rev-parse', 'HEAD').trim()
+
+  // No origin/main: uncommitted edits must still be checked against HEAD.
+  f.write(daemon, makeLines(452))
+  f.write(desktop, 'try { use() } catch {}\ntry { again() } catch {}\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 122))
+  f.write('apps/desktop/src/new.mjs', 'void Promise.allSettled(tasks)\n')
+  f.write('packages/daemon/src/deep.ts', makeNestedFunction('deep', 6))
+  f.write('packages/daemon/src/padding.ts', 'try { use() } catch { /* boundary-fallback: a platform API may be missing */ }\n')
+  assert.equal(f.run(['--write-baseline']).status, 0)
+  assert.equal(readFileSync(join(f.root, BASELINE_PATH), 'utf8'), saved)
+  const bad = f.run(['--json'])
+  assert.equal(bad.status, 1)
+  const { problems } = JSON.parse(bad.stdout)
+  for (const section of ['fileLines', 'functionLines', 'functionNesting', 'silentCatches', 'boundaryFallbacks', 'discardedAllSettled']) {
+    assert.ok(problems.some(problem => problem.includes(section)), problems.join('\n'))
+  }
+
+  for (const path of ['apps/desktop/src/new.mjs', 'packages/daemon/src/deep.ts', 'packages/daemon/src/padding.ts']) {
+    rmSync(join(f.root, path))
+  }
+  f.write(daemon, makeLines(450))
+  f.write(desktop, 'use()\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 120))
+  f.commit('remove runtime debt without writing a baseline')
+  const good = f.run(['--json', '--base', base])
+  assert.equal(good.status, 0, good.stdout + good.stderr)
+  const { summary } = JSON.parse(good.stdout)
+  assert.equal(summary.filesScanned, 5)
+  assert.equal(summary.totalProductionLinesDelta, -2)
+  assert.equal(summary.monolithFiles, 0)
+  assert.equal(summary.silentCatches, 0)
+  f.write(daemon, makeLines(451))
+  f.commit('regression after cleanup')
+  f.git('update-ref', 'refs/remotes/origin/main', 'HEAD^')
+  assert.match(f.run().stderr, /cannot add packages\/daemon\/src\/legacy.ts to fileLines/)
+})
+
+test('LOC delta uses the same source revision across parallel reductions and runtime edits', t => {
+  const f = createGitFixture(t)
+  f.write('lib/old.ts', makeLines(6))
+  f.write('app/live.ts', makeLines(1))
+  f.write('packages/daemon/src/live.ts', makeLines(2))
+  assert.equal(f.run(['--write-baseline']).status, 0)
+  f.commit('before batch')
+  rmSync(join(f.root, 'lib/old.ts'))
+  f.commit('merge reduction without ratcheting shared totals')
+  f.write('packages/daemon/src/live.ts', makeLines(5))
+  const next = f.run(['--base', 'HEAD', '--json'])
+  assert.equal(next.status, 0, next.stderr)
+  const report = JSON.parse(next.stdout)
+  assert.equal(report.baselineTotalProductionLines, 3)
+  assert.equal(report.totalProductionLines, 6)
+  assert.equal(report.totalProductionLinesDelta, 3)
+  const unresolved = f.run(['--base', 'missing-base', '--json'])
+  assert.equal(unresolved.status, 1)
+  assert.equal(JSON.parse(unresolved.stdout).totalProductionLinesDelta, null)
+})
+
 test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverged branch merge-base, and shallow PR fail-closed', t => {
   const f = createGitFixture(t)
   f.write('lib/legacy.ts', `${makeLines(460)}export function ok() { try { return 1 } catch {} }\n`)
@@ -496,16 +579,21 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   // Restore committed baseline (461) before testing downward shrink enforcement.
   f.git('checkout', '--', BASELINE_PATH)
 
-  // 4. Shrinking legacy file and removing silent catch genuinely fails until baseline is shrunk with --write-baseline.
+  // 4. Shrinking legacy file and removing silent catch passes default CI without touching the shared
+  //    baseline (so parallel shrinking PRs batch in Mergify without conflicts), while --strict-ratchet
+  //    flags stale entries until --write-baseline tightens the floor.
   f.write('lib/legacy.ts', `${makeLines(456)}export function ok() {\n  try { return 1 }\n  catch (err) { throw err }\n}\n`)
-  const stale = f.run(['--base', 'origin/main'])
+  const batchFriendlyPass = f.run(['--base', 'origin/main'])
+  assert.equal(batchFriendlyPass.status, 0, batchFriendlyPass.stderr)
+  assert.match(batchFriendlyPass.stdout, /2 ratchetable via --write-baseline/)
+  const stale = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale fileLines entry lib\/legacy\.ts shrunk from 461 to 460/)
   assert.match(stale.stderr, /stale silentCatches entry lib\/legacy\.ts shrunk from 1 to 0/)
 
-  // Updating baseline downward passes cleanly!
+  // Updating baseline downward passes BOTH default and --strict-ratchet cleanly!
   f.run(['--write-baseline'])
-  const shrunkPass = f.run(['--base', 'origin/main'])
+  const shrunkPass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(shrunkPass.status, 0, shrunkPass.stderr)
   const shrunkBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
   assert.equal(shrunkBaseline.fileLines['lib/legacy.ts'], 460)
@@ -641,7 +729,8 @@ test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding
   assert.equal(increasedFallback.status, 1)
   assert.match(increasedFallback.stderr, /lib\/adapter\.ts: 3 `\/\/ boundary-fallback:` annotations .* exceed shrink-only baseline \(2\)/)
 
-  // (ii) Removing an existing // boundary-fallback: annotation triggers downward ratchet and PASSES after --write-baseline!
+  // (ii) Removing an existing // boundary-fallback: annotation passes default CI without touching the shared
+  //      baseline, fails --strict-ratchet until ratcheted, and passes both after --write-baseline!
   f.write(
     'lib/adapter.ts',
     [
@@ -652,12 +741,16 @@ test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding
       '',
     ].join('\n'),
   )
-  const staleRemoved = f.run(['--base', 'origin/main'])
+  const unratchetedRemoved = f.run(['--base', 'origin/main'])
+  assert.equal(unratchetedRemoved.status, 0, unratchetedRemoved.stderr)
+  assert.match(unratchetedRemoved.stdout, /8 LOC \(delta -3\)/)
+  assert.match(unratchetedRemoved.stdout, /1 ratchetable via --write-baseline/)
+  const staleRemoved = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(staleRemoved.status, 1)
   assert.match(staleRemoved.stderr, /stale boundaryFallbacks entry lib\/adapter\.ts shrunk from 2 to 1/)
 
   f.run(['--write-baseline'])
-  const removedPass = f.run(['--base', 'origin/main'])
+  const removedPass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(removedPass.status, 0, removedPass.stderr)
   // (iii) totalProductionLines delta accurately reports net subtraction (-3 LOC) in BOTH CLI and --json!
   assert.match(removedPass.stdout, /8 LOC \(delta -3\)/)
@@ -792,14 +885,18 @@ test('Invariant 5 (discardedAllSettled): blocks silent rejection swallowing via 
   assert.equal(bumped.status, 1)
   assert.match(bumped.stderr, /cannot add lib\/clean\.ts to discardedAllSettled; anti-bloat baseline is shrink-only/)
 
-  // Removing discarded Promise.allSettled in teardown.ts triggers downward ratchet and passes after --write-baseline!
+  // Removing discarded Promise.allSettled in teardown.ts passes default CI without touching the shared
+  // baseline, fails --strict-ratchet until ratcheted, and passes both after --write-baseline!
   f.git('checkout', '--', 'lib/clean.ts', BASELINE_PATH)
   f.write('lib/teardown.ts', 'export async function teardown(ps: Promise<unknown>[]) {\n  const settled = await Promise.allSettled(ps)\n  return settled\n}\n')
-  const stale = f.run(['--base', 'origin/main'])
+  const unratcheted = f.run(['--base', 'origin/main'])
+  assert.equal(unratcheted.status, 0, unratcheted.stderr)
+  assert.match(unratcheted.stdout, /1 ratchetable via --write-baseline/)
+  const stale = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale discardedAllSettled entry lib\/teardown\.ts shrunk from 1 to 0/)
   f.run(['--write-baseline'])
-  const pass = f.run(['--base', 'origin/main'])
+  const pass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(pass.status, 0, pass.stderr)
 })
 

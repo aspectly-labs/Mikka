@@ -1,8 +1,11 @@
 import { modesFromTier } from './model-capabilities'
-import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from './model-routing'
+import { apiKeyCapabilities, creditsCapabilities } from './model-capabilities-server'
+import type { botModelChoices } from './db/schema'
 import 'server-only'
-import { hostedModelEnabled } from './enabled-models'
+import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { ActionFailureError } from './action-error'
+import { hostedModelEnabled } from './enabled-models'
+import type { CatalogModel } from './model-catalog'
 import type { Pool } from 'pg'
 import type { ExecutionSettings, ExecutionSettingsScope } from './execution-settings'
 import type { ModelCandidateSnapshot } from './model-order'
@@ -23,39 +26,77 @@ export interface BotSubscriptionChoice {
   plan?: string | null
   quota?: unknown
 }
+export async function hostedModels(pool: Pick<Pool, 'query'>, ownerId: string) {
+  if (!await hostedModelEnabled(pool, ownerId)) return []
+  return (await import('./credits-models')).creditsModels()
+}
+
 type FallbackReason = 'preference' | 'points' | 'quota'
 interface ChoiceState { chosen: boolean; fallback?: FallbackReason }
 export type BotModelChoice = ChoiceState & (
   /** Mikka 额度, a catalogue model (`vendor/model`). */
-  | { kind: 'hosted'; model: string }
+  | { kind: 'hosted'; model: CatalogModel }
   /** Nothing chosen and no subscription or key fills in (decision 2026-11-15-1900). */
   | { kind: 'none' }
   | { kind: 'subscription'; binding: BotSubscriptionChoice; quota?: BotModelQuota }
   | { kind: 'apiKey'; key: UsableApiKey; model: string; quota?: BotModelQuota }
 )
 
-export function apiKeyServesBotModel(key: UsableApiKey, model: string) {
+function apiKeyServesBotModel(key: UsableApiKey, model: string) {
   return Boolean(key.modelsError !== 'invalid' && apiKeyChatBaseUrl(key) && key.models.includes(model))
 }
 
-/** Reads the saved preference without creating a default or cloning a binding. */
-export async function botModelPreference(pool: Pick<Pool, 'query'>, scope: ExecutionSettingsScope, botId: string | null) {
-  const { rows: [row] } = await pool.query<{ bindingId: string | null; apiKeyId: string | null; apiKeyModel: string | null; creditsModel: string | null; effort: string | null; serviceTier: string | null; pro: boolean; daybreak: boolean }>(
-    `SELECT "bindingId","apiKeyId","apiKeyModel","creditsModel",
-      to_jsonb(c)->>'effort' AS effort, to_jsonb(c)->>'serviceTier' AS "serviceTier",
-      (to_jsonb(c)->'pro' = 'true'::jsonb) AS pro, (to_jsonb(c)->'daybreak' = 'true'::jsonb) AS daybreak
-      FROM bot_model_choices c WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3`,
-    [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'],
-  )
+type PreferenceRow = typeof botModelChoices.$inferSelect
+
+function preferenceFrom(row?: PreferenceRow & { bindingOwned?: boolean }) {
   const chat = {
     modes: { ...modesFromTier(row?.serviceTier), pro: row?.pro === true, daybreak: row?.daybreak === true },
-    effort: MODEL_ROUTING_EFFORTS.find(level => level === row?.effort) ?? null,
-    serviceTier: MODEL_SERVICE_TIERS.find(tier => tier === row?.serviceTier) ?? null,
+    effort: row?.effort ?? null,
+    serviceTier: row?.serviceTier ?? null,
   }
+  if (row?.bindingOwned === false) return { chat, unavailable: true }
   if (row?.apiKeyId != null && row.apiKeyModel != null) return { chat, key: { keyId: row.apiKeyId, model: row.apiKeyModel } }
   if (row?.creditsModel) return { chat, selected: creditsOptionId(row.creditsModel) }
   // A row with none of the three was 「Mikka 默认」, now gone: it reads as no choice.
   return { chat, selected: row?.bindingId ?? undefined }
+}
+
+/** Check ownership independently of connection health so a disconnected account keeps its usual fallback. */
+export async function botModelPreference(pool: Pick<Pool, 'query'>, scope: ExecutionSettingsScope, botId: string | null) {
+  const { rows: [row] } = await pool.query<PreferenceRow & { bindingOwned: boolean }>(
+    `SELECT c.*, c."bindingId" IS NULL OR b.id IS NOT NULL AS "bindingOwned" FROM bot_model_choices c
+     LEFT JOIN byos_bindings b ON b.id=c."bindingId" AND b."ownerId"=c."ownerId"
+     WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3`,
+    [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'],
+  )
+  return preferenceFrom(row)
+}
+
+const firstSubscription = (rows: BotSubscriptionChoice[]) => rows.find(row => row.provider === 'claude') ?? rows[0]
+
+/** Only reservation persists the original subscription, before any turn-specific quota fallback. */
+export async function reserveBotModelChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope & { botId: string }) {
+  const { pool } = settings
+  const { botId } = scope
+  if (!await settings.botActive(scope, botId)) throw new ActionFailureError('botNotFound')
+  let preference = await botModelPreference(pool, scope, botId)
+  let rows: BotSubscriptionChoice[] | undefined
+  if (!preference.unavailable && !preference.key && !preference.selected) {
+    const first = firstSubscription(await settings.chatModels(scope))
+    if (first) {
+      const bindingId = await settings.bindingForBot(scope, botId, first.bindingId)
+      const { rows: [saved] } = await pool.query<PreferenceRow>(
+        `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)
+         ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=EXCLUDED."bindingId"
+         WHERE c."bindingId" IS NULL AND c."apiKeyId" IS NULL AND c."creditsModel" IS NULL RETURNING *`,
+        [scope.ownerId, scope.workspaceId, botId, bindingId],
+      )
+      // A concurrent explicit pick wins, including its key, effort and serving modes.
+      preference = saved ? preferenceFrom(saved) : await botModelPreference(pool, scope, botId)
+    } else rows = []
+  }
+  if (preference.unavailable) throw new SubscriptionRefusal('account_unavailable')
+  return { chat: preference.chat, choice: await resolveBotModelChoice(pool, settings, scope, botId, preference, { rows }) }
 }
 
 /**
@@ -68,84 +109,68 @@ export async function resolveBotModelChoice(
   settings: Settings,
   scope: ExecutionSettingsScope,
   botId: string | null,
-  preference: { selected?: string; key?: { keyId: string; model: string } },
-  cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; fallback?: ModelCandidateSnapshot } = {},
+  saved?: ReturnType<typeof preferenceFrom>,
+  cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; allRows?: ModelCandidateSnapshot['rows']; hosted?: Promise<CatalogModel[]> } = {},
 ): Promise<BotModelChoice> {
+  const preference = saved ?? await botModelPreference(pool, scope, botId)
+  if (preference.unavailable) return { kind: 'none', chosen: true }
+  const pro = preference.chat.modes.pro
   const now = cached.now ?? Date.now()
-  const keys = cached.keys ?? await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
-  const key = preference.key && keys.find(item => item.id === preference.key!.keyId && apiKeyServesBotModel(item, preference.key!.model))
-  if (key && preference.key) return { kind: 'apiKey', key, model: preference.key.model, chosen: true }
-  const fallback = preference.key ? 'preference' as const : undefined
+  let keys = cached.keys
+  const readKeys = async () => keys ??= await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
+  if (preference.key) {
+    const { keyId, model } = preference.key
+    const key = (await readKeys()).find(item => item.id === keyId && apiKeyServesBotModel(item, model))
+    if (key) {
+      if (pro && !apiKeyCapabilities(key, model).pro) return { kind: 'none', chosen: true }
+      return { kind: 'apiKey', key, model, chosen: true }
+    }
+  }
 
   const alternative = async (reason: 'preference' | 'points'): Promise<Extract<BotModelChoice, { kind: 'apiKey' | 'subscription' }> | null> => {
-    const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, cached.fallback)
+    const available = await readKeys()
+    const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, { rows: cached.allRows, keys: available })
     if (!next) return null
     if (next.kind === 'api_key') {
-      const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
+      const key = available.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
       return key ? { kind: 'apiKey', key, model: next.model, chosen: false, fallback: reason } : null
     }
     const binding = await settings.chatBinding(scope, next.bindingId)
     return binding ? { kind: 'subscription', binding, chosen: false, fallback: reason } : null
   }
 
-  // Only hosted choices consume this policy; both consumers share one read per invocation.
-  let hostedPolicy: Promise<boolean> | undefined
-  const hostedAllowed = () => hostedPolicy ??= hostedModelEnabled(pool, scope.ownerId)
-  const hosted = async (state: ChoiceState, model: string): Promise<BotModelChoice> => {
-    if (!await hostedAllowed()) {
-      const next = await alternative('preference')
-      if (next) return next
-      throw new ActionFailureError('executionModelUnknown')
-    }
-    // Community defaults either spend their explicitly bound cloud workspace
-    // or their own provider. Local hosted balances never redirect that choice.
-    if (!isCloudEdition()) return { kind: 'hosted', model, ...state }
-    const { hostedPointsRefusal } = await import('./points-fallback')
-    if (await hostedPointsRefusal(scope.workspaceId)) {
-      const next = await alternative('points')
-      if (next) return next
-    }
-    return { kind: 'hosted', model, ...state }
-  }
   const credits = !preference.key && preference.selected ? parseCreditsOption(preference.selected) : null
-  if (credits && await hostedAllowed()) return hosted({ chosen: true }, credits)
-
-  const selected = preference.selected && !preference.key && !credits ? await settings.chatBinding(scope, preference.selected) : undefined
-  // A valid saved binding is already route-checked; only fallback needs the full catalogue.
-  const rows = selected ? [] : cached.rows ?? await settings.chatModels(scope)
-  const binding = selected ?? rows.find(row => row.provider === 'claude') ?? rows[0]
-  const state: ChoiceState = {
-    chosen: Boolean(selected),
-    ...(!selected && (preference.selected || fallback) ? { fallback: 'preference' as const } : {}),
-  }
-  const withQuota = async (binding: BotSubscriptionChoice): Promise<BotModelChoice> => {
-    const availability = subscriptionAvailability(binding.quota, binding.modelId, binding.provider === 'codex' ? 'codex' : 'claude', now)
-    if (availability.status !== 'exhausted') return { kind: 'subscription', binding, ...state }
-    const quota: BotModelQuota = { subscription: binding.provider, plan: binding.plan ?? null,
-      resetsAt: availability.resetsAt, fallback: null }
-    const { quotaFallbackKey } = await import('./quota-fallback')
-    const next = await quotaFallbackKey(pool, scope.ownerId, scope.workspaceId, binding.modelId)
-    if (next) {
-      quota.fallback = { keyProvider: next.key.provider, keyName: next.key.name, model: next.model }
-      return { kind: 'apiKey', key: next.key, model: next.model, chosen: false, fallback: 'quota', quota }
+  if (credits) {
+    const model = (await (cached.hosted ?? hostedModels(pool, scope.ownerId))).find(entry => entry.id === credits)
+    if (!model || (pro && !creditsCapabilities(model).pro)) return { kind: 'none', chosen: true }
+    if (isCloudEdition()) {
+      const { hostedPointsRefusal } = await import('./points-fallback')
+      if (await hostedPointsRefusal(scope.workspaceId)) {
+        const next = await alternative('points')
+        if (next) return next
+      }
     }
-    return { kind: 'subscription', binding, ...state, quota }
+    return { kind: 'hosted', model, chosen: true }
   }
-  if (!selected && (preference.key || preference.selected)) {
-    const next = await alternative('preference')
-    if (next) return next.kind === 'subscription' ? withQuota(next.binding) : next
-  }
-  // A subscription serves its owner only (decision 2026-11-17): only their own is a default.
-  if (binding) return withQuota(binding)
-  // No silent default (decision 2026-11-15-1900): the person's own 优先使用的模型 may still name one; else they choose.
-  const next = await alternative('preference')
-  if (next) return next
-  // A self-hosted server offers exactly the one model its administrator
-  // configured: there is nothing to choose, so a chat with no choice uses it.
-  // Mikka Cloud keeps no silent default (decision 2026-11-15-1900).
-  if (!isCloudEdition()) {
-    const offered = await (await import('./credits-models')).creditsModels(scope.ownerId)
-    if (offered.length === 1 && await hostedAllowed()) return hosted(state, offered[0].id)
-  }
-  return { kind: 'none', ...state }
+
+  // Pro applies only to the exact saved offer, never to a fallback credential.
+  if (pro) return { kind: 'none', chosen: true }
+  const selected = preference.selected && !preference.key ? await settings.chatBinding(scope, preference.selected) : undefined
+  // A valid saved binding is already route-checked; only fallback needs the full catalogue.
+  const first = selected ?? firstSubscription(cached.rows ?? await settings.chatModels(scope))
+  const stale = !selected && (preference.selected || preference.key)
+  const preferred = stale || !first ? await alternative('preference') : null
+  if (preferred?.kind === 'apiKey') return preferred
+  const binding = preferred?.binding ?? first
+  const state: ChoiceState = stale || preferred ? { chosen: false, fallback: 'preference' } : { chosen: Boolean(selected) }
+  if (!binding) return { kind: 'none', ...state }
+  const availability = subscriptionAvailability(binding.quota, binding.modelId, binding.provider === 'codex' ? 'codex' : 'claude', now)
+  if (availability.status !== 'exhausted') return { kind: 'subscription', binding, ...state }
+  const quota: BotModelQuota = { subscription: binding.provider, plan: binding.plan ?? null,
+    resetsAt: availability.resetsAt, fallback: null }
+  const { quotaFallbackKey } = await import('./quota-fallback')
+  const next = await quotaFallbackKey(pool, scope.ownerId, scope.workspaceId, binding.modelId, keys)
+  if (!next) return { kind: 'subscription', binding, ...state, quota }
+  quota.fallback = { keyProvider: next.key.provider, keyName: next.key.name, model: next.model }
+  return { kind: 'apiKey', key: next.key, model: next.model, chosen: false, fallback: 'quota', quota }
 }

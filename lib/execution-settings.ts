@@ -2,12 +2,17 @@ import { reconcileSubscriptionModels, type ModelSettings } from './enabled-model
 import type { SubscriptionCatalogueModel } from './subscription-service-tier'
 import "server-only";
 import { ActionFailureError } from "./action-error";
-import { createHash } from "node:crypto";
+import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { HOSTED_CHOICE, creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
-import { creditsModelOffered } from "./credits-models";
+import { and, eq, isNull } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { bots } from "./db/schema";
+import { parseCreditsOption } from "./bot-model-menu-view";
+import { hostedModels } from "./bot-model-choice";
+import { creditsCapabilities } from "./model-capabilities-server";
 import { subscriptionRouteReady } from "./subscription-routes";
+import { subscriptionModelId } from "./hosted-model-selection";
 import { executionBinding, executionModelOptions } from "./execution-model-options";
 import { afterJob } from "./background";
 import { databaseCommitScope } from "./db/commit-effects";
@@ -26,49 +31,16 @@ type DiscoverModels = (ownerId: string, connectionId: string, signal?: AbortSign
 
 export class ExecutionSettings {
   constructor(readonly pool: Pool) {}
-  /** The owner's connected subscriptions, from any workspace: a subscription belongs to the account,
-   * and its owner may always use it here (decision 2026-11-01-2240). Membership is the caller's check. */
-  private async connectedBindings(
-    scope: ExecutionSettingsScope,
-    bindingId?: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ) {
-    return this.bindingsOf(scope.ownerId, scope.workspaceId, bindingId, query);
-  }
-  private async bindingsOf(
-    ownerId: string,
-    workspaceId: string,
-    bindingId?: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ) {
-    const scope = { ownerId, workspaceId };
-    if (!bindingId) return executionModelOptions(query, scope);
-    const binding = await executionBinding(query, scope, bindingId);
-    return binding ? [binding] : [];
-  }
-  /** Public model identities only: quota is read once per connection by credentialStates. */
-  async modelCandidates(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool) {
-    return executionModelOptions(query, scope, true);
-  }
-
   /** False once the owner left or was suspended and the bot was archived (§8.3), or when it is not theirs. */
-  async botActive(ownerId: string, botId: string) {
-    return Boolean((await this.pool.query('SELECT 1 FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [botId, ownerId])).rowCount);
+  async botActive(scope: ExecutionSettingsScope, botId: string) {
+    const [active] = await drizzle(this.pool).select({ id: bots.id }).from(bots).where(and(
+      eq(bots.id, botId), eq(bots.ownerId, scope.ownerId), eq(bots.workspaceId, scope.workspaceId), isNull(bots.archivedAt),
+    ));
+    return Boolean(active);
   }
   /** Execution resolves its saved binding independently of the deduplicated catalogue. */
   async botBinding(scope: ExecutionSettingsScope, bindingId: string) {
-    return (await this.connectedBindings(scope, bindingId))[0];
-  }
-  /** The binding exists but under another owner — a stored borrow, not a
-   * missing model. A gone binding answers false so callers keep their fallback. */
-  async bindingHeldElsewhere(
-    scope: ExecutionSettingsScope,
-    bindingId: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ): Promise<boolean> {
-    const { rows: [held] } = await query.query<{ ownerId: string }>(
-      'SELECT b."ownerId" FROM byos_bindings b WHERE b.id=$1', [bindingId]);
-    return Boolean(held && held.ownerId !== scope.ownerId);
+    return executionBinding(this.pool, scope, bindingId);
   }
   /** A bot chat's subscription options: `botModels` on a route that answers chats for its owner (`subscriptionRouteReady`). */
   async chatModels(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool, rows?: Awaited<ReturnType<ExecutionSettings["botModels"]>>) {
@@ -84,15 +56,7 @@ export class ExecutionSettings {
     scope: ExecutionSettingsScope,
     query: Pick<PoolClient, "query"> = this.pool,
   ) {
-    const seen = new Set<string>();
-    return (await this.connectedBindings(scope, undefined, query)).filter(
-      (row) => {
-        const key = JSON.stringify([row.connectionId, row.modelId]);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      },
-    );
+    return executionModelOptions(query, scope);
   }
   /** Missing models are refreshed for every consumer; menu/settings reads may also request optional Fast metadata. */
   async connectedSubscriptions(ownerId: string, missingOnly = false, requirements: CatalogueRequirements = {}): Promise<string[]> {
@@ -132,7 +96,7 @@ export class ExecutionSettings {
     const results = await Promise.all(candidates.filter(row => !requirements.deferOptional || row.missing).map(connection =>
       singleFlight(['subscription-catalogue', scope.ownerId, scope.workspaceId, connection.id, connection.epoch, timeoutMs], async () => {
         try {
-          await this.refreshBotModels(scope, connection.id, discover, AbortSignal.timeout(timeoutMs));
+          await this.refreshSubscriptionCatalogue(scope.ownerId, connection.id, discover, AbortSignal.timeout(timeoutMs));
           return true;
         } catch (error: unknown) {
           // The reason only, never the provider response or its credential.
@@ -146,11 +110,16 @@ export class ExecutionSettings {
     return results.some(Boolean);
   }
   async refreshBotModels(scope: ExecutionSettingsScope, connectionId: string, discover?: DiscoverModels, signal?: AbortSignal) {
+    const discovered = new Set(await this.refreshSubscriptionCatalogue(scope.ownerId, connectionId, discover, signal));
+    return (await this.botModels(scope)).filter(row => row.connectionId === connectionId && discovered.has(row.modelId));
+  }
+  /** Return the account's distinct IDs in reported order. Each caller reads its own workspace-authorized options. */
+  async refreshSubscriptionCatalogue(ownerId: string, connectionId: string, discover?: DiscoverModels, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!z.uuid().safeParse(connectionId).success) throw new ActionFailureError("executionAccountUnavailable");
     const connection = (await this.pool.query(
-      `SELECT id,epoch,provider,"workspaceId" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND state='connected' AND paused=false AND "removedAt" IS NULL`,
-      [connectionId, scope.ownerId])).rows[0];
+      `SELECT epoch,provider,"workspaceId" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND state='connected' AND paused=false AND "removedAt" IS NULL`,
+      [connectionId, ownerId])).rows[0];
     if (!connection) throw new ActionFailureError("executionAccountUnavailable");
     let models: SubscriptionCatalogueModel[];
     try {
@@ -158,7 +127,8 @@ export class ExecutionSettings {
         kind: SpanKind.CLIENT, attributes: { 'mikka.catalogue.provider': connection.provider === 'codex' ? 'codex' : 'claude', 'mikka.catalogue.refresh_count': 1 },
       }, async span => {
         try {
-          const readModels = () => (discover ?? (async (ownerId, id, signal) => (await import("./subscription-runtime")).subscriptionRuntime().models(ownerId, id, signal)))(scope.ownerId, connectionId, signal);
+          const readModels = async () => discover ? discover(ownerId, connectionId, signal)
+            : (await import("./subscription-runtime")).subscriptionRuntime().models(ownerId, connectionId, signal);
           return signal ? await abortable(readModels, signal) : await readModels();
         } catch (error) {
           span.setAttributes(safeErrorAttributes(error));
@@ -166,24 +136,28 @@ export class ExecutionSettings {
           throw error;
         } finally { span.end(); }
       });
-    } catch (error) { throw Object.assign(new ActionFailureError("executionAccountUnavailable"), { cause: error }); }
+    } catch (error) { throw new ActionFailureError("executionAccountUnavailable", undefined, undefined, { cause: error }); }
     signal?.throwIfAborted();
     const unique = [...new Map(models.map(model => [model.id, model])).values()];
+    const modelIds = unique.map(model => model.id);
     const route = connection.provider === 'codex' ? 'codex_cpa' : 'claude_cpa';
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       signal?.throwIfAborted();
-      const current = await client.query(`SELECT id,"modelSettings" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND epoch=$3 AND state='connected' AND paused=false AND "removedAt" IS NULL FOR UPDATE`, [connectionId,scope.ownerId,connection.epoch]);
-      if (!current.rowCount) throw new ActionFailureError("executionAccountUnavailable");
-      for (const model of unique) {
-        signal?.throwIfAborted();
-        if (!z.string().trim().min(1).max(128).safeParse(model.id).success) throw new ActionFailureError("executionModelUnknown");
-        // Account-level catalogue: the id leaves out the workspace, and the row keeps the connection's own workspace.
-        const hash = createHash('sha256').update(JSON.stringify([scope.ownerId,connectionId,connection.epoch,model.id])).digest('hex');
-        const id = `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
-        await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`, [id,scope.ownerId,connection.workspaceId,id,connectionId,connection.epoch,route,model.id]);
-      }
+      const { rows: [current] } = await client.query<{ modelSettings: ModelSettings | null }>(
+        `SELECT "modelSettings" FROM byos_connections WHERE id=$1 AND "ownerId"=$2 AND epoch=$3 AND state='connected' AND paused=false AND "removedAt" IS NULL FOR UPDATE`,
+        [connectionId, ownerId, connection.epoch]);
+      if (!current) throw new ActionFailureError("executionAccountUnavailable");
+      signal?.throwIfAborted();
+      // Bindings keep the account's workspace, even when refreshed from another workspace.
+      const bindingIds = modelIds.map(modelId => {
+        if (!subscriptionModelId.safeParse(modelId).success) throw new ActionFailureError("executionModelUnknown");
+        return stableIdentity(JSON.stringify([ownerId, connectionId, connection.epoch, modelId])).id;
+      });
+      await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        SELECT id,$3,$4,id::text,$5,$6,$7,model FROM unnest($1::uuid[],$2::text[]) AS binding(id,model)
+        ON CONFLICT (id) DO NOTHING`, [bindingIds, modelIds, ownerId, connection.workspaceId, connectionId, connection.epoch, route]);
       const codexUltrafast = connection.provider === 'codex'
         ? Object.fromEntries(unique.filter(model => typeof model.ultrafastSupported === 'boolean').map(model => [model.id, model.ultrafastSupported]))
         : null;
@@ -193,7 +167,7 @@ export class ExecutionSettings {
       const webSearchSupport = Object.fromEntries(unique.filter(model => typeof model.webSearchSupported === 'boolean').map(model => [model.id, model.webSearchSupported]));
       const catalogPayload = {
         revision: String(connection.epoch),
-        models: unique.map(model => model.id),
+        models: modelIds,
         webSearchVersion: 1,
         ...(connection.provider === 'codex' ? {
           priorityVersion: 1,
@@ -209,40 +183,33 @@ export class ExecutionSettings {
         ...(unique.some(model => model.daybreak?.length) ? { daybreakSupport: Object.fromEntries(unique.filter(model => model.daybreak?.length).map(model => [model.id, model.daybreak])) } : {}),
       };
       signal?.throwIfAborted();
-      await client.query(`UPDATE byos_connections SET "modelCatalog"=$2::jsonb,"modelSettings"=$3::jsonb WHERE id=$1`, [connectionId, JSON.stringify(catalogPayload), JSON.stringify({ ...reconcileSubscriptionModels(unique.map(model => model.id), current.rows[0].modelSettings as ModelSettings | null), refreshedAt: new Date().toISOString() })]);
+      const settings = reconcileSubscriptionModels(modelIds, current.modelSettings);
+      await client.query(`UPDATE byos_connections SET "modelCatalog"=$2::jsonb,"modelSettings"=$3::jsonb WHERE id=$1`,
+        [connectionId, JSON.stringify(catalogPayload), JSON.stringify({ ...settings, refreshedAt: new Date().toISOString() })]);
       signal?.throwIfAborted();
       await client.query('COMMIT');
     } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
-    const options = (await this.botModels(scope)).filter(row => row.connectionId === connectionId && unique.some(model => model.id === row.modelId));
-    return options;
+    return modelIds;
   }
   async setBotModel(
     scope: ExecutionSettingsScope,
     botId: string | null,
     bindingId: string | null,
   ) {
-    if (botId !== null) {
-      if (!z.uuid().safeParse(botId).success)
-        throw new ActionFailureError("botNotFound");
-      if (
-        !(
-          await this.pool.query(
-            'SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
-            [botId, scope.ownerId, scope.workspaceId],
-          )
-        ).rowCount
-      )
-        throw new ActionFailureError("botNotFound");
-    }
+    if (botId !== null && (!z.uuid().safeParse(botId).success || !await this.botActive(scope, botId)))
+      throw new ActionFailureError("botNotFound");
     const key = botId ?? "coordinator";
     // A model run on Mikka 额度 (decision 2026-11-15-1900): `credits:<vendor/model>`, no binding or key behind it.
     const credits = parseCreditsOption(bindingId ?? "");
     if (credits) {
-      if (!(await creditsModelOffered(credits, scope.ownerId))) throw new ActionFailureError("executionModelUnknown");
+      const model = (await hostedModels(this.pool, scope.ownerId)).find(entry => entry.id === credits);
+      if (!model) throw new ActionFailureError("executionModelUnknown");
       await this.pool.query(
-        // The pick replaces a subscription or API key model saved before.
-        'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel"',
-        [scope.ownerId, scope.workspaceId, key, credits],
+        `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4)
+         ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+           "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel",pro=false,daybreak=false
+         WHERE c."creditsModel" IS DISTINCT FROM EXCLUDED."creditsModel" OR (c.pro AND NOT $5)`,
+        [scope.ownerId, scope.workspaceId, key, credits, creditsCapabilities(model).pro === true],
       );
       return;
     }
@@ -250,51 +217,18 @@ export class ExecutionSettings {
       throw new ActionFailureError("executionAutoNotAllowed");
     if (!z.uuid().safeParse(bindingId).success)
       throw new ActionFailureError("executionModelUnknown");
-    const choice = (await this.connectedBindings(scope, bindingId)).find(
-      (row) => row.bindingId === bindingId,
-    );
-    // A subscription serves its owner only (decision 2026-11-17): only this person's own binding is a choice.
-    if (!choice) throw new ActionFailureError("executionModelUnknown");
-    bindingId = await this.bindingForBot(scope, botId, bindingId);
+    bindingId = await this.bindingForBot(scope, botId, bindingId, "save");
+    // Daybreak follows the same account and model across Bot binding rotations.
     await this.pool.query(
-      'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=EXCLUDED."bindingId","apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=NULL',
+      `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)
+       ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+         "bindingId"=EXCLUDED."bindingId","apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=NULL,
+         pro=false,daybreak=c.daybreak AND EXISTS (SELECT 1
+           FROM byos_bindings prior JOIN byos_bindings picked USING ("ownerId","connectionId","modelId")
+           WHERE prior.id=c."bindingId" AND picked.id=EXCLUDED."bindingId" AND picked."ownerId"=$1)
+       WHERE c."bindingId" IS DISTINCT FROM EXCLUDED."bindingId" OR c.pro`,
       [scope.ownerId, scope.workspaceId, key, bindingId],
     );
-  }
-  /**
-   * An opt-in temporary pick can create only an absent preference. Its receipt
-   * identifies the stored per-bot binding, not a deduplicated menu option.
-   * The clone and insert share a short transaction; a conflict rolls both back.
-   */
-  async setTemporaryBotModel(scope: ExecutionSettingsScope, botId: string, bindingId: string): Promise<{ bindingId: string; revision: string } | null> {
-    if (!z.uuid().safeParse(botId).success) throw new ActionFailureError("botNotFound");
-    if (!z.uuid().safeParse(bindingId).success || bindingId === HOSTED_CHOICE) throw new ActionFailureError("executionModelUnknown");
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const bot = await client.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',
-        [botId, scope.ownerId, scope.workspaceId]);
-      if (!bot.rowCount) throw new ActionFailureError("botNotFound");
-      // Only this account's usable subscription is eligible. Shared/API/hosted
-      // selections retain the ordinary picker contract, not this temporary one.
-      const storedBinding = await this.bindingForBot(scope, botId, bindingId, client);
-      const { rows: [receipt] } = await client.query<{ bindingId: string; revision: string }>(
-        'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO NOTHING RETURNING "bindingId",xmin::text AS revision',
-        [scope.ownerId, scope.workspaceId, botId, storedBinding]);
-      if (!receipt) { await client.query("ROLLBACK"); return null; }
-      await client.query("COMMIT");
-      return receipt;
-    } catch (error) { await client.query("ROLLBACK"); throw error; }
-    finally { client.release(); }
-  }
-  /** A receipt authorizes no scope: the normal route reauthenticates the bot.
-   * A same-value rewrite has a new xmin and must survive this conditional delete.
-   * A missing selection response cannot be reconstructed from current values. */
-  async restoreTemporaryBotModel(scope: ExecutionSettingsScope, botId: string, receipt: { bindingId: string; revision: string }): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      'DELETE FROM bot_model_choices choice WHERE choice."ownerId"=$1 AND choice."workspaceId"=$2 AND choice."botKey"=$3 AND choice."bindingId"=$4 AND choice.xmin::text=$5 AND choice."apiKeyId" IS NULL AND choice."apiKeyModel" IS NULL AND EXISTS (SELECT 1 FROM bots bot WHERE bot.id=$3::uuid AND bot."ownerId"=$1 AND bot."workspaceId"=$2 AND bot."archivedAt" IS NULL)',
-      [scope.ownerId, scope.workspaceId, botId, receipt.bindingId, receipt.revision]);
-    return rowCount === 1;
   }
   /** Clone only the owner's connected account reference, never a credential. The clone belongs to
    * the run's workspace, so membership, admission and the admin switch are checked there. */
@@ -302,29 +236,19 @@ export class ExecutionSettings {
     scope: ExecutionSettingsScope,
     botId: string | null,
     bindingId: string,
-    query: Pick<PoolClient, "query"> = this.pool,
+    purpose: "save" | "run" = "run",
   ): Promise<string> {
-    const source = (await this.connectedBindings(scope, bindingId, query)).find(
-      (row) => row.bindingId === bindingId,
-    );
+    const source = await this.botBinding(scope, bindingId);
     if (!source) {
-      // A member re-sending an owner's subscription-bound run holds someone
-      // else's binding: refuse it as theirs-not-yours, not an unknown model
-      // (issue #3057 — turn.started must not report executionModelUnknown).
-      if (await this.bindingHeldElsewhere(scope, bindingId, query)) {
-        const { SubscriptionRefusal } = await import("@mikka/protocol/subscription");
-        throw new SubscriptionRefusal("account_unavailable");
-      }
-      throw new ActionFailureError("executionModelUnknown");
+      if (purpose === "save") throw new ActionFailureError("executionModelUnknown");
+      const { SubscriptionRefusal } = await import("@mikka/protocol/subscription");
+      throw new SubscriptionRefusal("account_unavailable");
     }
     if (source.workspaceId === scope.workspaceId && (botId === null || source.consumerId === botId)) return bindingId;
-    const hash = createHash("sha256")
-      .update(
-        JSON.stringify([scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId]),
-      )
-      .digest("hex");
-    const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-    const result = await query.query(
+    const { id } = stableIdentity(
+      JSON.stringify([scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId]),
+    );
+    const result = await this.pool.query(
       `INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
       SELECT $1,b."ownerId",$4::text,$6::text,b."connectionId",b."connectionRevision",b.route,b."modelId" FROM byos_bindings b
       JOIN byos_connections c ON c.id=b."connectionId" AND c."ownerId"=b."ownerId" AND c.epoch=b."connectionRevision" AND c.state='connected' AND c.paused=false
@@ -335,33 +259,6 @@ export class ExecutionSettings {
     );
     if (!result.rows[0]) throw new ActionFailureError("executionModelUnknown");
     return result.rows[0].id;
-  }
-  async botModel(
-    scope: ExecutionSettingsScope,
-    botId: string | null,
-  ): Promise<string | undefined> {
-    const row = (
-      await this.pool.query(
-        'SELECT "bindingId","apiKeyId","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-        [scope.ownerId, scope.workspaceId, botId ?? "coordinator"],
-      )
-    ).rows[0];
-    if (row?.bindingId) return row.bindingId;
-    // The saved choice is an API key's model (lib/model-api-keys.ts botApiKeyChoice), not a binding.
-    if (row?.apiKeyId) return undefined;
-    if (row?.creditsModel) return creditsOptionId(row.creditsModel);
-    // A row with none of the three was 「Mikka 默认」 (gone, decision 2026-11-15-1900): no choice,
-    // so the usual order below fills it in when a subscription exists.
-    // Decision 2026-10-30 (#537): a Claude subscription first, otherwise ChatGPT/Codex, as `suggested` does.
-    const models = await this.chatModels(scope);
-    const first = models.find((m) => m.provider === "claude") ?? models[0];
-    if (!first) return undefined;
-    const bindingId = await this.bindingForBot(scope, botId, first.bindingId);
-    await this.pool.query(
-      'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=EXCLUDED."bindingId" WHERE bot_model_choices."bindingId" IS NULL AND bot_model_choices."apiKeyId" IS NULL AND bot_model_choices."creditsModel" IS NULL',
-      [scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId],
-    );
-    return this.botModel(scope, botId);
   }
 }
 

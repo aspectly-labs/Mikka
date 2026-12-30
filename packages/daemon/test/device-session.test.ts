@@ -4,43 +4,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as protocol from '@mikka/protocol'
 import { Daemon } from '../src/main'
 import { createLogger } from '../src/log'
-import { MemoryServer, type ServerLink } from '../src/server-link'
+import type { ServerLink } from '../src/server-link'
+import { MemoryServer } from './memory-server'
+import { TestSocket } from './gateway-socket'
 import * as deviceGateway from '../src/device-gateway'
-import { deviceGatewayRetryDelay, runDeviceGateway, type DeviceGatewaySocket } from '../src/device-gateway'
+import { deviceGatewayRetryDelay, runDeviceGateway } from '../src/device-gateway'
 import { HttpServerLink, SessionRejectedError } from '../src/server-link-http'
 import { DaemonUpgradeRequiredError, DeviceGatewayRequiredError, DeviceSessionRequiredError } from '../src/errors'
 import * as service from '../src/service'
 import { cleanupTempDirs, tempDir } from './helpers'
 
-type Event = { data?: unknown; code?: number }
-type EventType = 'open' | 'message' | 'close' | 'error'
-
-class Socket implements DeviceGatewaySocket {
+class Socket extends TestSocket {
   static instances: Socket[] = []
   static connect: (socket: Socket) => void = socket => socket.emit('open')
-  readyState = 0
-  sent: string[] = []
-  autoPong = true
-  listeners = new Map<EventType, Set<(event: Event) => void>>()
   constructor() {
+    super()
     Socket.instances.push(this)
     queueMicrotask(() => Socket.connect(this))
   }
-  addEventListener(type: EventType, listener: (event: Event) => void) {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set())
-    this.listeners.get(type)!.add(listener)
-  }
-  removeEventListener(type: EventType, listener: (event: Event) => void) { this.listeners.get(type)?.delete(listener) }
-  emit(type: EventType, event: Event = {}) {
-    if (type === 'open') this.readyState = 1
-    if (type === 'close') this.readyState = 3
-    for (const listener of [...this.listeners.get(type) ?? []]) listener(event)
-  }
-  send(data: string) {
-    this.sent.push(data)
-    if (this.autoPong && data === 'ping') this.emit('message', { data: 'pong' })
-  }
-  close() { if (this.readyState !== 3) this.emit('close') }
 }
 const last = () => Socket.instances.at(-1)!
 
@@ -54,20 +35,11 @@ type Call = { name: string; at: number; args: unknown[] }
  */
 function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComputer?: true; autoUpdate?: { install(version: string): Promise<void>; latest?(): Promise<string | undefined> }; runs?: string[] } = {}) {
   const calls: Call[] = []
-  const base: ServerLink = {
-    ...new MemoryServer('device-1').link(),
-    deviceGateway: async () => ({ url: 'wss://fixture.invalid', protocol: `mikka-ticket-1-${'0'.repeat(64)}` }),
-    fetchCommands: async () => [],
-    ackCommands: async () => {},
-    report: async () => ({}),
-    listRepos: async () => [],
-    pendingRuns: async () => [],
-    ...overrides,
-  }
+  const base = { ...new MemoryServer('device-1').link(), ...overrides }
   const link = new Proxy(base, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
-      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'invalidateRunControls' || key === 'onUpgradeRequired') return value
+      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'onUpgradeRequired') return value
       return (...args: unknown[]) => { calls.push({ name: String(key), at: Date.now(), args }); return value.apply(target, args) }
     },
   }) as ServerLink
@@ -85,7 +57,8 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   Reflect.set(daemon, 'supervisor', supervisor)
   Reflect.set(daemon, 'outbox', { pending: () => 0, flushAll: async () => {}, close: async () => {} })
   Reflect.set(daemon, 'worktrees', { diskUsage: async () => 0, cachedDiskUsage: () => 0 })
-  Reflect.set(daemon, 'runnerReport', async () => undefined)
+  const inventory = { harnesses: [] as protocol.HarnessInfo[], refresh: () => undefined }
+  Reflect.set(daemon, 'inventory', inventory)
   Reflect.set(daemon, 'saveDevice', function (this: Daemon, patch: object) { Reflect.set(this, 'device', { ...Reflect.get(this, 'device'), ...patch }) })
   Reflect.set(daemon, 'pruneWorktrees', async () => {})
   Reflect.set(daemon, 'swept', true)
@@ -99,7 +72,7 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   daemons.push(daemon)
   const start = () => Reflect.get(daemon, 'startSession').call(daemon)
   const named = (name: string) => calls.filter(call => call.name === name)
-  return { daemon, calls, named, supervisor, start, link }
+  return { daemon, calls, named, supervisor, start, link, inventory }
 }
 
 beforeEach(() => {
@@ -134,7 +107,7 @@ it('sends the session header on every request, including the ones the daemon sen
   const seen: { path: string; header: string | null }[] = []
   const link = new HttpServerLink('https://mikka.example.test/mikka', (async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input))
-    seen.push({ path: url.pathname, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
+    seen.push({ path: url.pathname + url.search, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
     const body = url.pathname.endsWith('/register') ? { deviceId: 'device-1', workspaceId: '10000000-0000-4000-8000-000000000002' }
       : url.pathname.endsWith('/report') ? {}
       : url.pathname.endsWith('/gateway') ? { url: 'wss://gateway.example.test/device', protocol: `mikka-ticket-1-${'a'.repeat(64)}` }
@@ -146,12 +119,13 @@ it('sends the session header on every request, including the ones the daemon sen
   await link.registerDevice('fixture', { name: 'host', hostname: 'host', platform: 'linux', arch: 'x64', daemonVersion: '0.0.1', protocolVersion: 1, harnesses: [] })
   await link.report('device-1', {})
   await link.deviceGateway('device-1')
-  await link.fetchCommands('device-1', 0)
+  await link.fetchCommands('device-1')
   await link.ackCommands('device-1', ['message-1'])
   await link.listRepos('device-1')
   await link.pendingRuns('device-1')
   await link.updateRun('run-1', { state: 'running' })
   expect(seen.length).toBe(8)
+  expect(seen.map(request => request.path)).toContain('/mikka/v1/devices/device-1/commands?wait=0')
   expect(seen.every(request => request.header === String(protocol.DEVICE_SESSION_VERSION))).toBe(true)
 })
 
@@ -218,26 +192,6 @@ it('coalesces a work burst into one additional serial read and closes the socket
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('invalidates run authority at once on a push even while the read is pending; a pong is not a push', async () => {
-  const socket = new Socket()
-  const abort = new AbortController()
-  let release = () => {}
-  const onWork = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve })).mockResolvedValue(undefined)
-  const onWorkAvailable = vi.fn()
-  const done = runDeviceGateway(socket, { signal: abort.signal, onWork, onWorkAvailable })
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWorkAvailable).toHaveBeenCalledTimes(1)
-  socket.emit('message', { data: 'work' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  socket.emit('message', { data: 'pong' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  release()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWork).toHaveBeenCalledTimes(2)
-  abort.abort()
-  await done
-})
-
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
   const { start, calls, supervisor } = sessionDaemon()
   start()
@@ -252,21 +206,25 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
   expect(supervisor.check.mock.calls.length).toBeGreaterThanOrEqual(700)
 })
 
-it('a push reads again; the report goes out once per open and then only when something changed', async () => {
-  const { start, daemon, named } = sessionDaemon()
+it('only work triggers a new read, and reports go out on open and on changes', async () => {
+  const { start, inventory, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
+  last().emit('message', { data: 'pong' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(named('fetchCommands')).toHaveLength(1)
   last().emit('message', { data: 'work' })
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
   expect(named('report').length).toBe(1)
-  Reflect.set(daemon, 'harnesses', [{ harness: 'codex', installed: true, version: '1.0.0' }])
+  inventory.harnesses = [{ harness: 'codex', installed: true, version: '1.0.0' }]
   last().emit('message', { data: 'work' })
   await vi.advanceTimersByTimeAsync(0)
   expect(named('report').length).toBe(2)
   expect(named('report')[1]!.args[1]).toMatchObject({ harnesses: [{ harness: 'codex' }] })
   last().emit('close')
   await vi.advanceTimersByTimeAsync(500)
+  expect(named('fetchCommands')).toHaveLength(4)
   expect(named('report').length).toBe(3) // once after the new socket opened
 })
 
@@ -446,7 +404,7 @@ it('a device removed while connected asks its report once when the commands read
   const { start, daemon } = sessionDaemon({
     // Nothing changed on the device, so the push itself sends no report.
     report: async (_id, sent) => { reports.push(sent); return removed ? { deviceCommands: [command] } : {} },
-    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return [] },
+    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return { commands: [] } },
   })
   start()
   await vi.advanceTimersByTimeAsync(0)
@@ -464,7 +422,7 @@ it('a device removed while connected asks its report once when the commands read
 
 it('a refused commands read with no uninstall waiting signs the device out', async () => {
   let refused = false
-  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return [] } })
+  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return { commands: [] } } })
   start()
   await vi.advanceTimersByTimeAsync(0)
   refused = true

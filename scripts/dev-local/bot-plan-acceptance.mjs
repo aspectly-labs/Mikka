@@ -1,16 +1,18 @@
+import { setupLocalAccount } from './setup.mjs'
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { observeEveSession, submitEveMessage } from '../acceptance/eve-session.mjs'
 import { signInternalEveAuthorization } from '../../lib/eve/host-authorization.mjs'
 import { decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 
-export async function verifyBotPlan({ account, json, query, until, signal, progress, runId, origin, assertModel }) {
+export async function verifyBotPlan({ runtime, account, query, until, signal, progress, runId, origin }) {
   const item = 'item12-bot-plan'
-  const named = await json('/api/mobile/bots', { name: `Plan Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' })
-  assert.ok((await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })).ok)
+  const named = await accountRpc(account, 'bots.createBot', [{ name: `Plan Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
+  await setupLocalAccount(runtime, account, signal)
   for (const bot of [null, named.id]) {
-    const menu = await json(`/api/mobile/model${bot ? '?bot=' + bot : ''}`)
-    assertModel(menu.current?.modelId)
+    const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [bot], signal)
+    assert.ok(menu.current?.available && menu.current.modelId)
   }
   const sourceEvent = submission => until(async () => (await query(
     `SELECT e.id, e.payload, s.session_id, s.turn_id FROM coordinator_events e

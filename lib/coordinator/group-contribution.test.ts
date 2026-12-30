@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createGroupJudgment } from './group-judgment'
-import { runGroupRounds, GroupJudgmentPendingError } from './group-turns'
+import { runGroupRounds } from './group-turn-rounds'
+import { GroupJudgmentPendingError } from './group-correction'
 import { mentionRoute, UnknownMentionError, type GroupMessage } from './group-routing'
 import { groupBotCatalog } from './group-member-catalog'
 import type { DecisionExecution, invokeDecision } from './decide'
@@ -42,6 +43,11 @@ test('one relevant responder generates once; a second needs incremental contribu
   assert.deepEqual(calls,[a]);assert.deepEqual(published,[a]);assert.deepEqual(seen,[b])
   const single=await createGroupJudgment(routeAnswers('reply',[a,b])).route({text:'one question',mentions:[]},members,null,[])
   assert.deepEqual(single.responders,[a]);assert.equal(single.decisions?.length,2)
+  await assert.rejects(
+    createGroupJudgment(routeAnswers('reply', [a, a], { contributions: 'independent' }))
+      .route({ text: 'two perspectives', mentions: [] }, members, null, []),
+    { decisionFailure: 'choice_outside_contract' },
+  )
 })
 
 test('explicit mentions remain restricted; a foreign ID fails before decision or execution',async()=>{

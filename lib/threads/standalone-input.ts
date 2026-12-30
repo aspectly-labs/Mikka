@@ -30,7 +30,8 @@ export type StandaloneAdmission = {
   message: string
   environmentId: string | null
   machine: TaskDestination
-  model?: StartThreadInput['model']
   repositoryKey?: string
-  sourceRun?: typeof agentRuns.$inferSelect
-}
+} & (
+  | { model?: StartThreadInput['model']; sourceRun?: never }
+  | { sourceRun: typeof agentRuns.$inferSelect; model?: never }
+)

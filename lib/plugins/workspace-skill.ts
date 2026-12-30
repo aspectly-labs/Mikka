@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { lockSkillPublishingPolicy, readRuntimeSettings } from '@/lib/settings/runtime'
 import { PluginError } from './contracts'
 import { skillDescription } from './skill-metadata'
-import { assertOrganizationResourceShare, organizationResourceAllowed, workspaceResourcePolicy } from '@/lib/governance/resource-access'
+import { GovernanceError } from '@/lib/governance/errors'
+import { organizationSkillAllowed, workspaceResourcePolicy } from '@/lib/governance/resource-access'
 
 type Query = Pick<Pool | PoolClient, 'query'>
 type Workspace = { id: string; kind: 'personal' | 'team'; name: string }
@@ -31,9 +32,7 @@ async function workspaceMember(query: Query, userId: string, workspaceId: string
   return row
 }
 
-/** Explicit owner grants over personal Skills, mirroring MCP workspace shares:
- * a personal workspace has nothing to share to, and a member sees only public
- * metadata (never the body) of someone else's shared Skill. */
+/** A member sees only public metadata of another member's shared Skill. */
 export class WorkspaceSkillStore {
   constructor(readonly pool: Pool, readonly membership?: Query) {}
 
@@ -57,7 +56,7 @@ export class WorkspaceSkillStore {
       ORDER BY (s.user_id=$1) DESC,s.created_at,s.id`, [userId, workspaceId, workspace.kind === 'team'])
     const names = await this.activeNames(workspaceId, [userId, ...rows.map(row => row.ownerId)])
     const members = await this.members()
-    const allowed = await Promise.all(rows.map(row => row.ownerId === userId ? true : organizationResourceAllowed(workspaceId, 'skill', row.id, row.ownerId, members)))
+    const allowed = await Promise.all(rows.map(row => row.ownerId === userId ? true : organizationSkillAllowed(workspaceId, row.id, row.ownerId, members)))
     const policy = await workspaceResourcePolicy(workspaceId, members)
     const { skillPublishingPolicy: publishing } = await readRuntimeSettings(this.pool, ['skillPublishingPolicy'], { userId, workspaceId })
     const skills = rows.filter((row, index) => row.ownerId === userId || (allowed[index] && names.has(row.ownerId))).map(row => ({
@@ -79,11 +78,10 @@ export class WorkspaceSkillStore {
       if (parsed.shared) {
         const policy = await lockSkillPublishingPolicy(client, { userId, workspaceId: parsed.workspaceId })
         if (policy.value !== 'open') throw new PluginError(policy.value === 'review' ? 'skillReviewRequired' : 'skillPublishingDisabled', 403)
-      }
-      if (parsed.shared) await assertOrganizationResourceShare(parsed.workspaceId, 'skill', parsed.skillId, userId, await this.members())
-      if (parsed.shared) await client.query(`INSERT INTO personal_skill_workspace_shares(id,skill_id,workspace_id)
-        VALUES($1,$2,$3) ON CONFLICT(skill_id,workspace_id) DO NOTHING`, [randomUUID(), parsed.skillId, parsed.workspaceId])
-      else await client.query('DELETE FROM personal_skill_workspace_shares WHERE skill_id=$1 AND workspace_id=$2', [parsed.skillId, parsed.workspaceId])
+        if (!await organizationSkillAllowed(parsed.workspaceId, parsed.skillId, userId, await this.members())) throw new GovernanceError('access_denied')
+        await client.query(`INSERT INTO personal_skill_workspace_shares(id,skill_id,workspace_id)
+          VALUES($1,$2,$3) ON CONFLICT(skill_id,workspace_id) DO NOTHING`, [randomUUID(), parsed.skillId, parsed.workspaceId])
+      } else await client.query('DELETE FROM personal_skill_workspace_shares WHERE skill_id=$1 AND workspace_id=$2', [parsed.skillId, parsed.workspaceId])
       // Membership lives in a separate database. Recheck after lock waits;
       // every Profile save, dispatch and claim checks it again live.
       await this.workspace(userId, parsed.workspaceId)

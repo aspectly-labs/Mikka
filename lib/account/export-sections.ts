@@ -1,74 +1,18 @@
 import 'server-only'
-import type { Pool } from 'pg'
 import { readBoundedWorkspace } from '@/lib/workspace-read-budget'
-import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportThreadMessages,
   scopedAccountExportThreads,
   type ExportAuthorization,
+  type OwnedPaginator,
 } from '@/lib/tenant-data/export-readers'
-import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-files'
+import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
 
-export type ExportRow = Record<string, unknown>
+type ExportRow = Record<string, unknown>
 type ExportCursor = readonly unknown[]
-type KeysetSpec = { select: string; from: string; where: string; order: [string, string] | [string] }
 
 const encoder = new TextEncoder()
 export const encodeExport = (text: string) => encoder.encode(text)
-
-/**
- * Stable keyset pagination. The cursor never goes backwards, so rows inserted
- * or deleted while the export runs cannot duplicate or reorder output: a row
- * created mid-export may appear when its key passes the cursor, a deleted row
- * simply never does. Each page re-reads the tenant set.
- */
-async function* exportPages<T extends ExportRow>(
-  query: (cursor: ExportCursor | null) => Promise<T[]>,
-  cursorOf: (row: T) => ExportCursor,
-  signal: AbortSignal,
-  checkpoint?: () => Promise<void>,
-): AsyncGenerator<T> {
-  let cursor: ExportCursor | null = null
-  for (;;) {
-    signal.throwIfAborted()
-    await checkpoint?.()
-    const rows = await query(cursor)
-    await checkpoint?.()
-    for (const row of rows) yield row
-    if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
-    cursor = cursorOf(rows[rows.length - 1]!)
-  }
-}
-
-/** Assemble one keyset page. $1 is the user, $2 the tenant ids, then cursor values. */
-function keysetText(spec: KeysetSpec, cursor: ExportCursor | null, firstCursorParam: number): { text: string; cursorValues: unknown[] } {
-  let text = `SELECT ${spec.select} FROM ${spec.from} WHERE ${spec.where}`
-  const cursorValues: unknown[] = []
-  if (cursor) {
-    const [first, second] = spec.order
-    text += second
-      ? ` AND (${first},${second}) > (($${firstCursorParam}),($${firstCursorParam + 1}))`
-      : ` AND ${first} > ($${firstCursorParam})`
-    cursorValues.push(...cursor)
-  }
-  text += ` ORDER BY ${spec.order.join(',')} LIMIT ${ACCOUNT_EXPORT_PAGE_SIZE}`
-  return { text, cursorValues }
-}
-
-export type OwnedPaginator = (spec: KeysetSpec, cursorOf: (row: ExportRow) => ExportCursor) => AsyncGenerator<ExportRow>
-
-export function createOwnedPaginator(
-  userId: string,
-  rows: (text: string, values: unknown[]) => Promise<ExportRow[]>,
-  signal: AbortSignal,
-  checkpoint: () => Promise<void>,
-): OwnedPaginator {
-  return (spec, cursorOf) =>
-    exportPages<ExportRow>(async cursor => {
-      const query = keysetText(spec, cursor, 2)
-      return rows(query.text, [userId, ...query.cursorValues])
-    }, cursorOf, signal, checkpoint)
-}
 
 async function* streamArrayItems(source: AsyncGenerator<ExportRow>, omit: readonly string[] = []) {
   let first = true
@@ -111,23 +55,19 @@ export async function* streamWorkspacesSection(
   yield* streamJsonSection('workspaces', workspacePages(), ['workspaceId'])
 }
 
-export async function* streamThreadsSection(
-  scope: TenantScope,
-  database: Pool,
-  authorization: ExportAuthorization,
-) {
+export async function* streamThreadsSection(authorization: ExportAuthorization) {
   // Threads with their messages nested, exactly like the v1 shape: one thread
   // at a time, its own messages keyset-paginated inside it.
   yield encodeExport(',"threads":[')
   let firstThread = true
-  const threads = scopedAccountExportThreads(scope, database, authorization)
+  const threads = scopedAccountExportThreads(authorization)
   for await (const tenantThread of threads) {
     if (!firstThread) yield encodeExport(',')
     firstThread = false
     const { workspaceId: threadTenant, ...thread } = tenantThread
     yield encodeExport(`${JSON.stringify(thread).slice(0, -1)},"messages":[`)
     let firstMessage = true
-    const messages = scopedAccountExportThreadMessages(scope, database, authorization, { id: tenantThread.id as string, workspaceId: threadTenant as string })
+    const messages = scopedAccountExportThreadMessages(authorization, { id: tenantThread.id as string, workspaceId: threadTenant as string })
     for await (const message of messages) {
       if (!firstMessage) yield encodeExport(',')
       firstMessage = false
@@ -139,8 +79,7 @@ export async function* streamThreadsSection(
 }
 
 export async function* streamConnectionsSection(
-  userId: string,
-  rows: (text: string, values: unknown[]) => Promise<ExportRow[]>,
+  { userId, read: rows }: ExportAuthorization,
   owned: OwnedPaginator,
 ) {
   // The connections object, streamed entry by entry in the v1 key order.

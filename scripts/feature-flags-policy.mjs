@@ -32,7 +32,7 @@ import ts from 'typescript'
  * constant itself. Keep in step with `FlagKey` in lib/feature-flags.ts.
  */
 export const FLAG_REGISTRIES = {
-  'lib/feature-flags.ts': { upcomingFeatures: 'key', gatedFeatures: 'key', releaseFlags: 'names', taskProviderFlag: 'value', ownerClickAnalyticsFlag: 'value', proactiveFeatures: 'values', killSwitches: 'values' },
+  'lib/feature-flags.ts': { upcomingFeatures: 'key', gatedFeatures: 'key', releaseFlags: 'names', taskProviderFlag: 'value', proactiveFeatures: 'values', killSwitches: 'values' },
   'lib/deployment-switches.ts': { DEPLOYMENT_SWITCHES: 'flag', PERSON_SWITCHES: 'flag' },
   'lib/runtime-config/schema.ts': { RUNTIME_CONFIG_DEFINITIONS: 'flag' },
   'lib/subscription-routes.ts': { SUBSCRIPTION_ROUTE_FLAGS: 'values' },
@@ -58,7 +58,6 @@ export const DIRECT_FLAG_METHODS = new Set([
 /** Where the SDK's flag methods may be called, and why. */
 export const DIRECT_FLAG_OWNERS = {
   'lib/posthog-server.ts': 'the server wrapper; serverFlagEnabled takes a FlagKey',
-  'packages/protocol/src/analytics-client.ts': 'reads only FeatureFlag (packages/protocol/src/flags.ts), its own closed list',
 }
 
 export const MAX_RELEASE_DAYS = 60

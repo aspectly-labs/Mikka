@@ -64,6 +64,10 @@ export class RetainedTaskMachineUnavailable extends ComputerError {
   constructor() { super(503, 'Retained task machine unavailable') }
 }
 
+export class FactoryHandoffClosed extends ComputerError {
+  constructor(readonly retryAt?: number) { super(409, 'Factory handoff is no longer available') }
+}
+
 /** A different Run of this Task holds the machine, not another worker for this Run. */
 export class TaskMachineOccupied extends ComputerError {
   constructor() { super(409, 'Thread provisioning in progress') }
@@ -167,20 +171,6 @@ export const THREAD_MACHINE_SQL = {
   lockQueuedStopRun: `SELECT r.*,b."botId" AS "runtimeBotId"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r`,
-  adoptBusyCheck: `SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-      WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=$1 AND m."workspaceId"=$2 AND m."issueId"=$3 AND m."runId"<>$4 AND m.state='paused'
-        AND m."sandboxId" IS NOT NULL AND (m."workerLeaseUntil">now() OR r.status NOT IN ('succeeded','failed','stopped','cancelled')
-          OR ${unconfirmedNativeExitSql})
-        AND repo."repoPath"=$5 AND repo."remoteUrl" IS NOT DISTINCT FROM $6
-        AND ($7::text IS NULL OR m."templateKind"=$7 OR (m."templateKind" IS NULL AND m."snapshotId"=$7)) LIMIT 1`,
-  handoffPlacement: `SELECT source."repoPath" AS "sourcePath",source."remoteUrl" AS "sourceRemote",
-      target."repoPath" AS "targetPath",target."remoteUrl" AS "targetRemote",COALESCE(n."agentDefinition"->>'harness',a.harness) AS harness,
-      n."agentDefinition" AS "agentDefinition",n."threadRelation"
-      FROM agent_runs n JOIN agents a ON a.id=n."agentId" AND a."userId"=n."userId"
-      JOIN device_repos target ON target.id=n."deviceRepoId" AND target."userId"=n."userId"
-      JOIN device_repos source ON source.id=$3 AND source."userId"=n."userId"
-      WHERE n.id=$1 AND n."userId"=$2`,
   lockParkRun: 'SELECT status,"leaseExpiresAt","stopRequestedAt","stopReason","startedAt","sessionId","deviceTokenId","pauseReason",report,"agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
   activeReviewHold: `SELECT max(s."expiresAt") AS until FROM coding_review_sessions s
         JOIN issues i ON i.id=s."taskId" WHERE s."runId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3
@@ -222,7 +212,6 @@ export const THREAD_MACHINE_SQL = {
   ensureLookupRun: `SELECT r.* FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"`,
-  taskOwnerIssue: 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2',
   provisionRun: (refreshRuntime: boolean) => `SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"
@@ -275,11 +264,6 @@ export const THREAD_MACHINE_SQL = {
         WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`,
 } as const
 
-export function buildBootstrapPublishCommand(handoff: string) {
-    const publish = `install -o user -g user -m 600 ${handoff} /home/user/.mikka/bootstrap.next && install -o user -g user -m 600 ${handoff}.run /home/user/.mikka/initial-run.next && mv /home/user/.mikka/initial-run.next /home/user/.mikka/initial-run.json && install -o user -g user -m 600 ${handoff}.claude /home/user/.mikka/anonymous-claude.next && mv /home/user/.mikka/anonymous-claude.next /home/user/.mikka/anonymous-claude.json && install -o user -g user -m 600 ${handoff}.codex /home/user/.mikka/anonymous-codex.next && mv /home/user/.mikka/anonymous-codex.next /home/user/.mikka/anonymous-codex.json && mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json && unlink ${handoff} && unlink ${handoff}.run && unlink ${handoff}.claude && unlink ${handoff}.codex`
-    return publish
-}
-
 /** Register only while this provisioning lease still owns a non-ended row. */
 export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, operationId: string, stagePortableWorkspace = false) {
   const recorded = await attachThreadSandbox(pool, runId, sandboxId, operationId, { leaseId, stagePortableWorkspace })
@@ -331,7 +315,7 @@ export async function threadMachineAction(
   if (action === 'refresh_runtime') return ensureThreadMachine(pool, actor, runId, threadMachineProvider, threadDesktop, true)
   if (action === 'resume') return ensureThreadMachine(pool, actor, runId)
   if (!machine.sandboxId) throw new ComputerError(409, 'Thread machine has not started')
-  await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, {
+  await parkThreadMachine(pool, actor, runId, undefined, undefined, {
     ...expectedFence,
     epoch: expectedFence?.epoch ?? machine.epoch,
     sandboxId: expectedFence?.sandboxId ?? machine.sandboxId,

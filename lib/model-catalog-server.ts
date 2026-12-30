@@ -1,52 +1,54 @@
 import 'server-only'
 import { causeFields, CodedError } from '@mikka/protocol/coded-error'
+import { z } from 'zod'
 import { gatewayLiteLlm } from './model-gateway/config'
-import { CATALOG_SNAPSHOT, FEATURED_MODELS, parseGatewayModel, type CatalogModel } from './model-catalog'
+import { isCatalogId, parseGatewayModel, type CatalogModel } from './model-catalog'
+import { COORDINATOR_MODEL, TITLE_MODEL } from './coordinator/model'
+import { DECISION_MODEL } from './coordinator/decision'
+import { WRITE_PLANNING_MODEL } from './operations/write-planning-model'
 
-const CATALOG_PATH = '/v1/mikka/catalog'
-const TTL_MS = 24 * 60 * 60 * 1000
-const FAILED_RETRY_MS = 10 * 60 * 1000
+const assignments = z.object({
+  revision: z.string().regex(/^[0-9a-f]{64}$/),
+  roles: z.partialRecord(z.enum([COORDINATOR_MODEL, TITLE_MODEL, WRITE_PLANNING_MODEL, DECISION_MODEL]), z.string().refine(isCatalogId)),
+})
+let pending: ReturnType<typeof read> | undefined
 
-let cached: { at: number; models: CatalogModel[]; live: boolean } | null = null
-let pending: Promise<CatalogModel[]> | null = null
-
-/**
- * The catalogue Mikka 额度 can run: the Gateway's language models with tool
- * use, featured ones first. Read on demand and kept for a day; when the
- * Gateway cannot be reached the featured snapshot stands in (a failed read is
- * retried after ten minutes, on the next request that needs it).
- */
-export async function modelCatalog(fetcher: typeof fetch = fetch, now = Date.now()): Promise<CatalogModel[]> {
-  if (cached && now - cached.at < (cached.live ? TTL_MS : FAILED_RETRY_MS)) return cached.models
-  return pending ??= read(fetcher, now).finally(() => { pending = null })
+/** Concurrent readers can share a request. Only the Gateway can offer a model or a price. */
+function catalog(fetcher: typeof fetch) {
+  return pending ??= read(fetcher).finally(() => { pending = undefined })
 }
 
-async function read(fetcher: typeof fetch, now: number): Promise<CatalogModel[]> {
+export async function modelCatalog(fetcher: typeof fetch = fetch): Promise<CatalogModel[]> {
+  return (await catalog(fetcher))?.models ?? []
+}
+
+export async function modelQuote(label: string) {
+  const snapshot = await catalog(fetch)
+  if (!snapshot) return
+  const id = snapshot.roles.get(label)
+  const model = snapshot.models.find(item => item.id === (id ?? label))
+  if (model?.pricing) return { model, roleSelector: id && label + '@' + snapshot.revision }
+}
+
+async function read(fetcher: typeof fetch) {
+  const config = gatewayLiteLlm()
+  if (!config) return
   try {
-    const config = gatewayLiteLlm()
-    if (!config) throw new CodedError('litellm_not_configured')
-    const response = await fetcher(config.url + CATALOG_PATH, {
-      signal: AbortSignal.timeout(5000),
+    const response = await fetcher(config.url + '/v1/mikka/catalog', {
+      // Paid quotes and the picker share this read. Allow the converter its 50-second cold start.
+      signal: AbortSignal.timeout(60_000),
       headers: { accept: 'application/json', authorization: 'Bearer ' + config.masterKey },
       redirect: 'error',
+      cache: 'no-store',
     })
     if (!response.ok) throw new CodedError(`gateway_models_${response.status}`)
-    const body = await response.json() as { data?: unknown[] }
-    const models = (Array.isArray(body.data) ? body.data : []).map(parseGatewayModel).filter((model): model is CatalogModel => model !== null)
-    if (!models.length) throw new CodedError('gateway_models_empty')
-    cached = { at: now, models: featuredFirst(models), live: true }
+    const body = await response.json() as { data: Array<{ id?: unknown } | null> }
+    // An unpriced or unusable second row still makes the allocation ambiguous.
+    const groups = Map.groupBy(body.data, item => item?.id)
+    const models = Array.from(groups.values()).flatMap(rows => rows.length === 1 ? parseGatewayModel(rows[0]) ?? [] : [])
+    const mapping = assignments.safeParse(body).data
+    return { models, roles: new Map(Object.entries(mapping?.roles ?? {})), revision: mapping?.revision }
   } catch (error) {
     console.warn('model catalog read failed', { causes: causeFields(error) })
-    cached = { at: now, models: [...(cached?.live ? cached.models : CATALOG_SNAPSHOT)], live: false }
   }
-  return cached.models
 }
-
-function featuredFirst(models: CatalogModel[]): CatalogModel[] {
-  const rank = new Map<string, number>(FEATURED_MODELS.map((id, at) => [id, at]))
-  return models.map((model, at) => ({ model, at })).sort((a, b) =>
-    (rank.get(a.model.id) ?? Infinity) - (rank.get(b.model.id) ?? Infinity) || a.at - b.at).map(({ model }) => model)
-}
-
-/** Tests only: forget the cached read. */
-export function resetModelCatalogForTests() { cached = null; pending = null }

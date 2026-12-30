@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 let currentActor: { id: string; workspaceId?: string } | null = null
 mock.module('@/lib/auth', {
@@ -419,6 +419,16 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
     assert.equal(patched.verifyCommand, 'pnpm check:migrations')
     assert.equal(patched.localPath, '/Users/alice/src/mikka')
 
+    // PATCH by key cannot fill a missing clone URL or create a repository.
+    await pool.query('UPDATE device_repos SET "remoteUrl"=NULL WHERE id=$1', [created.id])
+    const ssh = 'git@github.com:aspectly-labs/Mikka.git'
+    const byKey = await deviceReposRoute.PATCH(jsonReq(url, 'PATCH', { repository: ssh, localPath: null }), repoCtx(boundDeviceA))
+    assert.deepEqual(await byKey.json(), { ...patched, remoteUrl: null, localPath: null })
+    const restored = await deviceReposRoute.PUT(jsonReq(url, 'PUT', { repository: ssh }), repoCtx(boundDeviceA))
+    assert.deepEqual(await restored.json(), { ...patched, remoteUrl: ssh, localPath: null })
+    const alias = await deviceReposRoute.PUT(jsonReq(url, 'PUT', { repoKey: created.repoKey }), repoCtx(boundDeviceA))
+    assert.deepEqual(await alias.json(), { ...patched, remoteUrl: ssh, localPath: null })
+
     const listRes = await deviceReposRoute.GET(jsonReq(url), repoCtx(boundDeviceA))
     assert.equal(listRes.status, 200)
     const listed = await listRes.json()
@@ -447,6 +457,9 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
       id: created.id,
       repoKey: 'v2/github.com/aspectly-labs/mikka',
     })
+    const missing = await deviceReposRoute.PATCH(jsonReq(url, 'PATCH', { repoKey: created.repoKey, baseBranch: null }), repoCtx(boundDeviceA))
+    assert.equal(missing.status, 404)
+    assert.deepEqual(await missing.json(), { error: 'repoNotFound' })
   })
 
   await t.test('billing settings expose stripe_portal receipt ownership, persist disabled auto-recharge limits, refuse enabled=true with provider_unsupported and reject non-owners/non-admins', async () => {
@@ -694,10 +707,10 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
   })
 
   await t.test('governance usage JSON and CSV support groupBy=environment and reject non-admin/cross-workspace callers', async () => {
-    await provisionWorkspacePlan(
-      pool,
+    await provisionPlan(
+      pool, 'workspace',
       { workspaceId: workspaceA.id, plan: 'pro', expectedPlan: 'free', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'wsg-fixture' },
-      { mode: 'cloud', apply: true },
+      { apply: true },
     )
     const envProd = randomUUID()
     const envStaging = randomUUID()
@@ -778,77 +791,5 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
     const defaultCsv = await (await callUsage('?from=2026-11-15&to=2026-11-15&format=csv')).text()
     assert.ok(!defaultCsv.includes('environmentId'))
     assert.ok(!defaultCsv.includes('environmentName'))
-  })
-
-  await t.test('Desktop RPC actions enforce the same owner, admin and provider_unsupported contracts end to end', async () => {
-    const [{ desktopActions }, { withDesktopSession }, { createRequestScope, runRequestScope }] = await Promise.all([
-      import('../lib/desktop-rpc/registry'),
-      import('../lib/desktop-rpc/session'),
-      import('../apps/api/src/context'),
-    ])
-    const invokeAs = <T>(userId: string, name: keyof typeof desktopActions, args: unknown[]) => {
-      currentActor = { id: userId }
-      return runRequestScope(
-        createRequestScope(new Request('https://mikka.test/api/desktop/rpc')),
-        () => withDesktopSession(
-          { user: { id: userId, name: userId, email: `${userId}@example.invalid` }, session: { id: 'rpc-fixture' } },
-          () => desktopActions[name].invoke(desktopActions[name].args.parse(args) as never[]),
-        ),
-      ) as Promise<T>
-    }
-
-    // Foreign admin rejected via RPC on personalDeviceA
-    const deniedPolicy = await invokeAs<{ error?: string }>(foreignAdmin, 'devices.updatePolicy', [
-      personalDeviceA,
-      { schedulingEnabled: false },
-      workspaceUnbound.id,
-    ])
-    assert.equal(deniedPolicy.error, 'workspaceAccessDenied')
-
-    // Owner updates policy & repositories via RPC
-    const updatedPolicy = await invokeAs<{ schedulingEnabled: boolean; computerUseEnabled: boolean; source: string }>(
-      userA,
-      'devices.updatePolicy',
-      [personalDeviceA, { schedulingEnabled: true, computerUseEnabled: true }],
-    )
-    assert.equal(updatedPolicy.source, 'device')
-    assert.equal(updatedPolicy.computerUseEnabled, true)
-
-    const repoCreated = await invokeAs<{ id: string; repoKey: string }>(userA, 'devices.upsertRepository', [
-      personalDeviceA,
-      { repository: 'aspectly-labs/Mikka', baseBranch: 'main' },
-    ])
-    assert.equal(repoCreated.repoKey, 'v2/github.com/aspectly-labs/mikka')
-    const deniedRepo = await invokeAs<{ error?: string }>(memberA, 'devices.listRepositories', [personalDeviceA])
-    assert.equal(deniedRepo.error, 'workspaceAccessDenied')
-    const deletedRepo = await invokeAs<{ deleted: boolean }>(userA, 'devices.deleteRepository', [
-      personalDeviceA,
-      { id: repoCreated.id },
-    ])
-    assert.equal(deletedRepo.deleted, true)
-
-    // Billing & Ops Metrics via RPC
-    const billingSettings = await invokeAs<{ receiptsManagedBy: string; source: string }>(
-      userA,
-      'billing.getBillingSettings',
-      [workspaceA.id],
-    )
-    assert.equal(billingSettings.receiptsManagedBy, 'stripe_portal')
-    assert.equal(billingSettings.source, 'provider')
-    const rechargeUnsupported = await invokeAs<{ error?: string }>(userA, 'billing.saveAutoRechargePolicy', [
-      { enabled: true, consent: true, expectedRevision: 1, thresholdPoints: 200, amountPoints: 2500, monthlyCapPoints: 5000 },
-      workspaceA.id,
-    ])
-    assert.equal(rechargeUnsupported.error, 'billingAutoRechargeUnavailable')
-
-    const deniedMetrics = await invokeAs<{ error?: string }>(memberA, 'ops-metrics.getWorkspaceOpsMetrics', [workspaceA.id])
-    assert.equal(deniedMetrics.error, 'workspaceAccessDenied')
-    const allowedMetrics = await invokeAs<{ workspaceId: string; channels: { onlineDevices: number } }>(
-      userA,
-      'ops-metrics.getWorkspaceOpsMetrics',
-      [workspaceA.id],
-    )
-    assert.equal(allowedMetrics.workspaceId, workspaceA.id)
-    assert.equal(allowedMetrics.channels.onlineDevices, 1)
   })
 })

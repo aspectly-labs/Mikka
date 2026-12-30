@@ -27,12 +27,9 @@ test('computer events authorize real sessions and read bounded owner/workspace p
     fresh.readFreshSessionsInScope(auth.api)
     // Only inject the isolated dependencies. Session verification, signed cache
     // cookies, membership SQL and event reads all use their real implementations.
-    mocks.push(mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth } }))
+    mocks.push(mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: auth.api.getSession } }))
     mocks.push(mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: database } }))
     mocks.push(mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { workspacePool: database } }))
-    mocks.push(mock.module(new URL('../request-log.ts', import.meta.url).href, {
-      namedExports: { noteLogRpcAction: () => {}, withRequestLog: (_name: string, route: (request: Request) => Promise<Response>) => route },
-    }))
     const { GET } = await import('../../app/api/computer/events/route')
 
     const register = async (name: string) => {
@@ -127,6 +124,8 @@ test('computer events authorize real sessions and read bounded owner/workspace p
     await t.test('100-row pages resume exclusively after the last visible event without losing global-sequence gaps', async () => {
       const first = await page(await request(alice))
       assert.deepEqual(first, { events: expected.slice(0, 100), cursor: expected[99].id, hasMore: true })
+      const exact = await page(await request(alice, workspaceId, expected[2].id))
+      assert.deepEqual(exact, { events: expected.slice(3), cursor: expected[102].id, hasMore: false })
       const second = await page(await request(alice, workspaceId, first.cursor))
       assert.deepEqual(second, { events: expected.slice(100), cursor: expected[102].id, hasMore: false })
       assert.deepEqual(await page(await request(alice, workspaceId, second.cursor)), { events: [], cursor: second.cursor, hasMore: false })

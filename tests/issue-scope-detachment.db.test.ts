@@ -58,14 +58,10 @@ test('provider policy preserves task tenancy and independent membership gates on
   assert.match(migrated.stdout, /applied 20261029043637_personal_scope_detachment.sql/)
   }
   const pool = new Pool({ connectionString: connection, max: 5 })
-  const { changeIssueScopeLocally } = await import('../lib/issue-scope-store')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const { actAs } = await import('../lib/acting-user')
   const issueScopeActions = await import('../app/actions/issues')
-  const { saveIssue, previewIssuePersonalScope } = issueScopeActions
-  const { collectIssueEffects } = await import('../lib/issue-effects')
-  const setIssueScope = (input: Parameters<typeof issueScopeActions.setIssueScope>[0]) => collectIssueEffects([], () => issueScopeActions.setIssueScope(input))
-  const confirmIssuePersonalScope = (input: Parameters<typeof issueScopeActions.confirmIssuePersonalScope>[0]) => collectIssueEffects([], () => issueScopeActions.confirmIssuePersonalScope(input))
+  const { saveIssue } = issueScopeActions
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { RouteRequest } = await import('../lib/server-runtime/server')
   // Run the request scope and its after queue the way the API dispatcher does,
@@ -82,34 +78,22 @@ test('provider policy preserves task tenancy and independent membership gates on
   const { issueForUser } = await import('../lib/issue-access')
   const { readRun, queueRun, visibleRuns } = await import('../lib/agent-runs')
   const { issueRunToken, verifyRunToken } = await import('../lib/mcp/worker')
-  const { completeRunForDevice, dispatchCompletedIssue } = await import('../lib/run-completion')
   const { persistRunCompletion, prepareRunPublication, publishRunResult } = await import('../lib/run-publications')
   const { authorizedClaimResponse } = await import('../lib/run-claim-response')
   const { hashDeviceToken } = await import('../lib/device-link')
   const complete = await import('../app/v1/runs/[runId]/complete/route')
   const claim = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const { db } = await import('../lib/db')
+  const { admitWorkThread } = await import('../lib/threads/store')
   const owner = `scope-owner-${randomUUID()}`, member = `scope-member-${randomUUID()}`
   const workspace = randomUUID(), team = randomUUID(), sync = randomUUID(), device = randomUUID(), agent = randomUUID(), repo = randomUUID()
   const ownerDevice=randomUUID(),ownerAgent=randomUUID(),ownerRepo=randomUUID()
   const issue = randomUUID(), memberRun = randomUUID(), ownerRun = randomUUID()
   const fixtureIds: string[] = [issue]
   const noExternalFetch = globalThis.fetch
-  const originalFlagKey = process.env.MIKKA_PUBLIC_POSTHOG_KEY
-  const flagKey = `synthetic-scope-flag-${randomUUID()}`
-  process.env.MIKKA_PUBLIC_POSTHOG_KEY = flagKey
-  t.after(() => { if(originalFlagKey===undefined) delete process.env.MIKKA_PUBLIC_POSTHOG_KEY;else process.env.MIKKA_PUBLIC_POSTHOG_KEY=originalFlagKey })
   let rejectedExternalRequests = 0
-  let linearLoopbackOrigin: string | undefined
   globalThis.fetch = (async (input, init) => {
     const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-    // Keep the real feature gate and its parsing/cache. Only the external
-    // provider response is synthetic, so scope checks actually run when on.
-    if (target.href === 'https://us.i.posthog.com/flags?v=2') {
-      assert.equal(JSON.parse(String(init?.body)).api_key,flagKey)
-      return Response.json({errorsWhileComputingFlags:false,flags:{'mikka-linear-sync':{enabled:true}}})
-    }
-    if (target.origin === 'https://api.linear.app' && target.pathname === '/graphql' && linearLoopbackOrigin) return noExternalFetch(new URL('/graphql', linearLoopbackOrigin), init)
     if (target.hostname !== '127.0.0.1') { rejectedExternalRequests++; throw new Error('External network prohibited in scope acceptance') }
     return noExternalFetch(input, init)
   }) as typeof fetch
@@ -135,13 +119,12 @@ test('provider policy preserves task tenancy and independent membership gates on
   await pool.query('insert into device_repos (id,"deviceId","userId","repoPath","remoteUrl") values ($1,$2,$3,$4,$5)', [ownerRepo,ownerDevice,owner,remoteKey(ownerRemote),ownerRemote])
   const deviceToken = `synthetic-${randomUUID()}`
   await pool.query('insert into device_tokens (id,"userId","tokenHash") values ($1,$2,$3)', [randomUUID(),member,hashDeviceToken(deviceToken)])
-  const { loadIssueDocument, encodedIssueDocument } = await import('../lib/task-comments/issue-document')
+  const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
   async function seed(id: string, remoteId = id, linked = true) {
     if (!fixtureIds.includes(id)) fixtureIds.push(id)
     const content = id === issue ? mainDoc : doc
     await registeredTask(pool, owner, workspace, id, async tx => {
-      // These are explicit synthetic provider-origin rows. Keep every current
-      // tenant/target trigger enabled; real new imports are exercised below.
+      // Historical provider-origin rows preserve the real tenant and target checks.
       await tx.query("select set_config('mikka.linear_sync_source','linear',true)")
       await tx.query(`insert into issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState","linearSyncPolicy","scopeSetBy") values ($1,$2,'Synthetic scope task',$3,'todo','normal','workspace',$4,'bound','explicit','user')`,[id,owner,content,workspace])
       await tx.query(`insert into issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id) select $2,id,"userId",1,title,content,status,priority,'system','linear' from issues where id=$1`,[id,randomUUID()])
@@ -153,19 +136,19 @@ test('provider policy preserves task tenancy and independent membership gates on
     })
     if(linked) await pool.query('insert into linear_sync_outbox (id,"issueId","scopeVersion") values ($1,$2,1)',[randomUUID(),id])
   }
-  const localFlip = async (id: string, revision = 1) => {
-    const before=(await pool.query('select "workspaceId",scope,number from issues where id=$1',[id])).rows[0]
-    const result=await changeIssueScopeLocally(owner,{id,revision,scope:'personal'},{allowLinkedPersonal:true})
-    if('issue' in result && result.issue) {
-      assert.equal(result.issue.workspaceId,before.workspaceId,'provider settings cannot transfer a task')
-      assert.equal(result.issue.scope,before.scope,'the compatibility scope label is unchanged')
-      assert.equal(readIssueMetadata(result.issue.content).number,Number(before.number),'provider settings retain the task number')
-    }
-    return result
-  }
+  // Promotion also stops admitted runs. Isolate the provider generation for races
+  // that must keep the existing run, membership and task tenant intact.
+  const disableFixtureSync = (id: string, revision = 1) => pool.query<{ revision: number }>(
+    `UPDATE issues SET "linearSyncPolicy"='disabled',"linearSyncBlocked"=true,revision=revision+1
+     WHERE id=$1 AND "workspaceId"=$2 AND revision=$3 AND "linearSyncPolicy"='explicit' RETURNING revision`,
+    [id, workspace, revision],
+  )
   const setMembership = (userId: string,status: 'active' | 'suspended',workspaceId: string=workspace) => pool.query('update mikka_workspace_members set status=$3 where "workspaceId"=$1 and "userId"=$2',[workspaceId,userId,status])
   await seed(issue)
-  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,\'queued\',now()+interval \'1 minute\')', [id,user,issue,user===owner?ownerAgent:agent,user===owner?ownerDevice:device,user===owner?ownerRepo:repo])
+  const work = (ownerId: string, issueId: string) => admitWorkThread(db, {
+    ownerId, issueId, workspaceId: workspace, botId: null, environmentId: null,
+  })
+  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt",thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',now()+interval \'1 minute\',$7,$8)', [id,user,issue,user===owner?ownerAgent:agent,user===owner?ownerDevice:device,user===owner?ownerRepo:repo,await work(user,issue),workspace])
   await pool.query('update agent_runs set status=\'running\' where id=$1',[ownerRun])
   const memberToken = (await issueRunToken({id:memberRun,userId:member})).token
   const ownerToken = (await issueRunToken({id:ownerRun,userId:owner})).token
@@ -181,12 +164,10 @@ test('provider policy preserves task tenancy and independent membership gates on
     try { await check(`http://127.0.0.1:${(server.address() as {port:number}).port}`) }
     finally { await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())) }
   }
-  await scopeSubtest(t, 'context and stale classifier cannot publish a personal task without a user choice', async () => {
+  await scopeSubtest(t, 'a personal task cannot be published without a user choice', async () => {
     const id=randomUUID();fixtureIds.push(id)
     await registeredTask(pool, owner, workspace, id, client => client.query('insert into issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") values ($1,$2,\'Ship team work urgently\',$3,\'todo\',\'normal\',\'personal\',$4,\'bound\')',[id,owner,doc,workspace]))
     await pool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,team,workspace,owner])
-    const { judgeIssueScope }=await import('../lib/issue-scope-judge')
-    for (const context of ['Telegram','the Mikka app','ambiguous team conversation']) await judgeIssueScope(id,context)
     await assert.rejects(pool.query('update issues set scope=\'workspace\',"scopeConfidence"=0.99 where id=$1 and "scopeSetBy"=\'agent\'',[id]),(error:unknown)=>(error as {code:string}).code==='23514')
     assert.deepEqual((await pool.query('select scope,"scopeSetBy" from issues where id=$1',[id])).rows[0],{scope:'personal',scopeSetBy:'agent'})
     assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
@@ -194,36 +175,37 @@ test('provider policy preserves task tenancy and independent membership gates on
     assert.ok('issue' in await promoteExistingIssueForUser(owner,{requestId:randomUUID(),issueId:id,revision:1,teamId:team,expectedTeamId:team}))
     assert.deepEqual((await pool.query('select scope,"scopeSetBy" from issues where id=$1',[id])).rows[0],{scope:'personal',scopeSetBy:'user'})
   })
-  await scopeSubtest(t, 'owner preview rejects stale external state and confirmation retires linked tasks',async()=>{
-    const id=randomUUID();await seed(id,id,false)
-    const first=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-    assert.ok('preview' in first && first.preview);assert.equal(first.preview.externalCopyPossible,false)
-    assert.deepEqual(await inWorkspace(member,()=>previewIssuePersonalScope(id)),{error:'issueScopeOwnerOnly'})
-    await pool.query('insert into linear_issue_publications (id,"issueId","ownerId","teamSyncId","scopeVersion","linearIssueId") values ($1,$2,$3,$4,1,$5)',[randomUUID(),id,owner,sync,randomUUID()])
-    assert.deepEqual(await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:first.preview.revision,confirmation:first.preview.confirmation})),{error:'issueStale'})
-    const next=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-    assert.ok('preview' in next && next.preview);assert.equal(next.preview.externalCopyPossible,true);assert.equal(next.preview.hasLinearLink,false)
-    assert.ok('issue' in await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:next.preview.revision,confirmation:next.preview.confirmation})))
-    assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1',[id])).rows[0],{scope:'workspace',workspaceId:workspace,linearSyncPolicy:'disabled'})
-    assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1 and operation=\'archive\'',[id])).rows[0].n,0)
-    const linkedId=randomUUID();await seed(linkedId)
-    const linked=await inWorkspace(owner,()=>previewIssuePersonalScope(linkedId))
-    assert.ok('preview' in linked && linked.preview);assert.equal(linked.preview.hasLinearLink,true);assert.equal(linked.preview.externalCopyPossible,true)
-    assert.ok('issue' in await inWorkspace(owner,()=>confirmIssuePersonalScope({id:linkedId,revision:linked.preview.revision,confirmation:linked.preview.confirmation})))
-    const safe=randomUUID();await seed(safe,safe,false)
-    const safePreview=await inWorkspace(owner,()=>previewIssuePersonalScope(safe))
-    assert.ok('preview' in safePreview && safePreview.preview);assert.equal(safePreview.preview.externalCopyPossible,false)
-    const accepted=await inWorkspace(owner,()=>confirmIssuePersonalScope({id:safe,revision:safePreview.preview.revision,confirmation:safePreview.preview.confirmation}))
-    assert.ok('issue' in accepted && accepted.issue);assert.equal(accepted.issue.scope,'workspace');assert.equal(accepted.issue.workspaceId,workspace);assert.equal(accepted.issue.linearSyncPolicy,'disabled')
+  await scopeSubtest(t, 'team promotion retires historical Linear links and pending publications without archiving a provider copy', async () => {
+    for (const kind of ['publication', 'linked', 'local']) {
+      const id = randomUUID()
+      await seed(id, id, kind === 'linked')
+      if (kind === 'publication') {
+        await pool.query('insert into linear_issue_publications (id,"issueId","ownerId","teamSyncId","scopeVersion","linearIssueId","writePending") values ($1,$2,$3,$4,1,$5,true)', [randomUUID(), id, owner, sync, randomUUID()])
+      }
+      const input = { requestId: randomUUID(), issueId: id, revision: 1, teamId: team, expectedTeamId: team }
+      assert.deepEqual(await promoteExistingIssueForUser(member, input), { error: 'teamIssueChanged', requestId: input.requestId })
+      assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1', [id])).rows[0].n, 0)
+      const promoted = await promoteExistingIssueForUser(owner, input)
+      assert.ok('issue' in promoted && promoted.issue)
+      assert.equal(promoted.issue.revision, 2)
+      const stale = { ...input, requestId: randomUUID() }
+      assert.deepEqual(await promoteExistingIssueForUser(owner, stale), { error: 'teamIssueChanged', requestId: stale.requestId })
+      assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1', [id])).rows[0],
+        { scope: 'workspace', workspaceId: workspace, linearSyncPolicy: 'disabled' })
+      assert.equal((await pool.query('select count(*)::int n from linear_issue_links where "issueId"=$1', [id])).rows[0].n, 0)
+      if (kind !== 'local') {
+        const retired = await pool.query(`select p."writePending", p."retiredAt" is not null as retired, d."sourceLinkId" is not null as linked
+          from linear_issue_publications p join linear_issue_detachments d on d."publicationId"=p.id and d."linearIssueId"=p."linearIssueId"
+          where p."issueId"=$1`, [id])
+        assert.deepEqual(retired.rows, [{ writePending: kind === 'publication', retired: true, linked: kind === 'linked' }])
+      }
+      assert.equal((await pool.query("select count(*)::int n from linear_sync_outbox where \"issueId\"=$1 and operation='archive'", [id])).rows[0].n, 0)
+    }
   })
-  await scopeSubtest(t, 'restricted internal callers, owner checks and stale revisions leave no partial state', async () => {
+  await scopeSubtest(t, 'an active member can read a linked task and authenticate its admitted run', async () => {
     assert.ok(await issueForUser(member,issue))
     assert.ok(await readRun(member,memberRun))
     assert.ok(await verifyRunToken(new Request('http://127.0.0.1/'),memberToken))
-    assert.deepEqual(await inWorkspace(member,()=>setIssueScope({id:issue,revision:1,scope:'personal'})),{error:'issueScopeOwnerOnly'})
-    assert.deepEqual(await changeIssueScopeLocally(owner,{id:issue,revision:1,scope:'personal'},{allowLinkedPersonal:false}),{error:'issueScopeInLinear'})
-    assert.deepEqual(await changeIssueScopeLocally(member,{id:issue,revision:1,scope:'personal'},{allowLinkedPersonal:true}),{error:'issueScopeOwnerOnly'})
-    assert.deepEqual(await localFlip(issue,99),{error:'issueStale'})
     assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1',[issue])).rows[0].n,0)
   })
   await scopeSubtest(t, 'the same native claim route succeeds while workspace access is still active', async () => {
@@ -238,7 +220,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   await scopeSubtest(t, 'disabling provider synchronization preserves an admitted claim and its tenant', async () => {
     const id=randomUUID(),run=randomUUID(),barrier=18430127
     await seed(id,id,false)
-    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt) values ($1,$2,$3,$4,$5,$6,\'queued\',\'private claim race instructions\')',[run,member,id,agent,device,repo])
+    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',\'private claim race instructions\',$7,$8)',[run,member,id,agent,device,repo,await work(member,id),workspace])
     // This fixture-specific trigger pauses an admitted token write. Provider
     // policy changes must remain independent of its held membership lease.
     await pool.query(`create function scope184_claim_response_barrier() returns trigger language plpgsql as $$ begin
@@ -255,11 +237,9 @@ test('provider policy preserves task tenancy and independent membership gates on
           responsePromise=fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1'}})
           await waitFor(async()=>Boolean((await pool.query("select 1 from pg_stat_activity a where a.wait_event_type='Lock' and $1=any(pg_blocking_pids(a.pid))",[pid])).rowCount),'claim did not pause before token issuance')
           assert.equal((await pool.query('select status from agent_runs where id=$1',[run])).rows[0].status,'preparing')
-          const preview=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-          assert.ok('preview' in preview && preview.preview)
-          // A claimed run can advance the task to doing. Confirm the revision the owner actually previewed.
-          const changed=await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:preview.preview.revision,confirmation:preview.preview.confirmation}))
-          assert.ok('issue' in changed)
+          // Claiming can advance the task to doing before the generation changes.
+          const { revision } = (await pool.query('select revision from issues where id=$1', [id])).rows[0]
+          assert.equal((await disableFixtureSync(id, revision)).rowCount, 1)
           await blocker.query('select pg_advisory_unlock($1)',[barrier]);held=false
           const response=await responsePromise
           assert.equal(response.status,200,await response.clone().text())
@@ -298,20 +278,18 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.equal((await pool.query('select status from agent_runs where id=$1',[run])).rows[0].status,'preparing')
     } finally {await writer.query('rollback');writer.release();if(responding)await Promise.allSettled([responding])}
   })
-  await scopeSubtest(t, 'concurrent clicks commit one revision, one tombstone, and cancel old outbox work', async () => {
+  await scopeSubtest(t, 'concurrent policy writes commit one revision, one tombstone, and cancel old outbox work', async () => {
     const original=await inWorkspace(owner,()=>issueScopeActions.getIssue(issue))
     assert.ok('issue' in original && original.issue)
     const revision = original.issue.revision
-    const results = await Promise.all([localFlip(issue, revision),localFlip(issue, revision)])
-    assert.equal(results.filter(result=>'issue' in result).length,1)
-    assert.equal(results.filter(result=>'error' in result && result.error==='issueStale').length,1)
-    const saved = results.find(result=>'issue' in result)!
-    assert.ok(saved.issue)
+    const results = await Promise.all([disableFixtureSync(issue, revision), disableFixtureSync(issue, revision)])
+    assert.deepEqual(results.map(result => result.rowCount).sort(), [0, 1])
+    const saved = await inWorkspace(owner, () => issueScopeActions.getIssue(issue))
+    assert.ok('issue' in saved && saved.issue)
     assert.equal(saved.issue.identifier,original.issue.identifier,'provider policy must retain the existing task identifier')
     assert.equal(readIssueMetadata(saved.issue.content).number,12)
     const row = (await pool.query('select scope,"workspaceId","linearSyncPolicy","scopeSetBy","scopeConfidence",revision from issues where id=$1',[issue])).rows[0]
     assert.deepEqual(row,{scope:'workspace',workspaceId:workspace,linearSyncPolicy:'disabled',scopeSetBy:'user',scopeConfidence:null,revision:revision+1})
-    assert.equal((await pool.query('select count(*)::int n from issue_versions where "issueId"=$1',[issue])).rows[0].n,revision+1)
     assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1',[issue])).rows[0].n,1)
     assert.equal((await pool.query('select count(*)::int n from linear_issue_links where "issueId"=$1',[issue])).rows[0].n,0)
     assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1 and operation=\'sync\' and status<>\'done\'',[issue])).rows[0].n,0)
@@ -361,12 +339,12 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.ok(await issueForUser(member,issue),'another active member keeps the shared task')
     } finally { await setMembership(owner,'active') }
   })
-  await scopeSubtest(t, 'version write failure rolls back provider policy, tombstone, link and outbox together', async () => {
+  await scopeSubtest(t, 'an outbox failure rolls back provider policy, tombstone and link together', async () => {
     const id=randomUUID();await seed(id)
     const constraint=`scope_rollback_${id.replaceAll('-','')}`
-    // Additive, fixture-specific failure injection; no existing row is changed.
-    await pool.query(`alter table issue_versions add constraint ${constraint} check ("issueId" <> '${id}'::uuid) not valid`)
-    await assert.rejects(localFlip(id))
+    // Fail the final trigger write after the link has been detached.
+    await pool.query(`alter table linear_sync_outbox add constraint ${constraint} check ("issueId" <> '${id}'::uuid or status <> 'done')`)
+    await assert.rejects(disableFixtureSync(id), { code: '23514', constraint })
     assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1',[id])).rows[0],{scope:'workspace',workspaceId:workspace,linearSyncPolicy:'explicit'})
     assert.equal((await pool.query('select count(*)::int n from linear_issue_links where "issueId"=$1',[id])).rows[0].n,1)
     assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1',[id])).rows[0].n,0)
@@ -394,19 +372,17 @@ test('provider policy preserves task tenancy and independent membership gates on
     const id=randomUUID(),run=randomUUID();await seed(id)
     await pool.query(`insert into agent_runs (id,"userId","issueId","agentId",status) values ($1,$2,$3,$4,'running')`,[run,member,id,agent])
     const writer=await pool.connect()
-    let transition: ReturnType<typeof localFlip> | undefined
+    let transition: ReturnType<typeof disableFixtureSync> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
     try {
       await writer.query('begin')
       await writer.query('select id from agent_runs where id=$1 for update',[run])
-      transition=localFlip(id)
+      transition = disableFixtureSync(id)
       const result=await Promise.race([transition,new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error('provider policy waited on an unrelated run')),3_000)})])
-      assert.ok('issue' in result && result.issue)
-      assert.equal(result.issue.revision,2)
+      assert.deepEqual(result.rows, [{ revision: 2 }])
       assert.equal((await writer.query('select status from agent_runs where id=$1',[run])).rows[0].status,'running')
       await writer.query('update agent_runs set "updatedAt"=now() where id=$1',[run])
       await writer.query('commit')
-      assert.equal((await pool.query('select count(*)::int n from issue_versions where "issueId"=$1',[id])).rows[0].n,2)
     } finally {if(timeout)clearTimeout(timeout);await writer.query('rollback');writer.release();if(transition) await Promise.allSettled([transition])}
   })
   await scopeSubtest(t, 'HTTP completion delayed before persistence cannot write or dispatch after independent membership revocation', async () => {
@@ -434,9 +410,7 @@ test('provider policy preserves task tenancy and independent membership gates on
       const report={summary:'Synthetic verified completion',filesChanged:[],verify:{status:'passed'},openQuestions:[],nextStep:null}
       responsePromise=fetch(`${origin}/complete`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,'content-type':'application/json'},body:JSON.stringify({stopReason:'submitted',report})})
       await prepared.promise
-      const changed=await inWorkspace(localOwner,()=>setIssueScope({id,revision:1,scope:'personal'}))
-      assert.ok('issue' in changed)
-      assert.deepEqual(await inWorkspace(localOwner,()=>setIssueScope({id,revision:1,scope:'personal'})),{error:'issueStale'})
+      assert.equal((await disableFixtureSync(id)).rowCount, 1)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[run])).rows[0].status,'running','provider policy alone does not stop execution')
       await setMembership(member,'suspended')
       release.resolve()
@@ -477,11 +451,11 @@ test('provider policy preserves task tenancy and independent membership gates on
       (select count(*)::int from factory_attempts a join factory_tasks t on t.id=a."taskId" where t."issueId"=$1) attempts,
       (select count(*)::int from factory_events e join factory_tasks t on t.id=e."taskId" where t."issueId"=$1) events,
       (select count(*)::int from agent_runs where "issueId"=$1) runs`,[id])).rows[0]
-    const retired = await changeIssueScopeLocally(owner, {id,revision:original.issue.revision,scope:'personal'}, {allowLinkedPersonal:false})
-    assert.ok('issue' in retired && retired.issue)
+    const retired = await disableFixtureSync(id, original.issue.revision)
+    assert.equal(retired.rowCount, 1)
     assert.equal((await factoryStore.read(member,memberTask.id)).task.id,memberTask.id)
     assert.equal((await factoryStore.read(owner,ownerTask.id)).task.id,ownerTask.id)
-    const restored = await promoteExistingIssueForUser(owner, {requestId:randomUUID(),issueId:id,revision:retired.issue.revision,teamId:team,expectedTeamId:team})
+    const restored = await promoteExistingIssueForUser(owner, {requestId:randomUUID(),issueId:id,revision:retired.rows[0].revision,teamId:team,expectedTeamId:team})
     assert.ok('issue' in restored && restored.issue)
     assert.equal(restored.issue.scopeVersion,generation+1,'disable changes provider generation once; regrouping does not change it again')
     assert.equal((await factoryStore.read(member,memberTask.id)).task.scopeVersion,generation,'the old provider generation is not the tenant grant')
@@ -532,21 +506,22 @@ test('provider policy preserves task tenancy and independent membership gates on
     await pool.query(`insert into agent_runs (id,"userId","issueId","workspaceId","agentId","deviceId",status,kind,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,'running',$7,$8)`,[run,actor,withIssue?id:null,fixtureWorkspace,actor===owner?ownerAgent:agent,actor===owner?ownerDevice:device,kind,new Date(Date.now()+RUN_LEASE_MS)])
     return {id,run,issueId:withIssue?id:null}
   }
-  await scopeSubtest(t, 'publication-aware completion preserves retirement and later-generation dispatch fences', async()=>{
+  await scopeSubtest(t, 'publication-aware completion preserves retirement and later-generation replay fences', async()=>{
     const fixture=await completionFixture(member,owner)
     const completed=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
     assert.ok(completed?.review)
     const saved=(await pool.query('select revision from issues where id=$1',[fixture.id])).rows[0]
-    assert.ok('issue' in await changeIssueScopeLocally(member,{id:fixture.id,revision:saved.revision,scope:'personal'},{allowLinkedPersonal:true}))
+    assert.equal((await disableFixtureSync(fixture.id, saved.revision)).rowCount, 1)
     const before=(await pool.query('select status,revision,content from issues where id=$1',[fixture.id])).rows[0]
-    let dispatched=0
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
     const replay=await persistRunCompletion(owner,fixture.run,{stopReason:'error'},ownerDevice)
     assert.ok(replay && !replay.publicationPending && !replay.review)
     assert.deepEqual((await pool.query('select status,revision,content from issues where id=$1',[fixture.id])).rows[0],before)
     assert.ok('issue' in await promoteExistingIssueForUser(member,{requestId:randomUUID(),issueId:fixture.id,revision:before.revision,teamId:team,expectedTeamId:team}))
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-    assert.equal(dispatched,0)
+    const promoted=(await pool.query('select "scopeVersion",revision from issues where id=$1',[fixture.id])).rows[0]
+    assert.ok(promoted.scopeVersion > completed.review.scopeVersion)
+    const repeated=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
+    assert.ok(repeated && !repeated.review && !repeated.publicationPending)
+    assert.deepEqual((await pool.query('select "scopeVersion",revision from issues where id=$1',[fixture.id])).rows[0],promoted)
     assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
   })
   async function publicationFixture(actor = member) {
@@ -572,10 +547,10 @@ test('provider policy preserves task tenancy and independent membership gates on
   }
   async function retirePublicationFixture(fixture: { id: string }, repromote: boolean) {
     const current = (await pool.query('select revision from issues where id=$1', [fixture.id])).rows[0]
-    const retired = await changeIssueScopeLocally(owner, { id: fixture.id, revision: current.revision, scope: 'personal' }, { allowLinkedPersonal: true })
-    assert.ok('issue' in retired && retired.issue)
+    const retired = await disableFixtureSync(fixture.id, current.revision)
+    assert.equal(retired.rowCount, 1)
     await pool.query('update issues set title=\'Private later title\' where id=$1', [fixture.id])
-    if (repromote) assert.ok('issue' in await promoteExistingIssueForUser(owner, { requestId: randomUUID(), issueId: fixture.id, revision: retired.issue.revision, teamId: team, expectedTeamId: team }))
+    if (repromote) assert.ok('issue' in await promoteExistingIssueForUser(owner, { requestId: randomUUID(), issueId: fixture.id, revision: retired.rows[0].revision, teamId: team, expectedTeamId: team }))
   }
   await scopeSubtest(t, 'the owner can finish after retirement using frozen inputs without mutating the new scope', async () => {
     const fixture = await publicationFixture(owner)
@@ -699,89 +674,84 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.deepEqual((await pool.query('select status,"pullRequest","errorCode" from run_publications where "runId"=$1',[fixture.run])).rows[0],{status:'published',pullRequest:pr,errorCode:'issue_unavailable'})
     } finally {releaseWrite.resolve();releaseResult.resolve();await Promise.allSettled([publishing,...(suspending?[suspending]:[])]);await setMembership(member,'active')}
   })
-  await scopeSubtest(t, 'completion and review commit before retirement; deferred dispatch is rejected after retirement and republishing', async()=>{
+  await scopeSubtest(t, 'completion and review commit before retirement; replay preserves republished status', async()=>{
     const fixture=await completionFixture(member,owner)
     const locker=await pool.connect()
-    let finishing:ReturnType<typeof completeRunForDevice>|undefined,privatizing:ReturnType<typeof changeIssueScopeLocally>|undefined
+    let finishing: ReturnType<typeof persistRunCompletion> | undefined, retiring: ReturnType<typeof disableFixtureSync> | undefined
     try {
       await locker.query('begin');await locker.query('select id from agent_runs where id=$1 for update',[fixture.run])
       const lockerPid=(await locker.query('select pg_backend_pid() pid')).rows[0].pid
-      finishing=completeRunForDevice(owner,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport})
+      finishing=persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
       let completionPid:number|undefined
       for(let n=0;n<200;n++) {
         const waiting=await pool.query('select pid from pg_stat_activity where $1=any(pg_blocking_pids(pid))',[lockerPid])
         if(waiting.rows[0]) {completionPid=waiting.rows[0].pid;break}
         if(n===199) assert.fail('completion did not acquire the task before waiting for the run')
       }
-      privatizing=changeIssueScopeLocally(member,{id:fixture.id,revision:1,scope:'personal'},{allowLinkedPersonal:true})
+      retiring = disableFixtureSync(fixture.id)
       for(let n=0;n<200;n++) {
         const waiting=await pool.query('select exists(select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid))) waiting',[completionPid])
         if(waiting.rows[0].waiting) break
         if(n===199) assert.fail('retirement did not wait for the completion transaction')
       }
       await locker.query('commit')
-      const completed=await finishing;assert.ok(completed)
-      // Completing the run commits review as a task revision. A concurrent edit that observed revision 1
-      // must be rejected before the owner can retire synchronization on the fresh revision.
-      assert.deepEqual(await privatizing, { error: 'issueStale' })
-      const observed = await inWorkspace(member, () => previewIssuePersonalScope(fixture.id))
-      assert.ok('preview' in observed && observed.preview)
-      const retired = await inWorkspace(member, () => confirmIssuePersonalScope({
-        id: fixture.id, revision: observed.preview.revision, confirmation: observed.preview.confirmation,
-      }))
-      assert.ok('issue' in retired && retired.issue)
+      const completed=await finishing;assert.ok(completed?.review)
+      // The review advanced the task revision while the policy write was waiting.
+      assert.equal((await retiring).rowCount, 0)
+      const { revision } = (await pool.query('select revision from issues where id=$1', [fixture.id])).rows[0]
+      const retired = await disableFixtureSync(fixture.id, revision)
+      assert.equal(retired.rowCount, 1)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,'succeeded')
       assert.deepEqual((await pool.query('select status,scope from issues where id=$1',[fixture.id])).rows[0],{status:'review',scope:'workspace'})
-      let dispatched=0
-      assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-      assert.ok('issue' in await promoteExistingIssueForUser(member,{requestId:randomUUID(),issueId:fixture.id,revision:retired.issue.revision,teamId:team,expectedTeamId:team}))
+      assert.ok('issue' in await promoteExistingIssueForUser(member,{requestId:randomUUID(),issueId:fixture.id,revision:retired.rows[0].revision,teamId:team,expectedTeamId:team}))
       await pool.query('update issues set status=\'doing\' where id=$1',[fixture.id])
-      assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-      assert.equal(dispatched,0)
+      const replay=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
+      assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
       assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,'doing')
-    } finally {await locker.query('rollback');locker.release();await Promise.allSettled([finishing,privatizing].filter(Boolean))}
+    } finally {await locker.query('rollback');locker.release();await Promise.allSettled([finishing,retiring].filter(Boolean))}
   })
   await scopeSubtest(t, 'completion preserves member, owner-personal, plan, not-run, failed-verify and null-task behavior with idempotent replay',async()=>{
     for(const control of [
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'passed' as const,status:'succeeded',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'not_run' as const,status:'stopped',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'plan',verify:'not_run' as const,status:'succeeded',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'failed' as const,status:'failed',review:false,dispatch:0},
-      {issueOwner:owner,actor:owner,scope:'personal',kind:'implement',verify:'passed' as const,status:'succeeded',review:true,dispatch:0},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'passed' as const,status:'succeeded',review:true},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'not_run' as const,status:'stopped',review:false},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'plan',verify:'not_run' as const,status:'succeeded',review:true},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'failed' as const,status:'failed',review:false},
+      {issueOwner:owner,actor:owner,scope:'personal',kind:'implement',verify:'passed' as const,status:'succeeded',review:true},
     ]) {
       const fixture=await completionFixture(control.issueOwner,control.actor,control.scope,control.kind)
       const token=(await issueRunToken({id:fixture.run,userId:control.actor})).token
-      const completed=await completeRunForDevice(control.actor,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:{...passedReport,verify:{status:control.verify}}})
-      assert.ok(completed)
-      let dispatched=0;await dispatchCompletedIssue(completed,()=>{dispatched++});assert.equal(dispatched,control.dispatch)
+      const deviceId=control.actor===owner?ownerDevice:device
+      const completed=await persistRunCompletion(control.actor,fixture.run,{stopReason:'submitted',report:{...passedReport,verify:{status:control.verify}}},deviceId)
+      assert.ok(completed && !completed.publicationPending)
+      assert.equal(completed.review?.id??null,control.review?fixture.id:null)
+      const replay=await persistRunCompletion(control.actor,fixture.run,{stopReason:'error'},deviceId)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,control.status)
       assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,control.review?'review':'todo')
       assert.equal(Boolean(await verifyRunToken(new Request('http://127.0.0.1/'),token)),false)
-      assert.equal(await completeRunForDevice(control.actor,{id:fixture.run,issueId:fixture.id},{stopReason:'error'}),null)
       assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
       if(control.actor===member) assert.equal((await complete.POST(new Request('http://127.0.0.1/complete',{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`},body:'invalid-json'}),{params:Promise.resolve({runId:fixture.run})})).status,204)
     }
     const orphan=await completionFixture(owner,owner,'personal','implement',false)
-    const completed=await completeRunForDevice(owner,{id:orphan.run,issueId:null},{stopReason:'error'})
+    const completed=await persistRunCompletion(owner,orphan.run,{stopReason:'error'},ownerDevice)
     assert.ok(completed);assert.equal(completed.review,null)
     assert.equal((await pool.query('select status from agent_runs where id=$1',[orphan.run])).rows[0].status,'failed')
   })
   await scopeSubtest(t, 'shared completion requires current membership without requiring a Team relation or provider synchronization',async()=>{
     const fixture=await completionFixture(owner,member,'workspace','implement',true,false)
-    await localFlip(fixture.id)
+    assert.equal((await disableFixtureSync(fixture.id)).rowCount, 1)
     assert.equal((await pool.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[fixture.id])).rows[0].n,0)
-    const completed=await completeRunForDevice(member,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport})
+    const completed=await persistRunCompletion(member,fixture.run,{stopReason:'submitted',report:passedReport},device)
     assert.ok(completed?.review)
     assert.equal((await pool.query('select status,"workspaceId" from agent_runs where id=$1',[fixture.run])).rows[0].workspaceId,workspace)
     assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
-    let dispatched=0
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-    assert.equal(dispatched,0,'completion access does not restore disabled provider work')
+    assert.equal(completed.publicationPending,false)
+    assert.equal((await pool.query('select "linearSyncPolicy" from issues where id=$1',[fixture.id])).rows[0].linearSyncPolicy,'disabled')
     const creator=await completionFixture(owner,owner,'workspace','implement',true,false)
     const before=(await pool.query('select * from agent_runs where id=$1',[creator.run])).rows[0]
     await setMembership(owner,'suspended')
     try {
-      assert.equal(await completeRunForDevice(owner,{id:creator.run,issueId:creator.id},{stopReason:'submitted',report:passedReport}),null)
       assert.equal(await persistRunCompletion(owner,creator.run,{stopReason:'submitted',report:passedReport},ownerDevice),null)
       assert.deepEqual((await pool.query('select * from agent_runs where id=$1',[creator.run])).rows[0],before)
       assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[creator.run])).rows[0].n,0)
@@ -812,16 +782,12 @@ test('provider policy preserves task tenancy and independent membership gates on
     const fixture=await completionFixture(owner,member)
     const token=(await issueRunToken({id:fixture.run,userId:member})).token
     await pool.query(`alter table coordinator_events add constraint completion_failure_${fixture.run.replaceAll('-','')} check ("runId" <> '${fixture.run}'::uuid)`)
-    await assert.rejects(completeRunForDevice(member,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport}))
+    await assert.rejects(persistRunCompletion(member,fixture.run,{stopReason:'submitted',report:passedReport},device))
     assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,'running')
     assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,'todo')
     assert.ok(await verifyRunToken(new Request('http://127.0.0.1/'),token))
     assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,0)
   })
-  const { linearLoopback }=await import('./support/linear-loopback')
-  const provider=await linearLoopback({id:team,key:'MIK',name:'Synthetic'})
-  linearLoopbackOrigin=provider.origin
-  t.after(()=>provider.close())
   const encryptionKey=process.env.LINEAR_TOKEN_ENCRYPTION_KEY
   // Synthetic-only material in memory; no provider credential is requested or used.
   process.env.LINEAR_TOKEN_ENCRYPTION_KEY='11'.repeat(32)
@@ -834,7 +800,6 @@ test('provider policy preserves task tenancy and independent membership gates on
     assert.fail(label)
   }
   await scopeSubtest(t, 'public app and MCP creation use the explicit tenant without inferring Linear consent',async()=>{
-    const calls=provider.requests.length
     const {createIssue}=await import('../lib/mcp/actions')
     for(const selectedWorkspace of [ownerPersonal,workspace]) {
       const app=await withRequestContext(()=>inWorkspace(owner,()=>saveIssue({title:'Team context alone',content:JSON.parse(doc),status:'todo',priority:'normal'}),selectedWorkspace))
@@ -856,8 +821,26 @@ test('provider policy preserves task tenancy and independent membership gates on
         assert.equal((await pool.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[app.issue.id])).rows[0].n,0)
       }
     }
-    assert.equal(provider.requests.length,calls)
+    assert.equal(rejectedExternalRequests, 0)
   })
+  async function readOnlyCursor(id: string) {
+    await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [id])
+    await pool.query(`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      values('task',$1,'account',$2,ARRAY['canReadContent'])`, [id, member])
+    const initial = await withRequestContext(() => inWorkspace(member, () => issueScopeActions.pollIssue(id)))
+    assert.ok('issue' in initial && initial.issue)
+    assert.equal(initial.issue.canSteer, false)
+    assert.deepEqual(initial.issue.readOnlyDiscussions, [])
+    return initial.version
+  }
+  function privateDocument(text: string) {
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+    const document = loadIssueDocument(null, content)
+    try {
+      upsertThreadMessage(document, { threadId: 'stage', messageId: 'progress', author: 'Bot', body: text, at: new Date().toISOString() })
+      return { content, state: encodedIssueDocument(document) }
+    } finally { document.destroy() }
+  }
   const privacyEvidence: { caller: string; denied: boolean; safePublicDuplicate: boolean }[] = []
   await scopeSubtest(t, 'in-flight actions cannot mix content across a provider-generation change', async () => {
     const issueActions = await import('../app/actions/issues')
@@ -866,8 +849,7 @@ test('provider policy preserves task tenancy and independent membership gates on
     const collaboration = await import('../app/actions/collaboration')
     const { withDatabaseTransaction } = await import('../lib/db')
     const { sql } = await import('drizzle-orm')
-    const Y = await import('yjs')
-    for (const caller of ['document', 'preference', 'save', 'metadata', 'relation-target', 'duplicate-source', 'duplicate-descendant', 'history', 'members', 'options', 'get', 'legacy-get', 'republished-document'] as const) {
+    for (const caller of ['read-only-poll', 'preference', 'save', 'metadata', 'relation-target', 'duplicate-source', 'duplicate-descendant', 'history', 'members', 'options', 'get', 'poll', 'republished-read-only-poll'] as const) {
       const target = randomUUID(); await seed(target, target, false)
       // The database never lets a task lose its number; the read must leave it exactly as it was.
       const numberBefore = Number((await pool.query('select number from issues where id=$1',[target])).rows[0].number)
@@ -876,13 +858,12 @@ test('provider policy preserves task tenancy and independent membership gates on
       for (const id of new Set([source, target])) await pool.query('insert into issue_members ("issueId","userId","memberId") values ($1,$2,$3)', [id,owner,member])
       if (caller === 'duplicate-descendant') await pool.query('update issues set content=jsonb_set(content,\'{attrs,mikka,parentId}\',to_jsonb($2::text),true) where id=$1', [target,source])
       const privateText = `synthetic-private-fence-${randomUUID()}`
-      const privateDoc = new Y.Doc(), paragraph = new Y.XmlElement('paragraph'), text = new Y.XmlText()
-      text.insert(0, privateText); paragraph.insert(0, [text]); privateDoc.getXmlFragment('default').insert(0, [paragraph])
-      const privateState = Buffer.from(Y.encodeStateAsUpdate(privateDoc)).toString('base64'); privateDoc.destroy()
+      const { content, state } = privateDocument(privateText)
+      const known = caller === 'read-only-poll' || caller === 'republished-read-only-poll' ? await readOnlyCursor(target) : undefined
       const beforeMemberIssues = Number((await pool.query('select count(*) from issues where "userId"=$1',[member])).rows[0].count)
       const invoke = async (): Promise<unknown> => {
         switch (caller) {
-          case 'document': case 'republished-document': return collaboration.exchangeDocument({id:target})
+          case 'read-only-poll': case 'republished-read-only-poll': return issueActions.pollIssue(target, known)
           case 'preference': return operations.toggleIssuePreference({id:target,kind:'favorite'})
           // Deliberately predict the future revision: optimistic concurrency
           // is not a replacement for the captured generation and current member checks.
@@ -894,7 +875,8 @@ test('provider policy preserves task tenancy and independent membership gates on
           case 'history': return issueActions.listIssueVersions(target)
           case 'members': return collaboration.listMembers(target)
           case 'options': return metadataActions.getIssuePropertyOptions(target)
-          case 'get': case 'legacy-get': return issueActions.getIssue(target)
+          case 'get': return issueActions.getIssue(target)
+          case 'poll': return issueActions.pollIssue(target)
         }
       }
       let response: Promise<{value?:unknown;error?:unknown}> | undefined
@@ -907,14 +889,16 @@ test('provider policy preserves task tenancy and independent membership gates on
           response = action(() => inWorkspace(member, invoke)).then(value => ({value}), error => ({error}))
           await waitFor(async () => Boolean((await pool.query("select 1 from pg_stat_activity a where datname=current_database() and wait_event_type='Lock' and $1=any(pg_blocking_pids(a.pid))",[pid])).rowCount), `${caller} did not reach the held task lock`)
           await withDatabaseTransaction(tx, () => inWorkspace(owner, async () => {
-            const preview = await issueActions.previewIssuePersonalScope(target)
-            assert.ok('preview' in preview && preview.preview)
-            const retired = await collectIssueEffects([], () => issueActions.confirmIssuePersonalScope({id:target,revision:1,confirmation:preview.preview.confirmation}))
-            assert.ok('issue' in retired && retired.issue)
-            await collaboration.exchangeDocument({id:target,update:privateState})
+            const retired = await tx.execute(sql`UPDATE issues SET "linearSyncPolicy"='disabled',"linearSyncBlocked"=true,revision=revision+1
+              WHERE id=${target} AND "workspaceId"=${workspace} AND revision=1 AND "linearSyncPolicy"='explicit' RETURNING revision`)
+            assert.deepEqual(retired.rows, [{ revision: 2 }])
+            // Stage the private body and discussion under the same row lock,
+            // preserving the task's number, parent and other existing metadata.
+            await tx.execute(sql`UPDATE issues SET content=jsonb_set(content,'{content}',${JSON.stringify(content.content)}::jsonb) WHERE id=${target}`)
+            await tx.execute(sql`UPDATE issue_documents SET state=${state} WHERE "issueId"=${target}`)
             const saved = await issueActions.saveIssue({id:target,revision:2,title:privateText,content:JSON.parse(doc),status:'todo',priority:'normal'})
             assert.ok('issue' in saved && saved.issue); assert.equal(saved.issue.revision,3)
-            if (caller === 'republished-document') {
+            if (caller === 'republished-read-only-poll') {
               const promoted = await promoteExistingIssueForUser(owner,{requestId:randomUUID(),issueId:target,revision:3,teamId:team,expectedTeamId:team})
               assert.ok('issue' in promoted && promoted.issue)
               assert.equal(promoted.issue.scopeVersion,2)
@@ -930,28 +914,36 @@ test('provider policy preserves task tenancy and independent membership gates on
         const row = (await pool.query('select title,content,scope,revision from issues where id=$1',[target])).rows[0]
         assert.ok(row.title===privateText && JSON.stringify(row.content).includes(privateText))
         assert.equal(row.scope,'workspace')
-        assert.equal(row.revision,caller==='republished-document'?4:3)
+        assert.equal(row.revision,caller==='republished-read-only-poll'?4:3)
         assert.equal(readIssueMetadata(row.content).number, numberBefore, 'an obsolete generation read must not change the existing task number')
         assert.equal(Number((await pool.query('select count(*) from issues where "userId"=$1',[member])).rows[0].count),beforeMemberIssues+(safePublicDuplicate?1:0))
         assert.equal((await pool.query('select count(*)::int n from issues where "userId"=$1 and content::text like $2',[member,`%${privateText}%`])).rows[0].n,0)
-        assert.equal(JSON.stringify(provider.requests).includes(privateText),false)
+        if (known) {
+          const current = await withRequestContext(() => inWorkspace(member, () => issueActions.pollIssue(target, known)))
+          assert.ok('issue' in current && current.issue)
+          assert.equal(current.issue.readOnlyDiscussions?.[0].messages[0].body, privateText)
+        }
+        assert.equal(rejectedExternalRequests, 0, caller)
         privacyEvidence.push({caller,denied:!safePublicDuplicate,safePublicDuplicate})
       } finally { if(response) await Promise.allSettled([response]) }
     }
-    t.diagnostic(JSON.stringify({privacyFenceCallers:privacyEvidence.length,denied:privacyEvidence.filter(x=>x.denied).length,safePublicDuplicate:privacyEvidence.filter(x=>x.safePublicDuplicate).length,realProviderCalls:0}))
+    t.diagnostic(JSON.stringify({privacyFenceCallers:privacyEvidence.length,denied:privacyEvidence.filter(x=>x.denied).length,safePublicDuplicate:privacyEvidence.filter(x=>x.safePublicDuplicate).length,rejectedExternalRequests}))
   })
   await scopeSubtest(t, 'member reads blocked on the task lock reject a later suspension without a provider-generation change',async()=>{
     const collaboration=await import('../app/actions/collaboration')
     const {withIssueMetadata}=await import('../lib/issue-metadata')
-    for(const caller of ['get','poll','document'] as const) {
+    for(const caller of ['get','poll','members','cached-read-only-poll'] as const) {
       const id=randomUUID();await seed(id,id,false)
-      const known=await withRequestContext(()=>inWorkspace(member,()=>collaboration.exchangeDocument({id})))
+      const known=await readOnlyCursor(id)
       const original=(await pool.query('select "workspaceId","scopeVersion","linearSyncPolicy",number from issues where id=$1',[id])).rows[0]
       const privateText=`synthetic-revoked-member-${randomUUID()}`
-      const content=withIssueMetadata({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:privateText}]}]},{...readIssueMetadata(JSON.parse(doc)),number:Number(original.number)})
-      const document=loadIssueDocument(null,content)
-      const state=encodedIssueDocument(document);document.destroy()
-      const invoke=async():Promise<unknown>=>caller==='get'?issueScopeActions.getIssue(id):caller==='poll'?issueScopeActions.pollIssue(id):collaboration.exchangeDocument({id})
+      const {content:body,state}=privateDocument(privateText)
+      const content=withIssueMetadata(body,{...readIssueMetadata(JSON.parse(doc)),number:Number(original.number)})
+      const invoke=async():Promise<unknown>=>{
+        if(caller==='get') return issueScopeActions.getIssue(id)
+        if(caller==='members') return collaboration.listMembers(id)
+        return issueScopeActions.pollIssue(id,caller==='poll'?undefined:known)
+      }
       const writer=await pool.connect()
       let reading:Promise<{value?:unknown;error?:unknown}>|undefined
       try {
@@ -969,11 +961,11 @@ test('provider policy preserves task tenancy and independent membership gates on
         assert.equal(JSON.stringify(answer).includes(privateText),false)
         const fresh=await withRequestContext(()=>inWorkspace(member,invoke)).then(value=>({value}),error=>({error}))
         assert.equal(('error' in fresh?fresh.error as {code?:string}:undefined)?.code??('value' in fresh?(fresh.value as {error?:string})?.error:undefined),'issueNotFound')
-        await assert.rejects(withRequestContext(()=>inWorkspace(member,()=>collaboration.exchangeDocument({id,known:known.version}))),error=>(error as {code?:string}).code==='issueNotFound')
+        assert.equal((await withRequestContext(()=>inWorkspace(member,()=>issueScopeActions.pollIssue(id,known)))).error,'issueNotFound')
         assert.deepEqual((await pool.query('select "workspaceId","scopeVersion","linearSyncPolicy",number from issues where id=$1',[id])).rows[0],original)
         const ownerRead=await withRequestContext(()=>inWorkspace(owner,()=>issueScopeActions.getIssue(id)))
         assert.ok('issue' in ownerRead && ownerRead.issue);assert.equal(ownerRead.issue.title,privateText)
-        assert.equal(JSON.stringify(provider.requests).includes(privateText),false)
+        assert.equal(rejectedExternalRequests, 0, caller)
       } finally {await writer.query('rollback');writer.release();if(reading)await Promise.allSettled([reading]);await setMembership(member,'active')}
     }
   })
@@ -1002,8 +994,8 @@ test('provider policy preserves task tenancy and independent membership gates on
     } finally {await writer.query('rollback');writer.release();await Promise.allSettled([saving,suspending].filter(Boolean));await setMembership(member,'active')}
   })
   await pool.query('create table scope184_provider_evidence (payload jsonb not null)')
-  await pool.query('insert into scope184_provider_evidence values ($1)',[JSON.stringify({requests:provider.requests,issues:[...provider.issues.values()],comments:[...provider.comments.values()],privacyEvidence})])
-  t.diagnostic(`Synthetic provider boundary: ${provider.requests.length} GraphQL calls redirected to loopback HTTP; retained in scope184_provider_evidence; no real Linear acceptance`)
+  await pool.query('insert into scope184_provider_evidence values ($1)', [JSON.stringify({ rejectedExternalRequests, privacyEvidence })])
+  t.diagnostic(`External requests blocked: ${rejectedExternalRequests}. Privacy checks retained in scope184_provider_evidence.`)
   assert.equal(rejectedExternalRequests,0,'no real provider request is permitted or required')
   assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1',[issue])).rows[0],{scope:'workspace',workspaceId:workspace,linearSyncPolicy:'disabled'})
   assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1',[issue])).rows[0].n,1)

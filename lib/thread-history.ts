@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 export const THREAD_HISTORY_PAGE_SIZE = 500
+export const THREAD_CHAIN_LIMIT = 4000
 
 export const threadHistoryPosition = z.strictObject({
   at: z.iso.datetime(),
@@ -14,7 +15,7 @@ export type ThreadHistoryPosition = z.infer<typeof threadHistoryPosition>
 
 export const threadHistoryInput = z.strictObject({
   kind: z.literal('history'),
-  after: z.strictObject({ chain: z.string().max(4000), count: z.number().int().nonnegative(), position: threadHistoryPosition }).optional(),
+  after: z.strictObject({ chain: z.string().max(THREAD_CHAIN_LIMIT), count: z.number().int().nonnegative(), position: threadHistoryPosition }).optional(),
 })
 export type ThreadHistoryInput = z.infer<typeof threadHistoryInput>
 

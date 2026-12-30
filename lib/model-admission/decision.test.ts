@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import { before, beforeEach, after, mock, test } from 'node:test'
 import { decisionFailureScope, recordDecisionFailure, type DecisionFailureReason } from '../coordinator/decision-failure'
 let scope: { workspaceId: string; ownerId: string } | undefined
@@ -6,6 +7,7 @@ let balance = true, deniedAt: 'prepare' | 'send' | null = null, checks = 0, send
 // payer/billing-org queues handed out per withSharedCredits call; payers that fail reserve once
 let payers: string[] = [], orgs: string[] = [], reserveFails = new Set<string>()
 let currentOrg = 'org-stable'
+let roleSelector: string | undefined, sentModel: string | undefined
 const reservedPayers: string[] = []
 const settlements: Array<number | null> = []
 const logs: unknown[][] = []
@@ -14,10 +16,10 @@ mock.module(new URL('../tracing/ai.ts',import.meta.url).href,{namedExports:{obse
   try { return await work(value=>receipts.push(value)) } catch(error) { errors.push(error);throw error }
 }}})
 const original = { fetch: globalThis.fetch, key: process.env.MIKKA_LITELLM_MASTER_KEY, url: process.env.MIKKA_LITELLM_URL, edition: process.env.MIKKA_EDITION, error: console.error }
-mock.module(new URL('../abuse/context.ts',import.meta.url).href,{namedExports:{hostedBillingScope:{getStore:()=>scope}}})
+mock.method(hostedBillingScope, 'getStore', () => scope)
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{
   canUseMikkaPaid:async()=>{if(!balance)throw new Error('points_exhausted')},
-  hostedUsage:{reserve:async(payer:string)=>{reservations++;reservedPayers.push(payer);if(reserveFails.delete(payer))throw new Error('EMPTY_BALANCE')},settle:async(_id:string,cost:number|null)=>{settlements.push(cost)}},
+  hostedUsage:{reserve:async(payer:string)=>{reservations++;reservedPayers.push(payer);if(reserveFails.delete(payer))throw new Error('EMPTY_BALANCE');return {roleSelector}},settle:async(_id:string,cost:number|null)=>{settlements.push(cost)}},
 }})
 mock.module(new URL('../abuse/alerts.ts',import.meta.url).href,{namedExports:{checkAbuseAlerts:async()=>{}}})
 // This transport unit owns no DB; real payer resolution and revocation run in billing/credit-share PG suites.
@@ -39,10 +41,12 @@ beforeEach(()=>{
   scope={workspaceId:'fixture-workspace',ownerId:'fixture-owner'}
   balance=true;deniedAt=null;checks=0;sends=0;reservations=0;settlements.length=0
   payers=[];orgs=[];reserveFails.clear();reservedPayers.length=0;currentOrg='org-stable'
+  roleSelector=sentModel=undefined
   logs.length=0
   receipts.length=0;errors.length=0
   globalThis.fetch=async(_url,init)=>{
     sends++;assert.equal(init?.redirect,'error')
+    sentModel=JSON.parse(String(init?.body)).model
     return Response.json({model:'backing-decision-model',
       answers:[{type:'choice',name:'outcome',choice:'yes'}]},{headers:{'x-litellm-call-id':'synthetic','x-litellm-response-cost':'0.000001'}})
   }
@@ -84,8 +88,10 @@ test('an allowed scoped call sends once and settles only the returned actual cos
 })
 test('a payer that ran dry mid-batch is switched once to a funded sharer',async()=>{
   payers=['ws-a','ws-a','ws-b','ws-b'];reserveFails.add('ws-a')
+  roleSelector='mikka-decision@'+'f'.repeat(64)
   assert.ok(await invoke('fixture','test',questions))
   assert.deepEqual(reservedPayers,['ws-a','ws-b'])
+  assert.equal(sentModel,roleSelector)
   assert.equal(sends,1)
 })
 test('a payer reselected under a new organization is a new principal and retries',async()=>{

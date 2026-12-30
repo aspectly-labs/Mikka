@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import type { SelectResult } from 'drizzle-orm/query-builders/select.types'
 import { z } from 'zod'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { ActionFailureError } from '@/lib/action-error'
 import { actAs, requireUser } from '@/lib/acting-user'
 import { auth } from '@/lib/auth'
@@ -18,8 +19,8 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import type { ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import type { ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
-import { canReadThread, isThreadRun, type IssueThread } from '@/lib/issue-threads'
-import { executionBotName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
+import { canReadThread, type IssueThread } from '@/lib/issue-threads'
+import { runAgentName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
 import { headers } from '@/lib/server-runtime/headers'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryPage } from '@/lib/thread-history'
@@ -29,7 +30,7 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 
-export interface DeviceRepoView {
+interface DeviceRepoView {
   id: string
   repoPath: string
   baseBranch: string | null
@@ -70,7 +71,7 @@ export interface IssueThreadDetail {
   /** Authorized scopes for every attempt; browser state never guesses them. */
   live?: { viewerId?: string; runs: import('@/lib/live/panels').ThreadLiveReference[]; issueWorkspaceId: string | null; questionDeadline: ThreadQuestionDeadline | null; revisions?: Record<string, number> }
   /** The owner sees the stop deadline too, so a reload does not reset the timeout. */
-  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
+  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
@@ -88,7 +89,6 @@ export interface IssueThreadDetail {
   codexPlanEnabled?: boolean
 }
 
-type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; planRepository: boolean }
 export type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
 
 export type SendIssueThreadMessageInput = {
@@ -120,26 +120,11 @@ export type SendIssueThreadMessageResult = {
   }
 }
 
-export type ChainSummary = {
-  rootRunId: string
-  latestRunId: string
-  codexPlanEnabled?: boolean
-  attempts: Array<{
-    runId: string
-    status: string
-    stopRequestedAt: Date | null
-    failureDetails?: unknown
-    nativeGoal?: boolean
-    attempt?: number
-    createdAt?: Date
-    finishedAt?: Date | null
-    outcome?: string | null
-    pauseReason?: string | null
-    agentName?: string
-    harness?: string
-    profile?: unknown
-  }>
-} | null
+export async function requireThreadMembers(userId: string, runId: string) {
+  const chain = await readThreadRunIds(pool, userId, runId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  return { ...chain, latestRunId: chain.runIds.at(-1)! }
+}
 
 export const getUserId = async () => (await requireUser()).id
 
@@ -192,7 +177,7 @@ export async function readDevices(userId: string) {
 
 export async function readAgents(userId: string): Promise<AgentView[]> {
   return db.select({
-    id: agents.id, name: executionBotName, description: agents.description, instructions: agents.instructions,
+    id: agents.id, name: runAgentName, description: agents.description, instructions: agents.instructions,
     harness: agents.harness, deviceId: agents.deviceId, deviceName: devices.name,
   }).from(agents).leftJoin(devices, eq(devices.id, agents.deviceId))
     .where(and(eq(agents.userId, userId), sql`not exists (select 1 from bot_cloud_runtimes bcr where bcr."agentId" = ${agents.id})`)).orderBy(asc(agents.name))
@@ -200,11 +185,11 @@ export async function readAgents(userId: string): Promise<AgentView[]> {
 
 /** Who currently collaborates on the issue (R-26): they see that its threads exist. */
 export async function issueThreadAccess(issueId: string) {
-  const { issue, user, teamId } = await requireIssueAccessWithoutBody(issueId)
+  const { issue, user } = await requireIssueAccessWithoutBody(issueId)
   if (!issue.workspaceId) throw new ActionFailureError('issueNotFound')
   const members = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, issue.workspaceId), eq(workspaceMembers.status, 'active')))
-  return { issue, user, teamId, memberIds: new Set(members.map(member => member.id)) }
+  return { issue, user, memberIds: new Set(members.map(member => member.id)) }
 }
 
 export const threadColumns = {
@@ -226,6 +211,8 @@ export const threadColumns = {
 export const threadCursorColumns = { ...threadColumns, prompt: sql<string>`coalesce(${threadNameLines}, '')` }
 
 // Read-only location and changes need authority, not conversation content.
+// Group turns publish execution status without creating a work conversation.
+export const workThreadRun = and(isNotNull(agentRuns.threadId), ne(agentRuns.kind, 'group_chat'))
 export const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
 
 const { title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...restThreadListColumns } = threadColumns
@@ -235,7 +222,7 @@ type ThreadColumns = typeof threadColumns | typeof threadCursorColumns | typeof 
 type ReadableThreadResult<T extends ThreadColumns> = {
   row: SelectResult<T, 'partial', { agent_runs: 'not-null'; agents: 'not-null'; user: 'nullable' }>
   user: { id: string }
-  issue: import('@/lib/factory/scope').FactoryIssueScope | null
+  issue: Awaited<ReturnType<typeof issueThreadAccess>>['issue'] | null
 }
 export type ThreadFullRow = ReadableThreadResult<typeof threadColumns>['row']
 
@@ -243,7 +230,7 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
   const access = await issueThreadAccess(issueId)
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   const select = (id: string) => db.select(columns).from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
-    .where(and(eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
+    .where(and(workThreadRun, eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
   let [row] = await select(runId)
   if (!row) {
     const chain = await linkedThread(access.user.id, access.issue.workspaceId!, runId)
@@ -253,14 +240,14 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
   return { row, user: access.user, issue: access.issue }
 }
 
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns): Promise<ReadableThreadResult<typeof threadColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns): Promise<ReadableThreadResult<typeof threadCursorColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
+/** Issue reads require current membership and ownership. Standalone reads bind the
+ * same owner and workspace in the query, including when resolving a linked run. */
+export function readableThread<T extends ThreadColumns>(issueId: string | null, runId: string, columns: T): Promise<ReadableThreadResult<T>>
 export async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
   const user = await getWorkspaceReader()
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
-  const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(eq(agentRuns.id, id)).limit(1)
+  const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(and(workThreadRun, eq(agentRuns.id, id))).limit(1)
   let [binding] = await lookup(runId)
   if (!binding) {
     const chain = await linkedThread(user.id, user[tokenWorkspace], runId)
@@ -277,40 +264,18 @@ export async function readableThread(issueId: string | null, runId: string, colu
   }
   const [row] = await db.select(columns)
     .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
-    .where(and(eq(agentRuns.id, binding.id), eq(agentRuns.userId, user.id), eq(agentRuns.workspaceId, user[tokenWorkspace]), isNull(agentRuns.issueId))).limit(1)
+    .where(and(workThreadRun, eq(agentRuns.id, binding.id), eq(agentRuns.userId, user.id), eq(agentRuns.workspaceId, user[tokenWorkspace]), isNull(agentRuns.issueId))).limit(1)
   if (!row) throw new ActionFailureError('runNotFound')
   return { row, user, issue: null }
 }
 
-/** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
-export async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
-  const { rows: [target] } = await db.execute<HumanControlTarget>(sql`SELECT EXISTS (
-    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
-    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
-    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness) IN ('codex', 'claude_code') AND
-      (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
-        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
-        AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
-      ))) AS "planRepository",
-    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
-    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
-    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`)
-  return target ?? null
-}
-
-export function isReadOnlyForHuman(target: HumanControlTarget | null, row: { kind?: string | null; threadRelation?: string | null }) {
-  if (row.threadRelation === 'subagent' || (row.kind && !isThreadRun({ kind: row.kind }))) return true
-  if (!target) return false
-  return Boolean(target.independentCheck || target.subagent || (target.kind && !isThreadRun({ kind: target.kind })))
-}
-
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
-export async function requireThreadHumanSession(userId: string) {
+export async function requireThreadHumanSession(userId: string, mismatch: 'authRequired' | 'runNotFound' = 'authRequired') {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
     throw new ActionFailureError('authRequired')
   const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
-  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError('authRequired')
+  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError(mismatch)
   return session
 }
 

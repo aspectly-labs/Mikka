@@ -6,8 +6,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 // Reads a run's effective policy. There is nothing to configure: agents run
 // with full access (ADR 2026-11-27-1615), so the former workspace, team,
 // project and Agent policy writes (`set`, `setAgent`, `readAgent`) are gone.
-const schema = z.object({ operation:z.literal('read'), runId:z.uuid() }).strict()
-
+const schema = z.object({ operation: z.literal('read'), runId: z.uuid() }).strict()
 const unauthorized = () => Response.json({ error: 'unauthorized' }, { status: 401 })
 
 export const POST = defineRoute<'human-session-only', 'none'>(
@@ -16,7 +15,6 @@ export const POST = defineRoute<'human-session-only', 'none'>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
     onOriginFailure: unauthorized,
     onAuthFailure: unauthorized,
   },
@@ -25,12 +23,17 @@ export const POST = defineRoute<'human-session-only', 'none'>(
     if (request.headers.get('origin') !== new URL(request.url).origin) {
       return unauthorized()
     }
-    const result = schema.safeParse(await request.json().catch(() => null))
-    if (!result.success) return Response.json({ error:'invalidRequest' }, { status:400 })
-    const body = result.data
+    let raw: unknown
     try {
-      const value = await readCliRunPolicy(pool,body.runId,user.id)
-      return Response.json(value, { headers:{ 'cache-control':'no-store' } })
-    } catch { return Response.json({ error:'agentPolicyUnavailable' }, { status:409 }) }
+      raw = await request.json()
+    } catch {
+      return Response.json({ error: 'invalidRequest' }, { status: 400 })
+    }
+    const result = schema.safeParse(raw)
+    if (!result.success) return Response.json({ error: 'invalidRequest' }, { status: 400 })
+    try {
+      const value = await readCliRunPolicy(pool, result.data.runId, user.id)
+      return Response.json(value, { headers: { 'cache-control': 'no-store' } })
+    } catch { return Response.json({ error: 'agentPolicyUnavailable' }, { status: 409 }) }
   },
 )

@@ -2,7 +2,7 @@
 
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { JSONContent } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { currentUser } from '@/lib/acting-user'
@@ -13,10 +13,9 @@ import { db } from '@/lib/db'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { projectDb, projects, projectTasks } from '@/lib/db/projects'
 import { issues, issueVersions } from '@/lib/db/schema'
-import { requireIssueAccess, requireIssueAccessWithoutBody, requireUser } from '@/lib/issue-access'
+import { requireIssueAccessWithoutBody, requireUser } from '@/lib/issue-access'
 import { blockFlagSchema } from '@/lib/issue-metadata'
 import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction } from '@/lib/issue-scope-authorization'
-import { changeIssueScopeLocally, previewPersonalScope } from '@/lib/issue-scope-store'
 import { readIssueState } from '@/lib/issue-states-store'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { readListPositions, type ListPosition } from '@/lib/list-poll'
@@ -26,7 +25,6 @@ import type { BlockFlag } from '@/lib/task-blocked'
 import type { CreateOnlyCommand, DispatchReceiptInput } from '@/lib/task-create-command'
 import { createUnstartedTask } from '@/lib/task-create-only'
 import { readTaskDispatchReceipt } from '@/lib/task-dispatch-receipt'
-import { TASK_SCOPES } from '@/lib/task-identifier'
 import { nextTaskListCursor, taskListPageInput, type TaskListPageInput } from '@/lib/task-list-page'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { createTeamIssueForUser } from '@/lib/team-issue-create'
@@ -34,7 +32,7 @@ import { promoteExistingIssueForUser } from '@/lib/team-issue-promotion'
 import { readIssueSnapshotImpl, type IssueSnapshotProjectDeps } from './_internal/task-snapshot'
 import {
   issueInputSchema, persistIssue, readEarlierIssueActivity,
-  readIssue, readIssueActivityPage, readIssueVersionSummaries,
+  readIssue, readIssueActivityPage,
   type IssuePoll, type IssueView, type SaveIssueInput,
 } from './_internal/task-mutations'
 
@@ -182,28 +180,6 @@ export async function changeIssuePriority(input: { id: string; priority: string;
   })
 }
 
-/** Preview is owner-only and does not make a provider request. A positive
- * externalCopyPossible means an old remote copy may still be team-visible. */
-export async function previewIssuePersonalScope(id: string) {
-  return runAction(async () => {
-    const userId = await getUserId()
-    if (!z.uuid().safeParse(id).success) return { error: 'issueScopeInvalid' as const }
-    await requireIssueAccess(id)
-    return previewPersonalScope(userId, id)
-  })
-}
-
-/** The owner's confirmation retires the local link. */
-export async function confirmIssuePersonalScope(input: { id: string; revision: number; confirmation: string }) {
-  return runAction(async () => {
-    const userId = await getUserId()
-    const parsed = z.object({ id: z.uuid(), revision: z.number().int().positive(), confirmation: z.string().regex(/^[a-f0-9]{64}$/) }).safeParse(input)
-    if (!parsed.success) return { error: 'issueScopeInvalid' as const }
-    await requireIssueAccess(parsed.data.id)
-    return changeIssueScopeLocally(userId, { id: parsed.data.id, revision: parsed.data.revision, scope: 'personal' }, { allowLinkedPersonal: true, confirmation: parsed.data.confirmation })
-  })
-}
-
 export async function listIssueVersions(id: string) {
   const { issue, user } = await requireIssueAccessWithoutBody(id)
   const userId = issue.userId
@@ -216,12 +192,6 @@ export async function listIssueVersions(id: string) {
   return enrichActivityActors(versions, userId)
 }
 
-/** Activity reads metadata only. Complete historical bodies are loaded by
- * listIssueVersions when the person opens the description-history dialog. */
-export async function pollIssueVersionSummaries(id: string, known?: string, previous?: readonly ListPosition[]) {
-  return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity', () => readIssueVersionSummaries(id, known, previous)))
-}
-
 /** Activity reads a bounded metadata page. Complete historical bodies are loaded separately. */
 export async function pollIssueActivityPage(id: string, known?: string) {
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity', () => readIssueActivityPage(id, known)))
@@ -231,23 +201,4 @@ export async function pollIssueActivityPage(id: string, known?: string) {
  * are rechecked on every request; the cursor only bounds ordering, never access. */
 export async function loadEarlierIssueActivity(id: string, beforeRevision: number, beforeId: string) {
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity-earlier', () => readEarlierIssueActivity(id, beforeRevision, beforeId)))
-}
-
-/**
- * The one-click scope change (MIK-47). The person's choice wins over the
- * agent's and becomes an example for its next judgment. Linked transitions
- * retain historical provider associations through local detachment records.
- */
-export async function setIssueScope(input: { id: string; revision: number; scope: string }): Promise<ActionResult<{ issue: IssueView }>> {
-  return runAction(async () => {
-    const parsed = z.object({ id: z.uuid(), revision: z.number().int().positive(), scope: z.enum(TASK_SCOPES) }).safeParse(input)
-    if (!parsed.success) return { error: 'issueScopeInvalid' }
-    const userId = await getUserId()
-    const { issue } = await requireIssueAccess(parsed.data.id)
-    if (issue.userId !== userId) return { error: 'issueScopeOwnerOnly' }
-    // This legacy action has no team target or team permission check. It must
-    // not infer the owner's active Linear team or publish an unassigned task.
-    if (parsed.data.scope === 'workspace') return { error: 'issueScopeTeamRequired' }
-    return changeIssueScopeLocally(userId, parsed.data, { allowLinkedPersonal: true })
-  })
 }

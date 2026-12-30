@@ -1,15 +1,16 @@
 import "server-only";
 import { z } from "zod";
 import { GitHubAccessError } from "./user-access-error";
-import { readBoundedJsonResponse } from "./http-json";
+import { githubFetch, readBoundedJsonResponse } from "./http-json";
 import {
-  githubIsoDateSchema,
   githubNumericIdSchema,
-  githubUrlLinkSchema,
+  optionalAvatarUrlSchema,
+  optionalGitHubUrlSchema,
+  optionalIsoDateSchema,
   threadCommentSchema,
 } from "./pull-detail-schema";
 import { mapIssueComment, mapThreadComment } from "./pull-detail-map";
-import { requestBudgetSignal, type RequestBudget } from "../request-budget";
+import type { RequestBudget } from "../request-budget";
 import type { PullIssueComment, PullThreadComment } from "../pull-directory";
 
 const VERIFY_THREAD_QUERY = `query VerifyPullReviewThread($id: ID!) {
@@ -117,14 +118,14 @@ const restIssueCommentSchema = z.object({
   id: githubNumericIdSchema,
   node_id: z.string().max(256),
   body: z.string().nullable().optional().transform((value) => value ?? ""),
-  created_at: githubIsoDateSchema.nullable().optional().catch(null),
-  updated_at: githubIsoDateSchema.nullable().optional().catch(null),
-  html_url: githubUrlLinkSchema.optional().catch(null),
+  created_at: optionalIsoDateSchema,
+  updated_at: optionalIsoDateSchema,
+  html_url: optionalGitHubUrlSchema,
   author_association: z.string().max(64).nullable().optional(),
   user: z
     .object({
       login: z.string(),
-      avatar_url: z.string().url().nullable().optional().catch(null),
+      avatar_url: optionalAvatarUrlSchema,
       type: z.string().max(64).nullable().optional(),
     })
     .nullable()
@@ -152,14 +153,17 @@ function graphqlDataField(raw: unknown, field: string): unknown {
     : null;
 }
 
-function githubWriteHeaders(token: string, restVersion = false): Record<string, string> {
-  return {
-    authorization: `Bearer ${token}`,
-    accept: "application/vnd.github+json",
-    "content-type": "application/json",
-    ...(restVersion ? { "x-github-api-version": "2022-11-28" } : {}),
-    "user-agent": "Mikka",
-  };
+function parseOrUnavailable<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
+  return parsed.data;
+}
+
+function readGitHubJson(response: Response): Promise<unknown> {
+  return readBoundedJsonResponse(response, {
+    maxBytes: 4 * 1024 * 1024,
+    onError: () => new GitHubAccessError("githubUnavailable", 502),
+  });
 }
 
 async function throwForWriteStatus(response: Response): Promise<never> {
@@ -178,25 +182,14 @@ async function githubGraphqlWrite(
   graphql: string,
   variables: Record<string, unknown>,
 ): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch("https://api.github.com/graphql", {
-      method: "POST",
-      redirect: "error",
-      cache: "no-store",
-      signal: requestBudgetSignal(budget),
-      headers: githubWriteHeaders(token),
-      body: JSON.stringify({ query: graphql, variables }),
-    });
-  } catch {
-    // error-cause: network errors may retain the credential-bearing request.
-    throw new GitHubAccessError("githubUnavailable", 502);
-  }
-  if (!response.ok) await throwForWriteStatus(response);
-  const raw = await readBoundedJsonResponse(response, {
-    maxBytes: 4 * 1024 * 1024,
-    onError: () => new GitHubAccessError("githubUnavailable", 502),
+  const response = await githubFetch(token, "/graphql", {
+    method: "POST",
+    budget,
+    restVersion: false,
+    body: { query: graphql, variables },
   });
+  if (!response.ok) await throwForWriteStatus(response);
+  const raw = await readGitHubJson(response);
   if (raw && typeof raw === "object" && "errors" in raw) {
     const errors = Array.isArray((raw as { errors?: unknown }).errors)
       ? ((raw as { errors: Array<{ type?: unknown }> }).errors)
@@ -221,25 +214,15 @@ async function githubRestWrite(
   path: string,
   payload: Record<string, unknown>,
 ): Promise<{ status: number; data: unknown }> {
-  let response: Response;
-  try {
-    response = await fetch(`https://api.github.com${path}`, {
-      method,
-      redirect: "error",
-      cache: "no-store",
-      signal: requestBudgetSignal(budget),
-      headers: githubWriteHeaders(token, true),
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // error-cause: network errors may retain the credential-bearing request.
-    throw new GitHubAccessError("githubUnavailable", 502);
-  }
+  const response = await githubFetch(token, path, { method, budget, body: payload });
   if (response.status === 422 || response.status === 409) {
-    const errorBody = (await response.json().catch(() => {
-      // boundary-fallback: GitHub 422/409 error response body may be empty or non-JSON before throwing PullActionRefused
-      return null;
-    })) as { message?: string } | null;
+    let errorBody: { message?: unknown } | null;
+    try {
+      errorBody = await response.json();
+    } catch {
+      // error-cause: provider 422/409 parse errors may quote private response text.
+      throw new PullActionRefused("unprocessable");
+    }
     const message = typeof errorBody?.message === "string" ? errorBody.message : "";
     if (/expected head sha|head branch was modified/i.test(message))
       throw new PullActionRefused("unprocessable", "githubPullHeadMoved");
@@ -248,18 +231,12 @@ async function githubRestWrite(
     throw new PullActionRefused("unprocessable");
   }
   if (!response.ok) await throwForWriteStatus(response);
-  const data = await readBoundedJsonResponse(response, {
-    maxBytes: 4 * 1024 * 1024,
-    onError: () => new GitHubAccessError("githubUnavailable", 502),
-  });
-  return { status: response.status, data };
+  return { status: response.status, data: await readGitHubJson(response) };
 }
 
 async function verifyThreadRemote(budget: RequestBudget, token: string, repo: string, number: number, threadId: string): Promise<boolean> {
   const raw = await githubGraphqlWrite(token, budget, VERIFY_THREAD_QUERY, { id: threadId });
-  const parsed = verifyThreadResponseSchema.safeParse(raw);
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const node = parsed.data.data.node;
+  const node = parseOrUnavailable(verifyThreadResponseSchema, raw).data.node;
   return Boolean(
     node &&
       node.__typename === "PullRequestReviewThread" &&
@@ -272,16 +249,12 @@ async function verifyThreadRemote(budget: RequestBudget, token: string, repo: st
 async function pullRequestNodeIdRemote(budget: RequestBudget, token: string, repo: string, number: number): Promise<string | null> {
   const [owner, name] = repo.split("/");
   const raw = await githubGraphqlWrite(token, budget, RESOLVE_PR_NODE_ID_QUERY, { owner, name, number });
-  const parsed = pullNodeIdResponseSchema.safeParse(raw);
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  return parsed.data.data.repository?.pullRequest?.id ?? null;
+  return parseOrUnavailable(pullNodeIdResponseSchema, raw).data.repository?.pullRequest?.id ?? null;
 }
 
 async function replyThreadRemote(budget: RequestBudget, token: string, threadId: string, body: string): Promise<PullThreadComment> {
   const raw = await githubGraphqlWrite(token, budget, REPLY_THREAD_MUTATION, { threadId, body });
-  const parsed = replyResponseSchema.safeParse(raw);
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  return mapThreadComment(parsed.data.data.addPullRequestReviewThreadReply.comment, body);
+  return mapThreadComment(parseOrUnavailable(replyResponseSchema, raw).data.addPullRequestReviewThreadReply.comment, body);
 }
 
 async function resolveThreadRemote(budget: RequestBudget, token: string, threadId: string, resolved: boolean) {
@@ -292,9 +265,7 @@ async function resolveThreadRemote(budget: RequestBudget, token: string, threadI
     { threadId },
   );
   const field = resolved ? "resolveReviewThread" : "unresolveReviewThread";
-  const parsed = resolveThreadResponseSchema.safeParse({ data: graphqlDataField(raw, field) });
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const thread = parsed.data.data.thread;
+  const thread = parseOrUnavailable(resolveThreadResponseSchema, { data: graphqlDataField(raw, field) }).data.thread;
   return {
     threadId: thread.id,
     isResolved: thread.isResolved,
@@ -304,9 +275,7 @@ async function resolveThreadRemote(budget: RequestBudget, token: string, threadI
 
 async function createIssueCommentRemote(budget: RequestBudget, token: string, repo: string, number: number, body: string): Promise<PullIssueComment> {
   const { data } = await githubRestWrite(token, budget, "POST", `/repos/${repo}/issues/${number}/comments`, { body });
-  const parsed = restIssueCommentSchema.safeParse(data);
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const { user, ...comment } = parsed.data;
+  const { user, ...comment } = parseOrUnavailable(restIssueCommentSchema, data);
   return mapIssueComment({
     id: comment.node_id,
     fullDatabaseId: comment.id,
@@ -328,21 +297,20 @@ async function setDraftRemote(budget: RequestBudget, token: string, pullRequestI
   );
   const field = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
   const payload = graphqlDataField(raw, field) as { pullRequest?: unknown } | null | undefined;
-  const parsed = draftMutationPullSchema.safeParse(payload?.pullRequest);
-  if (!parsed.success || parsed.data.id !== pullRequestId)
+  const pull = parseOrUnavailable(draftMutationPullSchema, payload?.pullRequest);
+  if (pull.id !== pullRequestId)
     throw new GitHubAccessError("githubUnavailable", 502);
   const state =
-    parsed.data.state === "CLOSED" ? "closed" : parsed.data.isDraft ? "draft" : "open";
-  return { state, isDraft: parsed.data.isDraft };
+    pull.state === "CLOSED" ? "closed" : pull.isDraft ? "draft" : "open";
+  return { state, isDraft: pull.isDraft };
 }
 
 async function setStateRemote(budget: RequestBudget, token: string, repo: string, number: number, state: "open" | "closed"): Promise<{ state: "open" | "draft" | "closed"; isDraft: boolean }> {
   const { data } = await githubRestWrite(token, budget, "PATCH", `/repos/${repo}/pulls/${number}`, { state });
-  const parsed = restPullPatchSchema.safeParse(data);
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
+  const pull = parseOrUnavailable(restPullPatchSchema, data);
   const nextState =
-    parsed.data.state === "closed" ? "closed" : parsed.data.draft ? "draft" : "open";
-  return { state: nextState, isDraft: parsed.data.draft };
+    pull.state === "closed" ? "closed" : pull.draft ? "draft" : "open";
+  return { state: nextState, isDraft: pull.draft };
 }
 
 async function updateBranchRemote(budget: RequestBudget, token: string, repo: string, number: number, expectedHeadSha: string | null) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { businessWorkflowDelivery, businessWorldRequest, eveServiceRequest, githubRedeliveryRequest, liteLlmRequest, publicWorkflowDispatch } from './services.mjs'
+import { liteLlmRequest } from '@mikka/protocol/model-gateway-routes'
+import { businessWorkflowDelivery, businessWorldRequest, eveServiceRequest, githubRedeliveryRequest, publicWorkflowDispatch } from './services.mjs'
 
 const origin = 'https://litellm.internal'
 const id = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAV'
@@ -124,6 +125,18 @@ test('only the named business workflow callback forwards signed bytes to the mat
   assert.equal(publicWorkflowDispatch('https://app.example/.well-known/openid-configuration'), false)
 })
 
+test('only managed search carries the selected model through the private bridge', async () => {
+  const id = 'x-pass-ai-language-model-id'
+  const headers = { [id]: 'anthropic/fixture', 'x-pass-authorization': 'ignored' }
+  for (const mode of ['generate', 'stream', null]) {
+    const path = mode ? `/v1/mikka/managed-search/haiku/${mode}/language-model` : '/v1/messages'
+    const request = new Request('https://litellm.internal' + path, { method: 'POST', headers })
+    const result = await liteLlmRequest(request, { fetch: req => new Response(null, { headers: req.headers }) })
+    assert.equal(result.headers.get(id), mode ? headers[id] : null)
+    assert.equal(result.headers.get('x-pass-authorization'), null)
+  }
+})
+
 test('the private LiteLLM bridge forwards only the model routes with their auth and content headers', async () => {
   const seen = []
   const binding = { fetch: async request => { seen.push(request); return new Response('ok') } }
@@ -143,7 +156,7 @@ test('the private LiteLLM bridge forwards only the model routes with their auth 
   }
   assert.equal(await seen[2].text(), body)
   assert.equal((await liteLlmRequest(new Request('https://litellm.internal/v1/mikka/catalog', { headers }), binding)).status, 200)
-  for (const [url, method] of [['https://litellm.internal/v1/mikka/catalog', 'POST'], ['https://litellm.internal/v1/messages', 'GET'],
+  for (const [url, method] of [['https://litellm.internal/v1/model/info', 'GET'], ['https://litellm.internal/v1/mikka/catalog', 'POST'], ['https://litellm.internal/v1/messages', 'GET'],
     ['https://litellm.internal/v1/messages?x=1', 'POST'], ['https://other.internal/v1/messages', 'POST'], ['https://litellm.internal/key/generate', 'POST']]) {
     assert.equal((await liteLlmRequest(new Request(url, { method, body: method === 'POST' ? '{}' : undefined }), binding)).status, 404)
   }

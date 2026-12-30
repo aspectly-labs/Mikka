@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { pool } from '@/lib/db'
 import { isCloudEdition } from '@/lib/edition'
+import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { e2bPricingForHardware } from './e2b-template-pricing'
 import { e2bAwakeSecondsMicroUsd, MACHINE_CHUNK_MS } from './machine-pricing'
@@ -13,7 +14,7 @@ export const VOID_HOSTED_USAGE_SET = `state='failed',"costMicroUsd"=0,"purchased
 export const CLEAR_RENEWAL_SQL = `"renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL`
 export const e2bBillingUnavailable = () => new E2BKeyError('e2b_unavailable', 'E2B compute billing identity unavailable')
 
-export type E2BAwakeSettleFence = {
+type E2BAwakeSettleFence = {
   runId?: string
   expectedEpoch?: number
   expectedStates?: readonly ('paused' | 'error')[]
@@ -71,13 +72,15 @@ async function settleAwakeChunkWindow(
     : Math.min(maxWindowSeconds, Math.max(0, Math.ceil((effectiveStopMs - chunkStart.getTime()) / 1_000)))
   const targetCost = e2bAwakeSecondsMicroUsd(lease.hourlyMicroUsd, awakeSeconds)
   const { hostedUsage } = await import('@/lib/abuse/runtime')
-  const res = await hostedUsage.adjustSettledMachineCost(
-    `machine:e2b:${lease.operationId}:${chunkIndex}`,
-    lease.workspaceId,
-    ownerId,
-    targetCost,
-    tx,
-  )
+  const id = `machine:e2b:${lease.operationId}:${chunkIndex}`
+  const res = await hostedUsage.adjustSettledMachineCost(id, lease.workspaceId, ownerId, targetCost, tx)
+  if (awakeSeconds > 0) {
+    const queued = await tx.query(`UPDATE hosted_usage SET "machineCompute"=jsonb_build_object('activeSeconds',$2::int),
+      "metronomeDueAt"=now() WHERE id=$1 AND state='settled' AND "metronomeCustomerId" IS NOT NULL
+      AND "metronomeIngestedAt" IS NULL AND "executionOwnerId"=$3 AND "usageWorkspaceId"=$4`,
+    [id, awakeSeconds, ownerId, lease.workspaceId])
+    if (queued.rowCount) armDueTimerAfterCommit(tx, 'billing-entitlements')
+  }
   return res.refundedMicroUsd
 }
 

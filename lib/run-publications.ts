@@ -115,7 +115,7 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId), eq(agentRuns.issueId, claim.issueId))).limit(1)
   const settle = (membershipHeld: boolean) => db.transaction(async tx => {
-    const [task] = await tx.select({ workspaceId: issues.workspaceId, ownershipState: issues.ownershipState }).from(issues).where(eq(issues.id, claim.issueId)).for('update')
+    const [task] = await tx.select().from(issues).where(eq(issues.id, claim.issueId)).for('update')
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
     if (!run || run.issueId !== claim.issueId) return false
     const [current] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!))).for('update')
@@ -123,13 +123,13 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     if (!result.pullRequest && current.pullRequest) result = { ...result, pullRequest: current.pullRequest }
     if (membershipHeld && run.workspaceId === stored?.workspaceId && task?.ownershipState === 'bound' && task.workspaceId === run.workspaceId) {
       try {
-        await finishResult(tx, run, { ...result, branch: claim.branch }, true, claim.scopeVersion)
+        await finishResult(tx, run, task, { ...result, branch: claim.branch }, true, claim.scopeVersion)
       } catch (error) {
         if (!(error instanceof PublicationError) || !result.pullRequest) throw error
         // A still-authorized member may keep the frozen result in their chat;
         // a late receipt never changes a newer generation of the task.
         result = { ...result, errorCode: error.code }
-        await finishResult(tx, run, { ...result, branch: claim.branch }, false, claim.scopeVersion)
+        await finishResult(tx, run, task, { ...result, branch: claim.branch }, false, claim.scopeVersion)
       }
     } else {
       // Provider IO may have finished before suspension. Preserve only that
@@ -163,7 +163,7 @@ async function withPublicationAuthority<T>(claim: Publication, work: (value: { p
     const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!))).for('update')
     if (!task || !run || run.workspaceId !== hint.workspaceId || run.issueId !== task.id || !publication || publication.status !== 'processing' || !publication.leaseExpiresAt || publication.leaseExpiresAt.getTime() <= Date.now()) throw new PublicationError('issue_unavailable')
     if (!await mayCompleteIssue(task, claim.userId, run.workspaceId)) throw new PublicationError('issue_unavailable')
-    if (publication.scopeVersion === null || publication.issueTitle === null || readIssueMetadata(task.content).deletedAt) throw new PublicationError('issue_unavailable')
+    if (publication.scopeVersion === null || publication.issueTitle === null) throw new PublicationError('issue_unavailable')
     // Frozen publication generations stay independent of tenant membership.
     // The creator may finish their old frozen inputs only while still active;
     // a teammate's older generation cannot authorize another provider write.

@@ -6,7 +6,7 @@ import { preloadCloudWorker } from '../src/cloud-bootstrap'
 import { probeHostedRuntimeModels, reusableHostedModels } from '../src/cloud-model-probe'
 import { Daemon } from '../src/main'
 import { RpcServer } from '../src/rpc/server'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import * as fsUtil from '../src/fs-util'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 
@@ -29,7 +29,7 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllEnvs(); cleanupTempDirs()
 })
 
-function cli(root: string, harness: 'codex' | 'claude_code', options: { held?: boolean; fail?: boolean; child?: boolean } = {}) {
+function cli(root: string, harness: 'codex' | 'claude_code', options: { held?: boolean; fail?: boolean; child?: boolean; model?: string } = {}) {
   const binary = join(root, harness), started = join(root, `${harness}.started`), calls = join(root, `${harness}.calls`)
   writeFileSync(binary, `#!${process.execPath}
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
@@ -38,6 +38,7 @@ appendFileSync(${JSON.stringify(calls)}, 'probe\\n')
 writeFileSync(${JSON.stringify(started)}, JSON.stringify({ pid: process.pid, home: process.env.HOME, env: Object.keys(process.env).sort() }))
 if (${Boolean(options.fail)}) process.exit(3)
 const native = ${Boolean(options.child)} ? spawn(process.execPath, ['-e', ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(join(root, `${harness}.child`))}, String(process.pid)); setInterval(() => {}, 1000)`) }], { stdio: 'inherit' }) : undefined
+const claudeModel = ${JSON.stringify(options.model ?? 'fixture-claude')}
 let buffer = '', waiting
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n')
 const timer = setInterval(() => {
@@ -45,7 +46,7 @@ const timer = setInterval(() => {
       (native && !existsSync(${JSON.stringify(join(root, `${harness}.child`))}))) return
   const message = waiting; waiting = undefined
   if (message.id === 2) send({ id: 2, result: { data: [{ id: 'fixture-codex', model: 'fixture-codex', isDefault: true }] } })
-  else send({ type: 'control_response', response: { subtype: 'success', response: { models: [{ value: 'fixture-claude', resolvedModel: 'fixture-claude' }] } } })
+  else send({ type: 'control_response', response: { subtype: 'success', response: { models: [{ value: claudeModel, resolvedModel: claudeModel }] } } })
 }, 5)
 process.stdin.on('data', chunk => {
   buffer += chunk
@@ -203,7 +204,7 @@ it('does not reuse models after a binary changes or when a selected CLI is missi
   expect(reusableHostedModels(probe, probe.binaries)).toBeUndefined()
 })
 
-it('registers frozen real reports before the first sync, serves its model gate without probing, and refreshes six hours after handoff', async () => {
+it('registers frozen reports before the first sync, exposes them in device status and refreshes six hours after handoff', async () => {
   vi.stubEnv('PATH', dirname(process.execPath))
   const root = tempDir(), claude = cli(root, 'claude_code')
   const probe = await probeHostedRuntimeModels({ claude_code: claude.binary })
@@ -220,15 +221,16 @@ it('registers frozen real reports before the first sync, serves its model gate w
   expect(register.mock.calls[0]?.[1].harnesses).toEqual(expect.arrayContaining([
     expect.objectContaining({ harness: 'claude_code', models: ['fixture-claude'] }),
   ]))
-  expect(await Reflect.get(daemon, 'reportedModels').call(daemon, 'claude_code')).toMatchObject({ models: ['fixture-claude'] })
+  expect(daemon.status().harnesses.find(info => info.harness === 'claude_code')?.models).toEqual(['fixture-claude'])
   expect(claude.calls()).toBe(1)
+  cli(root, 'claude_code', { model: 'refreshed-claude' })
   offset += 6 * 3600_000 - 60_000
   await daemon.syncWithServer()
   expect(claude.calls()).toBe(1)
   offset += 60_000
   await daemon.syncWithServer()
-  await waitFor(() => claude.calls() === 2)
-  await Reflect.get(daemon, 'probingModels')
+  await waitFor(() => daemon.status().harnesses.some(info => info.models?.includes('refreshed-claude')))
+  expect(claude.calls()).toBe(2)
 })
 
 it('keeps the normal real-probe path when a cloud worker has no preloaded result', async () => {
@@ -239,6 +241,8 @@ it('keeps the normal real-probe path when a cloud worker has no preloaded result
   const daemon = await new Daemon({ dataDir: tempDir(), flavor: 'dev', link: new MemoryServer('unprepared-models').link(),
     credential: 'fixture-credential', hostedSubscriptions: true, harnessBinaries: { claude_code: claude.binary }, modelProbe: true, quotaSource: null }).start()
   daemons.push(daemon)
-  expect(await Reflect.get(daemon, 'reportedModels').call(daemon, 'claude_code')).toMatchObject({ models: ['fixture-claude'] })
+  const models = () => daemon.status().harnesses.find(info => info.harness === 'claude_code')?.models
+  await waitFor(() => models()?.includes('fixture-claude'))
+  expect(models()).toEqual(['fixture-claude'])
   expect(claude.calls()).toBe(1)
 })

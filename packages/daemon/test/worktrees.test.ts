@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { WorktreeManager, readWorktreeInclude, runBranch, withRepoConfig } from "../src/worktrees"
 import { cleanupTempDirs, makeRepo, tempDir } from "./helpers"
@@ -107,6 +107,8 @@ describe("continuing a run's worktree", () => {
 })
 
 describe("discarding an empty run", () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
   const commit = (cwd: string, file: string) => {
     writeFileSync(join(cwd, file), "x\n")
     git(cwd, "add", file)
@@ -145,24 +147,98 @@ describe("discarding an empty run", () => {
     expect(git(repo, "branch", "--list", runBranch("r2"))).not.toBe("")
   })
 
-  it("removes a worktree shared by a follow-up run together with both branches", async () => {
+  it("checks a continuation chain in two Git reads before removing its empty worktree and branches", async () => {
     const repo = await makeRepo()
     const trees = new WorktreeManager(tempDir())
     const path = await trees.create("r1", repo, "main")
     expect(await trees.continueFrom(repo, path, "r2")).toBe(path)
-    expect(await trees.discardIfEmpty(["r1", "r2"], path, repo)).toBe(true)
+    expect(await trees.continueFrom(repo, path, "r3")).toBe(path)
+    // simple-git filters GIT_TRACE2_EVENT. Trace both Git clients in a disposable home.
+    const home = tempDir()
+    const trace = join(home, "git-trace.jsonl")
+    git(repo, "config", "--file", join(home, ".gitconfig"), "trace2.eventTarget", trace)
+    vi.stubEnv("HOME", home)
+    expect(await trees.discardIfEmpty(["r1", "r2", "r3"], path, repo)).toBe(true)
     expect(existsSync(path)).toBe(false)
     expect(git(repo, "branch", "--list", "mikka/run-*")).toBe("")
+    const reads = readFileSync(trace, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event: string; argv?: string[] })
+      .filter(({ event, argv }) => event === "start" && argv?.some(arg => ["rev-parse", "for-each-ref", "rev-list"].includes(arg)))
+    expect(reads).toHaveLength(2)
+    expect(reads.find(({ argv }) => argv?.includes("rev-list"))?.argv).toContain("--max-count=1")
   })
 
-  it("keeps a shared worktree when the follow-up run committed", async () => {
+  it("keeps a commit reachable only from an earlier run after a follow-up resets to main", async () => {
+    const repo = await makeRepo()
+    const trees = new WorktreeManager(tempDir())
+    const path = await trees.create("r1", repo, "main")
+    commit(path, "earlier.txt")
+    const earlier = git(path, "rev-parse", "HEAD")
+    await trees.continueFrom(repo, path, "r2")
+    git(path, "reset", "--hard", "main")
+    expect(await trees.discardIfEmpty(["r1", "r2"], path, repo)).toBe(false)
+    expect(git(path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"))
+    expect(git(repo, "rev-parse", runBranch("r1"))).toBe(earlier)
+  })
+
+  it("ignores unrelated branches sharing the prefix of a missing run", async () => {
+    const repo = await makeRepo()
+    const trees = new WorktreeManager(tempDir())
+    const path = await trees.create("empty", repo, "main")
+    const other = await trees.create("r10", repo, "main")
+    commit(other, "unrelated.txt")
+    git(repo, "branch", "mikka/run-r1/nested", runBranch("r10"))
+    expect(await trees.discardIfEmpty(["r1", "empty"], path, repo)).toBe(true)
+    expect(existsSync(path)).toBe(false)
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/mikka")).toBe(
+      "refs/heads/mikka/run-r1/nested\nrefs/heads/mikka/run-r10"
+    )
+  })
+
+  it("keeps the checkout and branches if Git cannot inspect the repository", async () => {
+    const repo = await makeRepo()
+    const trees = new WorktreeManager(tempDir())
+    const path = await trees.create("r1", repo, "main")
+    await expect(trees.discardIfEmpty(["r1"], path, tempDir())).rejects.toThrow()
+    expect(git(path, "symbolic-ref", "--short", "HEAD")).toBe(runBranch("r1"))
+    expect(git(repo, "rev-parse", runBranch("r1"))).toBe(git(repo, "rev-parse", "main"))
+  })
+
+  it("inspects the daemon's clone even when the host points Git at another repository", async () => {
+    const repo = await makeRepo()
+    const trees = new WorktreeManager(tempDir())
+    const path = await trees.create("r1", repo, "main")
+    commit(path, "local.txt")
+    vi.stubEnv("GIT_DIR", join(await makeRepo(), ".git"))
+    expect(await trees.discardIfEmpty(["r1"], path, repo)).toBe(false)
+    expect(readFileSync(join(path, "local.txt"), "utf8")).toBe("x\n")
+  })
+
+  it.each([
+    ["a broken ref", "invalid"],
+    ["a missing commit", "f".repeat(40)],
+  ])("stops before removal when Git encounters %s", async (_, ref) => {
+    const repo = await makeRepo()
+    const trees = new WorktreeManager(tempDir())
+    const path = await trees.create("r1", repo, "main")
+    writeFileSync(join(repo, ".git", "refs", "heads", runBranch("broken")), ref + "\n")
+    await expect(trees.discardIfEmpty(["r1", "broken"], path, repo)).rejects.toThrow()
+    expect(git(path, "symbolic-ref", "--short", "HEAD")).toBe(runBranch("r1"))
+    expect(git(repo, "rev-parse", runBranch("r1"))).toBe(git(repo, "rev-parse", "main"))
+  })
+
+  it("keeps a follow-up commit shared with another run until it is on a remote", async () => {
     const repo = await makeRepo()
     const trees = new WorktreeManager(tempDir())
     const path = await trees.create("r1", repo, "main")
     await trees.continueFrom(repo, path, "r2")
     commit(path, "c.txt")
+    git(repo, "branch", runBranch("other"), runBranch("r2"))
     expect(await trees.discardIfEmpty(["r1", "r2"], path, repo)).toBe(false)
     expect(existsSync(path)).toBe(true)
+    git(repo, "update-ref", "refs/remotes/origin/published", runBranch("r2"))
+    expect(await trees.discardIfEmpty(["r1", "r2"], path, repo)).toBe(true)
+    expect(existsSync(path)).toBe(false)
   })
 
   it("skips a run whose branch is already gone instead of failing", async () => {

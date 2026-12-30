@@ -1,3 +1,6 @@
+import type { RunQuestion } from '@mikka/protocol/run';
+import { and, eq } from 'drizzle-orm';
+import { agentRuns } from '../db/schema';
 import { personalRunMessageText } from '../personal-run-message';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { sendOwnedRunMessage } from '../run-control';
@@ -11,10 +14,10 @@ import type { Pool } from 'pg';
 import { FactoryError, type FactoryRoute } from './contract';
 import { createFactoryStore, type FactoryAuthorize } from './store';
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch';
-import { createFactoryQuestions, questionReference } from './questions/store';
+import { createFactoryQuestions } from './questions/store';
 import { createFactoryClaim } from './claim';
+import { factoryCheckAssignment } from './checks';
 import { claimLocalRun } from '../computer/claim';
-import { factoryCheckIndependent } from './check-independence';
 import { createFactoryReconciler } from './reconcile';
 import { LOOPBACK_IPV4, loopbackUrl } from '@/lib/env/hosts';
 
@@ -32,8 +35,21 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     return {runId};
   };
   const dispatch=createFactoryDispatch(pool,store,queue,{configure:{execute:async()=>{if(rejectConfiguration)throw new Error('configuration failed');}},freeze:async(tx,_task,id)=>{await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',[id,JSON.stringify({schemaVersion:1,definitionDigest:'fixture',harness:'codex'})]);}});
-  const questions=createFactoryQuestions(pool,authorize,store,dispatch);
-  const claim=createFactoryClaim(store,questions);
+  const questions=createFactoryQuestions(pool,store,dispatch);
+  const recordQuestion = async (service: typeof questions, runId: string, sessionId: string, kind: RunQuestion['kind'], question: string) => {
+    await drizzle(pool).update(agentRuns).set({
+      status: 'stopped', stopReason: 'asked_human', sessionId,
+      report: { question: { questionId: randomUUID(), kind, question, options: [] } },
+    }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, 'owner')));
+    return service.record('owner', runId);
+  };
+  const ask = async (sessionId: string, kind: RunQuestion['kind'], text: string, beforeStop?: (runId: string) => Promise<void>) => {
+    const r = await store.route('owner', await fixture());
+    const d = await dispatch('owner', { binding: factoryBinding(r.task), agentId, deviceRepoId: repoId });
+    if (beforeStop) await beforeStop(d.runId);
+    return { r, d, q: await recordQuestion(questions, d.runId, sessionId, kind, text) };
+  };
+  const claim=createFactoryClaim(store,(tx,task,runId)=>factoryCheckAssignment(tx,task.userId,runId));
   const input=await fixture();
   let state=await store.route('owner',input);
   const request={binding:factoryBinding(state.task),agentId,deviceRepoId:repoId};
@@ -56,7 +72,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
     const lease=new Date(Date.now()+60000),tokenId=randomUUID();
     const before=async(tx:import('pg').PoolClient)=>{
-      try{await claim(tx,'owner',deviceId,d.runId,lease.toISOString());return true;}
+      try{await claim(tx,'owner',deviceId,d.runId);return true;}
       catch(error){if(error instanceof FactoryError)return false;throw error;}
     };
     const token=async(tx:import('pg').PoolClient)=>{await tx.query('INSERT INTO run_tokens(id,"runId","userId","tokenHash","expiresAt") VALUES ($1,$2,$3,$4,$5)',[tokenId,d.runId,'owner',randomUUID(),lease]);};
@@ -71,12 +87,11 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(issuedAgain,false);
   });
   await t.test('question context facts, persisted waiting, continuation CAS and session fence',async()=>{
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='original-session',report=$2 WHERE id=$1`,[dispatched.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Which request?',options:[]}})]);
-    const q=await questions.record('owner',dispatched.runId);
+    const q=await recordQuestion(questions, dispatched.runId, 'original-session', 'context', 'Which request?');
     state=await store.read('owner',state.task.id);
     assert.equal(state.task.status,'waiting');
     assert.equal(q.waitingBinding.revision,q.originRevision+1);
-    const answer={reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'request' as const,sourceEventId:input.sourceEventId,quote:'Actual synthetic personal request'}]};
+    const answer={reference:q.reference,answerId:randomUUID(),facts:[{kind:'request' as const,sourceEventId:input.sourceEventId,quote:'Actual synthetic personal request'}]};
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{...answer,facts:[{...answer.facts[0],quote:'invented'}]}),'factoryQuestionFactMismatch');
     const result=await questions.answer({source:'orchestrator',userId:'owner'},answer);
     assert.equal(result.task.revision,q.waitingBinding.revision+2);
@@ -86,7 +101,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const tx=await pool.connect();
     try {
       await tx.query('BEGIN');
-      const assignment=await claim(tx,'owner',deviceId,result.continuationRunId,new Date(Date.now()+60000).toISOString());
+      const assignment=await claim(tx,'owner',deviceId,result.continuationRunId);
       assert.equal(assignment.resumeSessionId,'original-session');
       assert.equal(assignment.requireSessionResume,true);
       assert.equal(assignment.preserveQuestionWorktree,true);
@@ -96,23 +111,18 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await questions.settle('owner',result.continuationRunId);
     assert.equal((await store.read('owner',state.task.id)).task.status,'blocked');
   });
-  await t.test('a stored legacy permission question reads as a decision the model cannot answer; cancel blocks human replay and claim',async()=>{
-    const r=await store.route('owner',await fixture());
-    const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='legacy-question-session',report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'permission',question:'Which release should this go into?',options:[]}})]);
-    const q=await questions.record('owner',d.runId);
+  await t.test('a decision requires a human answer and cancellation blocks a later reply',async()=>{
+    const { r, q } = await ask('decision-session', 'decision', 'Which release should this go into?');
     assert.equal(q.kind,'decision');
-    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionHumanRequired');
+    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionHumanRequired');
     const current=await store.read('owner',r.task.id);
     await store.apply('owner',factoryBinding(current.task),randomUUID(),{action:'cancel',reason:'Cancelled'});
-    await denies(()=>questions.answer({source:'human',userId:'owner',sessionId:'not-a-session'},{reference:questionReference(q),answerId:randomUUID(),text:'yes'}),'factoryStopped');
+    await denies(()=>questions.answer({source:'human',userId:'owner',sessionId:'not-a-session'},{reference:q.reference,answerId:randomUUID(),text:'yes'}),'factoryStopped');
     assert.equal((await questions.read('owner',q.id)).status,'cancelled');
   });
   await t.test('real loopback HTTP: authenticated human only, origin, strict body, duplicate and cancelled answer fences',async()=>{
-    const r=await store.route('owner',await fixture());
-    const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='human-session',report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'decision',question:'Which scope should this change cover?',options:[]}})]);
-    const q=await questions.record('owner',d.runId), sessionId=randomUUID();
+    const { r, q } = await ask('human-session', 'decision', 'Which scope should this change cover?');
+    const sessionId = randomUUID();
     await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`,[sessionId,randomUUID()]);
     let origin='';
     const server=createServer(async(req,res)=>{
@@ -130,7 +140,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     });
     server.listen(0,LOOPBACK_IPV4);await once(server,'listening');
     origin=new URL(loopbackUrl((server.address() as import('node:net').AddressInfo).port)).origin;
-    const answer={reference:questionReference(q),answerId:randomUUID(),text:'Continue within the already authorized scope'};
+    const answer={reference:q.reference,answerId:randomUUID(),text:'Continue within the already authorized scope'};
     const send=(body:unknown,headers:Record<string,string>={})=>fetch(origin+'/'+q.id,{method:'POST',headers:{'content-type':'application/json',cookie:'fixture=owner',origin,...headers},body:JSON.stringify(body)});
     try {
       assert.equal((await fetch(origin+'/'+q.id)).status,401);
@@ -153,19 +163,12 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
   });
   await t.test('BE-8(C) answer delivery: run_messages lands in the origin run once, continuation carries the resume contract, failure leaves nothing',async()=>{
-    const ask=async(sessionId:string,beforeStop?:(runId:string)=>Promise<void>)=>{
-      const r=await store.route('owner',await fixture());
-      const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-      if (beforeStop) await beforeStop(d.runId);
-      await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$3,report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Which branch?',options:[]}}),sessionId]);
-      return {r,d,q:await questions.record('owner',d.runId)};
-    };
     const messages=async(id:string)=>(await pool.query('SELECT "runId","userId","deliveredAt",text FROM run_messages WHERE id=$1',[id])).rows;
     const runs=async(issueId:string)=>(await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[issueId])).rows[0].n;
     // Failure path first: continuation unavailable rolls back the whole answer.
-    const bad=await ask('be8-bad-session');
+    const bad=await ask('be8-bad-session', 'context', 'Which branch?');
     await pool.query('UPDATE agent_runs SET "agentDefinition"=NULL WHERE id=$1',[bad.d.runId]);
-    const badAnswer={reference:questionReference(bad.q),answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
+    const badAnswer={reference:bad.q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},badAnswer),'factoryQuestionContinuationUnavailable');
     assert.deepEqual(await messages(badAnswer.answerId),[],'no run_messages row on a refused continuation');
     assert.equal(await runs(bad.r.task.issueId),1,'no continuation run left behind');
@@ -173,8 +176,8 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(badQ.continuationRunId,null);
     assert.ok(['open','waiting_user'].includes(badQ.status));
     // Success path: ten concurrent identical answers deliver exactly once.
-    const {r,d,q}=await ask('be8-session');
-    const answer={reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
+    const {r,d,q}=await ask('be8-session', 'context', 'Which branch?');
+    const answer={reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     const results=await Promise.all(Array.from({length:10},()=>questions.answer({source:'orchestrator',userId:'owner'},answer)));
     assert.equal(new Set(results.map(x=>x.continuationRunId)).size,1);
     const continuationRunId=results[0].continuationRunId;
@@ -197,7 +200,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const stored=(await pool.query('SELECT status,"continuationRunId" FROM factory_questions WHERE id=$1',[q.id])).rows[0];
     assert.deepEqual(stored,{status:'resuming',continuationRunId});
     const ordinaryId = randomUUID();
-    const conflicting = await ask('be8-conflicting-answer-id', runId =>
+    const conflicting = await ask('be8-conflicting-answer-id', 'context', 'Which branch?', runId =>
       sendOwnedRunMessage(drizzle(pool), 'owner', { runId, messageId: ordinaryId, text: 'Existing ordinary message' }));
     const questionState = async () => (await pool.query(
       'SELECT status,revision,"answerId","continuationRunId" FROM factory_questions WHERE id=$1', [conflicting.q.id],
@@ -205,7 +208,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const beforeConflict = await questionState();
     const beforeTask = await store.read('owner', conflicting.r.task.id);
     const submitConflict = (answerId: string) => questions.answer({ source: 'orchestrator', userId: 'owner' }, {
-      ...answer, answerId, reference: questionReference(conflicting.q),
+      ...answer, answerId, reference: conflicting.q.reference,
     });
     await denies(() => submitConflict(answer.answerId), 'factoryQuestionIdentityConflict');
     const existing = await messages(ordinaryId);
@@ -220,24 +223,21 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const tx=await pool.connect();
     try {
       await tx.query('BEGIN');
-      const assignment=await claim(tx,'owner',deviceId,continuationRunId,new Date(Date.now()+60000).toISOString());
+      const assignment=await claim(tx,'owner',deviceId,continuationRunId);
       assert.equal(assignment.resumeSessionId,'be8-session');
       assert.equal(assignment.requireSessionResume,true);
       await tx.query('ROLLBACK');
     } finally {tx.release();}
   });
   await t.test('expired questions refuse new answers while another task progresses independently',async()=>{
-    const r=await store.route('owner',await fixture());
-    const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='expired-session',report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Need source?',options:[]}})]);
-    const q=await questions.record('owner',d.runId);
+    const { r, q } = await ask('expired-session', 'context', 'Need source?');
     assert.ok(q.expiresAt);
     const other=await store.route('owner',await fixture());
     const progressing=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});
     assert.equal(progressing.task.status,'running');
     assert.equal((await store.read('owner',r.task.id)).task.status,'waiting');
     await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`,[q.id]);
-    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionExpired');
+    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionExpired');
     assert.equal((await questions.read('owner',q.id)).status,'expired');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[r.task.issueId])).rows[0].n,1);
   });
@@ -247,11 +247,11 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const child=randomUUID();
     await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId",status,"retryOf") VALUES ($1,'owner',$2,$3,$4,'queued',$5)`,[child,r.task.issueId,agentId,deviceId,d.runId]);
     const tx=await pool.connect();
-    try {await tx.query('BEGIN');await denies(()=>claim(tx,'owner',deviceId,child,new Date().toISOString()),'factoryClaimStale');await tx.query('ROLLBACK');}finally{tx.release();}
+    try {await tx.query('BEGIN');await denies(()=>claim(tx,'owner',deviceId,child),'factoryClaimStale');await tx.query('ROLLBACK');}finally{tx.release();}
     await pool.query('UPDATE issues SET "userId"=$2 WHERE id=$1',[r.task.issueId,'other']);
     await denies(()=>dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId}),'factoryNotFound');
   });
-  await t.test('monitor cycle CAS keeps old passed evidence and same candidate',async()=>{
+  await t.test('historical monitor evidence survives retry refusal and cancellation',async()=>{
     const r=await store.route('owner',await fixture());
     const candidateId=randomUUID();
     await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'fixture','test','fixture',$4)`,[candidateId,r.task.id,'a'.repeat(40),randomUUID()]);
@@ -259,42 +259,38 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await pool.query(`UPDATE factory_attempts SET stage='monitor',status='passed',"candidateId"=$2,evidence='[{"fixture":true}]' WHERE id=$1`,[r.task.attemptId,candidateId]);
     const original=await store.read('owner',r.task.id), binding=factoryBinding(original.task),id=randomUUID();
     await denies(()=>store.apply('owner',{...binding,revision:binding.revision+1},id,{action:'retry',reason:'next'}),'factoryStale');
-    const next=await store.apply('owner',binding,id,{action:'retry',reason:'next'});
-    assert.equal(next.task.candidateId,candidateId);assert.equal(next.task.status,'pending');
-    assert.deepEqual(next.attempts[0].evidence,[{fixture:true}]);assert.deepEqual(next.attempts[1].evidence,[]);
-    assert.equal(next.attempts[1].ordinal,2);assert.equal(next.attempts[1].runId,null);
-    assert.deepEqual(await store.apply('owner',binding,id,{action:'retry',reason:'next'}),next);
-    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'retry',reason:'next'}),'factoryStale');
-    await denies(()=>store.apply('owner',factoryBinding(next.task),randomUUID(),{action:'finish',status:'passed',reason:'model says passed',evidence:[],output:{}}),'factoryIndependentRunRequired');
+    await denies(()=>store.apply('owner',binding,id,{action:'retry',reason:'next'}),'factoryTransition');
+    assert.deepEqual(await store.read('owner',r.task.id),original);
+    const stopped=await store.apply('owner',binding,randomUUID(),{action:'cancel',reason:'Retire observation'});
+    assert.equal(stopped.task.status,'cancelled');
+    assert.deepEqual(stopped.attempts,original.attempts);
   });
-  await t.test('actual v2 predicate accepts persisted monitor question ancestry for pass and failure',async()=>{
-    for(const verdict of ['passed','failed'] as const) {
-      const phaseStore=createFactoryStore(pool,authorize,null,{independent:factoryCheckIndependent,gates:{monitor:async(_tx,_task,attempt,change)=>attempt.sessionId==='monitor-question-session'&&change.output.fixtureReceipt===true}});
-      const phaseDispatch=createFactoryDispatch(pool,phaseStore,queue,{configure:{monitor:async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='acceptance',\"baseBranch\"=$2 WHERE id=$1",[id,'a'.repeat(40)]);}},freeze:async(tx,_task,id)=>{await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',[id,JSON.stringify({schemaVersion:1,definitionDigest:'monitor-fixture',harness:'codex'})]);}});
-      const phaseQuestions=createFactoryQuestions(pool,authorize,phaseStore,phaseDispatch);
-      const route=await fixture(),r=await phaseStore.route('owner',route),candidateId=randomUUID();
-      await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'fixture','test','fixture',$4)`,[candidateId,r.task.id,'a'.repeat(40),randomUUID()]);
-      await pool.query(`UPDATE factory_tasks SET stage='monitor',"candidateId"=$2 WHERE id=$1`,[r.task.id,candidateId]);
-      await pool.query(`UPDATE factory_attempts SET stage='monitor',"candidateId"=$2 WHERE id=$1`,[r.task.attemptId,candidateId]);
-      const pending=await phaseStore.read('owner',r.task.id);
-      const first=await phaseDispatch('owner',{binding:factoryBinding(pending.task),agentId,deviceRepoId:repoId});
-      await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='monitor-question-session',report=$2 WHERE id=$1`,[first.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Need original context?',options:[]}})]);
-      const q=await phaseQuestions.record('owner',first.runId);
-      const resumed=await phaseQuestions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'request',sourceEventId:route.sourceEventId,quote:'Actual synthetic personal request'}]});
-      await pool.query(`UPDATE agent_runs SET status=$2,"stopReason"='submitted',"sessionId"='monitor-question-session',report='{"fixture":true}' WHERE id=$1`,[resumed.continuationRunId,verdict==='passed'?'succeeded':'failed']);
-      await phaseQuestions.settle('owner',resumed.continuationRunId);
-      const current=await phaseStore.read('owner',r.task.id);
-      const result=await phaseStore.apply('owner',factoryBinding(current.task),randomUUID(),{action:'finish',status:verdict,reason:'Synthetic receipt fixture, no provider',evidence:[{kind:'report',artifact:`run-report:${resumed.continuationRunId}`,runId:resumed.continuationRunId,sessionId:'monitor-question-session',candidateId,sha:'a'.repeat(40),environment:'test',recordedAt:new Date().toISOString()}],output:{fixtureReceipt:true}});
-      assert.equal(result.task.status,verdict);
-      assert.equal(result.attempts[0].status,'waiting');
-      assert.equal(result.attempts[1].sessionId,'monitor-question-session');
-    }
+  await t.test('historical monitor attempts cannot dispatch, bind a worker or open another cycle',async()=>{
+    const r=await store.route('owner',await fixture());
+    const binding=factoryBinding(r.task),runId=randomUUID();
+    await pool.query(`UPDATE factory_tasks SET stage='monitor' WHERE id=$1`,[r.task.id]);
+    await pool.query(`UPDATE factory_attempts SET stage='monitor' WHERE id=$1`,[r.task.attemptId]);
+    await denies(()=>dispatch('owner',{binding,agentId,deviceRepoId:repoId}),'factoryTransition');
+    await drizzle(pool).insert(agentRuns).values({id:runId,userId:'owner',issueId:r.task.issueId,agentId,kind:'acceptance',status:'queued'});
+    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'bind_run',runId}),'factoryTransition');
+    await pool.query(`UPDATE factory_tasks SET status='failed' WHERE id=$1`,[r.task.id]);
+    await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=$1`,[r.task.attemptId]);
+    await denies(()=>store.apply('owner',binding,randomUUID(),{action:'retry',reason:'Retry observation'}),'factoryTransition');
+    assert.deepEqual((await store.read('owner',r.task.id)).attempts.map(row=>row.runId),[null]);
   });
   await t.test('missing consumer blocks only its task and does not stall another question',async()=>{
     const r=await store.route('owner',await fixture());
     const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
     await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1",[r.task.id]);
     await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1",[r.task.attemptId]);
+    await denies(()=>dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId}),'factoryTransition');
+    const tx=await pool.connect();
+    try {
+      await tx.query('BEGIN');
+      await denies(()=>store.lockForDispatch('owner',factoryBinding(r.task),r.task.attemptId,tx),'factoryTransition');
+      await denies(()=>claim(tx,'owner',deviceId,d.runId),'factoryCheckBindingMismatch');
+    } finally {await tx.query('ROLLBACK');tx.release();}
+    await denies(()=>store.apply('owner',d.binding,randomUUID(),{action:'adopt_retry',runId:randomUUID(),reason:'Retired check'}),'factoryTransition');
     await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"='missing-consumer' WHERE id=$1`,[d.runId]);
     const other=await store.route('owner',await fixture());
     const queued=await dispatch('owner',{binding:factoryBinding(other.task),agentId,deviceRepoId:repoId});

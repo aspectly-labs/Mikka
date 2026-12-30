@@ -7,15 +7,15 @@ import { ReviewAuthorityError, type TaskReviewAuthority } from './review-authori
 import { readIssueMetadata } from '../issue-metadata'
 import { primaryTaskThreadRunPredicate } from '../task-thread-run'
 
-export const REVIEW_SESSION_MS = 5 * 60_000
+const REVIEW_SESSION_MS = 5 * 60_000
 export type ReviewSessionKind = 'terminal' | 'preview'
-export type ReviewSessionLease = { id: string; expiresAt:string; reviewOperationId?:string; reviewKind?:ReviewSessionKind }
-type SponsoredClose = { taskId:string; repositoryKey:string; operationId:string }
-export type ReviewRevokeTarget = { sponsored?:SponsoredClose; runId: string; ownerId: string; workspaceId: string; sandboxId: string }
-export type ReviewSessionTarget = { runIds: readonly string[] } | { userId: string } | { workspaceId: string; ownerId?: string }
+export type ReviewSessionLease = { id: string; expiresAt: string; reviewOperationId?: string; reviewKind?: ReviewSessionKind }
+type SponsoredClose = { taskId: string; repositoryKey: string; operationId: string }
+type ReviewRevokeTarget = { sponsored?: SponsoredClose; runId: string; ownerId: string; workspaceId: string; sandboxId: string }
+type ReviewSessionTarget = { runIds: readonly string[] } | { userId: string } | { workspaceId: string; ownerId?: string }
   | { taskId: string } | { taskIds: readonly string[] } | { credentialKind: 'session' | 'pat'; credentialId: string } | { deviceTokenId: string }
   | { id: string; bindingId: string; ownerId: string; kind: ReviewSessionKind } | { leaseIds: readonly string[] }
-export type ReviewRevokeReason = 'run_control' | 'run_changed' | 'task_changed' | 'credential_revoked'
+type ReviewRevokeReason = 'run_control' | 'run_changed' | 'task_changed' | 'credential_revoked'
   | 'membership_changed' | 'machine_changed' | 'expired'
 type Database = Pick<Pool, 'query'>
 type StoredLease = ReviewRevokeTarget & { id: string; kind: ReviewSessionKind; name: string; taskId: string; deviceId: string; repoId: string
@@ -165,16 +165,23 @@ async function closeRevoked(database: Database, rows: StoredLease[]) {
         target.sponsored = {taskId:first.taskId, repositoryKey:first.repositoryKey, operationId:first.reviewOperationId}
       }
       const receipt = await reviewSessionTransport.close(target, ids, new Date(Math.max(...group.map(row => row.expiresAt.getTime()))).toISOString(), first.kind)
-      if (receipt) {
-        await database.query(`UPDATE thread_machines SET state='paused',"runningSince"=NULL,"computeSeconds"="computeSeconds"+
-          CASE WHEN "runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-"runningSince")))::integer END,
-          lifecycle=(lifecycle-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$7::jsonb)),
-          "lifecycleAt"=clock_timestamp() WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND epoch=$5 AND "operationId"=$6`,
-        [first.runId, first.ownerId, first.workspaceId, first.sandboxId, first.machineEpoch, first.machineOperationId, JSON.stringify(receipt.checkpoint ?? null)])
-      }
-      await database.query('DELETE FROM coding_review_sessions WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
-      await database.query('UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),lifecycle=lifecycle-\'reconcileId\'-\'reconcileUntil\' WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3',
-        [first.runId, first.machineEpoch, first.sandboxId])
+      // Only the close that consumes the lease can publish its receipt. Lock
+      // the machine first, but allow cleanup even after the machine is gone.
+      const lifecycle = "m.lifecycle-'reconcileId'-'reconcileUntil'"
+      const patch = receipt
+        ? `state='paused',"runningSince"=NULL,"computeSeconds"=m."computeSeconds"+
+            CASE WHEN m."runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-m."runningSince")))::integer END,
+          lifecycle=(${lifecycle}-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$3::jsonb))`
+        : `lifecycle=${lifecycle}`
+      await database.query(`WITH locked AS (
+          SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE
+        ), closed AS (
+          DELETE FROM coding_review_sessions s WHERE s.id=ANY($2::uuid[]) AND s."revokedAt" IS NOT NULL
+            AND s."runId"=COALESCE((SELECT "runId" FROM locked),$1)
+          RETURNING s."runId", s AS lease
+        ) UPDATE thread_machines m SET ${patch},"lifecycleAt"=clock_timestamp()
+          FROM closed c WHERE m."runId"=c."runId" AND mikka_review_owns_machine(m, c.lease)`,
+        receipt ? [first.runId, ids, JSON.stringify(receipt.checkpoint ?? null)] : [first.runId, ids])
       closed += group.length
     } catch {
       await database.query('UPDATE coding_review_sessions SET "retryAt"=clock_timestamp()+interval \'15 seconds\' WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
@@ -194,11 +201,15 @@ async function markRevokedRows(database: Database, target: ReviewSessionTarget, 
       SELECT DISTINCT s."runId" FROM coding_review_sessions s WHERE ${where}),
     locked AS MATERIALIZED (SELECT m."runId" FROM thread_machines m JOIN affected a ON a."runId"=m."runId"
       ORDER BY m."runId" FOR UPDATE OF m),
-    invalidated AS (UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
-      WHERE m."runId" IN (SELECT "runId" FROM locked) RETURNING m."runId")
-    UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
-    WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM invalidated UNION ALL SELECT a."runId" FROM affected a
-      WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId")) RETURNING s.*`, [...values, reason])
+    fenced AS (
+      UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
+      WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM locked UNION ALL SELECT a."runId" FROM affected a
+        WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId"))
+      RETURNING s."runId", s AS lease
+    ), invalidated AS (
+      UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
+      FROM fenced f WHERE m."runId"=f."runId" AND mikka_review_owns_machine(m, f.lease)
+    ) SELECT (lease).* FROM fenced`, [...values, reason])
   return rows
 }
 
@@ -289,38 +300,31 @@ export async function expireReviewSessions(database: Database) {
   return rows.length ? revokeReviewSessions(database, { leaseIds: rows.map(row => row.id) }, 'expired') : { closed: 0, pending: 0 }
 }
 
-export function reviewSessionsChanged(executor: object, target: ReviewSessionTarget, outerCommit?: object) {
+function scheduleReviewWake(executor: object, key: string, job: (pool: Database) => Promise<unknown>, warning: string, outerCommit?: object) {
   try {
-    const key = `review-authority:${JSON.stringify(target)}`
     const schedule = async () => {
       const [{ pool, withoutDatabaseClient }, { afterJob }] = await Promise.all([import('../db/request-scope'), import('../background')])
-      afterJob('after:device-wake', () => withoutDatabaseClient(() => reconcileReviewSessions(pool, target)), { orRun: true })
+      afterJob('after:device-wake', () => withoutDatabaseClient(() => job(pool)), { orRun: true })
     }
-    afterDatabaseCommit(executor, key, () => {
-      if (outerCommit) afterDatabaseCommit(outerCommit, key, schedule)
-      else return schedule()
-    })
-  } catch { console.warn('Review reconciliation wake unavailable', { code: 'review_commit_observation_unavailable' }) }
+    afterDatabaseCommit(executor, key, () => outerCommit ? afterDatabaseCommit(outerCommit, key, schedule) : schedule())
+  } catch { console.warn(warning, { code: 'review_commit_observation_unavailable' }) }
 }
 
 /** Factory binding's SQL trigger already fences this exact checker's leases.
  * APP rollback sends nothing. If a surrounding Workspace transaction exists,
- * capture its executor now and schedule remote close only after its COMMIT.
- * A failed outer transaction leaves the durable row for the existing due timer. */
+ * capture its executor now and schedule remote close only after its COMMIT. */
 export async function reviewRunBecameChecker(executor: object, runId: string) {
   const { workspacePool } = await import('../workspace-db')
-  reviewSessionsChanged(executor, { runIds: [runId] }, captureDatabaseQuery(workspacePool))
+  const target: ReviewSessionTarget = { runIds: [runId] }
+  scheduleReviewWake(executor, `review-authority:${JSON.stringify(target)}`, pool => reconcileReviewSessions(pool, target),
+    'Review reconciliation wake unavailable', captureDatabaseQuery(workspacePool))
 }
 
 /** Explicit security/control mutations already know they removed authority;
  * never route ordinary output, status or title notifications through here. */
 export function reviewSessionsRevoked(executor: object, target: ReviewSessionTarget, reason: ReviewRevokeReason) {
-  try {
-    afterDatabaseCommit(executor, `review-revoke:${JSON.stringify(target)}`, async () => {
-      const [{ pool, withoutDatabaseClient }, { afterJob }] = await Promise.all([import('../db/request-scope'), import('../background')])
-      afterJob('after:device-wake', () => withoutDatabaseClient(() => revokeReviewSessions(pool, target, reason)), { orRun: true })
-    })
-  } catch { console.warn('Review revocation wake unavailable', { code: 'review_commit_observation_unavailable' }) }
+  scheduleReviewWake(executor, `review-revoke:${JSON.stringify(target)}`, pool => revokeReviewSessions(pool, target, reason),
+    'Review revocation wake unavailable')
 }
 
 type ReviewTaskSnapshot = { id: string; userId: string; status: string; scope?: string; workspaceId?: string | null; ownershipState?: string; content: Parameters<typeof readIssueMetadata>[0] }

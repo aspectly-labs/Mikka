@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { disposableDatabase } from '../tests/helpers/e2e-target.mjs'
+import { measured } from '../tests/helpers/read-metrics'
 
 const databaseUrl = process.env.E2E_DATABASE_URL
 const eligible = databaseUrl && disposableDatabase(process.env, databaseUrl)
@@ -15,7 +16,9 @@ test('real Postgres: the device session drives dispatch, device selection and po
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-gateway-presence-${randomUUID()}`
-  const deviceId = randomUUID(), agentId = randomUUID(), tokenId = randomUUID()
+  const foreign = `${owner}-foreign`
+  const deviceId = randomUUID(), tokenId = randomUUID()
+  const [firstCodex, secondCodex, claude] = [randomUUID(), randomUUID(), randomUUID()].sort()
   const stale = new Date(Date.now() - 3_600_000)
   let statusReads = 0
   let pushCount = 0
@@ -61,28 +64,44 @@ test('real Postgres: the device session drives dispatch, device selection and po
       await pool.query('DELETE FROM device_token_devices WHERE "deviceId"=$1', [deviceId])
       await pool.query('DELETE FROM device_tokens WHERE "userId"=$1', [owner])
       await pool.query('DELETE FROM device_management_commands WHERE "deviceId"=$1', [deviceId])
-      await pool.query('DELETE FROM agents WHERE "userId"=$1', [owner])
+      await pool.query('DELETE FROM agents WHERE "userId" IN ($1,$2)', [owner, foreign])
       await pool.query('DELETE FROM devices WHERE "ownerId"=$1', [owner])
       await pool.query('DELETE FROM "user" WHERE id=$1', [owner])
     })
     await scope.close()
   })
   await scope.run(async () => {
+    const readTarget = async (userId = owner) => {
+      const { value, statements } = await measured(() => targetDevice(pool, userId, deviceId))
+      assert.equal(statements, 1)
+      return value
+    }
     await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt")
       VALUES ($1,'Gateway presence fixture',$1||'@example.invalid',false,now(),now())`, [owner])
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt",harnesses)
-      VALUES ($1,$2,'Idle session fixture','local',true,$3,$3,'[{"harness":"codex","installed":true}]')`, [deviceId, owner, stale])
-    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex','Gateway fixture')`, [agentId, owner, deviceId])
+      VALUES ($1,$2,'Idle session fixture','local',true,$3,$3,
+        '[{"harness":"codex","installed":true},{"harness":"claude_code","installed":true},{"harness":"cursor","installed":false}]')`, [deviceId, owner, stale])
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES
+      (gen_random_uuid(),$1,$2,'cursor','Uninstalled'), (gen_random_uuid(),$1,NULL,'codex','Detached'),
+      (gen_random_uuid(),$3,$2,'codex','Other owner')`, [owner, deviceId, foreign])
+    assert.deepEqual(await readTarget(), { error: 'unavailable' })
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name,"createdAt") VALUES
+      ($3,$1,$2,'codex','Second',now()), ($4,$1,$2,'codex','First',now()),
+      ($5,$1,$2,'claude_code','Oldest',now()-interval '1 day')`, [owner, deviceId, secondCodex, firstCodex, claude])
     await pool.query(`INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)`, [tokenId, owner, randomUUID()])
     await pool.query(`INSERT INTO device_token_devices ("tokenId","deviceId","userId") VALUES ($1,$2,$3)`, [tokenId, deviceId, owner])
 
-    const target = await targetDevice(pool, owner, deviceId)
-    assert.ok('agentId' in target)
-    assert.equal(target.agentId, agentId)
+    assert.deepEqual(await readTarget(), { deviceId, agents: [
+      { id: claude, harness: 'claude_code' }, { id: firstCodex, harness: 'codex' }, { id: secondCodex, harness: 'codex' },
+    ] })
     assert.equal((await poolDevices(pool, owner))[0]?.online, true)
-    assert.deepEqual(await targetDevice(pool, 'foreign-owner', deviceId), { error: 'notFound' })
-    await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [deviceId])
-    assert.deepEqual(await targetDevice(pool, owner, deviceId), { error: 'unavailable' })
+    assert.deepEqual(await readTarget(foreign), { error: 'notFound' })
+    await pool.query("UPDATE devices SET kind='cloud' WHERE id=$1", [deviceId])
+    assert.deepEqual(await readTarget(), { error: 'notFound' })
+    await pool.query("UPDATE devices SET kind='local',enabled=false WHERE id=$1", [deviceId])
+    assert.deepEqual(await readTarget(), { error: 'unavailable' })
+    await pool.query('UPDATE devices SET enabled=true,"sessionClosedAt"=clock_timestamp() WHERE id=$1', [deviceId])
+    assert.deepEqual(await readTarget(), { error: 'unavailable' })
     assert.equal((await poolDevices(pool, owner))[0]?.online, false)
     await pool.query('UPDATE devices SET "sessionOpenedAt"=clock_timestamp() WHERE id=$1', [deviceId])
     const seen = (await pool.query('SELECT "lastSeenAt" FROM devices WHERE id=$1', [deviceId])).rows[0].lastSeenAt
@@ -92,6 +111,7 @@ test('real Postgres: the device session drives dispatch, device selection and po
     assert.deepEqual(await removeOwnedDevice(owner, deviceId), { id: deviceId, revokedTokens: 0, uninstall: 'queued' })
     await Promise.all(pending)
     assert.equal(pushCount, 1)
+    assert.deepEqual(await readTarget(), { error: 'notFound' })
     const credential = (await pool.query('SELECT "revokedAt","expiresAt" FROM device_tokens WHERE id=$1', [tokenId])).rows[0]
     assert.equal(credential.revokedAt, null, 'online uninstall keeps only the existing receipt grace')
     assert.ok(credential.expiresAt instanceof Date)

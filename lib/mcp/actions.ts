@@ -2,7 +2,7 @@ import { queueTaskRun } from '@/lib/factory/queue-local'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { issueVisibility } from '@/lib/issue-visibility'
 import 'server-only'
-import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import { and, asc, desc, eq, gt, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
@@ -18,7 +18,7 @@ import { addRunMessage,  requestRunStop } from '@/lib/agent-runs'
 import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import { editMemory } from '@/lib/coordinator/store'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
-import { db } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
 import { deviceIsOnline } from '@/lib/device-presence'
 import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
@@ -74,12 +74,6 @@ async function attempt<T>(fn: () => Promise<T>): Promise<T | Failure> {
     if (error instanceof AgentProfileAdmissionError) return { error: 'agentProfileUnavailable' }
     throw error
   }
-}
-
-/** A stable UUID for one tool call's team request. */
-function requestIdFor(userId: string, toolCallId: string) {
-  const hex = createHash('sha256').update(JSON.stringify(['create_issue:team', userId, toolCallId])).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 /** Plain text as a TipTap document: one paragraph per line. */
@@ -155,7 +149,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
       const created = await idempotentIssueMutation(userId, 'create_issue', toolCallId, parsed.data, mutate, taskEvent, chatRequest ? { ...chatRequest, teamId: teamId ?? parsed.data.teamId ?? null } : undefined,
         async id => issueResult(unwrap(await getIssue(id)).issue))
       if (!teamId) return created
-      const requestId = requestIdFor(userId, toolCallId)
+      const requestId = stableIdentity(JSON.stringify(['create_issue:team', userId, toolCallId])).id
       const [prior] = await db.select().from(teamIssuePromotions).where(eq(teamIssuePromotions.requestId, requestId)).limit(1)
       const issue = unwrap(await getIssue(created.id)).issue
       const attached = unwrap(await (await import('@/lib/team-issue-promotion')).promoteExistingIssueForUser(userId, {
@@ -238,13 +232,10 @@ export async function dispatchRun(userId: string, input: { issueId: string; agen
 }
 
 /** A thread's next run keeps its own model; a new one takes 优先使用的模型 on the named Agent's computer. */
-async function mcpRunModel(userId: string, input: { issueId: string; agentId: string }, previous: { id: string; agentId: string } | null) {
-  const { latestThreadRunModel } = await import('@/lib/computer/run-model')
-  const { pool } = await import('@/lib/db')
+async function mcpRunModel(userId: string, input: { issueId: string; agentId: string }, previous: import('@/lib/thread-dispatch').TaskThreadRun | null) {
   if (previous) {
-    const kept = await latestThreadRunModel(pool, userId, input.issueId, previous.agentId)
-    if (!kept) throw new ActionFailureError('threadModelUnavailable')
-    return kept
+    if (!previous.runModel) throw new ActionFailureError('threadModelUnavailable')
+    return previous.runModel
   }
   const [agent] = await db.select({ id: agents.id, deviceId: agents.deviceId, harness: agents.harness }).from(agents).where(and(eq(agents.id, input.agentId), eq(agents.userId, userId))).limit(1)
   if (!agent?.deviceId || (agent.harness !== 'codex' && agent.harness !== 'claude_code')) throw new ActionFailureError('agentNoDevice')
@@ -255,7 +246,7 @@ async function mcpRunModel(userId: string, input: { issueId: string; agentId: st
     { issueId: input.issueId, stage: 'execute', location: 'local', agentId: agent.id, deviceId: agent.deviceId, asked: { harness: agent.harness } })
   if (target.kind !== 'device' || target.agentId !== agent.id) throw new ActionFailureError('runModelMissing')
   const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-  return { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: 'local', profileEffort: agentProfile?.effort }),
+  return { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: 'local' }),
     ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
 }
