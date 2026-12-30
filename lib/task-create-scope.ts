@@ -19,14 +19,14 @@ type Fields = Pick<CreateOnlyCommand, 'title' | 'content' | 'status' | 'priority
 export async function insertExplicitTask(tx: Transaction, userId: string, workspaceId: string, requestId: string,
   fields: Fields, actor: ActivityActor, teamId?: string) {
   if (teamId) {
-    const result = await withDatabaseTransaction(tx, () => createTeamIssueForUser(userId, { ...fields, requestId, teamId }, actor, { workspaceId }))
-    if ('error' in result && result.error) throw new ActionFailureError(result.error)
-    if (!('issue' in result) || !result.issue?.identifier) throw new ActionFailureError('issueCreateFailed')
-    return { taskId: result.issue.id, identifier: result.issue.identifier }
+    const result = await withDatabaseTransaction(tx, () => createTeamIssueForUser(userId, { ...fields, requestId, teamId }, actor, workspaceId))
+    if ('error' in result) throw new ActionFailureError(result.error)
+    if (!result.identifier) throw new ActionFailureError('issueCreateFailed')
+    return { taskId: result.taskId, identifier: result.identifier }
   }
   const issue = await createIssueForUserInTransaction(tx, userId, fields, actor, { workspaceId })
-  if (!issue?.identifier) throw new ActionFailureError('issueCreateFailed')
-  return { taskId: issue.id, identifier: issue.identifier }
+  if (!issue?.issuedIdentifier) throw new ActionFailureError('issueCreateFailed')
+  return { taskId: issue.id, identifier: issue.issuedIdentifier }
 }
 
 /** Use the normal Project relation writer, its resource ACL locks and its
