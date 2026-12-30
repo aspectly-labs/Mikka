@@ -1,19 +1,15 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
-import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
-import { workspaceDb } from '@/lib/workspace-db'
 import type { IssueReader } from '@/lib/issue-visibility'
-import { RESOURCE_ACTIONS, RESOURCE_KINDS, deniedResourceCapabilities, resourceManagementMetadata,
-  type ResourceAction, type ResourceCapabilities, type ResourceKind, type ResourcePolicy, type ResourceReference } from './contract'
+import { RESOURCE_KINDS, type ResourceAction, type ResourceKind, type ResourcePolicy, type ResourceReference } from './contract'
 
 export type ResourceExecutor = Pick<typeof db, 'execute'>
 const referenceSchema = z.object({ kind: z.enum(RESOURCE_KINDS), id: z.uuid(), workspaceId: z.uuid() }).strict()
-const columns = sql`kind,id,"workspaceId","ownerId",visibility,revision,"parentKind","parentId",provenance,"createdAt","updatedAt"`
 
 /** Historical bot chats use their real owner+bot identity; null legacy bots
  * have no tenant and remain quarantined until a trusted migration resolves it. */
@@ -83,29 +79,4 @@ export async function withResourceAccess<T>(reader: IssueReader, reference: Reso
     const policy = await lockResourceAccess(tx, taskReaderScope(reader).userId, reference, action)
     return work(policy, tx)
   })))
-}
-
-/** Private administrative metadata is a separate projection. Admin status is
- * never passed to the database's content predicate and cannot grant content. */
-export async function readResourceCapabilities(reader: IssueReader, reference: ResourceReference): Promise<ResourceCapabilities> {
-  const denied = deniedResourceCapabilities()
-  if (!referenceSchema.safeParse(reference).success || !(await activeTaskWorkspaces(reader, reference.workspaceId)).length) return denied
-  const userId = taskReaderScope(reader).userId
-  const { rows } = await db.execute<{ action: ResourceAction; allowed: boolean }>(sql`select action,
-    mikka_resource_acl_allowed('account',${userId},${reference.workspaceId}::uuid,${reference.kind},${reference.id}::uuid,action) as allowed
-    from unnest(${sql.param([...RESOURCE_ACTIONS])}::text[]) action`)
-  const result = Object.fromEntries(rows.map(row => [row.action, row.allowed === true])) as ResourceCapabilities
-  const [admin] = await workspaceDb.select({ role: workspaceMembers.role }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, reference.workspaceId), eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active'), eq(workspaceMembers.role, 'admin'))).limit(1)
-  if (admin) {
-    const { rows: [policy] } = await db.execute<{ present: boolean }>(sql`select true as present from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid and "workspaceId"=${reference.workspaceId}::uuid`)
-    if (policy) { result.canReadMetadata = true; result.canViewUsage = true }
-  }
-  return result
-}
-
-export async function readResourceManagementMetadata(reader: IssueReader, reference: ResourceReference) {
-  if (!(await readResourceCapabilities(reader, reference)).canReadMetadata) return null
-  const { rows: [policy] } = await db.execute<ResourcePolicy>(sql`select ${columns} from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid and "workspaceId"=${reference.workspaceId}::uuid`)
-  return policy ? resourceManagementMetadata(policy) : null
 }
