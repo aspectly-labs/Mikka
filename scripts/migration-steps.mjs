@@ -151,8 +151,8 @@ export async function setLocalLimits(client, limits) {
   await client.query(Object.entries(limits).map(([name, value]) => `SET LOCAL ${name} = '${value}'`).join('; '))
 }
 
-// Match planWorkspaceMemberships' lock order. READ COMMITTED sees guards
-// committed during a wait. In a REPEATABLE READ snapshot skip contended rows.
+// Match planWorkspaceMemberships' lock order. The second READ COMMITTED
+// statement sees guards committed while waiting for the workspace rows.
 // The result maps each unguarded workspace ID to whether it is missing.
 export async function lockUnguardedWorkspaces(client, workspaceIds, skipLocked = false) {
   const ids = [...new Set(workspaceIds)]
@@ -174,10 +174,9 @@ export async function lockUnguardedWorkspaces(client, workspaceIds, skipLocked =
 // Backfills first-class `threads` rows and `agent_runs.thread_id` from historical
 // Run Chains (`retryOf`, `continuesRunId`, `questionContinuation->>'originRunId'`).
 //
-// Deterministic and idempotent: runs inside a REPEATABLE READ snapshot so INSERT
-// and UPDATE observe the exact same set of runs, detects depth/cycle overflow
-// (> RUN_CHAIN_MAX_DEPTH, matching lib/threads/history-sql.ts), sets `threads.updated_at`
-// from the latest run in each chain, and links `agent_runs.thread_id` where NULL.
+// Resolve each chain once. Thread creation and staging the exact Run links
+// share one statement snapshot. A cycle or depth overflow (> RUN_CHAIN_MAX_DEPTH,
+// matching lib/threads/history-sql.ts) prevents both writes.
 
 const RUN_CHAIN_MAX_DEPTH = 64
 const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
@@ -278,7 +277,7 @@ export async function backfillRunThreads(application, { workspaceId = null, work
     -- version qualified for standalone fallback and its owner is still unguarded.
     resolved AS (
       SELECT run_id, root_id FROM roots
-      WHERE NOT EXISTS (
+      WHERE NOT EXISTS (SELECT 1 FROM overflow) AND NOT EXISTS (
         SELECT 1 FROM agent_runs root
         JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
         WHERE root.id = roots.root_id AND root.thread_id IS NULL
@@ -288,32 +287,28 @@ export async function backfillRunThreads(application, { workspaceId = null, work
       )
     )`
 
-  const lockOwners = standaloneBots.size > 0
   const client = await application.connect()
   let workspaceClient
   try {
-    // Wait for deletion before taking the snapshot so it sees any newly committed guard.
-    if (lockOwners) await client.query(`
-      SELECT pg_advisory_lock_shared(hashtextextended('mikka-account-write:' || owner_id, 0))
-      FROM (
-        SELECT DISTINCT "ownerId" AS owner_id FROM bots
-        WHERE id = ANY($1::uuid[]) AND "ownerId" IS NOT NULL ORDER BY owner_id
-      ) owners
-    `, [[...standaloneBots.keys()]])
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-    if (lockOwners && workspace !== application) {
-      workspaceClient = await workspace.connect()
-      await workspaceClient.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    if (standaloneBots.size) {
+      // Acquire the locks before reading guards so any wait precedes the chain snapshot.
+      await client.query(`
+        SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-account-write:' || owner_id, 0))
+        FROM (
+          SELECT DISTINCT "ownerId" AS owner_id FROM bots
+          WHERE id = ANY($1::uuid[]) AND "ownerId" IS NOT NULL ORDER BY owner_id
+        ) owners
+      `, [[...standaloneBots.keys()]])
+      if (workspace !== application) {
+        workspaceClient = await workspace.connect()
+        await workspaceClient.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+      }
     }
-    params.push(lockOwners ? await standaloneVersions(client, workspaceClient, standaloneBots) : {})
+    params.push(standaloneBots.size ? await standaloneVersions(client, workspaceClient, standaloneBots) : {})
 
-    // Abort on depth > 64 or cyclic chains (matching lib/threads/history-sql.ts).
-    const { rows: overflowRows } = await client.query(`${chainCte} SELECT exceeded FROM overflow`, params)
-    if (overflowRows.length > 0) {
-      throw new Error('runChainDepthExceeded')
-    }
-
-    const { rows: insertedThreads } = await client.query(`
+    await client.query('CREATE TEMP TABLE backfill_links (run_id uuid, thread_id uuid) ON COMMIT DROP')
+    const { rows: [result] } = await client.query(`
       ${chainCte},
       chain_activity AS (
         SELECT
@@ -322,52 +317,65 @@ export async function backfillRunThreads(application, { workspaceId = null, work
         FROM resolved res
         JOIN agent_runs r ON r.id = res.run_id
         GROUP BY res.root_id
+      ),
+      inserted AS (
+        INSERT INTO threads (id, workspace_id, owner_id, kind, bot_id, environment_id, issue_id, title, archived_at, created_at, updated_at)
+        SELECT
+          COALESCE(root.thread_id, root.id) AS id,
+          root."workspaceId" AS workspace_id,
+          CASE WHEN u.id IS NOT NULL THEN root."userId" ELSE NULL END AS owner_id,
+          'work' AS kind,
+          b.id AS bot_id,
+          b."environmentId" AS environment_id,
+          CASE
+            WHEN i.id IS NOT NULL AND i."workspaceId" = root."workspaceId" THEN i.id
+            ELSE NULL
+          END AS issue_id,
+          root.title AS title,
+          root."conversationArchivedAt" AS archived_at,
+          root."createdAt" AS created_at,
+          GREATEST(COALESCE(root."finishedAt", root."createdAt"), ca.latest_activity_at) AS updated_at
+        FROM chain_activity ca
+        JOIN agent_runs root ON root.id = ca.root_id
+        LEFT JOIN "user" u ON u.id = root."userId"
+        LEFT JOIN bots b ON b.id = root."botId"
+          AND b."workspaceId" = root."workspaceId" AND b."environmentId" IS NOT NULL
+        LEFT JOIN issues i ON i.id = root."issueId"
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id
+      ),
+      staged AS (
+        INSERT INTO pg_temp.backfill_links (run_id, thread_id)
+        SELECT res.run_id, COALESCE(root.thread_id, root.id)
+        FROM resolved res
+        JOIN agent_runs root ON root.id = res.root_id
+        RETURNING run_id
       )
-      INSERT INTO threads (id, workspace_id, owner_id, kind, bot_id, environment_id, issue_id, title, archived_at, created_at, updated_at)
-      SELECT
-        COALESCE(root.thread_id, root.id) AS id,
-        root."workspaceId" AS workspace_id,
-        CASE WHEN u.id IS NOT NULL THEN root."userId" ELSE NULL END AS owner_id,
-        'work' AS kind,
-        b.id AS bot_id,
-        b."environmentId" AS environment_id,
-        CASE
-          WHEN i.id IS NOT NULL AND i."workspaceId" = root."workspaceId" THEN i.id
-          ELSE NULL
-        END AS issue_id,
-        root.title AS title,
-        root."conversationArchivedAt" AS archived_at,
-        root."createdAt" AS created_at,
-        GREATEST(COALESCE(root."finishedAt", root."createdAt"), ca.latest_activity_at) AS updated_at
-      FROM chain_activity ca
-      JOIN agent_runs root ON root.id = ca.root_id
-      LEFT JOIN "user" u ON u.id = root."userId"
-      LEFT JOIN bots b ON b.id = root."botId"
-        AND b."workspaceId" = root."workspaceId" AND b."environmentId" IS NOT NULL
-      LEFT JOIN issues i ON i.id = root."issueId"
-      ON CONFLICT (id) DO NOTHING
-      RETURNING id
+      SELECT EXISTS (SELECT 1 FROM overflow) AS exceeded,
+             (SELECT count(*)::int FROM inserted) AS created,
+             (SELECT count(*)::int FROM staged) AS planned
     `, params)
+    if (result.exceeded) throw new Error('runChainDepthExceeded')
 
+    // The BEFORE trigger on agent_runs must be able to see the new Threads.
     const { rowCount: runsLinked } = await client.query(`
-      ${chainCte}
       UPDATE agent_runs target
-      SET thread_id = COALESCE(root.thread_id, root.id)
-      FROM resolved res
-      JOIN agent_runs root ON root.id = res.root_id
-      WHERE target.id = res.run_id
+      SET thread_id = links.thread_id
+      FROM pg_temp.backfill_links links
+      WHERE target.id = links.run_id
         AND target.thread_id IS NULL
-    `, params)
+    `)
+    // Roll back the new Threads if a staged Run was deleted or linked concurrently.
+    if (runsLinked !== result.planned) throw new Error('runThreadLinkCountMismatch')
 
     await client.query('COMMIT')
     if (workspaceClient) await workspaceClient.query('COMMIT')
-    return { threadsCreated: insertedThreads.length, runsLinked: runsLinked ?? 0 }
+    return { threadsCreated: result.created, runsLinked }
   } catch (error) {
     await Promise.allSettled([client.query('ROLLBACK'), workspaceClient?.query('ROLLBACK')])
     throw new Error('thread-first backfill failed', { cause: error })
   } finally {
-    // Discard the session even if acquiring its advisory locks failed partway.
-    client.release(lockOwners)
+    client.release()
     workspaceClient?.release()
   }
 }
