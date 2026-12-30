@@ -64,6 +64,8 @@ Timestamps are UTC ISO 8601 strings. Nullable fields remain present as null.
 
 A work-thread clarification can arrive before the first Worker or during a follow-up on delivered work. It has `type=conversation`, `source=foreman`, `reason=needsReply`, and its `id` is the current question turn UUID. `threadId` opens the work thread. `runId`, `issueId` and `factoryTaskId` are null. Keep this interaction independent of any earlier delivery, review and approval. Only the thread owner sees this item. Snoozing or dismissing it changes only that question. Bot home questions stay in the ongoing Bot conversation.
 
+After a reply, Done retains the personal dismissal (if any) and the answer as separate, read-only receipts. The answer receipt uses the admitted reply turn as `completion.id`. The original question remains the item ID. The server records this relationship under the thread lock. A later message alone does not establish that a question was answered.
+
 A done item additionally contains:
 
 ```json

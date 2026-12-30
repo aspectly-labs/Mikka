@@ -32,7 +32,7 @@ function writer(tx: Transaction) {
 // Lock in Bot → Thread → Factory order, including the very first turn. A
 // detached Task or a Thread moved to another Bot cannot acquire this receipt.
 async function lockThread(db: Pick<NodePgDatabase, 'execute'>, scope: ForemanScope) {
-  const { rows } = await db.execute<{ kind: string }>(sql`SELECT th.kind FROM ${bots} b JOIN ${threads} th
+  const { rows } = await db.execute(sql`SELECT 1 FROM ${bots} b JOIN ${threads} th
     ON th.bot_id=b.id AND th.workspace_id=b."workspaceId" AND th.owner_id=b."ownerId" AND th.environment_id=b."environmentId"
     WHERE b."ownerId"=${scope.ownerId} AND b.id=${scope.botId} AND b."workspaceId"=${scope.workspaceId}
       AND b."archivedAt" IS NULL AND th.id=${scope.threadId} AND th.archived_at IS NULL
@@ -55,7 +55,7 @@ async function lockThread(db: Pick<NodePgDatabase, 'execute'>, scope: ForemanSco
     FOR UPDATE OF t,a`)
   if (task && (task.status === 'revoked' || !['foreman', 'direct_turn'].includes(task.reason)))
     throw new FactoryError('factoryStale')
-  return { task, kind: rows[0].kind }
+  return task
 }
 
 /** A source UUID identifies its immutable triage attempt even after a handoff.
@@ -63,19 +63,18 @@ async function lockThread(db: Pick<NodePgDatabase, 'execute'>, scope: ForemanSco
 export async function admitForemanTurn(tx: Transaction, scope: ForemanScope & { expectedQuestionId?: string | null }, eventId: string, continuation?: Awaited<ReturnType<typeof import('../tenant-data/foreman-work').boundWorkerContext>>): Promise<{ taskId: string; attemptId: string }> {
   if (!z.uuid().safeParse(eventId).success) throw new FactoryError('factoryInvalid')
   const db = writer(tx)
-  const { task, kind } = await lockThread(db, scope)
+  const task = await lockThread(db, scope)
   const { rows: [prior] } = await db.execute<{ taskId: string; source: string }>(sql`
     SELECT "taskId", output->>'foremanEventId' AS source FROM ${factoryAttempts} WHERE id=${eventId}`)
   if (prior) {
     if (prior.taskId !== task?.taskId || prior.source !== eventId) throw new FactoryError('factorySourceMismatch')
     return { taskId: prior.taskId, attemptId: eventId }
   }
-  // A Bot has one ongoing transcript. A stale tab or an unaddressed
-  // submission must never answer or supersede another pending question.
-  if (kind === 'bot_home') {
-    const questionId = task?.status === 'waiting' ? assertEntry(task, task.attemptId).eventId : null
-    if (questionId !== (scope.expectedQuestionId ?? null)) throw new ActionFailureError('threadReplaced')
-  }
+  // A reply is evidence of handling exactly the question rechecked under
+  // the task lock. Neither a later message nor a queued job can imply it.
+  const replyToQuestionId = task?.reason === 'foreman' && task.status === 'waiting'
+    ? assertEntry(task, task.attemptId).eventId : undefined
+  if (replyToQuestionId !== (scope.expectedQuestionId ?? undefined)) throw new ActionFailureError('threadReplaced')
   if (task?.reason === 'direct_turn') {
     if (!task.runId || !task.runFinished) throw new FactoryError('factoryStale')
     const { rows: [source] } = await db.execute<{ id: string }>(standaloneRunBinding(scope.ownerId, scope.workspaceId, task.runId))
@@ -87,7 +86,7 @@ export async function admitForemanTurn(tx: Transaction, scope: ForemanScope & { 
   const entry=blueprintEntry(blueprint)
   if (entry!=='clarify') throw new FactoryError('factoryTransition')
   const route = JSON.stringify({ outcome: 'detect', eventId })
-  const output = JSON.stringify({ foremanEventId: eventId, continuation, blueprint: blueprintReceipt(continuation ? [] : blueprintStart(blueprint)) })
+  const output = JSON.stringify({ foremanEventId: eventId, replyToQuestionId, continuation, blueprint: blueprintReceipt(continuation ? [] : blueprintStart(blueprint)) })
   if (task) {
     // A newer queued/steering message owns the next turn. Late callbacks
     // for its predecessor must not publish a second result on this Thread.
@@ -117,14 +116,14 @@ function assertEntry(task:Task|undefined,eventId:string) {
 }
 
 export async function assertActiveForeman(tx:Transaction,scope:ForemanScope,eventId:string) {
-  assertEntry((await lockThread(writer(tx),scope)).task,eventId)
+  assertEntry(await lockThread(writer(tx),scope),eventId)
 }
 
 // Reserve the transition before any tool can construct a Worker. A subsequent
 // callback can consume only this exact choice, never select a new path.
 export async function authorizeForemanDelegation(tx:Transaction,scope:ForemanScope,eventId:string,facts:DelegationFacts) {
   const db=writer(tx)
-  const task=assertEntry((await lockThread(db,scope)).task,eventId)
+  const task=assertEntry(await lockThread(db,scope),eventId)
   const decision=foremanDelegation(task.continuation ? {...facts, continuation:task.continuation} : facts)
   if(task.delegation) {
     const saved=verifiedDelegation(task.delegation)
@@ -141,7 +140,7 @@ export async function authorizeForemanDelegation(tx:Transaction,scope:ForemanSco
  * resumed answer, stop, or failure can still settle that exact source. */
 export async function waitForForemanAnswer(tx: Transaction, scope: ForemanScope, eventId: string) {
   const db = writer(tx)
-  const { task } = await lockThread(db, scope)
+  const task = await lockThread(db, scope)
   if (!task || task.attemptId !== eventId || task.reason !== 'foreman' || task.eventId !== eventId || task.status !== 'running') return
   assertEntry(task,eventId)
   const { status } = foremanResultPath(blueprint, 'question')
@@ -154,7 +153,7 @@ export async function waitForForemanAnswer(tx: Transaction, scope: ForemanScope,
  * approval or publication. Only an execution can subsequently bind a worker. */
 export async function settleForemanTurn(tx: Transaction, scope: ForemanScope, eventId: string, outcome: ForemanOutcome): Promise<void> {
   const db = writer(tx)
-  const { task } = await lockThread(db, scope)
+  const task = await lockThread(db, scope)
   if (!task) throw new FactoryError('factoryNotFound')
   const { taskId } = task
   const { rows: [receipt] } = await db.execute<{ outcome: ForemanOutcome }>(sql`

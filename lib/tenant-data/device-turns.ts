@@ -24,10 +24,11 @@ export async function readDeviceModels(client: Query, scope: DeviceModelOwner, b
   return result.rows
 }
 
-export async function deviceChoiceStored(client: Query, scope: DeviceModelOwner, botId: string) {
-  const { rowCount } = await client.query('SELECT 1 FROM bot_device_models WHERE bot_id=$1 AND owner_id=$2 AND workspace_id=$3',
+export async function storedForemanDevice(client: Query, scope: DeviceModelOwner, botId: string) {
+  const { rows: [choice] } = await client.query<{ device_id: string }>(
+    'SELECT device_id FROM bot_device_models WHERE bot_id=$1 AND owner_id=$2 AND workspace_id=$3 FOR SHARE',
     [botId, scope.ownerId, scope.workspaceId])
-  return Boolean(rowCount)
+  return choice?.device_id
 }
 
 /** Release an inactive local choice only after the owner picked a valid

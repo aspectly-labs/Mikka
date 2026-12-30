@@ -1,11 +1,12 @@
-import { ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import { BUNDLED_IPC } from '@mikka/protocol/ipc'
 import type { BundledAuth } from './bundled-auth'
 import type { BundledLive } from './bundled-live'
 import type { BundledServers } from './bundled-servers'
 import { rendererEventWithinLimit, type DesktopTelemetry } from './telemetry'
 import { RENDERER_URL } from './bundled-policy'
-import { trustedIpcSender } from './security'
+import { activatedExternalUrl, trustedIpcSender } from './security'
+import { ACTIVATE_LINK } from '../link-activation'
 
 export function registerBundledBridge(auth: BundledAuth, live: BundledLive, servers: BundledServers, telemetry: DesktopTelemetry): void {
   const observed = new Set<number>()
@@ -48,6 +49,19 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
   handle(BUNDLED_IPC.serverProbe, (_owner, address) => servers.probe(address))
   handle(BUNDLED_IPC.serverSelect, (_owner, url) => { live.closeAll(); return servers.select(url) })
   handle(BUNDLED_IPC.serverDisconnect, (_owner, url) => { live.closeAll(); return servers.disconnect(url) })
+  // Only the isolated preload emits this event. Never forward the URL via
+  // the authenticated app bridge or attach cookies, headers or a referrer.
+  ipcMain.on(ACTIVATE_LINK, (event, url: unknown, server: unknown, owner: unknown, session: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame.detached || event.sender.isDestroyed() || event.sender.isLoadingMainFrame()
+      || frame !== event.sender.mainFrame || !trustedIpcSender(frame, RENDERER_URL)) return
+    const selected = auth.serverUrl()
+    if (!auth.canConnect() || server !== selected) return
+    const current = auth.session()
+    if (owner !== current?.user.id || session !== current?.session.id) return
+    const target = activatedExternalUrl(url, selected, !!current)
+    if (target) void shell.openExternal(target)
+  })
   // The preload reads this once per page load for `app.serverUrl`. It is the
   // public base the page addresses share links to, never a credential.
   ipcMain.on(BUNDLED_IPC.serverUrl, event => {

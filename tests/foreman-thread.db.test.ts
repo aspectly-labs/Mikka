@@ -153,6 +153,9 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.equal(await count(),0)
     const first=await ask('Preview or stable?')
     assert.equal(await count(),1)
+    const currentWork=async()=> (await conversationDirectory(pool,p.id,workspaceId,{botId,activity:true})).items
+      .filter(row=>row.threadId===threadId).map(row=>row.workStatus)
+    assert.deepEqual(await currentWork(),['needs_you'])
     const [question]=await item()
     assert.deepEqual([question.id,question.type,question.source,question.canReply,question.runId,question.attentionKind,question.needsYouKind],
       [first,'conversation','foreman',true,null,'question','question'])
@@ -167,6 +170,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     await inbox.command(p.id,{...command,action:'dismiss'})
     assert.deepEqual((await item('done')).map(row=>row.id),[first])
     await reply(first)
+    const activity=async()=> (await item('done')).map(row=>[row.id,row.completion?.action,row.actions,row.canReply])
+    assert.deepEqual(await activity(),[[first,'answered',[],false],[first,'dismissed',[],false]])
     assert.deepEqual(await needs(),[])
     const second=await ask('Which platform?')
     assert.notEqual(first,second)
@@ -178,6 +183,12 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     const done=(await next())!
     assert.equal(done.threadId,threadId)
     assert.deepEqual(await complete(done,'answer','Preview ready.'),{accepted:true})
+    assert.deepEqual(await currentWork(),[])
+    assert.deepEqual(await activity(),[[second,'answered',[],false],[first,'answered',[],false],[first,'dismissed',[],false]])
+    assert.deepEqual((await item('done')).map(row=>row.attentionKind),['answered_question','answered_question',null])
+    await pool.query('UPDATE threads SET hidden_at=now() WHERE id=$1',[threadId])
+    assert.deepEqual(await item('done'),[])
+    await pool.query('UPDATE threads SET hidden_at=NULL WHERE id=$1',[threadId])
     assert.equal(await count(),0)
     assert.deepEqual(await needs(),[])
     assert.deepEqual(await item(),[])

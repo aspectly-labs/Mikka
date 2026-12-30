@@ -24,7 +24,7 @@ import { readOwnedThread } from '../thread-lifecycle-owner'
 import { factoryThreadStart, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
 import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
-import { deviceModelForTurn, type ForemanHost } from './device-models'
+import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -34,6 +34,7 @@ type Request = {
   requestId: string
   message: string
   hash: string
+  expectedUnavailableDeviceId?: string
 }
 type Target = ForemanScope & { environmentId: string }
 type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null; host?: ForemanHost }
@@ -95,7 +96,7 @@ async function prepare(req: Request, botId: string, settings: ForemanSettings, h
   await assertCredentialSafeChat(ownerId, req.message)
   if (messageReferences(req.message).length &&
       (await unavailableReferences({ userId: ownerId, workspaceId }, req.message)).length) throw new ActionFailureError('referenceBroken')
-  const device = await deviceModelForTurn(req.owner,botId,settings,host)
+  const device = await deviceModelForTurn(req.owner,botId,settings,host,req.expectedUnavailableDeviceId)
   if(device) return { runtime: { harness: 'ai_sdk' as const, model:device.model }, deviceId:device.deviceId }
   const runtime = await freezeBotModel({ ownerId, workspaceId, botId }, {
     service: () => subscriptionRuntime(), workspace: authorizeSubscriptionWorkspace,
@@ -121,6 +122,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     if (!bot.environmentId || (target.environmentId && bot.environmentId !== target.environmentId))
       throw new ActionFailureError('botEnvironmentUnavailable')
     const {runtime,deviceId}=selection
+    if (!deviceId && !target.threadId) await assertHostedStart(client, req.owner, target.botId, req.expectedUnavailableDeviceId)
     if(deviceId){
       const checked=await client.query(`SELECT 1 FROM device_foremen f JOIN devices d ON d.id=f.device_id
         WHERE f.device_id=$1 AND f.owner_id=$2 AND d."ownerId"=f.owner_id AND d.kind='local'
@@ -140,11 +142,13 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       ...binding, title: threadTitle(req.message),
     })).id
     let continuation: Awaited<ReturnType<typeof boundWorkerContext>> | undefined
+    let expectedQuestionId: string | null = null
     if (target.threadId) {
       await client.query('SELECT id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 FOR UPDATE', [threadId,ownerId,workspaceId])
       const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
+      if (current.outcome === 'question') expectedQuestionId = current.attemptId
       const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
       if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')
       if (current.attemptId && !current.outcome) throw new ActionFailureError('threadCannotContinue')
@@ -154,7 +158,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         continuation = await boundWorkerContext(client,{...binding,threadId},chain.latestRunId)
       }
     }
-    const scope = { ...binding, threadId }
+    const scope = { ...binding, threadId, expectedQuestionId }
     const { attemptId } = home ?? await admitForemanTurn(client, scope, randomUUID(), continuation)
     await client.query(`INSERT INTO factory_thread_turns (
       attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,request_id,request_hash,message,settings,runtime,execution_device_id,home_event_id,created_at
@@ -181,7 +185,7 @@ export async function startFactoryThread(owner: Owner, input: unknown, reference
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { message, botId, environmentId, machine, delivery, repositoryKey, foremanModel } = parsed.data
-  const req = request(owner, parsed.data, message)
+  const req = { ...request(owner, parsed.data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
   const existing = await replay(pool, req)
   if (existing) return deliver(existing)
   const settings: ForemanSettings = { machine, delivery, repositoryKey, foremanModel, reference }

@@ -6,7 +6,7 @@ import { directEvidenceSql, standaloneReceipt } from '../factory/direct-turn-sql
 import { answeredFactoryQuestion, issueFactoryTurn } from '../factory/issue-subject-sql'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { standaloneRunBinding } from '../tenant-data/thread-bindings'
-import { currentWorkForeman } from '../threads/foreman-directory'
+import { answered, answeredQuestions, foremanQuestions } from './foreman'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
@@ -201,13 +201,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
             OR r.turn->>'finished'='false' OR coalesce(r.turn->>'outcome','') NOT IN ('answer','deliverable')) THEN 'blocked'
         END) END AS reason) request
       UNION ALL
-      -- Snooze, dismissal and replies are scoped to this question, never to a
-      -- previous Worker run or the next turn of the same thread.
-      SELECT fm.attempt_id,'conversation','foreman',coalesce(nullif(fm.title,''),fm.response,''),NULL::uuid,fm.owner_id,fm.touched,
-        true,true,NULL::timestamptz,NULL::text,NULL::uuid,'needsReply',1,
-        fm.id,fm.bot_id,NULL::uuid,NULL::integer,NULL::jsonb
-      FROM (${currentWorkForeman}) fm
-      WHERE fm.owner_id=$1 AND fm.workspace_id=$2 AND fm.hidden_at IS NULL AND fm.outcome='question' AND fm.status='waiting'
+      ${foremanQuestions}
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,
         (s."dismissedAt" IS NULL AND s."createdAt">now()-interval '7 days'),s."rejectedAt",s."rejectedBy",NULL::uuid,NULL::text,0,
@@ -249,6 +243,8 @@ const receipts = dialect.sqlToQuery(sql`SELECT
     t.id AS "factoryTaskId",NULL::integer AS "factoryRevision",NULL::jsonb AS "factoryMeta"
   FROM (
     SELECT id,"itemType","itemId",action,"actorId","createdAt","runId","ownerId",NULL::text AS reason FROM inbox_history
+    UNION ALL
+    SELECT reply_id,'conversation',attempt_id,'answered',owner_id,created_at,NULL::uuid,owner_id,'needsReply' FROM answered
     UNION ALL
     SELECT id,"itemType","itemId",'dismissed',"userId","createdAt","runId",NULL::text,reason FROM inbox_dismissals
     WHERE "workspaceId"=$2 AND "userId"=$1
@@ -301,7 +297,8 @@ export class InboxStore {
       // Authorization, history ordering and the page bound run in PostgreSQL;
       // the application never loads an account's entire task/history collection.
       const { rows } = await this.pool.query<SourceRow & { historyId: string; action: string; actorId: string; cursorAt: string }>(`
-        WITH eligible AS (${source.text}), receipts AS (${receipts})
+        WITH answered AS (${answered}),
+          eligible AS (${source.text} UNION ALL ${answeredQuestions}), receipts AS (${receipts})
         SELECT * FROM receipts WHERE ${byBot}
           AND ($10::timestamptz IS NULL OR ("occurredAt","historyId")<($10::timestamptz,$11::uuid))
         ORDER BY "occurredAt" DESC,"historyId" DESC LIMIT $12`, [...source.values, botId ?? null, after?.at ?? null, after?.id ?? null, limit + 1])

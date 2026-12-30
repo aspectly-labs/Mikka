@@ -12,6 +12,8 @@ export type ConversationTarget = z.infer<typeof conversationTargetInput>
 
 export const directoryInput = z.strictObject({
   search: z.string().trim().max(120).default(''),
+  /** Current work across a directory that spans several pages. */
+  activity: z.literal(true).optional(),
   state: z.enum(['all', 'working', 'waiting', 'idle', 'failed']).default('all'),
   archived: z.union([z.boolean(), z.literal('any')]).default(false),
   pullState: z.enum(['all', 'linked', 'open', 'draft', 'merged', 'closed']).default('all'),

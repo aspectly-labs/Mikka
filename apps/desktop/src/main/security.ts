@@ -2,6 +2,7 @@
 // through here, so a renderer bug cannot turn into a privileged navigation.
 
 import { normalizedRendererPath, RENDERER_ORIGIN } from './bundled-policy'
+import { OFFICIAL_SERVER } from './server-policy'
 
 export type NavigationDecision = 'allow' | 'external' | 'deny'
 
@@ -35,8 +36,9 @@ export function trustedIpcSender(frame: { url: string; parent: unknown } | null,
 
 /**
  * `allow` keeps the navigation in the renderer: only the app's own origin.
- * Everything else is opened in the system browser when it is an HTTP(S) or
- * mailto URL, and denied otherwise. Third-party sign-in (Google, GitHub) must
+ * Only the hosted development page may trigger external navigation. Bundled
+ * clicks arrive through the isolated preload. A redirect or window.open
+ * carries no proof of a click. Third-party sign-in (Google, GitHub) must
  * run in the system browser: embedded webviews are not an allowed OAuth
  * user-agent for those providers.
  */
@@ -47,7 +49,8 @@ export function navigationDecision(
   const target = sameAppUrl(candidate, appUrl)
   // The bundled root redirects to /mikka but has no IPC privileges itself.
   if (target) return target.pathname === '/' || rendererPage(target) ? 'allow' : 'deny'
-  return externalUrl(candidate) ? 'external' : 'deny'
+  const origin = appOrigin(URL.parse(appUrl))
+  return origin && origin !== RENDERER_ORIGIN && externalUrl(candidate) ? 'external' : 'deny'
 }
 
 /** The URL handed to `shell.openExternal`, or null when it is not safe to open. */
@@ -64,6 +67,18 @@ export function appExternalUrl(candidate: string, appUrl: string): string | null
   if (!url || !['http:', 'https:'].includes(url.protocol)) return null
   const path = new URL(appUrl).pathname.replace(/\/+$/, '')
   return url.pathname === path || url.pathname.startsWith(`${path}/`) ? url.href : null
+}
+
+const officialDomain = new URL(OFFICIAL_SERVER).hostname.replace(/^app\./, '')
+
+/** A user may follow a link outside Mikka without adding its origin to the
+ * app's network policy. Mikka links still belong to the selected server. */
+export function activatedExternalUrl(candidate: unknown, server: string, signedIn: boolean): string | null {
+  const target = typeof candidate === 'string' && externalUrl(candidate)
+  if (!target || (!signedIn && target !== `${server}/forgot-password`)) return null
+  const host = new URL(target).hostname.replace(/\.+$/, '')
+  if (server !== OFFICIAL_SERVER && (host === officialDomain || host.endsWith(`.${officialDomain}`))) return null
+  return host === new URL(server).hostname ? appExternalUrl(target, server) : target
 }
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,512}$/

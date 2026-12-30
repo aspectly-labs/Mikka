@@ -141,9 +141,35 @@ dbTest('removing a device waits for its Foreman and lets the owner replace the s
   const hosted = menu.groups.find(group => group.kind === 'hosted')?.options[0]
   assert.ok(hosted)
   assert.ok((await getBotModelMenu(botA)).groups.some(group => group.kind === 'hosted'))
+
+  // Removing the last device makes server options visible. Explicitly
+  // choosing one for a new thread must not reconfigure the Bot or its past.
+  const owner = { ownerId: A, workspaceId }
+  const request = { botId, expectedOwnerId: A, expectedWorkspaceId: workspaceId, message: 'A separate question', requestId: randomUUID() }
+  await assert.rejects(startFactoryThread(owner, request), { code: 'threadModelUnavailable' })
+  await assert.rejects(startFactoryThread(owner, { ...request, foremanModel: { id } }), { code: 'threadModelUnavailable' })
+  const sent: string[] = []
+  t.mock.module('../lib/eve/foreman/driver', { namedExports: {
+    driveThreadForeman: async (turn: { threadId: string }) => { sent.push(turn.threadId) },
+  } })
+  assert.equal(menu.current.unavailableDeviceId, deviceId)
+  const pick = { ...request, requestId: randomUUID(), foremanModel: { id: hosted.id } }
+  await assert.rejects(startFactoryThread(owner, pick), { code: 'threadModelUnavailable' })
+  await assert.rejects(startFactoryThread(owner, { ...pick, expectedUnavailableDeviceId: sibling }), { code: 'threadModelUnavailable' })
+  const confirmed = { ...pick, expectedUnavailableDeviceId: deviceId }
+  const fresh = await startFactoryThread(owner, confirmed)
+  assert.notEqual(fresh.threadId, threadId)
+  assert.deepEqual(sent, [fresh.threadId])
+  const binding = await pool.query(`SELECT execution_device_id, settings->'foremanModel'->>'id' AS model
+    FROM factory_thread_turns WHERE thread_id=$1 AND owner_id=$2`, [fresh.threadId, A])
+  assert.deepEqual(binding.rows, [{ execution_device_id: null, model: hosted.id }])
+  assert.equal((await getBotModelMenu(botId)).current.kind, 'none')
+  await assert.rejects(startFactoryThread(owner, request), { code: 'threadModelUnavailable' })
+
   const saved = await chooseBotModel(botId, hosted.id)
   assert.equal(saved.error, undefined)
   assert.equal((await getBotModelMenu(botId)).current.id, hosted.id)
+  await assert.rejects(startFactoryThread(owner, { ...confirmed, requestId: randomUUID() }), { code: 'threadModelUnavailable' })
 })
 
 dbTest('saved logins: account and last Bot only, usage per login, owner-scoped deletion the broker honours', async () => {

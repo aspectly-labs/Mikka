@@ -25,11 +25,14 @@ export const foremanSettings = z.strictObject({
 export const factoryThreadStart = z.strictObject({
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
   surface: z.literal('bot').optional(), expectedQuestionId: z.uuid().nullish(),
+  expectedUnavailableDeviceId: z.uuid().optional(),
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
   ...foremanSettings.omit({workerModel:true,reference:true}).shape,
 }).refine(input => input.surface ? (!input.delivery && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')) : input.expectedQuestionId === undefined)
   .refine(input => !input.delivery || Boolean(input.repositoryKey && input.environmentId))
+  .refine(input => !input.expectedUnavailableDeviceId ||
+    (!input.surface && !!input.foremanModel && !input.foremanModel.id.startsWith('device:')))
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
 export type ForemanSettings = z.infer<typeof foremanSettings>
 export const foremanReply = z.strictObject({

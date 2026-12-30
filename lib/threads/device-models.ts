@@ -1,6 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { deviceChoiceStored, readDeviceModels, saveDeviceModel, type DeviceRow, type DeviceModelOwner as Owner } from '../tenant-data/device-turns'
+import { storedForemanDevice, readDeviceModels, saveDeviceModel, type DeviceRow, type DeviceModelOwner as Owner } from '../tenant-data/device-turns'
 import { ActionFailureError } from '../action-error'
 import { NO_MODEL, type BotModelMenu } from '../bot-model-menu-view'
 import { accountDisplayLabels } from '../model-account-labels'
@@ -30,14 +30,23 @@ export type ForemanHost =
 /** A hosted Foreman has its own account. A Worker can anchor the first
  * local turn, but only a private Foreman turn binds an exact local model.
  * An empty list keeps an unavailable device blocked. */
-async function eligibleDevices(scope:Owner, botId:string, host?:ForemanHost) {
+async function eligibleDevices(scope:Owner, botId:string, host?:ForemanHost, client: Pick<Pool,'query'> = pool) {
   if (host?.kind === 'hosted') return null
-  const rows = await readDeviceModels(pool,scope,botId)
+  const rows = await readDeviceModels(client,scope,botId)
   const eligible = host ? rows.filter(row => row.id === host.deviceId) : rows
   // The first private turn may use its hosted Bot when another, unrelated
   // computer is paired. A saved local choice remains binding if unavailable.
-  if (eligible.length || host?.kind === 'device') return eligible
-  return await deviceChoiceStored(pool,scope,botId) ? [] : null
+  if (eligible.length || host?.kind === 'device') return { rows: eligible }
+  const unavailableDeviceId = await storedForemanDevice(client,scope,botId)
+  return unavailableDeviceId ? { rows: [], unavailableDeviceId } : null
+}
+
+/** Check the same unavailable selection under the admission transaction.
+ * A draft from before removal or a different device's prompt cannot replace it. */
+export async function assertHostedStart(client: Pick<Pool,'query'>, scope: Owner, botId: string, expected?: string) {
+  const local = await eligibleDevices(scope,botId,undefined,client)
+  if (local?.rows.length || local?.unavailableDeviceId !== expected)
+    throw new ActionFailureError('threadModelUnavailable')
 }
 
 const optionId = (deviceId:string,model:string) => 'device:'+deviceId+':'+model
@@ -60,10 +69,14 @@ async function selected(scope:Owner, botId:string, rows:DeviceRow[], id?: string
  * with a subscription or a hosted provider. */
 export async function deviceModelMenu(scope:Owner, botId:string,
   { host, save }: { host?:ForemanHost; save?:string } = {}): Promise<BotModelMenu|null> {
-  const rows = await eligibleDevices(scope,botId,host)
+  const local = await eligibleDevices(scope,botId,host)
+  const rows = local?.rows
   if (!rows?.length) {
     if (save?.startsWith('device:')) throw new ActionFailureError('threadModelUnavailable')
-    return rows && !save ? { current: { ...NO_MODEL, chosen: true }, groups: [] } : null
+    if (!local || save) return null
+    const current = { ...NO_MODEL, chosen: true }
+    if (!host && local.unavailableDeviceId) current.unavailableDeviceId = local.unavailableDeviceId
+    return { current, groups: [] }
   }
   const id = host?.kind === 'device' ? host.optionId : save
   const pick = await selected(scope,botId,rows,id)
@@ -84,9 +97,13 @@ export async function deviceModelMenu(scope:Owner, botId:string,
   }
 }
 
-export async function deviceModelForTurn(scope: Owner, botId:string, settings:ForemanSettings, host?: ForemanHost) {
-  const rows = await eligibleDevices(scope,botId,host)
-  if (!rows) {
+export async function deviceModelForTurn(scope: Owner, botId:string, settings:ForemanSettings, host?: ForemanHost,
+  expectedUnavailableDeviceId?: string) {
+  const local = await eligibleDevices(scope,botId,host)
+  if (!host && local?.unavailableDeviceId !== expectedUnavailableDeviceId)
+    throw new ActionFailureError('threadModelUnavailable')
+  const rows = local?.rows
+  if (!rows || (!host && expectedUnavailableDeviceId && settings.foremanModel)) {
     if (settings.foremanModel?.id.startsWith('device:')) throw new ActionFailureError('threadModelUnavailable')
     return null
   }

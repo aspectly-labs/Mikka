@@ -3,8 +3,9 @@
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { MikkaBridge, DesktopMenuCommand, BundledBridge } from '@mikka/protocol/bridge'
+import type { MikkaBridge, DesktopMenuCommand, BundledBridge, BundledSession } from '@mikka/protocol/bridge'
 import { IPC, BUNDLED_IPC } from '@mikka/protocol/ipc'
+import { ACTIVATE_LINK, activatedLink } from '../link-activation'
 import { windowKindFromArgv, trayBridge } from '../window-kind'
 
 const prefix = '--mikka-app-origin='
@@ -92,8 +93,26 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     },
     tray: trayBridge(windowKind, state => ipcRenderer.invoke(IPC.trayUpdate, state)),
   } satisfies MikkaBridge
+  // Bind clicks to the identity actually returned to this document, never
+  // whichever account happens to be active by the time main gets the IPC.
+  let ownerId: string | undefined
+  let sessionId: string | undefined
+  if (bundled && (windowKind === 'main' || windowKind === 'child')) {
+    ipcRenderer.on(BUNDLED_IPC.sessionChanged, () => { ownerId = sessionId = undefined })
+    const activate = (event: MouseEvent) => {
+      const url = activatedLink(event)
+      if (url) ipcRenderer.send(ACTIVATE_LINK, url, bridge.app.serverUrl, ownerId, sessionId)
+    }
+    window.addEventListener('click', activate, true)
+    window.addEventListener('auxclick', activate, true)
+  }
   const bundledBridge: BundledBridge = {
-    session: () => ipcRenderer.invoke(BUNDLED_IPC.session),
+    session: async () => {
+      const identity: BundledSession | null = await ipcRenderer.invoke(BUNDLED_IPC.session)
+      ownerId = identity?.user.id
+      sessionId = identity?.session.id
+      return identity
+    },
     signIn: input => ipcRenderer.invoke(BUNDLED_IPC.signIn, input),
     signInEmail: input => ipcRenderer.invoke(BUNDLED_IPC.signInEmail, input),
     signOut: () => ipcRenderer.invoke(BUNDLED_IPC.signOut),

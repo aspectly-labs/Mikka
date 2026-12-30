@@ -118,8 +118,9 @@ function conversationQuery(groups = false, references?: string) {
       root."conversationRestoredAt" AS restored,greatest(latest.touched,fm.touched) AS touched,root.folder,root.tags,
       CASE WHEN root."promptTaskStart">=0 AND root."promptTaskLength" BETWEEN 0 AND length(root.prompt)-root."promptTaskStart"::bigint
         THEN left(substr(root.prompt,root."promptTaskStart"+1,root."promptTaskLength"),400) ELSE '' END AS asked,
-      t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins", coalesce(fm.meta, ${directoryWorkMetaSql}) AS "workMeta",
-      CASE WHEN fm.state IS NOT NULL THEN fm.state WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
+      t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins",
+      CASE WHEN fm.owns_status THEN fm.meta ELSE ${directoryWorkMetaSql} END AS "workMeta",
+      CASE WHEN fm.owns_status THEN fm.state WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
         WHEN f.offline OR agent_runs."stopReason" IN ('device_lost','quota_exhausted') OR agent_runs.status IN ('waiting_input','paused')
           OR agent_runs."failureDetails"->>'category' IN ('quota','subscription','api_key','access_denied')
           OR agent_runs."failureDetails"->>'code'='run_quota_exceeded' OR agent_runs.outcome='blocked' OR f.approval THEN 'waiting'
@@ -283,6 +284,14 @@ export async function conversationDirectory(database: ThreadQueryable, reader: C
   return await withConversationWorkspace(reader, workspaceId, () => directoryPage(database, userId, workspaceId, raw, scope)) ?? { items: [], cursor: null }
 }
 
+// Skip settled conversations before pagination. Keep all rows with evidence
+// that can affect attention, including idle runs waiting for a Factory gate.
+// Only the ordinary directory projection decides what is actually active.
+const activityCandidates = `AND kind='run' AND (state<>'idle' OR "workMeta"->>'issueStatus'='review'
+  OR "workMeta"#>>'{factory,status}' IS NOT NULL OR "workMeta"#>>'{directTurn,stopReason}'='asked_human'
+  OR "workMeta" @> '{"directTurn":{"question":true}}'
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements(pulls) p WHERE p->>'state' IN ('draft','open')))`
+
 async function directoryPage(database: ThreadQueryable, userId: string, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
   const input = directoryInput.parse(raw)
   if (input.projectId && !scope?.projectIssueIds) throw new Error('conversationDirectoryProjectUnresolved')
@@ -295,6 +304,7 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
       WHERE ${bot}::uuid IS NULL OR EXISTS (SELECT 1 FROM conversation_members cm JOIN bots b ON b.id=${bot} AND b."ownerId"=${param(1)} AND b."workspaceId"=${param(2)}
         WHERE cm."conversationId"=n.id AND cm."memberType"='bot' AND cm."memberId"=b.id::text AND cm."leftAt" IS NULL)
   ) SELECT * FROM candidates WHERE (${archived}::boolean IS NULL OR archived=${archived})
+    ${input.activity ? activityCandidates : ''}
     AND (${pullState}='all' OR (${pullState}='linked' AND jsonb_array_length(pulls)>0) OR pulls @> jsonb_build_array(jsonb_build_object('state',${pullState}::text)))
     AND (${bot}::uuid IS NULL OR "botId"=${bot}) AND (${state}='all' OR state=${state})
     AND (${project}::uuid[] IS NULL OR "issueId"=ANY(${project}::uuid[]))
@@ -309,6 +319,8 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
   const page = rows.slice(0,100), last = page.at(-1)
   const linked = await linkedTasksForChats(database, userId, workspaceId, page.filter(row => row.kind === 'chat').map(row => row.id))
   const needle = input.search.toLowerCase()
-  return { items: page.map(row => item(row, row.kind === 'chat' ? linked.get(row.id) : undefined)).filter(row => !needle || row.title.toLowerCase().includes(needle) || (row.identifier ?? '').toLowerCase().includes(needle)),
+  const items = page.map(row => item(row, row.kind === 'chat' ? linked.get(row.id) : undefined))
+    .filter(row => !needle || row.title.toLowerCase().includes(needle) || (row.identifier ?? '').toLowerCase().includes(needle))
+  return { items: input.activity ? items.filter(row => row.workStatus === 'working' || row.workStatus === 'needs_you') : items,
     cursor: rows.length>page.length && last ? {id:last.id,at:last.at,pinned:last.pinned,kind:last.kind} : null }
 }

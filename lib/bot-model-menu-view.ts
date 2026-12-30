@@ -85,6 +85,8 @@ export interface BotModelMenuGroup {
 export interface BotModelCurrent extends BotModelMenuOption {
   /** `none` asks for a choice. `chosen` distinguishes a lost credential from a fresh Bot. */
   kind: BotModelGroupKind | 'none'
+  /** A new thread can explicitly replace this unavailable device without changing the Bot. */
+  unavailableDeviceId?: string
   /** True for a saved account, including the first admitted default. */
   chosen: boolean
   /** True only when this credential is confirmed usable. */

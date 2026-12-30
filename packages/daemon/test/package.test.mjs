@@ -117,8 +117,6 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
   assert.match(installedHelp, /mikka daemon login/)
   const data = join(temporary, 'data')
   const token = `orv_${'t'.repeat(43)}`
-  execFileSync(installedCommand, ['daemon', 'login', '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
-  assert.equal(JSON.parse(await readFile(join(data, 'device.json'), 'utf8')).credential, token)
   // These child scripts are resolved relative to bundled entries at runtime.
   for (const asset of ['mikka-mcp.mjs', 'mcp-stdio-launcher.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
     assert.ok((await readFile(join(installed, asset))).length > 0)
@@ -141,7 +139,7 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
     assert.equal(submitted.summary, 'Packaged MCP submission')
   }
   // Only the parent owns the fixture and TypeScript loader. The plain Node
-  // child uses the installed transport, logged in by the packaged CLI above.
+  // child uses the installed transport, signed in to the fixture server by the packaged CLI.
   const { MemoryServer } = await tsImport('./memory-server.ts', import.meta.url)
   const server = new MemoryServer('package-device')
   const bare = join(temporary, 'origin.git')
@@ -159,6 +157,10 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
       env: { SERVICE_TOKEN: 'synthetic-packaged-mcp-credential', MCP_TEST_RECORD: mcpCalls } } }
   const api = await serveDaemonRun(server.link(), server.deviceId, runId, token, [mcpCommand])
   t.after(api.close)
+  execFileSync(installedCommand, ['daemon', 'login', '--server', api.origin, '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
+  const profile = JSON.parse(await readFile(join(data, 'device.json'), 'utf8'))
+  assert.equal(profile.credential, token)
+  assert.equal(profile.serverUrl, api.origin)
   const { stdout: output } = await promisify(execFile)(process.execPath,
     [join(root, 'test/package-runtime.mjs'), installed, temporary, api.origin, runId],
     { cwd: installation, env: runtimeEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL' })

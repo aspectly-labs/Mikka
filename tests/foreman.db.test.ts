@@ -131,7 +131,10 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   await settle(eventId, 'question')
   await assert.rejects(settle(eventId, 'answer'), { code: 'factoryStale' })
   const next = randomUUID()
-  await db.transaction(tx => admitForemanTurn(tx, target, next))
+  for (const expectedQuestionId of [undefined, randomUUID()]) {
+    await assert.rejects(db.transaction(tx => admitForemanTurn(tx, { ...target, expectedQuestionId }, next)), { code: 'threadReplaced' })
+  }
+  await db.transaction(tx => admitForemanTurn(tx, { ...target, expectedQuestionId: eventId }, next))
   await settle(next, 'answer')
   const receipt = await task('work')
   await settle(eventId, 'question')
@@ -625,7 +628,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
       } finally {await relayForeman(actor,{action:'configure',model:null})}
     })
 
-    await t.test('approval keeps a new repository thread intact when Claude hands off to Codex', async () => {
+    await t.test('approval keeps a new repository thread intact when Claude hands off to Codex', async t => {
       const { assertApprovedThread } = await import('./helpers/factory-stage-thread')
       const { startFactoryThread } = await import('../lib/threads/foreman-intake')
       const { relayForeman } = await import('../lib/threads/device-relay')
@@ -664,6 +667,39 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         await runtime.reconcile.run(ownerId, plan.id)
         const { task } = await runtime.store.read(ownerId, plan.taskId)
         assert.equal(task.status, 'passed')
+        await t.test('a private answer leaves the original plan pending and eligible for approval', async () => {
+          const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
+          const { conversationDirectory } = await import('../lib/conversation-directory')
+          const { inbox } = await import('../lib/inbox/runtime')
+          const directory = async () => (await conversationDirectory(pool, ownerId, workspaceId, { botId })).items
+            .filter(row => row.threadId === threadId)
+          const [before] = await directory()
+          assert.equal(before.attentionKind, 'spec_review')
+          await replyFactoryThread(scope, { threadId, expectedLatestRunId: plan.id, expectedTurnId: attemptId,
+            expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), foremanModel,
+            text: 'What does this plan change?' })
+          const answer = await relayForeman(device, { action: 'next' })
+          assert.ok('job' in answer && answer.job)
+          assert.deepEqual(await relayForeman(device, { action: 'finish', leaseId: answer.job.leaseId, attemptId: answer.job.attemptId,
+            result: { kind: 'answer', text: 'The plan adds a regression test.' } }), { accepted: true })
+          const after = await directory()
+          assert.deepEqual(after.map(row => [row.id, row.issueId, row.state, row.workStatus, row.attentionKind]),
+            [[plan.id, plan.issueId, 'waiting', 'needs_you', 'spec_review']])
+          assert.ok(after[0].at > before.at)
+          const pending = await inbox().list(ownerId, workspaceId, 'pending', 50, undefined, botId)
+          assert.deepEqual(pending.items.filter(row => row.threadId === threadId).map(row =>
+            [row.factoryTaskId, row.factoryRevision, row.runId, row.attentionKind]), [[task.id, task.revision, plan.id, 'spec_review']])
+          // Neither the finished Worker nor the answer keeps an old plan active. The pending decision must.
+          await pool.query(`UPDATE agent_runs SET "createdAt"="createdAt"-interval '100 days',
+            "updatedAt"="updatedAt"-interval '100 days', "lastReplyAt"="lastReplyAt"-interval '100 days' WHERE id=$1`, [plan.id])
+          await pool.query(`UPDATE factory_thread_turns SET created_at=created_at-interval '100 days',
+            finished_at=finished_at-interval '100 days' WHERE thread_id=$1`, [threadId])
+          const [aged] = await directory()
+          const active = await conversationDirectory(pool, ownerId, workspaceId, { botId, activity: true })
+          assert.deepEqual(active.items.filter(row => row.threadId === threadId), [aged])
+          assert.equal(aged.attentionKind, 'spec_review')
+          assert.ok(Date.parse(aged.at) < Date.now() - 90 * 86400000)
+        })
         // A fork now shares this issue, Bot and Environment. The approved stage
         // must follow the plan's exact thread instead of looking one up by issue.
         const { spawnThread } = await import('../lib/thread-lifecycle')

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext, sameUrlPath } from './bundled-policy'
-import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
+import { activatedExternalUrl, isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
+import { serverDestination } from './server-policy'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth } from './bundled-auth'
@@ -42,7 +43,9 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: {} }, RENDERER_URL), false)
   assert.equal(trustedIpcSender(null, RENDERER_URL), false)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: null }, RENDERER_URL), true)
-  assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka', RENDERER_URL), 'external')
+  for (const url of ['https://app.aspectlylabs.com/mikka', 'https://github.com/org/repo/pull/1', 'mailto:a@example.test']) {
+    assert.equal(navigationDecision(url, RENDERER_URL), 'deny')
+  }
   assert.equal(navigationDecision('mikka://other/mikka', RENDERER_URL), 'deny')
   for (const path of ['/settings?section=models', '/a/shared-fixture', '/w/fixture-workspace', '/fixture-workspace']) {
     assert.equal(navigationDecision(RENDERER_URL + path, RENDERER_URL), 'allow')
@@ -55,6 +58,15 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
     assert.equal(trustedIpcSender({ url, parent: null }, RENDERER_URL), false, path)
     assert.equal(navigationDecision(url, RENDERER_URL), 'deny', path)
   }
+})
+
+test('following an external link never permits loading its content or using it for app traffic', () => {
+  const scope = { serverUrl: 'https://team.example/mikka', ownerId: 'owner' }
+  const pr = 'https://github.com/org/repo/pull/42'
+  assert.equal(activatedExternalUrl(pr, scope.serverUrl, true), pr)
+  assert.equal(serverDestination(scope, new URL(pr)), false)
+  assert.equal(serverDestination(scope, new URL('wss://app.aspectlylabs.com/mikka/live')), false)
+  assert.equal(serverDestination(scope, new URL(scope.serverUrl + '/api/media')), true)
 })
 
 test('only the preview shell is a local page and its child window has no tray authority', () => {

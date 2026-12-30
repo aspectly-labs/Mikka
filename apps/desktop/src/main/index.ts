@@ -237,15 +237,16 @@ function reloadForServer(): boolean {
 }
 
 function handleNavigation(event: Electron.Event, url: string): void {
-  if (navigationDecision(url, PAGE_URL) === 'allow') return
+  const decision = navigationDecision(url, PAGE_URL)
+  if (decision === 'allow') return
   event.preventDefault()
-  openOutside(url)
+  if (decision === 'external') openOutside(url)
 }
 
 /** HTTP(S) and mailto go to the system browser; other schemes are denied. */
 function openOutside(url: string): void {
   const target = externalUrl(url)
-  if (target && (!BUNDLED || serverDestination(currentAccount(), new URL(target)))) void shell.openExternal(target)
+  if (target) void shell.openExternal(target)
 }
 
 // Track before loadURL so switching identity also closes in-flight child windows.
@@ -295,8 +296,9 @@ function openChild(url: string): void {
 }
 
 function openWindow(url: string): void {
-  if (navigationDecision(url, PAGE_URL) === 'allow') openChild(url)
-  else openOutside(url)
+  const decision = navigationDecision(url, PAGE_URL)
+  if (decision === 'allow') openChild(url)
+  else if (decision === 'external') openOutside(url)
 }
 
 let offlineAttempt = 0

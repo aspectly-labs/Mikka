@@ -20,6 +20,8 @@ The reviewed [core definition](../../../lib/factory/core-blueprint.json) supplie
 6. Keep a review read-only. Resolve a requested repair from the producer of the current candidate. The last visible response can belong to an independently configured reviewer. Verify both the last response and the candidate against the locked task and request before using the producer's account. A change requires the pending owner selection for that exact submission and a new provider session.
 7. Reject a missing or changed native credential at admission, claim and device startup. An ambient CLI login cannot supply it. Show the observed model for the original worker attempt, or the recorded model of the Foreman's response. Leave copied or unverified history without a model label.
 
+A removed or deconfigured device leaves its saved choice unavailable. New chat can start a separate thread with an explicitly chosen server model. The submission must identify the unavailable device from the same account, workspace and Bot. Check the choice again inside admission and refuse it if the Bot changed or a local device is present. This exception cannot apply to a Bot message, an existing thread, a retry that changes the request, or a server model ID copied from an older draft. Keep the Bot setting intact.
+
 ## Follow-up after completion
 
 A direct reply finishes at handoff. Inspecting files on the user's behalf requires a Worker with a read-only assignment. Its submitted report completes the answer without a candidate, a pull request or a human approval. Retain both the authorized arrival and the exact completion edges. Never reissue a completed grant.

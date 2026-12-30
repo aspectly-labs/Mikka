@@ -1622,11 +1622,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal((await handleFactory(humanStore, request)).status, 200)
     assert.equal((await handleFactory(humanStore, {...request,userId:'another-owner'})).status, 404)
     assert.equal((await handleFactory(factoryRuntimeForBot(null).store, request)).status, 404, 'runtime scope stays fixed; only human APIs resolve the persisted Bot')
-    const merges = createFactoryMerges(pool, async () => true, humanStore, { pullRequest: noGitHub, mergeMethods: noGitHub, merge: noGitHub })
-    const accepted = await withFactoryBackgroundWorkspace(pool, personState.id, { kind: 'task', id: pending.id }, () =>
-      merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }))
-    assert.equal(accepted.status, 'accepted')
-    assert.deepEqual([(await current()).stage, (await current()).status], ['approval', 'passed'])
     await recordNativeExit(review.runId)
     const { submitHostedWorker, resumeHostedWorker } = await import('./support/hosted-thread')
     const { conversationDirectory } = await import('../lib/conversation-directory')
@@ -1643,6 +1638,22 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       .filter(row => row.threadId === threadId)
     const graph = () => readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })
     const target = { ownerId, workspaceId, botId, runId: review.runId, modelId }
+    await t.test('explaining a pending delivery preserves the human decision', async step => {
+      const answer = await submitHostedWorker(step, pool, { ...target, text: 'What does this delivery contain?' },
+        { kind: 'answer', text: 'It contains the desktop setup guide.' })
+      assert.equal(answer.outcome, 'answer')
+      assert.deepEqual((await directory()).map(row => [row.state, row.attentionKind]), [['waiting', 'pr_review']])
+      assert.deepEqual((await needs()).map(row => row.detail), ['pr_review'])
+      assert.deepEqual((await pendingItems()).map(row => [row.factoryTaskId, row.factoryRevision, row.attentionKind]),
+        [[pending.id, pending.revision, 'pr_review']])
+      assert.deepEqual((await graph()).recentRuns.filter(row => row.threadId === threadId).map(row => [row.id, row.workStatus]),
+        [[pending.id, 'needs_you']])
+    })
+    const merges = createFactoryMerges(pool, async () => true, humanStore, { pullRequest: noGitHub, mergeMethods: noGitHub, merge: noGitHub })
+    const accepted = await withFactoryBackgroundWorkspace(pool, personState.id, { kind: 'task', id: pending.id }, () =>
+      merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }))
+    assert.equal(accepted.status, 'accepted')
+    assert.deepEqual([(await current()).stage, (await current()).status], ['approval', 'passed'])
     await t.test('a private clarification supersedes the accepted delivery on its own Thread', async step => {
       // A continuation still follows its root even when their clocks differ.
       if (parentState === 'running') await pool.query(`UPDATE agent_runs review
@@ -1690,6 +1701,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         { kind: 'answer', text: 'It describes the desktop setup.' })
       assert.equal(answer.outcome, 'answer')
       assert.equal((await directory())[0].workStatus, 'done')
+      assert.deepEqual((await graph()).recentRuns.filter(row => row.threadId === threadId).map(row => [row.id, row.workStatus]),
+        [[pending.id, 'done']])
     }
     assert.deepEqual(await needs(), [])
     assert.deepEqual(await pendingItems(), [])
