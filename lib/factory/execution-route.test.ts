@@ -7,7 +7,6 @@ import {
   deviceKindToPlace,
   executionRouteForRun,
   executionRouteSchema,
-  executionRouteSelectionSchema,
   resolveExecutionRoute,
 } from './execution-route'
 
@@ -32,18 +31,18 @@ test('#3081 declared matrix: the five user-specified routes resolve exactly', ()
     { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true },
   )
   assert.deepEqual(
-    resolveExecutionRoute({ place: 'cloud', provider: 'custom/openai-compatible' }),
+    executionRouteForRun({ deviceKind: 'cloud', provider: 'custom/openai-compatible' }),
     { version: EXECUTION_ROUTE_VERSION, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'custom/openai-compatible', declared: true },
   )
 })
 
 test('refusals: no silent fallback or substitution for unmatched selections', async () => {
   // A provider only executes through the Eve factory adapter on cloud.
-  await unavailable(() => resolveExecutionRoute({ place: 'device', provider: 'custom' }))
+  await unavailable(() => executionRouteForRun({ deviceKind: 'local', provider: 'custom' }))
   // The declared native harnesses and the provider selection never merge.
-  await unavailable(() => resolveExecutionRoute({ place: 'cloud', harness: 'codex', provider: 'custom' }))
+  await unavailable(() => executionRouteForRun({ deviceKind: 'cloud', harness: 'codex', provider: 'custom' }))
   // Neither missing nor unknown selections resolve.
-  await unavailable(() => resolveExecutionRoute({ place: 'cloud' }))
+  await unavailable(() => executionRouteForRun({ deviceKind: 'cloud' }))
   await unavailable(() => resolveExecutionRoute({ place: 'device' }))
   await unavailable(() => resolveExecutionRoute({ place: 'cloud', harness: 'cursor' }))
   await unavailable(() => resolveExecutionRoute({ place: 'cloud', harness: 'mock' }))
@@ -82,13 +81,9 @@ test('executionRouteForRun refuses rows outside the matrix', async () => {
   await unavailable(() => executionRouteForRun({ deviceKind: 'cloud', harness: 'mock' }))
 })
 
-test('frozen receipt and explicit selection schemas round-trip only valid shapes', () => {
+test('frozen receipts round-trip declared routes and reject unknown versions and executors', () => {
   for (const route of EXECUTION_ROUTES.map(row => resolveExecutionRoute(row.harness ? { place: row.place, harness: row.harness } : { place: row.place, provider: 'custom' })))
     assert.equal(executionRouteSchema.parse(route).routeId, route.routeId)
-  assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud', harness: 'codex' }).success, true)
-  assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud', provider: 'custom' }).success, true)
-  assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud', harness: 'codex', provider: 'custom' }).success, false)
-  assert.equal(executionRouteSelectionSchema.safeParse({ place: 'cloud' }).success, false)
   assert.equal(executionRouteSchema.safeParse({ version: 2, routeId: 'x', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'p', declared: true }).success, false)
   assert.equal(executionRouteSchema.safeParse({ version: 1, routeId: 'x', place: 'cloud', executor: 'unknown', harness: null, provider: 'p', declared: true }).success, false)
 })
