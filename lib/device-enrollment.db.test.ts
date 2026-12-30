@@ -35,7 +35,11 @@ before(async () => {
     CREATE TABLE device_token_devices ("tokenId" uuid,"deviceId" uuid,"userId" text,PRIMARY KEY("tokenId","deviceId"));
     CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text,"deviceId" uuid,"updatedAt" timestamptz);
     CREATE TABLE device_foremen (device_id uuid PRIMARY KEY,owner_id text);
-    CREATE TABLE factory_thread_turns (workspace_id uuid,thread_id uuid,attempt_id uuid,execution_device_id uuid,owner_id text,outcome text);
+    CREATE TABLE factory_thread_turns (workspace_id uuid,thread_id uuid,bot_id uuid,environment_id uuid,attempt_id uuid,execution_device_id uuid,owner_id text,outcome text);
+    CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,bot_id uuid,workspace_id uuid,environment_id uuid,archived_at timestamptz);
+    CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"environmentId" uuid,"archivedAt" timestamptz);
+    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text);
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"attemptId" uuid,"threadId" uuid,"userId" text,"workspaceId" uuid,"botId" uuid,"issueId" uuid);
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"deviceId" uuid,status text,"deviceTokenId" uuid,"userId" text,"leaseExpiresAt" timestamptz);`)
     await pool.query(await readFile(new URL('../drizzle/20261030193000_device_enrollment_management.sql', import.meta.url), 'utf8'))
     await pool.query(await readFile(new URL('../drizzle/20261030231122_device_uninstall_command.sql', import.meta.url), 'utf8'))
