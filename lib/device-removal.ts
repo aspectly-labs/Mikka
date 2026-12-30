@@ -8,6 +8,8 @@ import { deviceIsOnline } from '@/lib/device-presence'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { DEVICE_UNINSTALL_GRACE_MS, enqueueDeviceCommand } from '@/lib/device-management'
 import { ownerListChanged } from '@/lib/live/lists'
+import { writeTransaction } from '@/lib/operations/write-transaction'
+import { cancelPendingTurn } from '@/lib/threads/foreman-runtime'
 
 /** Run states where the daemon may still be working on the device. */
 const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
@@ -27,11 +29,23 @@ function deviceId(id: unknown): string {
 }
 
 export async function setOwnedDeviceEnabled(userId: string, id: string, enabled: boolean): Promise<{ success: true }> {
-  const changed = await pool.query(`UPDATE devices SET enabled=$3,"updatedAt"=now()
-    WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL`, [id, userId, enabled])
-  if (!changed.rowCount) throw new ActionFailureError('deviceNotFound')
+  await writeTransaction(pool, async client => {
+    const locked = await client.query(`SELECT id FROM devices
+      WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE`, [id, userId])
+    if (!locked.rowCount) throw new ActionFailureError('deviceNotFound')
+    await client.query(`UPDATE devices SET enabled=$2,"updatedAt"=now() WHERE id=$1`, [id, enabled])
+    if (!enabled) {
+      const pending = await client.query<{ workspaceId: string; threadId: string; attemptId: string }>(
+        `SELECT workspace_id AS "workspaceId", thread_id AS "threadId", attempt_id AS "attemptId"
+         FROM factory_thread_turns
+         WHERE owner_id=$1 AND execution_device_id=$2 AND outcome IS NULL
+         ORDER BY attempt_id FOR UPDATE`, [userId, id])
+      for (const turn of pending.rows)
+        await cancelPendingTurn(client, userId, turn.workspaceId, turn.threadId, turn.attemptId)
+    }
+    await ownerListChanged(client, userId, ['thread_list', 'device_list'])
+  })
   notifyDeviceWork(id)
-  await ownerListChanged(pool, userId, ['thread_list', 'device_list'])
   return { success: true }
 }
 

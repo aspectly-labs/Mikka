@@ -35,7 +35,7 @@ before(async () => {
     CREATE TABLE device_token_devices ("tokenId" uuid,"deviceId" uuid,"userId" text,PRIMARY KEY("tokenId","deviceId"));
     CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text,"deviceId" uuid,"updatedAt" timestamptz);
     CREATE TABLE device_foremen (device_id uuid PRIMARY KEY,owner_id text);
-    CREATE TABLE factory_thread_turns (execution_device_id uuid,owner_id text,outcome text);
+    CREATE TABLE factory_thread_turns (workspace_id uuid,thread_id uuid,attempt_id uuid,execution_device_id uuid,owner_id text,outcome text);
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"deviceId" uuid,status text,"deviceTokenId" uuid,"userId" text,"leaseExpiresAt" timestamptz);`)
     await pool.query(await readFile(new URL('../drizzle/20261030193000_device_enrollment_management.sql', import.meta.url), 'utf8'))
     await pool.query(await readFile(new URL('../drizzle/20261030231122_device_uninstall_command.sql', import.meta.url), 'utf8'))

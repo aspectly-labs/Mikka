@@ -366,6 +366,11 @@ it('stays quiet while idle and running, ignores duplicates and stops on an expli
   await f.push(f.job)
   expect(run).toHaveBeenCalledOnce()
   expect(f.requests.some(r => r.action === 'finish')).toBe(false)
+  const next = { ...f.job, attemptId: randomUUID() }
+  run.mockResolvedValueOnce({ kind: 'answer', text: 'after re-enable' })
+  await f.push(next)
+  await waitFor(() => f.requests.some(r => r.action === 'finish' && r.attemptId === next.attemptId))
+  expect(run).toHaveBeenCalledTimes(2)
 })
 
 it('redials after an unavailable commands read and signs out on a rejected device credential', async () => {
