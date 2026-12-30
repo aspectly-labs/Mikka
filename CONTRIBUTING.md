@@ -229,9 +229,7 @@ and [`docs/dev-workflow.md`](docs/dev-workflow.md) § 7.
 
 Start with the [documentation index](docs/README.md). Use the repository's
 [`update-docs`](.claude/skills/update-docs/SKILL.md) checklist to identify pages
-affected by a change and
-[`technical-documentation`](.claude/skills/technical-documentation/SKILL.md)
-to check their facts, structure and writing. Follow the existing language and
+affected by a change and verify facts against source. Follow the existing language and
 document ownership, including the design decision records.
 
 Check commands and behavior against source, update corresponding English and
