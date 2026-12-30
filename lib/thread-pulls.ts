@@ -8,7 +8,6 @@ import { publishedThreadPull } from './tenant-data/thread-bindings'
 import { threadChanged } from './live/panels'
 import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from './pull-directory-mutations'
 import { withRunWorkspace } from './run-completion'
-import { selectedChainSql } from './threads/history-sql'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
@@ -64,18 +63,19 @@ async function readThreadPulls(database: Pick<Pool, 'query'>, { ownerId, workspa
     runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
     intentState: string | null; liveTask: boolean
   }>(
-    `WITH RECURSIVE ${selectedChainSql()}
-     SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState",
+    `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState",
       (r."issueId" IS NOT NULL AND r."threadReplacedBy" IS NULL AND t.archived_at IS NULL) AS "liveTask"
-     FROM assigned a JOIN agent_runs r ON r.id=a.id JOIN threads t ON t.id=a.thread_id
+     FROM threads t
+     JOIN agent_runs r ON r.thread_id=t.id AND r."userId"=t.owner_id AND r."workspaceId"=t.workspace_id
      JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId"
      LEFT JOIN LATERAL (
-       SELECT i.state FROM thread_pull_merge_intents i JOIN assigned x ON x.id=i."runId" AND x.thread_id=t.id
+       SELECT i.state FROM thread_pull_merge_intents i JOIN agent_runs x ON x.id=i."runId" AND x.thread_id=t.id
        WHERE i."ownerId"=t.owner_id AND i."workspaceId"=t.workspace_id AND i."taskId"=r."issueId"
          AND lower(rtrim(p."pullRequest"->>'url','/'))=lower('https://github.com/'||i.repo||'/pull/'||i.number)
        ORDER BY (i.state='armed') DESC,i."updatedAt" DESC LIMIT 1
      ) i ON true
      WHERE t.id=$3 AND t.owner_id=$2 AND t.workspace_id=$4 AND t.issue_id IS NOT DISTINCT FROM $5::uuid
+       AND EXISTS (SELECT 1 FROM agent_runs seed WHERE seed.id=$1 AND seed.thread_id=t.id AND seed."userId"=t.owner_id AND seed."workspaceId"=t.workspace_id AND seed."deletedAt" IS NULL)
        AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND (t.issue_id IS NULL OR p."issueId"=t.issue_id)
        AND r."deletedAt" IS NULL AND r.kind<>'group_chat' AND p."pullRequest"->>'url' IS NOT NULL
        AND (p.status='published' OR (r."issueId" IS NULL AND p.status IN ('pending','processing')))

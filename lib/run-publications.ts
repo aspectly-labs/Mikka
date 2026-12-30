@@ -6,7 +6,7 @@ import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { remoteKey } from '@mikka/protocol/repository'
 import { runtimeEnv } from '@/lib/env/server'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, issues, runPublications, threads } from '@/lib/db/schema'
+import { agentRuns, factoryAttempts, factoryTasks, issues, runPublications, threads } from '@/lib/db/schema'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -375,10 +375,10 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
 
 /** A committed publication wakes the existing same-candidate handoff; no new review or polling. */
 async function resumePublicationEvidenceHandoff(userId: string, runId: string) {
-  const { rows } = await pool.query<{ botId: string | null }>(`SELECT DISTINCT t."botId" FROM factory_tasks t
-    JOIN factory_attempts a ON a."taskId"=t.id
-    JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    WHERE a."runId"=$1 AND t."userId"=$2`, [runId, userId])
+  const rows = await db.selectDistinct({ botId: factoryTasks.botId }).from(factoryTasks)
+    .innerJoin(factoryAttempts, eq(factoryAttempts.taskId, factoryTasks.id))
+    .innerJoin(agentRuns, and(eq(agentRuns.id, factoryAttempts.runId), eq(agentRuns.userId, factoryTasks.userId), eq(agentRuns.issueId, factoryTasks.issueId)))
+    .where(and(eq(factoryAttempts.runId, runId), eq(factoryTasks.userId, userId)))
   if (!rows.length) return
   const { factoryRuntimeForBot } = await import('./factory/runtime')
   for (const row of rows) await factoryRuntimeForBot(row.botId).store.resumeEvidenceHandoff(userId, runId)
