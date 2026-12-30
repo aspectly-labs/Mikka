@@ -10,6 +10,7 @@ import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult }
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, runPublications, threads } from './db/schema'
+import { jsonbSafeUuidSql } from './primitives/jsonb-predicates'
 import { withRunWorkspace } from './run-completion'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
 
@@ -77,6 +78,11 @@ async function readThreadPulls(database: Pick<Pool, 'query'>, { ownerId, workspa
      ) i ON true
      WHERE t.id=${threadId}::uuid AND t.owner_id=${ownerId} AND t.workspace_id=${workspaceId}::uuid AND t.issue_id IS NOT DISTINCT FROM ${issueId}::uuid
        AND EXISTS (SELECT 1 FROM ${agentRuns} seed WHERE seed.id=${runId}::uuid AND seed.thread_id=t.id AND seed."userId"=t.owner_id AND seed."workspaceId"=t.workspace_id AND seed."deletedAt" IS NULL)
+       AND (SELECT count(*) FROM ${agentRuns} m WHERE m.thread_id=t.id AND m."userId"=t.owner_id AND m."workspaceId"=t.workspace_id
+         AND m."issueId" IS NOT DISTINCT FROM t.issue_id AND m.kind<>'group_chat'
+         AND NOT EXISTS (SELECT 1 FROM ${agentRuns} parent WHERE parent.thread_id=t.id AND parent."userId"=m."userId"
+           AND parent."workspaceId"=m."workspaceId" AND parent."issueId" IS NOT DISTINCT FROM m."issueId" AND parent.kind<>'group_chat'
+           AND parent.id IN (${sql.raw(jsonbSafeUuidSql('m."questionContinuation"', 'originRunId'))}, m."retryOf", m."continuesRunId"))) = 1
        AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND (t.issue_id IS NULL OR p."issueId"=t.issue_id)
        AND r."deletedAt" IS NULL AND r.kind<>'group_chat' AND p."pullRequest"->>'url' IS NOT NULL
        AND (p.status='published' OR (r."issueId" IS NULL AND p.status IN ('pending','processing')))
