@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { measured } from './helpers/read-metrics'
-import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
+import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkRun, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 
 test('workspace settings backend', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -396,6 +396,25 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await count(pool, 'issues where id=$1', [retained.issueId]), 1)
     assert.equal(await count(pool, 'agent_runs where id=$1', [retained.runId]), 1)
     assert.equal(await count(pool, 'artifacts where id=$1', [retained.artifactId]), 1)
+  })
+
+  await t.test('workspace purge erases a detached Thread publication without touching the other tenant', async () => {
+    const admin = await seedUser(pool, 'publication-purge')
+    const create = async (name: string) => {
+      const workspace = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }], name)
+      const issueId = await seedIssue(pool, admin, workspace.id, { registered: true })
+      const agentId = await seedAgent(pool, admin)
+      const runId = await seedWorkRun(pool, { userId: admin, agentId, workspaceId: workspace.id, issueId })
+      await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status)
+        VALUES ($1,$2,$3,'https://github.com/fixture/custody.git','github.com/fixture/custody','published')`, [runId, admin, issueId])
+      await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
+      assert.equal(await count(pool, 'run_publications where "runId"=$1', [runId]), 1)
+      return { workspace, runId }
+    }
+    const removed = await create('Purge publications'), retained = await create('Keep publications')
+    await general.deleteWorkspaceData(admin, removed.workspace.id, removed.workspace.name)
+    assert.equal(await count(pool, 'run_publications where "runId"=$1', [removed.runId]), 0)
+    assert.equal(await count(pool, 'run_publications where "runId"=$1', [retained.runId]), 1)
   })
 
   await t.test('workspace deletion counts persisted tenant tasks without Team links and never follows a foreign link', async () => {

@@ -265,9 +265,11 @@ export async function moveThreadToTarget(issueId: string | null, runId: string, 
 }
 export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
-    const owned = await readOwnerChainRunIds(issueId, runId)
-    if (!owned) return null
-    return (await import('@/lib/thread-pulls')).listThreadPulls(pool, owned.user.id, owned.runIds)
+    const { row, user, issue } = await readableThread(issueId, runId, { ...threadIdentityColumns, threadId: agentRuns.threadId })
+    if (!row.threadId || !row.workspaceId) return null
+    if (row.userId !== user.id) return []
+    return (await import('@/lib/thread-pulls')).listThreadPulls(pool, { ownerId: user.id,
+      workspaceId: row.workspaceId, threadId: row.threadId, runId: row.id, issueId: issue?.id ?? null })
   })
 }
 export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: import('@/lib/pull-directory-mutations').ThreadPullMergeInput) {

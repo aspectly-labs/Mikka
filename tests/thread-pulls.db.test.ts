@@ -69,12 +69,15 @@ async function runWithPull() {
      VALUES ($1,$2,$3,$4,$5,'published',$6::jsonb)`,
     [run, userId, issue, 'https://github.com/example/one.git', 'github.com/example/one',
       JSON.stringify({ url: PULL, title: 'One pull', state: 'open', headSha })])
-  return { userId, workspaceId: ws.id, issueId: issue, runId: run, agentId: agent }
+  const identity = await readThreadRunIds(pool, userId, run)
+  assert.ok(identity?.threadId)
+  return { userId, workspaceId: ws.id, issueId: issue, runId: run, agentId: agent,
+    pullScope: { ownerId: userId, workspaceId: ws.id, issueId: issue, threadId: identity.threadId, runId: run } }
 }
 
 test('listThreadPulls returns the published pull parsed off its receipt', async () => {
-  const { userId, runId, issueId } = await runWithPull()
-  const pulls = await listThreadPulls(pool, userId, [runId])
+  const { pullScope, issueId } = await runWithPull()
+  const pulls = await listThreadPulls(pool, pullScope)
   assert.equal(pulls.length, 1)
   assert.equal(pulls[0]!.repo, 'example/one')
   assert.equal(pulls[0]!.number, 42)
@@ -85,12 +88,18 @@ test('listThreadPulls returns the published pull parsed off its receipt', async 
   assert.equal(pulls[0]!.mergeIntentState, null)
 })
 
+test('the receipt reader rejects an ambiguous persisted Thread rather than guessing the original chain', async () => {
+  const { userId, workspaceId, issueId, agentId, pullScope } = await runWithPull()
+  await seedWorkRun(pool, { userId, workspaceId, issueId, agentId, threadId: pullScope.threadId })
+  assert.deepEqual(await listThreadPulls(pool, pullScope), [])
+})
+
 test('a follow-up turn can cancel the earlier publication without a head SHA', async () => {
-  const { userId, workspaceId, issueId, runId, agentId } = await runWithPull()
+  const { userId, workspaceId, issueId, runId, agentId, pullScope } = await runWithPull()
   const armed = await setThreadPullMergeIntent(pool, userId, workspaceId, [runId],
     { repo: 'example/one', number: 42, headSha, enabled: true })
   assert.equal(armed?.state, 'armed')
-  let pulls = await listThreadPulls(pool, userId, [runId])
+  let pulls = await listThreadPulls(pool, pullScope)
   assert.equal(pulls[0]!.autoMerge, true)
   assert.equal(pulls[0]!.mergeIntentState, 'armed')
   const root = await readThreadRunIds(pool, userId, runId)
@@ -99,7 +108,7 @@ test('a follow-up turn can cancel the earlier publication without a head SHA', a
   const cleared = await setThreadPullMergeIntent(pool, userId, workspaceId, chain!.runIds,
     { repo: 'Example/One', number: 42, enabled: false })
   assert.equal(cleared?.state, 'cancelled')
-  pulls = await listThreadPulls(pool, userId, [runId])
+  pulls = await listThreadPulls(pool, pullScope)
   assert.equal(pulls[0]!.autoMerge, false)
   assert.equal(pulls[0]!.mergeIntentState, 'cancelled')
 })
@@ -116,12 +125,12 @@ test('only a published head of a visible task can be armed', async () => {
 })
 
 test('re-arming during GitHub reads cancels the pending write, then recovery merges the current choice once', async t => {
-  const { userId, workspaceId, runId } = await runWithPull()
+  const { userId, workspaceId, runId, pullScope } = await runWithPull()
   const arm = () => setThreadPullMergeIntent(pool, userId, workspaceId, [runId],
     { repo: repo.full_name, number: 42, headSha, enabled: true })
   await arm()
   const outsider = await seedUser(pool, 'thread-pulls-out')
-  assert.equal((await listThreadPulls(pool, outsider, [runId])).length, 0)
+  assert.equal((await listThreadPulls(pool, { ...pullScope, ownerId: outsider })).length, 0)
   assert.equal((await drainThreadPullMergeIntents(pool, outsider, [runId])).length, 0)
   let reset = false
   const writes = await readyPull(t, userId, async () => {
@@ -147,5 +156,5 @@ test('re-arming during GitHub reads cancels the pending write, then recovery mer
   await recoverThreadPullMerges(pool)
   assert.equal(writes().length, 1)
   assert.equal(JSON.parse(writes()[0]!.bodyText).sha, headSha)
-  assert.equal((await listThreadPulls(pool, userId, [runId]))[0]?.mergeIntentState, 'merged')
+  assert.equal((await listThreadPulls(pool, pullScope))[0]?.mergeIntentState, 'merged')
 })
