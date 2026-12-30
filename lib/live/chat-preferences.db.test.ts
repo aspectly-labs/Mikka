@@ -70,7 +70,8 @@ test('preference changes wake the owner’s active workspace lists', { skip: !ur
       sent.length = 0
       const change = (archiveIdleAfterDays: 0 | 7) => savePreferences('owner', { archiveIdleAfterDays })
       const visibleDays = async () => (await database.query<{ days: number }>(
-        `SELECT coalesce((SELECT "archiveIdleAfterDays" FROM user_preferences WHERE "userId"='owner'),30) AS days`,
+        `SELECT coalesce((SELECT "integerValue" FROM personal_setting_values
+          WHERE "userId"='owner' AND "workspaceId" IS NULL AND key='archiveIdleAfterDays'),30) AS days`,
       )).rows[0]!.days
       await scope.run(() => db.transaction(outer => withDatabaseTransaction(outer, async () => {
         assert.equal((await change(7)).archiveIdleAfterDays, 7)

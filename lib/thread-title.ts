@@ -17,19 +17,6 @@ export const THREAD_TITLE_TRIGGERS: readonly ThreadTitleTriggers[] = ['first_run
 export const DEFAULT_TITLE_TRIGGERS: ThreadTitleTriggers = 'either'
 export const TITLE_INSTRUCTIONS_MAX = 1000
 
-/** A workspace's row (`userId` '') and the member's own, as stored. */
-export type ThreadTitleSettingRow = { userId: string; instructions: string; triggers: ThreadTitleTriggers | null }
-
-/** The settings that apply to a member: the workspace's instructions, then theirs; their triggers, else the workspace's. */
-export function effectiveTitleSettings(rows: readonly ThreadTitleSettingRow[], userId: string) {
-  const workspace = rows.find(row => row.userId === '')
-  const own = rows.find(row => row.userId === userId && userId !== '')
-  return {
-    instructions: [workspace?.instructions ?? '', own?.instructions ?? ''].map(text => text.trim()).filter(Boolean),
-    triggers: own?.triggers ?? workspace?.triggers ?? DEFAULT_TITLE_TRIGGERS,
-  }
-}
-
 /** Whether a trigger names the thread under these settings. Creation and a person's Regenerate always do. */
 export function titleTriggerAllows(trigger: ThreadTitleTrigger, triggers: ThreadTitleTriggers) {
   if (trigger === 'created' || trigger === 'regenerate') return true
@@ -37,7 +24,6 @@ export function titleTriggerAllows(trigger: ThreadTitleTrigger, triggers: Thread
 }
 
 /** $1 workspace, $2 member. */
-export const READ_TITLE_SETTINGS = `SELECT "userId", instructions, triggers FROM thread_title_settings WHERE "workspaceId"=$1 AND "userId" IN ('', $2)`
 export type ThreadTitleSource = 'generated' | 'manual'
 type Stored = { title: string | null; titleSource: ThreadTitleSource | null }
 

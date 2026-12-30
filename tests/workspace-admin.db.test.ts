@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
+import { measured } from './helpers/read-metrics'
+import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkRun, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 
 test('workspace settings backend', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -232,6 +233,11 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     const admin = await seedUser(pool, 'admin'), member = await seedUser(pool, 'member')
     const ws = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: member, role: 'member' }], 'Doomed')
     const keep = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: member, role: 'member' }], 'Keep')
+    const credential = randomUUID(), origin = 'https://example.invalid'
+    const personalScope = `personal:${member}`
+    const insertOperation = `insert into operation_ledger ("operationId","ownerId","workspaceId",binding,"idempotencyKey") values ($1,$2,$3,'{}',gen_random_uuid()::text)`
+    await pool.query(`insert into credentials (id,user_id,origin,username) values ($1,$2,$3,'synthetic')`, [credential, member, origin])
+    await pool.query(insertOperation, [randomUUID(), member, personalScope])
     const seed = async (workspaceId: string) => {
       const bot = await seedBot(pool, workspaceId, member)
       const agent = await seedAgent(pool, member)
@@ -259,7 +265,18 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
       await pool.query('insert into workspace_settings ("workspaceId","defaultModel") values ($1,\'mikka\')', [workspaceId])
       // Secrets, keys, policies, shares, payment, allowances, rules and tokens keyed by the workspace (gap M3).
       const key = randomUUID(), mailbox = randomUUID()
+      const subagent = randomUUID(), operation = randomUUID()
       for (const [text, values] of [
+        [`insert into bot_subagents (id,"workspaceId","ownerId","botId",task) values ($1,$2,$3,$4,'fixture')`, [subagent, workspaceId, member, bot]],
+        [`insert into subagent_events ("ownerId","workspaceId","botId","subagentId",event) values ($1,$2,$3,$4,'{}')`, [member, workspaceId, bot, subagent]],
+        [insertOperation, [operation, member, workspaceId]],
+        ['insert into cloud_machines ("workspaceId","ownerId","operationId") values ($1,$2,$3)', [workspaceId, member, operation]],
+        [`insert into workspace_snapshots ("workspaceId","ownerId","sourceRevision","lockDigest","snapshotId") values ($1,$2,'fixture','fixture',$3)`, [workspaceId, member, randomUUID()]],
+        ['insert into workspace_computer_policies ("workspaceId") values ($1)', [workspaceId]],
+        [`insert into credential_fill_leases (nonce_hash,credential_id,user_id,origin,workspace_id,bot_id,target,expires_at)
+          values ($1,$2,$3,$4,$5,$6,'{}',now()-interval '1 day')`, [randomUUID(), credential, member, origin, workspaceId, bot]],
+        [`insert into credential_challenges (nonce_hash,user_id,workspace_id,bot_id,origin,expires_at)
+          values ($1,$2,$3,$4,$5,now()-interval '1 day')`, [randomUUID(), member, workspaceId, bot, origin]],
         [`insert into workspace_secrets (id,"workspaceId",name,kind,"scopeType","scopeRef",ciphertext,iv,"keyVersion","createdBy","updatedBy") values ($1,$2,'TOKEN','secret','workspace','','c','i',1,$3,$3)`, [randomUUID(), workspaceId, admin]],
         [`insert into workspace_e2b_keys ("workspaceId",ciphertext,iv,"keyVersion",last4,"createdBy","updatedBy") values ($1,'c','i',1,'abcd',$2,$2)`, [workspaceId, admin]],
         [`insert into workspace_app_policies ("workspaceId",app,access,"updatedBy") values ($1,'gmail','deny',$2)`, [workspaceId, admin]],
@@ -321,7 +338,14 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await count(pool, 'bots where id=$1', [doomed.bot]), 1, 'a refused delete changes nothing')
     await pool.query(`update workspace_billing set status='canceled' where "workspaceId"=$1`, [ws.id])
 
-    const result = await general.deleteWorkspaceData(admin, ws.id, ' Doomed ')
+    const singleDeleteTables = ['cloud_machines', 'credential_challenges', 'credential_fill_leases', 'operation_ledger',
+      'subagent_events', 'workspace_computer_policies', 'workspace_settings', 'workspace_snapshots']
+    const deleteTargets: string[] = []
+    const { value: result } = await measured(() => general.deleteWorkspaceData(admin, ws.id, ' Doomed '), sql => {
+      const table = /^\s*delete\s+from\s+"?(\w+)"?/i.exec(sql)?.[1].toLowerCase()
+      if (table && singleDeleteTables.includes(table)) deleteTargets.push(table)
+    })
+    assert.deepEqual(deleteTargets.sort(), singleDeleteTables, 'each of these workspace tables receives exactly one DELETE')
     assert.deepEqual(result.deleted, { bots: 1, threads: 1, tasks: 1, projects: 1, teams: 1, invitations: 1, members: 2 })
     assert.equal(result.nextWorkspaceId, keep.id)
     assert.deepEqual((await pool.query('SELECT * FROM workspace_deletion_jobs WHERE id=ANY($1::uuid[]) ORDER BY id', [journalIds])).rows, journalsBefore,
@@ -335,11 +359,13 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await count(pool, 'mikka_workspace_members where "workspaceId"=$1', [keep.id]), 2)
     assert.equal(await count(pool, '"user" where id = any($1)', [[admin, member]]), 2, 'accounts stay')
     assert.equal(await count(pool, 'issues where id=$1', [personalIssue]), 1, 'personal tasks stay')
+    assert.equal(await count(pool, 'credentials where id=$1 and user_id=$2', [credential, member]), 1, 'the member keeps their credential')
+    assert.equal(await count(pool, 'operation_ledger where "ownerId"=$1 and "workspaceId"=$2', [member, personalScope]), 1, 'personal operations stay')
     assert.equal(await count(pool, 'byos_connections where "ownerId"=$1 and "workspaceId"=$2', [member, ws.id]), 1, 'personal model subscriptions stay')
     // No row keyed by the deleted workspace is left; the other workspace keeps every one of its own.
     assert.deepEqual(await rowsKeyedBy(ws.id), [])
     const seeded = ['bot_model_choices', 'bots', 'conversations', 'execution_rules', 'hosted_allowances', 'hosted_verifications', 'model_api_keys', 'personal_access_tokens', 'session_mailboxes',
-      'workspace_app_policies', 'workspace_credit_shares', 'workspace_e2b_keys', 'workspace_payment_designations', 'workspace_personal_policies', 'workspace_secrets', 'workspace_settings',]
+      'workspace_app_policies', 'workspace_credit_shares', 'workspace_e2b_keys', 'workspace_payment_designations', 'workspace_personal_policies', 'workspace_secrets', 'bot_subagents', ...singleDeleteTables]
     const left = await rowsKeyedBy(keep.id)
     assert.deepEqual(seeded.filter(table => !left.includes(table)), [], 'the other workspace is untouched')
     assert.equal(await count(pool, 'hosted_card_claims where "workspaceId"=$1', [ws.id]), 1, 'a card claim is never released')
@@ -370,6 +396,25 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await count(pool, 'issues where id=$1', [retained.issueId]), 1)
     assert.equal(await count(pool, 'agent_runs where id=$1', [retained.runId]), 1)
     assert.equal(await count(pool, 'artifacts where id=$1', [retained.artifactId]), 1)
+  })
+
+  await t.test('workspace purge erases a detached Thread publication without touching the other tenant', async () => {
+    const admin = await seedUser(pool, 'publication-purge')
+    const create = async (name: string) => {
+      const workspace = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }], name)
+      const issueId = await seedIssue(pool, admin, workspace.id, { registered: true })
+      const agentId = await seedAgent(pool, admin)
+      const runId = await seedWorkRun(pool, { userId: admin, agentId, workspaceId: workspace.id, issueId })
+      await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status)
+        VALUES ($1,$2,$3,'https://github.com/fixture/custody.git','github.com/fixture/custody','published')`, [runId, admin, issueId])
+      await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
+      assert.equal(await count(pool, 'run_publications where "runId"=$1', [runId]), 1)
+      return { workspace, runId }
+    }
+    const removed = await create('Purge publications'), retained = await create('Keep publications')
+    await general.deleteWorkspaceData(admin, removed.workspace.id, removed.workspace.name)
+    assert.equal(await count(pool, 'run_publications where "runId"=$1', [removed.runId]), 0)
+    assert.equal(await count(pool, 'run_publications where "runId"=$1', [retained.runId]), 1)
   })
 
   await t.test('workspace deletion counts persisted tenant tasks without Team links and never follows a foreign link', async () => {

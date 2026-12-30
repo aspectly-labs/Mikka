@@ -3,20 +3,20 @@ import type { PoolClient } from 'pg'
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns, artifacts, bots, conversations, issues, teamIssueCreateRequests, teamIssuePromotions, workspaceBilling, workspaceCreditGrants, workspaceSettings } from '@/lib/db/schema'
+import { agentRuns, artifacts, bots, conversations, issues, teamIssueCreateRequests, teamIssuePromotions, workspaceBilling, workspaceCreditGrants } from '@/lib/db/schema'
 import { projectEvents, projects } from '@/lib/db/project-schema'
 import { teamIssueCreateReceipts, teamIssuePromotionReceipts, teamIssues, teamMembers, teamProjects, teams } from '@/lib/db/team-schema'
 import { workspaceInvitations, workspaceMembers, workspaceSlugRedirects, workspaces } from '@/lib/db/workspace-schema'
 import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
-import { deleteWorkspaceRows } from '@/lib/workspace-rows'
+import { deleteWorkspaceRows, workspacePublicationErasure } from '@/lib/workspace-rows'
 import { teardownWorkspaceMachines } from '@/lib/cloud-computer/workspace-teardown'
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import { updateWorkspaceInput, type UpdateWorkspaceInput } from './general-input'
 import { isReservedWorkspaceSlug } from '@/lib/workspace-slug'
-import { ownerListChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '../live/lists'
+import { ownerListChanged, workspaceListChanged, workspaceListScopeChanged } from '../live/lists'
 import { markReviewSessionsRevoked, drainRevokedReviewSessions } from '../coding-workspace/review-sessions'
 
 export type MainTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -206,6 +206,7 @@ async function deleteAppData(tx: MainTransaction, workspaceId: string, teamIds: 
   const botIds = botRows.map(row => row.id)
   const runOwners = botIds.length || issueIds.length ? await tx.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
     .where(sql`${botIds.length ? inArray(agentRuns.botId, botIds) : sql`false`} OR ${issueIds.length ? inArray(agentRuns.issueId, issueIds) : sql`false`}`) : []
+  await tx.execute(workspacePublicationErasure(workspaceId))
   // Deleting a task can cascade its Factory task while a Decision still references it.
   await tx.execute(sql`delete from project_decisions where "workspaceId" = ${workspaceId}`)
   // A task deletion can cascade its run before the Artifact's SET NULL action.
@@ -236,16 +237,6 @@ async function deleteAppData(tx: MainTransaction, workspaceId: string, teamIds: 
   // Deleting bots cascades to their chats, desktops, cloud runtimes, agent kit and background tasks.
   const deletedBots = botIds.length ? (await tx.delete(bots).where(eq(bots.workspaceId, workspaceId)).returning({ id: bots.id })).length : 0
   await tx.delete(conversations).where(eq(conversations.workspaceId, workspaceId))
-  for (const statement of [
-    sql`delete from subagent_events where "workspaceId" = ${workspaceId}`,
-    sql`delete from cloud_machines where "workspaceId" = ${workspaceId}`,
-    sql`delete from workspace_snapshots where "workspaceId" = ${workspaceId}`,
-    sql`delete from workspace_computer_policies where "workspaceId" = ${workspaceId}`,
-    sql`delete from credential_fill_leases where workspace_id = ${workspaceId}`,
-    sql`delete from credential_challenges where workspace_id = ${workspaceId}`,
-    sql`delete from operation_ledger where "workspaceId" = ${workspaceId}`,
-  ]) await tx.execute(statement)
-  await tx.delete(workspaceSettings).where(eq(workspaceSettings.workspaceId, workspaceId))
   await tx.delete(workspaceCreditGrants).where(eq(workspaceCreditGrants.workspaceId, workspaceId))
   await tx.delete(workspaceBilling).where(eq(workspaceBilling.workspaceId, workspaceId))
   await deleteWorkspaceRows(rawQuery(tx), workspaceId)
@@ -276,7 +267,6 @@ async function deleteWorkspaceRecords(actorId: string, workspaceId: string, conf
     // Every account keeps its one personal workspace (decision 2026-11-01-2310); only a team workspace is deleted.
     if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonalDelete')
     if (typed !== workspace.name) throw new WorkspaceError('workspaceDeleteNameMismatch')
-    const before = await workspaceListScopesBeforeChange(tx, workspaceId)
     const teamRows = await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId)).for('update')
     const teamIds = teamRows.map(row => row.id)
     const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
@@ -302,16 +292,18 @@ async function deleteWorkspaceRecords(actorId: string, workspaceId: string, conf
     if (teamIds.length) await tx.delete(teamMembers).where(inArray(teamMembers.teamId, teamIds))
     const deletedTeams = (await tx.delete(teams).where(eq(teams.workspaceId, workspaceId)).returning({ id: teams.id })).length
     const invitations = (await tx.delete(workspaceInvitations).where(eq(workspaceInvitations.workspaceId, workspaceId)).returning({ id: workspaceInvitations.id })).length
-    const members = (await tx.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)).returning({ id: workspaceMembers.userId })).length
+    const members = await tx.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId))
+      .returning({ ownerId: workspaceMembers.userId, status: workspaceMembers.status })
     await tx.delete(workspaceSlugRedirects).where(eq(workspaceSlugRedirects.workspaceId, workspaceId))
     await tx.delete(workspaces).where(eq(workspaces.id, workspaceId))
-    await workspaceListScopeChanged(tx, workspaceId, before)
+    const before = members.filter(member => member.status === 'active').map(({ ownerId }) => ({ ownerId, workspaceId: workspace.id }))
+    await workspaceListScopeChanged(tx, workspace.id, before, 'deleted')
 
     const [next] = await tx.select({ id: workspaces.id }).from(workspaces)
       .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
       .where(and(eq(workspaceMembers.userId, actorId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaces.createdAt)).limit(1)
     return {
-      deleted: { ...app, projects: deletedProjects, teams: deletedTeams, invitations, members },
+      deleted: { ...app, projects: deletedProjects, teams: deletedTeams, invitations, members: members.length },
       nextWorkspaceId: next?.id ?? null,
     }
   }) } finally { await drainRevokedReviewSessions(pool, reviewIds) }

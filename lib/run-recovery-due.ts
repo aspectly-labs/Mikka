@@ -4,8 +4,9 @@ import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
 import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
+import { FACTORY_WATCHDOG_ELIGIBLE_SQL, FACTORY_WATCHDOG_READY_AT_SQL, factoryTaskNotDeletedSql } from './tenant-data/factory-progress'
 import { standaloneReplyDueSql } from './tenant-data/standalone-replies'
-import { queuedLocalStopSql, waitingForLocalDeviceSql } from './tenant-data/thread-bindings'
+import { queuedLocalStopSql } from './tenant-data/thread-bindings'
 
 /** Mirrors OUTCOME_WINDOW_DAYS in lib/run-outcome-judge.ts (kept import-free for this query). */
 const OUTCOME_WINDOW_DAYS = 7
@@ -82,14 +83,11 @@ export const RUN_RECOVERY_DUE_SQL = `
       FROM group_turns WHERE status IN ('queued','running') OR (status = 'failed' AND error = 'group_judgment_pending')
     -- ... and a bound task's milestone its group has not been told yet.
     UNION ALL SELECT now(), 'groupTurns' WHERE EXISTS (SELECT 1 ${pendingTaskReportsSql})
-    -- sweepFactoryWatchdog: a task untouched for a minute, unless a watchdog decision set a later nextAt.
-    UNION ALL SELECT min(greatest(t."updatedAt" + interval '1 minute' + interval '1 millisecond', coalesce(w."nextAt", '-infinity'))), 'tasks'
-      FROM factory_tasks t JOIN factory_attempts a ON a.id = t."attemptId" LEFT JOIN agent_runs live ON live.id = a."runId"
-      LEFT JOIN LATERAL (SELECT max((e.result->>'nextAt')::timestamptz) AS "nextAt" FROM factory_events e
-        WHERE e."taskId" = t.id AND e.request->>'kind' = 'task_watchdog' AND e.request->>'attemptId' = t."attemptId"::text) w ON true
-      WHERE $3 AND t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
-        AND t.stage IN ('spec','execute','review') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
-        AND live.report->>'awaitingCi' IS NULL AND NOT ${waitingForLocalDeviceSql}
+    -- The same candidate eligibility, deletion check and time gate as the scheduled Factory sweep.
+    UNION ALL SELECT min(${FACTORY_WATCHDOG_READY_AT_SQL}), 'tasks'
+      FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" LEFT JOIN agent_runs live ON live.id=a."runId"
+      WHERE $3 AND ${FACTORY_WATCHDOG_ELIGIBLE_SQL}
+        AND ${factoryTaskNotDeletedSql}
 `
 
 export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]

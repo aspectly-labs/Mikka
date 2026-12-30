@@ -171,7 +171,7 @@ export async function run(config, env = process.env, { fetchImpl = fetch, readWo
     const verifyConnection = async () => {
       const page = await client.json(`/api/integrations/mcp?workspaceId=${scope.workspaceId}`)
       const current = page.servers?.find(row => row.id === server.id)
-      check(current?.name === fixtureName && current?.mine === true && !current.shared && current.url === ENDPOINT && current.enabled
+      check(current?.name === fixtureName && current?.mine === true && current.url === ENDPOINT && current.enabled
         && current.transport === 'http' && current.authKind === 'none' && current.revision === server.revision, 'connection_changed')
     }
     await verifyConnection()

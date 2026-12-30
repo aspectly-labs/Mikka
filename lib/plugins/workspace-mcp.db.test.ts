@@ -30,6 +30,7 @@ if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') assert.fail('Personal MCP tests require an isolated E2E_DATABASE_URL')
 
 // The migration that withdrew every workspace grant (decision 2026-11-27-1700).
+const DROP_SHARES = '20261228022447_drop_retired_personal_mcp_workspace_shares.sql'
 const RETIRE_SHARES = '20261127170034_retire_personal_mcp_workspace_shares.sql'
 
 test('a personal MCP server serves its owner only; retired workspace grants admit nothing', { skip: !url, timeout: 180_000 }, async t => {
@@ -68,7 +69,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     const migrations = orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql')))
     assert.ok(migrations.includes(RETIRE_SHARES))
     // Every migration before the retirement: the database as production had it, grants included.
-    for (const migration of migrations.filter(name => name !== RETIRE_SHARES)) await pool.query(await readFile(new URL(migration, directory), 'utf8'))
+    for (const migration of migrations.filter(name => name !== RETIRE_SHARES && name !== DROP_SHARES)) await pool.query(await readFile(new URL(migration, directory), 'utf8'))
     mock.module('@/lib/server-runtime/server', { namedExports: { after() {} } })
     const { issueRunToken, verifyRunToken } = await import('@/lib/mcp/worker')
     const { runMcpAuthority, runCustomMcp } = await import('./run-mcp')
@@ -125,7 +126,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     await t.test('a member neither sees nor receives another person\'s server, in any workspace', async () => {
       for (const id of [workspace]) {
         const page = await servers.list(peer, id)
-        assert.deepEqual({ canShare: page.canShare, servers: page.servers }, { canShare: false, servers: [] })
+        assert.deepEqual(page.servers, [])
         assert.equal((await personal.snapshot(peer, pool, id)).servers.length, 0)
         assert.deepEqual((await servers.freeze(peer, id)).servers, [])
       }
@@ -162,7 +163,12 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
       const before = { calls, handshakes }
       await pool.query('ALTER TABLE personal_mcp_workspace_shares DROP CONSTRAINT personal_mcp_workspace_shares_retired')
       await pool.query('INSERT INTO personal_mcp_workspace_shares(id,server_id,workspace_id) VALUES($1,$2,$3)', [grantId, connection.id, workspace])
+      const drop = await readFile(new URL(DROP_SHARES, directory), 'utf8')
       try {
+        const client = await pool.connect()
+        try { await assert.rejects(client.query(drop), /unproven sharing retirement/); await client.query('ROLLBACK') }
+        finally { client.release() }
+        assert.equal((await pool.query('SELECT 1 FROM personal_mcp_workspace_shares')).rowCount, 1)
         assert.deepEqual((await servers.list(peer, workspace)).servers, [])
         assert.deepEqual((await servers.freeze(peer, workspace)).servers, [])
         assert.deepEqual(await runtime(peer, legacySnapshot, command), { error: 'mcpUnavailable' })
@@ -171,6 +177,8 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
         await pool.query(await readFile(new URL(RETIRE_SHARES, directory), 'utf8'))
       }
       assert.equal((await pool.query('SELECT 1 FROM personal_mcp_workspace_shares')).rowCount, 0)
+      await pool.query(drop); await pool.query(drop)
+      assert.equal((await pool.query("SELECT to_regclass('public.personal_mcp_workspace_shares') AS relation")).rows[0].relation, null)
       assert.deepEqual({ calls, handshakes }, before)
     })
 
@@ -189,8 +197,8 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
 
     await t.test('the owner\'s own runs keep working in a team workspace, without leaking the credential', async () => {
       const page = await servers.list(owner, workspace)
-      assert.equal(page.canShare, false)
-      assert.deepEqual(page.servers.map(({ id, url, mine, shared, ownerId }) => ({ id, url, mine, shared, ownerId })), [{ id: connection.id, url: privateUrl, mine: true, shared: false, ownerId: owner }])
+      assert.equal('canShare' in page || 'shared' in page.servers[0], false)
+      assert.deepEqual(page.servers.map(({ id, url, mine }) => ({ id, url, mine })), [{ id: connection.id, url: privateUrl, mine: true }])
       assert.deepEqual(snapshot.mcpAuthority?.servers, [{ id: connection.id, name: connection.name, revision: connection.revision, ownerId: owner, grantId: null }])
       const catalog = await runtime(owner, snapshot, { serverId: connection.id })
       const result = await runtime(owner, snapshot, command)

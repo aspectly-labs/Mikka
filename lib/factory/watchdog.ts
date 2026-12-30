@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
-import { readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
+import { FACTORY_WATCHDOG_AGE_SQL, FACTORY_WATCHDOG_ELIGIBLE_SQL, FACTORY_WATCHDOG_RECEIPTS_SQL, factoryTaskNotDeletedSql, readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
@@ -11,7 +11,7 @@ import { factoryBinding, FactoryError } from './contract'
 import { ActionFailureError } from '../action-error'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { fenceFactoryRuns, waitingForLocalDeviceSql } from '../tenant-data/thread-bindings'
+import { fenceFactoryRuns } from '../tenant-data/thread-bindings'
 import { lockApprovedHandoff, factoryProgressDeadline } from './approved-spec-handoff'
 import { factoryEventId } from './event-id'
 import { persistFactoryHandoff } from './handoff'
@@ -75,6 +75,13 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   }
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
+  // Completion bypasses timed discovery; keep the existing scheduled SQL's
+  // early age/receipt filters and deletion anti-join outside any OR.
+  const candidateFilter = completed?.userId == null
+    ? sql`t."updatedAt"<${now}::timestamptz-${sql.raw(FACTORY_WATCHDOG_AGE_SQL)}
+        AND ${sql.raw(factoryTaskNotDeletedSql)}
+        AND NOT EXISTS(SELECT 1 ${sql.raw(FACTORY_WATCHDOG_RECEIPTS_SQL)} AND (e.result->>'nextAt')::timestamptz>${now}::timestamptz)`
+    : sql`t."userId"=${completed.userId} AND a."runId"=${completed.runId ?? null}::uuid`
   const { rows: candidates } = await drizzle(pool).execute<{
     id: string; userId: string; botId: string | null; runId: string
     questionPending: boolean
@@ -85,16 +92,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         AND q."userId"=t."userId" AND q.status='resuming' AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp()))) AS "questionPending"
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} live ON live.id=a."runId"
-    WHERE t."issueId" IS NOT NULL AND (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
-      AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
-      AND t.stage IN ('spec','execute','review')
-      AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
-      AND NOT ${sql.raw(waitingForLocalDeviceSql)}
-      AND live.report->>'awaitingCi' IS NULL
-      AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
-        AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
-          AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz))
-        OR (t."userId"=${completed?.userId ?? null} AND a."runId"=${completed?.runId ?? null}::uuid))
+    WHERE ${sql.raw(FACTORY_WATCHDOG_ELIGIBLE_SQL)} AND ${candidateFilter}
       ORDER BY t."updatedAt",t.id LIMIT 40`)
   for (const candidate of candidates) {
     if (Date.now() >= deadline) { counts.deferred++; continue }

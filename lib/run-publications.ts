@@ -1,15 +1,16 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, asc, eq, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { RunReport } from '@mikka/protocol/run'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { remoteKey } from '@mikka/protocol/repository'
 import { runtimeEnv } from '@/lib/env/server'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, issues, runPublications } from '@/lib/db/schema'
+import { agentRuns, factoryAttempts, factoryTasks, issues, runPublications, threads } from '@/lib/db/schema'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
+import { taskDeletedAt } from '@/lib/task-deletion'
 import { workspaceDb } from '@/lib/workspace-db'
 import { publicationBranch, publicationDraft, publicationGate } from '@/lib/run-publication-policy'
 import { publicationDefaults } from '@/lib/code-review/settings-storage'
@@ -34,6 +35,8 @@ const TERMINAL_PUBLICATIONS = ['published', 'blocked', 'skipped']
 const WORKFLOW_DONE = [...TERMINAL_PUBLICATIONS]
 const PUBLICATION_LEASE_MS = 120_000
 const MAX_ATTEMPTS = 5
+const livePublicationTask = and(eq(issues.ownershipState, 'bound'), isNull(taskDeletedAt(issues.content)))
+const notRefusedPublication = sql`${runPublications.errorCode} is distinct from 'issue_unavailable'`
 
 async function withPublicationWorkspace<T>(userId: string, workspaceId: string | null, work: () => Promise<T>): Promise<T> {
   const held = await workspaceDb.transaction(async workspace => {
@@ -102,26 +105,60 @@ export async function prepareRunPublication(run: Pick<Run, 'id' | 'userId' | 'is
 
 async function claimPublication(runId: string) {
   const now = new Date()
-  const [claimed] = await db.update(runPublications).set({ status: 'processing', leaseToken: crypto.randomUUID(), leaseExpiresAt: new Date(now.getTime() + PUBLICATION_LEASE_MS), attempts: sql`${runPublications.attempts} + 1`, updatedAt: now })
-    .where(and(eq(runPublications.runId, runId), or(
-      and(eq(runPublications.status, 'pending'), isNull(runPublications.leaseExpiresAt)),
-      and(or(eq(runPublications.status, 'pending'), eq(runPublications.status, 'processing')), lte(runPublications.leaseExpiresAt, now)),
-    )))
-    .returning()
-  return claimed ?? null
+  const claimable = or(
+    and(eq(runPublications.status, 'pending'), isNull(runPublications.leaseExpiresAt)),
+    and(or(eq(runPublications.status, 'pending'), eq(runPublications.status, 'processing')), lte(runPublications.leaseExpiresAt, now)),
+  )
+  const [hint] = await selectLivePublication(runId, claimable)
+  if (!hint?.workspaceId) return null
+  return withRunWorkspace(hint.userId, hint.workspaceId, () => db.transaction(async tx => {
+    // Workspace membership is already held. Lock the Task before its Run and
+    // receipt; loss of authority must leave an issued provider token intact.
+    const [task] = await tx.select({ workspaceId: issues.workspaceId }).from(issues)
+      .where(and(eq(issues.id, hint.issueId), eq(issues.workspaceId, hint.workspaceId!), livePublicationTask)).for('update')
+    if (!task?.workspaceId) return null
+    const [run] = await tx.select({ id: agentRuns.id }).from(agentRuns)
+      .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, hint.userId), eq(agentRuns.issueId, hint.issueId),
+        eq(agentRuns.workspaceId, task.workspaceId), isNull(agentRuns.deletedAt))).for('update')
+    if (!run) return null
+    const [claimed] = await tx.update(runPublications).set({ status: 'processing', leaseToken: crypto.randomUUID(),
+      leaseExpiresAt: new Date(Date.now() + PUBLICATION_LEASE_MS), attempts: sql`${runPublications.attempts} + 1`, updatedAt: now })
+      .where(and(eq(runPublications.runId, runId), eq(runPublications.issueId, hint.issueId), eq(runPublications.userId, hint.userId), claimable))
+      .returning()
+    return claimed ?? null
+  }))
 }
 
-async function settlePublication(claim: Publication, result: { pullRequest?: PublishedPullRequest; errorCode?: PublicationErrorCode }) {
+type PublicationOutcome = { pullRequest?: PublishedPullRequest; errorCode?: PublicationErrorCode }
+
+async function settlePublication(claim: Publication, result: PublicationOutcome, authorizedThreadId?: string | null,
+  retryAt?: number | null): Promise<{ done: boolean; retryAt?: number; attached?: true }> {
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
-    .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId), eq(agentRuns.issueId, claim.issueId))).limit(1)
+    .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).limit(1)
   const settle = (membershipHeld: boolean) => db.transaction(async tx => {
     const [task] = await tx.select().from(issues).where(eq(issues.id, claim.issueId)).for('update')
-    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
-    if (!run || run.issueId !== claim.issueId) return false
-    const [current] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!))).for('update')
-    if (!current) return false
+    const [scope] = await tx.select({ run: agentRuns, thread: threads }).from(agentRuns)
+      .leftJoin(threads, eq(threads.id, agentRuns.threadId))
+      .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update', { of: agentRuns })
+    const run = scope?.run, thread = scope?.thread
+    if (!run || run.workspaceId !== stored?.workspaceId
+      || (authorizedThreadId !== undefined && run.threadId !== authorizedThreadId)) return { done: false }
+    // A detached Task retains a prior external fact, not authority to write.
+    const stillAttached = run.issueId === claim.issueId
+    if (!stillAttached && (run.issueId !== null || !thread || thread.issueId !== null
+      || thread.ownerId !== run.userId || thread.workspaceId !== run.workspaceId)) return { done: false }
+    const [current] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, claim.runId),
+      eq(runPublications.leaseToken, claim.leaseToken!), eq(runPublications.issueId, claim.issueId))).for('update')
+    if (!current) return { done: false }
+    const attached = stillAttached && membershipHeld && !run.deletedAt && task?.ownershipState === 'bound'
+      && task.workspaceId === run.workspaceId && !readIssueMetadata(task.content).deletedAt
+    if (retryAt !== undefined && attached && (task.userId === claim.userId || claim.scopeVersion === task.scopeVersion)) {
+      await tx.update(runPublications).set({ ...result, status: 'pending', leaseToken: null,
+        leaseExpiresAt: retryAt ? new Date(retryAt) : null, updatedAt: new Date() }).where(eq(runPublications.runId, claim.runId))
+      return retryAt ? { done: false, retryAt } : { done: false }
+    }
     if (!result.pullRequest && current.pullRequest) result = { ...result, pullRequest: current.pullRequest }
-    if (membershipHeld && run.workspaceId === stored?.workspaceId && task?.ownershipState === 'bound' && task.workspaceId === run.workspaceId) {
+    if (attached) {
       try {
         await finishResult(tx, run, task, { ...result, branch: claim.branch }, true, claim.scopeVersion)
       } catch (error) {
@@ -139,7 +176,7 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     await tx.update(runPublications).set({ status: result.pullRequest ? 'published' : 'blocked', pullRequest: result.pullRequest ?? null, errorCode: result.errorCode ?? null, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date(),
       ...(result.pullRequest?.autoMergeEnabled || result.pullRequest?.autoMergeError ? { autoMergeRequestedAt: new Date() } : {}) }).where(eq(runPublications.runId, claim.runId))
     wakeWorkflowAfterCommit(tx, wakeTokens.runPublication(claim.runId))
-    return true
+    return attached && result.errorCode !== 'issue_unavailable' ? { done: true, attached: true as const } : { done: true }
   })
   const settled = await withRunWorkspace(claim.userId, stored?.workspaceId ?? null, () => settle(true))
   return settled ?? settle(false)
@@ -222,7 +259,7 @@ async function ownerGitHubCredential(userId: string, remoteKey: string, requireU
 async function automaticPublicationPending(runId: string): Promise<boolean> {
   const [hint] = await db.select({ userId: runPublications.userId, issueId: runPublications.issueId, workspaceId: agentRuns.workspaceId,
     autoMerge: runPublications.autoMerge, requested: runPublications.autoMergeRequestedAt }).from(runPublications)
-    .innerJoin(agentRuns, eq(agentRuns.id, runPublications.runId)).where(eq(runPublications.runId, runId))
+    .innerJoin(agentRuns, eq(agentRuns.id, runPublications.runId)).where(and(eq(runPublications.runId, runId), notRefusedPublication))
   if (!hint?.autoMerge || hint.requested || !hint.workspaceId) return false
   try {
     return await withPublicationWorkspace(hint.userId, hint.workspaceId, async () => {
@@ -232,7 +269,7 @@ async function automaticPublicationPending(runId: string): Promise<boolean> {
         const [task] = await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update')
         const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, hint.userId))).for('update')
         const [publication] = await tx.select().from(runPublications).where(eq(runPublications.runId, runId)).for('update')
-        if (!task || !run || !publication || publication.status !== 'published' || publication.autoMergeRequestedAt
+        if (!task || !run || !publication || publication.status !== 'published' || publication.errorCode === 'issue_unavailable' || publication.autoMergeRequestedAt
           || run.issueId !== task.id || run.workspaceId !== hint.workspaceId || publication.pullRequest?.state !== 'open'
           || !await mayCompleteIssue(task, hint.userId, run.workspaceId)) return false
         const report = reportOf(run)
@@ -259,25 +296,44 @@ export async function withPublicationFactorJob<T>(runId: string, work: () => Pro
   return withWorkspaceFactorJob(owner.userId, owner.workspaceId, work)
 }
 
+// A denial has no authority over a newer queued result. The row version is
+// local to this CAS, never a public identifier or a replacement provider lease.
+async function publicationWorkflowStatus(runId: string) {
+  const unclaimed = and(eq(runPublications.runId, runId), eq(runPublications.status, 'pending'), isNull(runPublications.leaseToken))
+  const version = sql<string>`xmin::text`
+  const [observed] = await db.select({ version }).from(runPublications).where(unclaimed)
+  const active = await publicationDelivery(runId)
+  if (active || !observed) return active
+  const [finished] = await db.update(runPublications).set({
+    status: sql`case when ${runPublications.pullRequest} is null then 'blocked' else 'published' end`,
+    errorCode: 'issue_unavailable', leaseExpiresAt: null, updatedAt: new Date(),
+  }).where(and(unclaimed, eq(version, observed.version))).returning({ runId: runPublications.runId })
+  // A new worker may have put the receipt back in pending. Honor its deadline
+  // rather than letting a stale denial advance Workflow to delivery.
+  return finished ? null : publicationDelivery(runId)
+}
+
 /** A Workflow step calls this; the DB lease also protects duplicate workflows. */
 export async function publishRunResult(runId: string, openPullRequest: OwnerPullRequestOpener = openOwnerPullRequest): Promise<{ done: boolean; retryAt?: number }> {
   const claim = await claimPublication(runId)
   if (!claim) {
-    const [row] = await db.select({ status: runPublications.status, userId: runPublications.userId, availableAt: runPublications.leaseExpiresAt }).from(runPublications).where(eq(runPublications.runId, runId))
-    const availableAt = row?.status === 'pending' ? row.availableAt?.getTime() : undefined
+    const row = await publicationWorkflowStatus(runId)
+    if (!row) return { done: true }
+    const availableAt = row.status === 'pending' ? row.availableAt?.getTime() : undefined
     if (availableAt && availableAt > Date.now()) return { done: false, retryAt: availableAt }
-    if (row?.status === 'published') {
+    if (row.status === 'published') {
       await resumePublicationEvidenceHandoff(row.userId, runId)
       if (await automaticPublicationPending(runId)) return { done: false }
     }
-    return { done: !row || WORKFLOW_DONE.includes(row.status) }
+    return { done: WORKFLOW_DONE.includes(row.status) }
   }
   try {
     // Factory owns the final independent verify gate. Preserve the agent's PR
     // readiness instead of forcing a draft solely because execution had no
     // preconfigured command; the person's merge still requires both checks.
     const factoryBound = (await pool.query(`SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND a.stage='execute' AND t."userId"=$2 AND t."issueId"=$3`,[runId,claim.userId,claim.issueId])).rowCount === 1
-    const snapshot = await withPublicationAuthority(claim, async ({ publication, run, report, allowCreate }, client) => ({
+    const { authorizedThreadId, ...snapshot } = await withPublicationAuthority(claim, async ({ publication, run, report, allowCreate }, client) => ({
+      authorizedThreadId: run.threadId,
       remoteKey: publication.remoteKey, issueId: publication.issueId, identifier: publication.identifier!,
       title: factoryBound ? factoryPullRequestText(publication.issueId).title : publication.issueTitle!,
       summary: factoryBound ? factoryPullRequestText(publication.issueId).summary : report.summary,
@@ -295,6 +351,7 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
       withWrite: write => withPublicationAuthority(claim, async ({ publication, run, report }, client) => {
         // Same SQL transaction/connection as issue/run authority: concurrent
         // publications cannot exhaust the pool while waiting for a second one.
+        if (run.threadId !== authorizedThreadId) throw new PublicationError('issue_unavailable')
         if (visualEvidence) await lockFactoryPublicationEvidence(client, visualEvidence)
         if (snapshot.autoMerge && await automaticMergeReadiness(client, { userId: run.userId, workspaceId: run.workspaceId, issueId: publication.issueId, runId,
           commit: snapshot.commit, preferred: publication.autoMerge, draft: publication.defaultDraft, verification: report.verify.status }) !== 'ready') throw new PublicationError('issue_unavailable')
@@ -302,29 +359,26 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
       }) })
     if (visualEvidence && pullRequest.evidenceDigest !== visualEvidence.digest) throw new PublicationError('factory_public_evidence_required')
     const { autoMergeRetryAt, ...receipt } = pullRequest
-    if (receipt.autoMergeRetryable && claim.attempts < MAX_ATTEMPTS) {
-      // A pending row has no lease token; its timestamp fences when it may next be claimed.
-      await db.update(runPublications).set({ status: 'pending', pullRequest: receipt, errorCode: receipt.autoMergeError, leaseToken: null, leaseExpiresAt: autoMergeRetryAt ? new Date(autoMergeRetryAt) : null, updatedAt: new Date() })
-        .where(and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)))
-      return { done: false, ...(autoMergeRetryAt ? { retryAt: autoMergeRetryAt } : {}) }
-    }
-    const done = await settlePublication(claim, { pullRequest: receipt, errorCode: receipt.autoMergeError })
-    if (done) await resumePublicationEvidenceHandoff(claim.userId, runId)
-    return { done: done && !await automaticPublicationPending(runId) }
+    const retryAt = receipt.autoMergeRetryable && claim.attempts < MAX_ATTEMPTS ? autoMergeRetryAt ?? null : undefined
+    const { attached, ...settled } = await settlePublication(claim,
+      { pullRequest: receipt, errorCode: receipt.autoMergeError }, authorizedThreadId, retryAt)
+    if (!attached) return settled
+    await resumePublicationEvidenceHandoff(claim.userId, runId)
+    return { done: !await automaticPublicationPending(runId) }
   } catch (error) {
     if (!(error instanceof PublicationError)) throw error
-    if (error.retryable && claim.attempts < MAX_ATTEMPTS) {
-      await db.update(runPublications).set({ status: 'pending', errorCode: error.code, leaseToken: null, leaseExpiresAt: error.retryAt ? new Date(error.retryAt) : null, updatedAt: new Date() }).where(and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)))
-      return { done: false, ...(error.retryAt ? { retryAt: error.retryAt } : {}) }
-    }
-    return { done: await settlePublication(claim, { errorCode: error.code }) }
+    const retryAt = error.retryable && claim.attempts < MAX_ATTEMPTS ? error.retryAt ?? null : undefined
+    const { attached: _attached, ...settled } = await settlePublication(claim, { errorCode: error.code }, undefined, retryAt)
+    return settled
   }
 }
 
 /** A committed publication wakes the existing same-candidate handoff; no new review or polling. */
 async function resumePublicationEvidenceHandoff(userId: string, runId: string) {
-  const { rows } = await pool.query<{ botId: string | null }>(`SELECT DISTINCT t."botId" FROM factory_tasks t
-    JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [runId, userId])
+  const rows = await db.selectDistinct({ botId: factoryTasks.botId }).from(factoryTasks)
+    .innerJoin(factoryAttempts, eq(factoryAttempts.taskId, factoryTasks.id))
+    .innerJoin(agentRuns, and(eq(agentRuns.id, factoryAttempts.runId), eq(agentRuns.userId, factoryTasks.userId), eq(agentRuns.issueId, factoryTasks.issueId)))
+    .where(and(eq(factoryAttempts.runId, runId), eq(factoryTasks.userId, userId)))
   if (!rows.length) return
   const { factoryRuntimeForBot } = await import('./factory/runtime')
   for (const row of rows) await factoryRuntimeForBot(row.botId).store.resumeEvidenceHandoff(userId, runId)
@@ -333,15 +387,29 @@ async function resumePublicationEvidenceHandoff(userId: string, runId: string) {
 /** The durable workflow's exhausted-error path still produces a chat result. */
 export async function failRunPublication(runId: string): Promise<{ done: boolean }> {
   const claim = await claimPublication(runId)
-  if (claim) return { done: await settlePublication(claim, { errorCode: 'github_unavailable' }) }
-  const row = await publicationDelivery(runId)
+  if (claim) return { done: (await settlePublication(claim, { errorCode: 'github_unavailable' })).done }
+  const row = await publicationWorkflowStatus(runId)
   return { done: !row || WORKFLOW_DONE.includes(row.status) }
 }
 
-/** Lookup for Workflow launch/delivery. Never returns credentials or daemon report prose. */
+function selectLivePublication(runId: string, condition?: SQL) {
+  return db.select({ userId: runPublications.userId, issueId: runPublications.issueId, status: runPublications.status,
+    workflowRunId: runPublications.workflowRunId, availableAt: runPublications.leaseExpiresAt, workspaceId: agentRuns.workspaceId })
+    .from(runPublications)
+    .innerJoin(agentRuns, and(eq(agentRuns.id, runPublications.runId), eq(agentRuns.userId, runPublications.userId),
+      eq(agentRuns.issueId, runPublications.issueId), isNull(agentRuns.deletedAt)))
+    .innerJoin(issues, and(eq(issues.id, agentRuns.issueId), eq(issues.workspaceId, agentRuns.workspaceId), livePublicationTask))
+    .where(and(eq(runPublications.runId, runId), notRefusedPublication, condition))
+}
+
+/** Delivery is a live Task action. The historical Thread receipt is read elsewhere. */
 export async function publicationDelivery(runId: string) {
-  const [row] = await db.select({ userId: runPublications.userId, issueId: runPublications.issueId, status: runPublications.status, workflowRunId: runPublications.workflowRunId }).from(runPublications).where(eq(runPublications.runId, runId))
-  return row ?? null
+  const [hint] = await selectLivePublication(runId)
+  if (!hint?.workspaceId) return null
+  return withRunWorkspace(hint.userId, hint.workspaceId, async () => {
+    const [row] = await selectLivePublication(runId)
+    return row?.userId === hint.userId && row.workspaceId === hint.workspaceId ? row : null
+  })
 }
 
 export async function rememberPublicationWorkflow(runId: string, workflowRunId: string) {

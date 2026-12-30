@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { cancelAccountDeletion, exportAccountDeletionManifest, readAccountDeletion, requestAccountDeletion, resumeAccountDeletion } from './deletion-jobs'
 import { dueTimerTransport } from '../due-timer'
 import { wakeTransport } from '../workflow-wake'
@@ -157,6 +157,26 @@ test('durable deletion stages preserve data until authorization/cleanup and resu
     try { assert.equal((await resumeAccountDeletion(id, { ...options, mainPool: restarted })).stage, 'completed') }
     finally { await restarted.end() }
     assert.equal((await workspace.query('SELECT count(*)::int n FROM mikka_workspaces WHERE id=$1', [ws.id])).rows[0].n, 0)
+  })
+  await t.test('deleting a sole workspace erases historical unbound receipts even for a former member', async () => {
+    const owner = await seedUser(main, 'delete-publication-owner'), formerMember = await seedUser(main, 'delete-publication-former-member')
+    const agentId = await seedAgent(main, formerMember)
+    const makeReceipt = async (tenantOwner: string) => {
+      const ws = await seedWorkspace(workspace, tenantOwner, [{ userId: tenantOwner, role: 'admin' }])
+      const issueId = await seedIssue(main, tenantOwner, ws.id, { registered: true }), runId = randomUUID()
+      await main.query(`INSERT INTO agent_runs (id,"userId","agentId",kind,status) VALUES ($1,$2,$3,'implement','succeeded')`, [runId, formerMember, agentId])
+      assert.equal((await main.query('SELECT "workspaceId" FROM agent_runs WHERE id=$1', [runId])).rows[0].workspaceId, null)
+      await main.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status)
+        VALUES($1,$2,$3,'https://github.com/fixture/history.git','github.com/fixture/history','published')`, [runId, formerMember, issueId])
+      return runId
+    }
+    const erased = await makeReceipt(owner), kept = await makeReceipt(formerMember)
+    const id = await request(owner)
+    assert.equal((await resumeAccountDeletion(id, options)).stage, 'completed')
+    assert.ok((await main.query('SELECT id FROM agent_runs WHERE id=$1', [erased])).rows.length,
+      'the former member Run remains; its missing workspace could not have erased this receipt through the Run FK')
+    assert.deepEqual((await main.query('SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[])', [[erased, kept]])).rows,
+      [{ runId: kept }])
   })
   await t.test('request waits for an in-flight owner write, then rejects later INSERTs even on owner tables without FKs', async () => {
     const user = await seedUser(main, 'delete-race'), writer = await main.connect()

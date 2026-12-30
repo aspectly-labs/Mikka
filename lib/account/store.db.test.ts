@@ -875,7 +875,7 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
       [randomUUID(), byName('shared-no-bot').id, subject, mailboxFixtures[0].id]), { code: '55000', message: 'account_deletion_pending' }, 'the disabled history mailbox cannot receive a new message for the deleted subject')
     const foreignKeys = (await pool.query("SELECT conname FROM pg_constraint WHERE conrelid='run_publications'::regclass AND contype='f' ORDER BY conname")).rows.map(row => row.conname)
     assert.ok(!foreignKeys.includes('run_publications_userId_fkey'))
-    assert.ok(foreignKeys.includes('run_publications_runId_fkey')); assert.ok(foreignKeys.includes('run_publications_issueId_fkey'))
+    assert.ok(foreignKeys.includes('run_publications_runId_fkey')); assert.ok(!foreignKeys.includes('run_publications_issueId_fkey'))
   })
 })
 

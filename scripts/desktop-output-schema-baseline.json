@@ -308,7 +308,6 @@
     "teams.saveTeam",
     "telegram.createTelegramConnectLink",
     "telegram.disconnectTelegram",
-    "thread-title-settings.saveThreadTitleSettings",
     "tokens.createAccessToken",
     "tokens.revokeAccessToken",
     "usage.getUsage",

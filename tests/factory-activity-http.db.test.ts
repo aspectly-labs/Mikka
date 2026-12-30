@@ -16,7 +16,8 @@ import { acquireTestAccounts, recordAuthenticationSecrets, type AccountScope } f
 import { capturePosterBinary } from '../lib/captures/poster-binary.mjs'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../lib/desktop-rpc/wire'
 type FactoryActivityView = Awaited<ReturnType<typeof import('../lib/factory/activity').readFactoryActivity>> & { liveWorkspaceId: string | null }
-import type { FactoryExecutionView } from '../lib/factory/execution-view'
+import type { readFactoryExecutionView } from '../lib/factory/execution-view'
+type FactoryExecutionView = Awaited<ReturnType<typeof readFactoryExecutionView>> & { liveWorkspaceId: string | null }
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedAgent, seedBot, seedTeam, seedWorkspace } from './support/workspace-admin-db'
@@ -254,9 +255,11 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const execution=await ownerRequest(executionPath)
     assert.equal(execution.status,200)
     assert.equal(execution.headers.get('cache-control'),'private, no-store')
-    const envelope=await execution.json() as FactoryExecutionView & { liveWorkspaceId: string | null }
+    const envelope=await execution.json() as FactoryExecutionView
     assert.equal(envelope.liveWorkspaceId,workspace.id)
     assert.deepEqual(envelope.executions.map(row=>row.attemptId),view.timeline.attempts.map(row=>row.id))
+    assert.equal(envelope.executions[0].timers.runStartedAt, new Date(Date.UTC(2026,10,1)).toISOString())
+    assert.deepEqual(envelope.executions.map(row=>row.timers.runStartedAt), view.timeline.attempts.map(row=>row.startedAt))
     assert.equal(view.artifacts.filter(artifact=>'captureId' in artifact).length,25)
     for(const id of [...images,movie])assert.ok(view.artifacts.some(artifact=>artifact.id===id))
     assert.ok(!view.artifacts.some(artifact=>artifact.id===unrelated))
@@ -338,15 +341,19 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const outsideIssue=randomUUID()
     await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,title,content,status,priority)
       VALUES($1,$2,$3,'bound','workspace','Other tenant task','{"type":"doc"}','todo','normal')`,[outsideIssue,owner,outsideWorkspace.id])
-    const mixedRuns:string[]=[],mixedCaptures:string[]=[]
+    const mixedRuns:string[]=[],mixedCaptures:string[]=[],mixedAttempts:string[]=[]
+    const frozenRoute={version:1,routeId:'device.codex',place:'device',executor:'local_daemon',harness:'codex',provider:null,declared:true}
+    const frozenArtifact=randomUUID()
     // Historical receipts can name a run outside the task. The run itself has
     // a valid immutable tenant; never disable the new tenant integrity guards.
     for(const [index,kind] of ['foreign','foreign_binding'].entries()){
-      const runId=randomUUID(),attemptId=randomUUID();mixedRuns.push(runId)
-      await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,kind) VALUES($1,$2,$3,$4,$5,'succeeded','implement')`,
+      const runId=randomUUID(),attemptId=randomUUID();mixedRuns.push(runId);mixedAttempts.push(attemptId)
+      await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,kind,"startedAt","finishedAt")
+        VALUES($1,$2,$3,$4,$5,'succeeded','implement','2026-11-01T02:00:00Z','2026-11-01T02:01:00Z')`,
         [runId,owner,outsideIssue,agent,outsideBot])
-      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason,output)
-        VALUES($1,$2,'execute',$3,$3,'passed',$4,'Workspace scope fixture',$5)`,[attemptId,taskId,25+index,runId,JSON.stringify({requestEpoch:source})])
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason,output,evidence)
+        VALUES($1,$2,'execute',$3,$3,'passed',$4,'Workspace scope fixture',$5,$6)`,[attemptId,taskId,25+index,runId,
+        JSON.stringify({requestEpoch:source,executionRoute:frozenRoute}),JSON.stringify([{artifact:frozenArtifact,kind:'report'}])])
       if(kind==='foreign_binding')await pool.query('INSERT INTO computer_run_bindings("runId","ownerId","workspaceId","botId") VALUES($1,$2,$3,$4)',
         [runId,owner,outsideWorkspace.id,outsideBot])
       mixedCaptures.push(await capture(runId,video,'video',outsideIssue))
@@ -424,6 +431,23 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
       const cookie=await (await ownerRequest(activityPath)).json() as FactoryActivityView
       const scoped=await (await anonymous(activityPath,allowed)).json() as FactoryActivityView
       assert.equal(scoped.task.stage,cookie.task.stage);assert.deepEqual(scoped.task.needsYou,cookie.task.needsYou)
+      for(const audit of [await ownerRequest(executionPath),await anonymous(executionPath,allowed)]){
+        assert.equal(audit.status,200)
+        const envelope=await audit.json() as FactoryExecutionView
+        assert.equal(envelope.liveWorkspaceId,workspace.id)
+        assert.equal(envelope.executions[0].timers.runStartedAt,'2026-11-01T00:00:00.000Z')
+        for(const attemptId of mixedAttempts){
+          const row=envelope.executions.find(execution=>execution.attemptId===attemptId)
+          assert.ok(row)
+          assert.equal(row.runUnavailable,true)
+          assert.deepEqual([row.runId,row.threadId,row.model,row.agent,row.device],Array(5).fill(null))
+          assert.deepEqual([row.timers.runQueuedAt,row.timers.runStartedAt,row.timers.runFinishedAt],[null,null,null])
+          assert.deepEqual(row.cost,{source:'unavailable',computeSeconds:null})
+          assert.deepEqual(row.route,frozenRoute)
+          assert.deepEqual(row.artifacts,[{ref:frozenArtifact,kind:'report'}])
+        }
+        for(const privateValue of [hiddenProducer,hiddenReviewer,hiddenPr])assert.ok(!JSON.stringify(envelope).includes(privateValue))
+      }
       for(const view of [cookie,scoped]){
         assert.equal(view.task.acceptance,null);assert.equal(view.task.pullRequest,null);assert.equal(view.task.review,null)
         assert.ok(!view.timeline.waits.some(wait=>wait.attemptId===producerAttempt.id||wait.id===`event:${hiddenWait}`),

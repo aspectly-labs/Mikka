@@ -49,7 +49,7 @@ function deferred() {
 
 test('run result publication commits one owner-scoped result through retries and races', { skip: !enabled, timeout: 180_000 }, async t => {
   const { db, pool } = await import('../lib/db')
-  const { prepareRunPublication, persistRunCompletion, publishRunResult } = await import('../lib/run-publications')
+  const { prepareRunPublication, persistRunCompletion, publishRunResult, failRunPublication } = await import('../lib/run-publications')
   const { PublicationError } = await import('../lib/run-publication-result')
   const { readIssueMetadata, withIssueMetadata } = await import('../lib/issue-metadata')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
@@ -204,6 +204,7 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal((await receipt(f)).pullRequest.state, 'open')
       await writeSettings(context, 'workspace', { values: { prAutoMerge: false } })
       assert.deepEqual(await publishRunResult(f.runId, async () => assert.fail('Accepted queues are not resent or silently revoked by changing defaults')), { done: true })
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2 WHERE id=$1', [f.runId, f.userId])
       const nextRun = randomUUID()
       await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,prompt) VALUES($1,$2,$3,$4,$5,$6,\'running\',\'implement\',\'Continue same task\')',
         [nextRun, f.userId, f.issueId, f.agentId, f.deviceId, f.repoId])
@@ -1190,6 +1191,165 @@ test('run result publication commits one owner-scoped result through retries and
       assert.deepEqual(observed.get(optional.runId), { creates: 1, details: 1 })
     })
 
+    await t.test('a Task deleted after GitHub accepts its PR keeps the exact durable Thread receipt without new authority', async () => {
+      const f = await fixture({ approved: true })
+      const { createThread } = await import('../lib/threads/store')
+      const thread = await createThread(db, { workspaceId: f.workspaceId, ownerId: f.userId, issueId: f.issueId })
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [f.runId, thread.id])
+      await prepareRunPublication(assignment(f), f.remoteUrl)
+      assert.ok((await persistRunCompletion(f.userId, f.runId, completion(f)))?.publicationPending)
+      const providerReceipt = { ...prFor(f), headSha: 'a'.repeat(40), autoMergeError: 'github_unavailable' as const, autoMergeRetryable: true as const }
+      let posts = 0
+      const result = await publishRunResult(f.runId, async input => {
+        assert.equal(input.issueId, f.issueId)
+        const accepted = await input.withWrite!(async () => { posts++; return providerReceipt })
+        await pool.query('DELETE FROM issues WHERE id=$1', [f.issueId])
+        await pool.query(`UPDATE run_publications SET "leaseExpiresAt"=now()-interval '1 second' WHERE "runId"=$1`, [f.runId])
+        const claimed = await receipt(f)
+        assert.ok(claimed.leaseToken)
+        assert.deepEqual(await Promise.all([
+          publishRunResult(f.runId, async () => assert.fail('A detached past deadline must never call GitHub again')),
+          failRunPublication(f.runId),
+        ]), [{ done: true }, { done: true }])
+        const stillClaimed = await receipt(f)
+        assert.equal(stillClaimed.leaseToken, claimed.leaseToken, 'duplicates cannot revoke the original right to record the accepted receipt')
+        assert.equal(stillClaimed.attempts, claimed.attempts)
+        return { ...accepted, autoMergeRetryAt: Date.now() + 60_000 }
+      })
+      const { rows: [actualRun] } = await pool.query('SELECT "issueId",thread_id FROM agent_runs WHERE id=$1', [f.runId])
+      assert.deepEqual(actualRun, { issueId: null, thread_id: thread.id })
+      const retained = await receipt(f)
+      assert.ok(retained, 'Task deletion must not cascade to its Thread publication')
+      assert.equal(retained.status, 'published', 'a retryable remote failure cannot re-arm a detached Task')
+      assert.equal(retained.issueId, f.issueId, 'the immutable provider subject survives; only the live Task link is removed')
+      assert.deepEqual(retained.pullRequest, providerReceipt)
+      assert.deepEqual(result, { done: true })
+      assert.deepEqual(await publishRunResult(f.runId, async () => assert.fail('A detached receipt has no new publish authority')), { done: true })
+      assert.equal(posts, 1)
+      assert.deepEqual(await counts(f), { versions: 0, events: 0 })
+      const { deliverResult } = await import('../workflows/run-publication/steps')
+      assert.equal((await measured(() => deliverResult(f.runId))).statements, 1,
+        'the real Workflow step stops after the custody lookup; no Coordinator wake queries run')
+      const collision = await fixture({ remoteKey: f.remoteKey, remoteUrl: f.remoteUrl })
+      await assert.rejects(prepareRunPublication(assignment(collision), collision.remoteUrl),
+        { code: 'pull_request_conflict' }, 'the detached receipt still reserves its original repository branch')
+      const { listThreadPulls, setThreadPullMergeIntent } = await import('../lib/thread-pulls')
+      const scope = { ownerId: f.userId, workspaceId: f.workspaceId, threadId: thread.id, runId: f.runId, issueId: null }
+      const retainedPulls = await listThreadPulls(pool, scope)
+      assert.equal(retainedPulls[0]?.url, providerReceipt.url)
+      assert.equal(retainedPulls[0]?.headSha, null)
+      assert.equal(retainedPulls[0]?.autoMerge, false)
+      assert.deepEqual(await listThreadPulls(pool, { ...scope, ownerId: 'unrelated-viewer' }), [])
+      assert.deepEqual(await listThreadPulls(pool, { ...scope, issueId: f.issueId }), [])
+      assert.equal(await setThreadPullMergeIntent(pool, f.userId, f.workspaceId, [f.runId],
+        { repo: f.remoteKey.slice('v2/github.com/'.length), number: 77, headSha: 'a'.repeat(40), enabled: true }), null)
+    })
+
+    for (const revoked of ['soft-deleted Task', 'suspended membership'] as const) {
+      await t.test(`a ${revoked} cannot replace the expired lease of an accepted publication or notify the Coordinator`, async () => {
+        const f = await fixture({ approved: true, scope: 'workspace' })
+        await prepareRunPublication(assignment(f), f.remoteUrl)
+        assert.ok((await persistRunCompletion(f.userId, f.runId, completion(f)))?.publicationPending)
+        const providerReceipt = { ...prFor(f), autoMergeError: 'github_unavailable' as const, autoMergeRetryable: true as const }
+        let effects = 0
+        const accepted = await publishRunResult(f.runId, async input => {
+          const result = await input.withWrite!(async () => { effects++; return providerReceipt })
+          if (revoked === 'soft-deleted Task') {
+            // A migration can have both metadata keys. The earlier tombstone still applies.
+            await pool.query(`UPDATE issues SET content=jsonb_set(content, '{attrs,orvilo}', '{"deletedAt":"2026-01-01T00:00:00Z"}')
+              WHERE id=$1`, [f.issueId])
+          } else {
+            await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`,
+              [f.workspaceId, f.userId])
+          }
+          await pool.query(`UPDATE run_publications SET "leaseExpiresAt"=now()-interval '1 second' WHERE "runId"=$1`, [f.runId])
+          const original = await receipt(f)
+          assert.deepEqual(await Promise.all([
+            publishRunResult(f.runId, async () => assert.fail('revoked authority cannot call the provider')),
+            failRunPublication(f.runId),
+          ]), [{ done: true }, { done: true }])
+          const still = await receipt(f)
+          assert.equal(still.leaseToken, original.leaseToken)
+          assert.equal(still.attempts, original.attempts)
+          return result
+        })
+        assert.deepEqual(accepted, { done: true })
+        assert.equal(effects, 1)
+        assert.equal((await receipt(f)).status, 'published')
+        assert.deepEqual((await receipt(f)).pullRequest, providerReceipt)
+        assert.deepEqual(await counts(f), { versions: 0, events: 0 })
+        const { deliverResult } = await import('../workflows/run-publication/steps')
+        const statements: string[] = []
+        await measured(() => deliverResult(f.runId), sql => statements.push(sql))
+        assert.ok(statements.some(sql => sql.includes('run_publications')))
+        assert.equal(statements.some(sql => /coordinator|attention/i.test(sql)), false, 'the real delivery step may inspect authority, not wake Coordinator')
+      })
+    }
+
+    await t.test('refusing an unleased retry keeps its PR without making it deliverable when membership returns', async () => {
+      const f = await fixture({ approved: true, scope: 'workspace' })
+      const { writeSettings } = await import('../lib/settings/store')
+      await writeSettings({ userId: f.userId, workspaceId: f.workspaceId }, 'workspace', { values: { prAutoMerge: true } })
+      await prepareRunPublication(assignment(f), f.remoteUrl)
+      assert.ok((await persistRunCompletion(f.userId, f.runId, completion(f)))?.publicationPending)
+      const published = { ...prFor(f), autoMergeError: 'github_unavailable' as const, autoMergeRetryable: true as const }
+      const retryAt = Date.now() + 60_000
+      assert.deepEqual(await publishRunResult(f.runId, async input => {
+        assert.equal(input.autoMerge, true)
+        return input.withWrite!(async () => ({ ...published, autoMergeRetryAt: retryAt }))
+      }), { done: false, retryAt })
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [f.workspaceId, f.userId])
+      assert.deepEqual(await failRunPublication(f.runId), { done: true })
+      await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [f.workspaceId, f.userId])
+      assert.deepEqual(await publishRunResult(f.runId, async () => assert.fail('Restoring membership must not reopen a refused retry')), { done: true })
+      const preserved = await receipt(f)
+      assert.equal(preserved.status, 'published')
+      assert.equal(preserved.errorCode, 'issue_unavailable')
+      assert.equal(preserved.attempts, 1)
+      assert.deepEqual(preserved.pullRequest, published)
+      const { deliverResult } = await import('../workflows/run-publication/steps')
+      assert.equal((await measured(() => deliverResult(f.runId))).statements, 1, 'historical PR is no longer a delivery source')
+    })
+    await t.test('a stale membership denial cannot close a newly authorized pending receipt', async () => {
+      const f = await fixture({ approved: true, scope: 'workspace' })
+      await prepareRunPublication(assignment(f), f.remoteUrl)
+      assert.ok((await persistRunCompletion(f.userId, f.runId, completion(f)))?.publicationPending)
+      const setMembership = (status: 'active' | 'suspended') => pool.query(
+        'UPDATE mikka_workspace_members SET status=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [f.workspaceId, f.userId, status])
+      const { withDatabaseClient } = await import('../lib/db')
+      const staleClient = await pool.connect()
+      const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+      const query = staleClient.query
+      staleClient.query = ((...args: unknown[]) => {
+        const raw = args[0], sql = typeof raw === 'string' ? raw : (raw as { text?: string })?.text
+        if (sql?.includes('update "run_publications" set "status" = case when')) {
+          entered.resolve()
+          return resume.promise.then(() => Reflect.apply(query, staleClient, args))
+        }
+        return Reflect.apply(query, staleClient, args)
+      }) as typeof staleClient.query
+      await setMembership('suspended')
+      const stale = withDatabaseClient(staleClient, () => failRunPublication(f.runId))
+      try {
+        await Promise.race([entered.promise, stale.then(() => assert.fail('refused worker never reached its terminal update'))])
+        await setMembership('active')
+        const live = { ...prFor(f), autoMergeError: 'github_unavailable' as const, autoMergeRetryable: true as const }
+        const retryAt = Date.now() + 60_000
+        assert.deepEqual(await publishRunResult(f.runId, async input =>
+          input.withWrite!(async () => ({ ...live, autoMergeRetryAt: retryAt }))), { done: false, retryAt })
+        resume.resolve()
+        assert.deepEqual(await stale, { done: false }, 'the denied worker must not report a newer pending attempt as done')
+        const preserved = await receipt(f)
+        assert.equal(preserved.status, 'pending')
+        assert.equal(preserved.leaseExpiresAt.getTime(), retryAt)
+        assert.deepEqual(preserved.pullRequest, live)
+      } finally {
+        resume.resolve()
+        await Promise.allSettled([stale])
+        staleClient.query = query
+        staleClient.release()
+      }
+    })
     await t.test('Plugins › GitHub settings gate nothing: a stored deny or ask still opens the pull request with no card', async () => {
       // The runs here name no bot; they are the personal workspace's Coordinator's.
       const home = async (userId: string) => (await (await import('../lib/coordinator/coordinator-bot')).coordinatorBot(userId, null)).workspaceId

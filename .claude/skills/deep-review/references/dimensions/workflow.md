@@ -17,7 +17,7 @@ Objective process checks for Mikka PRs and branches. Findings report verifiable 
   - `pnpm docs:check` passes (and `pnpm docs:generate` was run if generated sources changed).
   - `pnpm i18n:check` passes when `messages/*.json` changed.
   - Existing ADRs in `docs/design/decisions/` remain immutable (only top `Status:` updated when superseded); frozen `docs/design/decisions.md` untouched.
-  - In **public `aspectly-labs/Mikka`**, `.claude/skills/` contains zero scripts (`.sh`/`.js`/`.mjs`/`.ts`/`.py`) in new/updated Mikka skills and `.agents/skills/` symlinks resolve cleanly. Private `mikka-hosted-ui` prototype tooling under `.agents/skills/mikka-design-prototype/` is exempt when running paired cross-repo `deep-review`.
+  - In **`aspectly-labs/Mikka`**, `.claude/skills/` contains zero scripts (`.sh`/`.js`/`.mjs`/`.ts`/`.py`) in new/updated Mikka skills and `.agents/skills/` symlinks resolve cleanly.
 - **CI & Mac boundary**: required checks on the latest Ready head are green (or explicitly pending in Draft); no claim of running `pnpm build`, `pnpm typecheck`, PG17, or dev servers on the developer's Mac (`AGENTS.md`).
 - **Checkpoint & secret hygiene**: remote branch SHA matches pushed work; zero secrets, `.env` dumps, or unrelated dirty changes committed.
 
@@ -32,7 +32,7 @@ Objective process checks for Mikka PRs and branches. Findings report verifiable 
 
 1. Run `gh pr view <num> --json title,body,baseRefName,isDraft,mergeable,statusCheckRollup` when in PR mode; compare body against `git diff --stat`.
 2. Inspect `git log origin/main..HEAD --oneline` for commit hygiene and unexpected merge/batch commits.
-3. Verify touched ADRs, docs, public `aspectly-labs/Mikka` skills (zero scripts in public `.claude/skills/`; private `mikka-hosted-ui` `.agents/skills/mikka-design-prototype/` exempt), and CI rollup status.
+3. Verify touched ADRs, docs, `aspectly-labs/Mikka` skills (zero scripts in `.claude/skills/`), and CI rollup status.
 
 ## Violations
 

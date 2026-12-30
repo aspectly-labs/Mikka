@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1011,
+  "count": 993,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -416,8 +416,6 @@
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchClarification",
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchFailureReason",
     "export::lib/factory/evidence.ts::captureArtifact",
-    "export::lib/factory/execution-view.ts::FACTORY_EXECUTION_VIEW_VERSION",
-    "export::lib/factory/execution-view.ts::projectFactoryExecution",
     "export::lib/factory/http.ts::factoryListStatus",
     "export::lib/factory/intake.ts::intakeRequest",
     "export::lib/factory/intake.ts::intakeSchema",
@@ -688,10 +686,8 @@
     "export::lib/run-recovery-due.ts::runRecoveryDueSweeps",
     "export::lib/run-retry.ts::remoteKey",
     "export::lib/runtime-config/adapters.ts::RUNTIME_CONFIG_DISTINCT_ID",
-    "export::lib/runtime-config/index.ts::clearRuntimeConfigOverrides",
     "export::lib/runtime-config/index.ts::evaluateRuntimeConfigDefinition",
     "export::lib/runtime-config/index.ts::evaluateRuntimeConfigPayload",
-    "export::lib/runtime-config/index.ts::overrideRuntimeConfig",
     "export::lib/runtime-config/index.ts::refreshRuntimeConfig",
     "export::lib/runtime-config/index.ts::resetRuntimeConfig",
     "export::lib/runtime-config/index.ts::RUNTIME_CONFIG_REFRESH_MS",

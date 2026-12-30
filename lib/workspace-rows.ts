@@ -1,5 +1,5 @@
 import 'server-only'
-import { getTableName, is } from 'drizzle-orm'
+import { getTableName, is, sql } from 'drizzle-orm'
 import { PgTable } from 'drizzle-orm/pg-core'
 import * as workspaceSchema from '@/lib/db/workspace-schema'
 import * as teamSchema from '@/lib/db/team-schema'
@@ -52,6 +52,14 @@ export const KEPT_WITH_WORKSPACE = new Map<string, string>([
 ])
 
 type Query = Parameters<typeof runToFixpoint>[0]
+
+/** Publication receipts outlive a Task, but never the owning tenant. For
+ * historical unbound Runs, the original Task must still prove the tenant. */
+export function workspacePublicationErasure(workspaceId: string) {
+  return sql`delete from run_publications p using agent_runs r where r.id=p."runId"
+    and (r."workspaceId"=${workspaceId} or (r."workspaceId" is null and exists (
+      select 1 from issues i where i.id=p."issueId" and i."workspaceId"=${workspaceId})))`
+}
 
 /** Every delete the workspace needs in the main database, in no particular order. */
 export async function workspaceDeletionStatements(client: Query, workspaceId: string) {

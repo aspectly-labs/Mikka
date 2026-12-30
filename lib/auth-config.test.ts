@@ -87,7 +87,7 @@ test('real SDK signed native sessions pass human REST freshness and retain revoc
   const token = response.headers.get('set-auth-token')!
   assert.ok(token?.endsWith('='), 'the real SDK emits a padded signed bearer')
   const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-  const request = (authorization: string) => new Request(`${origin}/mikka/api/integrations/mcp/shares`, {
+  const request = (authorization: string) => new Request(`${origin}/mikka/api/integrations/mcp`, {
     method: 'PATCH', headers: { origin, authorization, cookie }, body: '{}',
   })
   const headers = humanSessionHeaders(request(`Bearer ${token}`))

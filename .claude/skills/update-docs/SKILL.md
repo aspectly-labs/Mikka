@@ -1,6 +1,7 @@
 ---
 name: update-docs
-description: Repo-wide documentation sweep for updating project docs, context, ADRs, diagrams, README files, agent instructions, and documentation sites after feature work, decisions, or direction changes. Use this skill whenever the user asks to update docs, refresh documentation, prepare for PR, finish a branch, merge, ship, close out work, record what changed, or align docs with code. It first discovers the repo's key Markdown documentation and docs sites, ignores historical archives by default, presents the proposed docs plan for approval, then updates only the approved docs surgically.
+description: Sweep and update repository documentation, ADRs, READMEs, and agent instructions after feature work or decisions.
+disable-model-invocation: true
 ---
 
 # Update Docs

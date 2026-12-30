@@ -9,6 +9,7 @@ import { measured } from './helpers/read-metrics'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+import type { OrderChange } from '../lib/model-order'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -578,6 +579,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
 
   await t.test('edits: the first change stores what was shown; adds must be candidates; reorder, remove and 运行位置 save', async () => {
     const scope = await person('order-edit')
+    const measureEdit = async (change: OrderChange) => {
+      let entryInserts = 0
+      const { statements } = await measured(() => order.changeOrder(pool, scope, change), sql => {
+        if (/\bINSERT\s+INTO\s+"?model_order_entries\b/i.test(sql)) entryInserts++
+      })
+      return { entryInserts, statements }
+    }
     const claude = await subscribe(scope, 'claude', ['acct-opus-b', 'acct-sonnet-b'])
     const before = await order.orderView(pool, scope)
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'acct-sonnet-b', source: { kind: 'subscription', connectionId: claude } }] })
@@ -587,12 +595,20 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.notEqual(view.entries[0].id, before.entries[0].id, 'stored under a real id')
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'never-reported', source: { kind: 'subscription', connectionId: claude } }] }), { code: 'executionModelUnknown' })
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'codex', model: 'acct-opus-b', source: { kind: 'subscription', connectionId: claude } }] }), { code: 'executionModelUnknown' }, 'the same model under another Agent is not a candidate')
-    await order.changeOrder(pool, scope, { kind: 'reorder', ids: [view.entries[1].id, view.entries[0].id] })
+    const ids = [view.entries[1].id, view.entries[0].id]
+    const reorder = await measureEdit({ kind: 'reorder', ids })
+    // BEGIN, scope lock, settings and list reads, DELETE, settings upsert and COMMIT, plus one insert for a nonempty list.
+    assert.equal(reorder.entryInserts, 1, 'both entries are written in one statement')
+    assert.ok(reorder.statements <= 8, `reordering a saved list took ${reorder.statements} statements`)
     view = await order.orderView(pool, scope)
+    assert.deepEqual(view.entries.map(entry => entry.id), ids)
     assert.deepEqual(view.entries.map(entry => entry.model), ['acct-sonnet-b', 'acct-opus-b'])
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [view.entries[0].id] }), { code: 'executionRuleOrderInvalid' })
     await order.changeOrder(pool, scope, { kind: 'remove', id: view.entries[0].id })
-    await order.changeOrder(pool, scope, { kind: 'remove', id: (await order.orderView(pool, scope)).entries[0].id })
+    const last = (await order.orderView(pool, scope)).entries[0]
+    const empty = await measureEdit({ kind: 'remove', id: last.id })
+    assert.equal(empty.entryInserts, 0, 'an empty list needs no entry insert')
+    assert.ok(empty.statements <= 7, `emptying a saved list took ${empty.statements} statements`)
     view = await order.orderView(pool, scope)
     assert.deepEqual([view.entries, view.customized], [[], true], 'an emptied list stays empty')
     // 云端 is the default (decision 2026-11-02-2330); 本地 is stored.

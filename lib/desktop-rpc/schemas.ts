@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { nativeAnswer } from '@mikka/protocol/device'
-import { THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
 import { usageMonth } from '@/lib/usage/month'
 import { threadPullMergeInput } from '@/lib/pull-directory-mutations'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
@@ -12,14 +11,6 @@ import { factoryThreadStart, foremanReply } from '@/lib/threads/foreman-input'
 const factSubject = s.text(200).trim().min(1)
 const memberId = s.text(128).min(1)
 
-const threadTitleInput = s.object({
-  workspaceId: s.workspace,
-  scope: z.enum(['workspace', 'mine']),
-  instructions: s.text(TITLE_INSTRUCTIONS_MAX).optional(),
-  triggers: z.enum(THREAD_TITLE_TRIGGERS).nullable().optional(),
-})
-export type ThreadTitleInput = z.output<typeof threadTitleInput>
-
 // Tracker submissions can record an unassigned task. Editing requires the
 // exact record and revision. Neither input carries execution options.
 const taskRecord = s.object({
@@ -27,7 +18,6 @@ const taskRecord = s.object({
   status: z.enum(s.ISSUE_STATUS_CODES), priority: z.enum(s.ISSUE_PRIORITY_CODES),
 })
 const taskEdit = taskRecord.extend({ id: s.uuid, revision: s.positive, stateId: s.uuid.nullable().optional() })
-
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
@@ -221,7 +211,6 @@ export const desktopActionSchemas = {
   'bots.getBotInstructions': s.tuple(s.uuid, s.workspace),
   'review-settings.getCodeReviewRepositories': s.oneId,
   'thread-title-settings.getThreadTitleSettings': s.inWorkspace,
-  'thread-title-settings.saveThreadTitleSettings': s.tuple(threadTitleInput),
   'issues.listIssues': s.none,
   'issues.pollIssues': s.tuple(s.version.optional(), s.listPositions(100).optional()),
   'issues.syncIssueList': s.tuple(s.version.optional(), s.listPositions(100).optional()),

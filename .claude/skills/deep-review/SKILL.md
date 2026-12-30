@@ -10,7 +10,7 @@ description: >-
 
 # Deep Review
 
-Stage 5 quality gate in Mikka's 5-stage design & review loop (`product-design` → private `.hosted-ui/.agents/design-loop/` UI stages `mikka-ux`, `mikka-design-prototype` / `figma-prototype-review`, `mikka-ux-audit` + `impeccable-audit` → **`deep-review`**).
+Independent code and PR review gate in Mikka's design & review loop (`product-design` → `Mikka-frontend` UI build & visual gates → **`deep-review`**).
 
 Breadth comes from parallel executable dimension checklists; precision comes from independent adversarial verification and global duplicate consolidation before findings reach the report.
 
@@ -67,7 +67,7 @@ All dimension files live in [`references/dimensions/`](references/dimensions/). 
 
 **Executable-prose rule:** Agent instructions (`AGENTS.md`, `.claude/skills/**`, `.agents/**`, prompt/tool templates) count as code for pruning — never treat them as docs-only.
 
-**Extension packs:** Check active skill roots (including overlaid `.hosted-ui/.claude/skills/` when present) for sibling `deep-review-*` directories containing `dimensions/*.md`. Matching filenames extend the built-in dimension (load both); new names add a dimension. Never copy private rules into public `Mikka`.
+**Extension packs:** Check active skill roots for sibling `deep-review-*` directories containing `dimensions/*.md`. Matching filenames extend the built-in dimension (load both); new names add a dimension. Never copy private ops credentials or proprietary UI assets into public repos.
 
 ## Light Mode Procedure
 

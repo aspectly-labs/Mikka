@@ -52,17 +52,10 @@ export type McpServerView = {
   id: string; name: string; url: string; transport: 'http' | 'sse' | 'stdio'; enabled: boolean;
   revision: number; authKind: 'header' | 'none' | 'env' | 'oauth'; createdAt: string;
 }
-/**
- * A person's own server seen from a workspace. Personal MCP servers are not shareable
- * (decision 2026-11-27-1700): `mine` is always true and `shared`/`canShare` always false.
- * Those fields stay for one release so clients built before sharing was retired keep working.
- */
-export type McpWorkspaceServerView = Omit<McpServerView, 'url'> & {
-  url: string | null; ownerId: string; ownerName: string | null; mine: boolean; shared: boolean;
-}
+/** Published Desktop uses mine to enable controls in the workspace-scoped personal list. */
 export type McpWorkspacePage = {
-  workspaceId: string; workspaceKind: 'personal' | 'team'; canShare: boolean;
-  servers: McpWorkspaceServerView[]; count: number;
+  workspaceId: string; workspaceKind: 'personal' | 'team';
+  servers: (McpServerView & { mine: true })[]; count: number;
 }
 /**
  * Host-owned references only. `ownerId` is the requester and `grantId` is null; an execution

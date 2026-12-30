@@ -560,7 +560,7 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
   })
 
   await t.test('locked intro-offer Checkout verifies coupon, clamps expires_at to endAt, and stays consistent with catalog', async () => {
-    const { overrideRuntimeConfig, clearRuntimeConfigOverrides, resetRuntimeConfig } = await import('../lib/runtime-config')
+    const { resetRuntimeConfig, RUNTIME_CONFIG_DEFINITIONS, setRuntimeConfigAdapter } = await import('../lib/runtime-config')
     const { resolveBillingCatalog, clearBillingCatalogCache } = await import('../lib/billing/catalog')
     const target = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }])
     const offerEnv = { ...env, NODE_ENV: 'test' }
@@ -586,11 +586,20 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
       amount_off: 1500,
       currency: 'usd',
     })
+    let loads = 0
+    const installOfferFixture = (value: typeof offer) => {
+      resetRuntimeConfig()
+      setRuntimeConfigAdapter({ name: 'checkout-fixture', async fetchPayloads() {
+        loads++
+        return { [RUNTIME_CONFIG_DEFINITIONS.billingActiveOffer.flag]: value }
+      } })
+    }
     try {
       clearBillingCatalogCache()
-      overrideRuntimeConfig('billingActiveOffer', offer, offerEnv)
+      installOfferFixture(offer)
       const beforeCatalog = await resolveBillingCatalog({ workspaceId: target.id, env: offerEnv, fetchImpl: fake, bypassCache: true })
       assert.equal(beforeCatalog.activeOffer?.id, offer.id)
+      assert.equal(loads, 1, 'catalog obtained the initial remote-config offer')
       assert.deepEqual(beforeCatalog.plans.map(p => [p.stripePriceId, p.amountCents, p.includedCreditCents]), [[salePrice.id, 2000, 2000]])
 
       const beforeLen = requests.length
@@ -652,8 +661,9 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
         currency: 'usd',
       })
       const boundaryOffer = { ...offer, endAt: new Date(Date.now() + 31 * 60_000 + 500).toISOString() }
-      overrideRuntimeConfig('billingActiveOffer', boundaryOffer, offerEnv)
+      installOfferFixture(boundaryOffer)
       const boundaryCatalog = await resolveBillingCatalog({ workspaceId: target.id, env: offerEnv, fetchImpl: fake, bypassCache: true })
+      assert.equal(loads, 2, 'catalog fetched the replacement offer before evaluating its cutoff')
       assert.equal(boundaryCatalog.activeOffer, null)
       const boundaryLen = requests.length
       const boundaryRes = await billing.planCheckoutUrl(admin, target.id, back, fake, offerEnv)
@@ -664,7 +674,6 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
       assert.equal(boundaryBody.get('metadata[mikka_offer_id]'), null)
     } finally {
       coupons.delete('coupon_pg17_intro')
-      clearRuntimeConfigOverrides(offerEnv)
       resetRuntimeConfig()
       clearBillingCatalogCache()
     }

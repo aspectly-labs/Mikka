@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+import { measured } from '../../tests/helpers/read-metrics'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
 import { seedUser } from '../../tests/support/workspace-admin-db'
 import { localClock } from './briefing'
@@ -76,7 +77,7 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   }
   const daily = await person(), empty = await person(false), lazy = await person(), first = await person()
   const waits = [daily, lazy, first].map(owner => new Promise<void>(resolve => { wakeReady.set(owner, resolve) }))
-  const { recordTimeZone } = await import('./store')
+  const { recordTimeZone, writeDueBriefings } = await import('./store')
   await recordTimeZone(daily, timeZone)
   const cronRequest = new Request('http://localhost/api/cron/briefings', { headers: { authorization: 'Bearer local-briefing-route-fixture' } })
   const reject = `reject_briefing_${randomUUID().replaceAll('-', '')}`
@@ -127,4 +128,38 @@ test('cron, explicit refresh and app connection deliver each briefing through th
   await Promise.all(scheduled)
   assert.deepEqual(committed.sort(), [daily, lazy, first].sort())
   assert.deepEqual(direct, [], 'callers do not re-dispatch a queued or deduplicated briefing')
+
+  await t.test('one recipient read respects each local day, cutoff, opt-outs and the cron budget', async () => {
+    await pool.query('DELETE FROM user_time_zones WHERE "userId"=ANY($1::text[])', [people])
+    const now = new Date('2026-11-01T02:00:00Z')
+    const inZone = async (zone: string) => {
+      const id = await seedUser(pool, 'briefing-zone')
+      people.push(id)
+      await recordTimeZone(id, zone)
+      return id
+    }
+    const early = await inZone('Asia/Kathmandu') // 07:45
+    assert.equal((await measured(() => writeDueBriefings({ now }))).statements, 1, 'no recipient read before 08:00')
+    const east = await inZone('Asia/Tokyo'), west = await inZone('America/New_York')
+    const before = await inZone('Asia/Tokyo'), at = await inZone('America/New_York')
+    const off = await inZone('Asia/Shanghai'), noMemory = await inZone('Asia/Shanghai')
+    await db.insert(userPreferences).values([{ userId: off, dailySuggestions: false }, { userId: noMemory, memoryEnabled: false }])
+    await pool.query(`INSERT INTO briefings("userId","localDate",kind,"timeZone",highlights,counts,total,"createdAt") VALUES
+      ($1,'2026-11-01','first','Asia/Tokyo','[]','{}',0,'2026-10-31T22:59:59.999Z'),
+      ($2,'2026-10-31','first','America/New_York','[]','{}',0,'2026-10-31T12:00:00Z')`, [before, at])
+    assert.deepEqual(await writeDueBriefings({ now, limit: 1, deadline: 0 }),
+      { zones: 4, due: 1, written: 0, empty: 0, skipped: 0, failed: 0, deferred: 2, pushed: 0 })
+    assert.equal((await writeDueBriefings({ now, limit: 1 })).empty, 1)
+    assert.equal((await writeDueBriefings({ now })).empty, 2)
+    const { rows } = await pool.query(`SELECT "userId", "localDate", "timeZone", kind FROM briefings WHERE "userId"=ANY($1::text[])`,
+      [[early, east, west, before, at, off, noMemory]])
+    assert.equal(rows.length, 4)
+    assert.deepEqual(Object.fromEntries(rows.map(row => [row.userId, [row.localDate, row.timeZone, row.kind]])), {
+      [east]: ['2026-11-01', 'Asia/Tokyo', 'daily'], [west]: ['2026-10-31', 'America/New_York', 'daily'],
+      [before]: ['2026-11-01', 'Asia/Tokyo', 'daily'], [at]: ['2026-10-31', 'America/New_York', 'first'],
+    })
+    const repeat = await measured(() => writeDueBriefings({ now }))
+    assert.equal(repeat.value.due, 0)
+    assert.equal(repeat.statements, 2, 'one zone read and one recipient read across all due zones')
+  })
 })

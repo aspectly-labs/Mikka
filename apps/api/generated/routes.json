@@ -1656,15 +1656,6 @@
       "sourceHash": "38e33fb93e94008c94bde002a31e90f1f446ed0b0af71f310cb49c6d0514d921"
     },
     {
-      "path": "/mikka/api/integrations/mcp/shares",
-      "template": "/api/integrations/mcp/shares",
-      "source": "app/api/integrations/mcp/shares/route.ts",
-      "methods": [
-        "PATCH"
-      ],
-      "sourceHash": "a05d77e7a37a6454c3b7d06d4a181dcbdba6660696960143a500594a46f3c7bc"
-    },
-    {
       "path": "/mikka/api/integrations/mcp/[id]",
       "template": "/api/integrations/mcp/[id]",
       "source": "app/api/integrations/mcp/[id]/route.ts",
@@ -3356,7 +3347,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "91424fa001e49e1b99c73e72e96d546e363d78b687a33546293399782cee0e0d"
+      "sourceHash": "8799408e0e2087c0977f49f2357ff4ebcdc97d1d521bfb1f1dad5c818169fc91"
     },
     {
       "path": "/mikka/api/webhooks/linear/automations",
@@ -3365,7 +3356,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "66de24077d247be32cec489d3e8082e577924f21025ac2e5ac4c98b012eea91a"
+      "sourceHash": "7b7c389bf31097564dcadbf6ac255a973efbaeec4d5df5686882aa10974721f5"
     },
     {
       "path": "/mikka/api/webhooks/slack",

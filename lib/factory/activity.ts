@@ -1,24 +1,16 @@
-import { attemptHistory } from '../tenant-data/factory-history'
 import { taskFactoryEvents } from '../task-factory-events'
 import { factoryOutcome } from './contract'
 import type { PoolClient } from 'pg'
 import { readFactoryComputerSessions } from '../cloud-computer/thread-machine-sessions'
-import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAttemptTransitionSource } from './attempt-view'
+import { projectFactoryAttempts, type FactoryAttemptTransitionSource } from './attempt-view'
+import { readAttemptHistory } from './execution-view'
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { factoryAttentionKind, factoryCandidateEvidence, factoryStagesSql, publicFactoryState, readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
-import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
+import { factoryTaskReader, githubPullRequest, iso, text, type Instant } from './task-view'
 
-interface AttemptRow extends FactoryAttemptViewSource {
-  /** Original binding stays private; a failed run join is not an unbound control stage. */
-  boundRunId: string | null
-  candidateId: string | null; status: string; createdAt: Instant; finishedAt: Instant
-  runStatus: string | null; runCreatedAt: Instant; startedAt: Instant; runFinishedAt: Instant
-  agentId: string | null; agentName: string | null; harness: string | null; model: string | null
-  deviceId: string | null; deviceName: string | null; deviceKind: string | null
-}
 interface TransitionRow extends FactoryAttemptTransitionSource {
   id: string; createdAt: Instant; stage: FactoryTask['stage'] | null; status: FactoryTask['status'] | null
   revision: number | null; taskId: string | null; receiptCandidateId: string | null
@@ -46,7 +38,7 @@ function answerTransition(event: TransitionRow) {
 }
 
 /** Durable transition times, never the task's mutable updatedAt. */
-function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedAt: string | null, observedAt: string, need?: FactoryNeedsYou): FactoryActivityWait[] {
+function transitionWaits(events: TransitionRow[], attempts: readonly { id: string; runId: string | null }[], endedAt: string | null, observedAt: string, need?: FactoryNeedsYou): FactoryActivityWait[] {
   const byId = new Map(attempts.map(attempt => [attempt.id, attempt]))
   const waits: FactoryActivityWait[] = []
   let open: FactoryActivityWait | null = null
@@ -100,7 +92,7 @@ async function questionWaits(tx: PoolClient, task: FactoryTask, endedAt: string 
 }
 
 /** A later message can supply the current wait without an attempt of its own. */
-function appendCurrentWait(waits: FactoryActivityWait[], need: FactoryNeedsYou, attempts: AttemptRow[],
+function appendCurrentWait(waits: FactoryActivityWait[], need: FactoryNeedsYou, attempts: readonly { id: string; runId: string | null }[],
   currentId: string, hasQuestionReceipt: boolean, observedAt: string) {
   const { kind, since, runId } = need
   if (!runId && kind === 'question' && hasQuestionReceipt) return
@@ -130,9 +122,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion ?? null
   const endedAt = endedAtSource && iso(endedAtSource === 'delivered' ? times.answeredAt : times[`${endedAtSource}At`])
   const observedAt = iso(times.observedAt)!
-  const { rows: allAttempts } = await tx.query<AttemptRow>(...attemptHistory(task))
-  const { hiddenRuns, scopedWorkspace } = await factoryRunVisibility(task.userId, allAttempts)
-  const hiddenAttempts = new Set(allAttempts.filter(attempt => attempt.boundRunId && hiddenRuns.has(attempt.boundRunId)).map(attempt => attempt.id))
+  const { rows: allAttempts, hiddenRuns, hiddenAttempts, scopedWorkspace } = await readAttemptHistory(tx, task, 'activity')
   const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))
   const current = outcome === 'answer' ? currentAnswers(attempts, task.sourceEventId, hiddenAttempts, hiddenRuns) : attempts
   const { rows: events } = await tx.query<TransitionRow>(`SELECT e."eventId" AS id,e."createdAt",e.request->'change'->>'action' AS action,

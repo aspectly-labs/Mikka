@@ -5,7 +5,9 @@ import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { agentRuns, devices, factoryAttempts, factoryCandidates, factoryEvents, factoryTasks, issues, runCheckpoints, runChunks, runPublications } from '../db/schema'
 import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
+import { taskDeletedAt } from '../task-deletion'
 import { currentTaskThreadRunSql } from '../task-thread-run'
+import { waitingForLocalDeviceSql } from './thread-bindings'
 
 export type FactoryProgress = {
   runId: string | null
@@ -15,6 +17,25 @@ export type FactoryProgress = {
   uncertainEffect: boolean
   watchdog?: { reasonCode?: string; requestEpoch?: string; stoppedAt?: string }
 }
+
+/** Discovery only: the Task/Workspace lock still owns recovery authority.
+ * Both the durable timer and the scheduled/explicit scanner use these aliases. */
+export const FACTORY_WATCHDOG_ELIGIBLE_SQL = `
+  t."issueId" IS NOT NULL
+  AND (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
+  AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
+  AND t.stage IN ('spec','execute','review')
+  AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
+  AND NOT ${waitingForLocalDeviceSql}
+  AND live.report->>'awaitingCi' IS NULL`
+
+// The age gate is strictly after 60 seconds; PostgreSQL timestamps resolve
+// microseconds, and the timer rounds the final due instant up to milliseconds.
+export const FACTORY_WATCHDOG_AGE_SQL = "interval '1 minute'"
+export const FACTORY_WATCHDOG_RECEIPTS_SQL = `FROM factory_events e
+  WHERE e."taskId"=t.id AND e.request->>'kind'='task_watchdog' AND e.request->>'attemptId'=t."attemptId"::text`
+export const FACTORY_WATCHDOG_READY_AT_SQL = `greatest(t."updatedAt" + ${FACTORY_WATCHDOG_AGE_SQL} + interval '1 microsecond',
+  (SELECT max((e.result->>'nextAt')::timestamptz) ${FACTORY_WATCHDOG_RECEIPTS_SQL}))`
 
 const dialect = new PgDialect()
 export type TaskRunScope = Pick<typeof agentRuns.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'issueId'>
@@ -83,6 +104,11 @@ export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."
     (SELECT d."sessionOpenedAt" FROM ${devices} d WHERE d.id=r."deviceId" AND d."ownerId"=r."userId"
       AND d.kind='local' AND ${sql.raw(deviceSessionOpenSql('d'))}) END,
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
+
+// Periodic discovery skips only known deletions. Authorization still runs under the Workspace lease.
+export const factoryTaskNotDeletedSql = dialect.sqlToQuery(sql`NOT EXISTS (
+  SELECT 1 FROM ${issues} WHERE ${issues.id}=t."issueId" AND ${issues.workspaceId}=t."workspaceId"
+    AND ${taskDeletedAt(issues.content)} IS NOT NULL)`).sql
 
 export async function readFactoryProgress(tx: PoolClient, task: { id: string; userId: string; issueId: string }) {
   const query = dialect.sqlToQuery(sql`

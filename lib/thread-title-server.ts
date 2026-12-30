@@ -4,9 +4,9 @@ import { causeFields } from '@mikka/protocol/coded-error'
 import { pool } from '@/lib/db'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { threadTitleChanged } from '@/lib/live/panels'
-import { readRuntimeSettings } from '@/lib/settings/runtime'
+import { readRuntimeSettings, readTitleSettings } from '@/lib/settings/runtime'
 import { readThreadRunIds } from '@/lib/threads/read'
-import { threadTitlePlan, effectiveTitleSettings, manualThreadTitle, READ_CHAIN_TITLE, READ_TITLE_SETTINGS, titleTriggerAllows, WRITE_THREAD_TITLE, type ThreadTitleSettingRow, type ThreadTitleSource, type ThreadTitleTrigger } from './thread-title'
+import { threadTitlePlan, manualThreadTitle, READ_CHAIN_TITLE, titleTriggerAllows, WRITE_THREAD_TITLE, type ThreadTitleSource, type ThreadTitleTrigger } from './thread-title'
 
 type Query = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
 type Generate = (ownerId: string, text: { title: string; body: string }, workspaceId: string, naming?: readonly string[]) => Promise<string | null>
@@ -44,16 +44,13 @@ export async function nameThread(database: Query, runId: string, ownerId: string
   const input = await withConversationWorkspace(ownerId, tenant, async () => {
     const run = (await database.query(READ_RUN, [runId, ownerId, tenant])).rows[0] as { title: string | null; titleSource: ThreadTitleSource | null; asked: string; summary: string } | undefined
     if (!run) return null
-    // Capy's "Thread titles" settings: the workspace's and the member's instructions, and when a title is written again.
-    const settings = effectiveTitleSettings((await database.query(READ_TITLE_SETTINGS, [tenant, ownerId])).rows as ThreadTitleSettingRow[], ownerId)
-    if (!titleTriggerAllows(trigger, settings.triggers)) return null
+    const { workspace, mine, protectManual } = await readTitleSettings(database, { workspaceId: tenant, userId: ownerId })
+    if (!titleTriggerAllows(trigger, mine.triggers ?? workspace.triggers)) return null
     const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
     if (!runIds) return null
     const chain = ((await database.query(READ_CHAIN_TITLE, [runIds, ownerId])).rows[0] ?? { title: null, titleSource: null }) as { title: string | null; titleSource: ThreadTitleSource | null }
-    // Protection as it stands before the model runs; the write re-reads it and both must allow
-    // the replacement, so a change either way during generation keeps a manual title.
-    const { protectManualThreadTitles: protection } = await readRuntimeSettings(database, ['protectManualThreadTitles'], { userId: ownerId, workspaceId: tenant })
-    const plan = threadTitlePlan(trigger, run, chain, runIds.length, protection.value)
+    // The write rechecks protection after generation. Both observations must allow replacing a manual title.
+    const plan = threadTitlePlan(trigger, run, chain, runIds.length, protectManual)
     if (plan.do === 'keep') return null
     const target = { ownerId, workspaceId: tenant, runId, runIds }
     if (plan.do === 'copy') {
@@ -65,7 +62,7 @@ export async function nameThread(database: Query, runId: string, ownerId: string
     if (!first) return null
     const pullRequest = trigger === 'created' ? undefined : (await database.query(READ_PULL_REQUEST, [runIds])).rows[0] as { title: string } | undefined
     const body = [rest.join('\n'), trigger === 'created' ? '' : run.summary, pullRequest?.title ? `Pull request: ${pullRequest.title}` : ''].filter(Boolean).join('\n\n')
-    return { kind: 'generate' as const, first, body, chain, target, naming: settings.instructions, protectManual: protection.value }
+    return { kind: 'generate' as const, first, body, chain, target, naming: [workspace.instructions, mine.instructions].filter(Boolean), protectManual }
   })
   if (!input || input.kind === 'copied') return input?.title ?? null
   // The model runs outside the membership lock. Re-admit before persisting its result.

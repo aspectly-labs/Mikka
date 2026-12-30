@@ -222,13 +222,16 @@ export async function workspaceListScopesBeforeChange(executor: Pick<typeof work
   return rows
 }
 
-/** Membership or deletion clears old workspace lists, then refreshes each
- * affected account's workspace directory at its still-authorized real home. */
-export const workspaceListScopeChanged = (executor: object, workspaceId: string, previous: readonly LiveScope[]) => changed(executor, `workspace-scope:${workspaceId}`, async (_db, workspace) => {
-  const current = await workspaceScopes(workspace, workspaceId)
-  const scopes = [...previous.filter(scope => scope.workspaceId === workspaceId), ...current]
-  const targets = scopes.map(scope => target(scope, ['workspace_settings', 'issue_list', 'bot_list', 'group_list']))
+/** After deletion only the former members' freshly resolved homes can refresh.
+ * A surviving workspace also invalidates its own lists on membership changes. */
+export const workspaceListScopeChanged = (
+  executor: object, workspaceId: string, previous: readonly LiveScope[], state: 'present' | 'deleted' = 'present',
+) => changed(executor, `workspace-scope:${workspaceId}`, async (_db, workspace) => {
+  const former = previous.filter(scope => scope.workspaceId === workspaceId)
+  const scopes = state === 'deleted' ? former : [...former, ...await workspaceScopes(workspace, workspaceId)]
   const homes = await homeListTargets(workspace, scopes.map(scope => scope.ownerId), ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list'])
+  if (state === 'deleted') return homes
+  const targets = scopes.map(scope => target(scope, ['workspace_settings', 'issue_list', 'bot_list', 'group_list']))
   return [...targets, ...homes]
 })
 

@@ -3,9 +3,8 @@ import test from 'node:test'
 import type { Pool } from 'pg'
 import { QUOTA_GATED_SIZES, selectableMachineSizeOptions } from '@/lib/cloud-computer/machine-pricing'
 import {
-  clearRuntimeConfigOverrides,
-  overrideRuntimeConfig,
   resetRuntimeConfig,
+  RUNTIME_CONFIG_DEFINITIONS,
   setRuntimeConfigAdapter,
   type BillingActiveOfferPayload,
 } from '@/lib/runtime-config'
@@ -306,7 +305,10 @@ test('resolveBillingCatalog evaluates activeOffer strictly server-side (eligible
 
   try {
     // 1. Eligible via runtime-config billingActiveOffer; internal stripeCouponId is stripped from DTO.
-    overrideRuntimeConfig('billingActiveOffer', SAMPLE_OFFER, TEST_ENV)
+    resetRuntimeConfig()
+    setRuntimeConfigAdapter({ name: 'catalog-fixture', async fetchPayloads() {
+      return { [RUNTIME_CONFIG_DEFINITIONS.billingActiveOffer.flag]: SAMPLE_OFFER }
+    } })
     const eligible = await resolveBillingCatalog({
       workspaceId: WORKSPACE_ID,
       env: TEST_ENV,
@@ -451,7 +453,6 @@ test('resolveBillingCatalog evaluates activeOffer strictly server-side (eligible
     })
     assert.equal(priorCheckout.activeOffer, null)
   } finally {
-    clearRuntimeConfigOverrides(TEST_ENV)
     resetRuntimeConfig()
   }
 })
@@ -1056,7 +1057,6 @@ test('resolveBillingCatalog and resolveEligibleCheckoutOffer verify Stripe coupo
 test('resolveBillingCatalog and prepareCheckoutOfferCandidate warm cold runtime config before reading billingActiveOffer', async () => {
   clearBillingCatalogCache()
   resetRuntimeConfig()
-  clearRuntimeConfigOverrides(TEST_ENV)
   const { fetchImpl } = makeStripeFetch()
   const now = new Date('2026-11-15T12:00:00Z')
   let adapterCalls = 0
@@ -1110,7 +1110,6 @@ test('resolveBillingCatalog and prepareCheckoutOfferCandidate warm cold runtime 
     assert.equal(candidate?.payload.id, SAMPLE_OFFER.id)
     assert.equal(candidate?.endsAt, SAMPLE_OFFER.endAt)
   } finally {
-    clearRuntimeConfigOverrides(TEST_ENV)
     resetRuntimeConfig()
     clearBillingCatalogCache()
   }
