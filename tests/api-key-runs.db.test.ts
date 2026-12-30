@@ -22,6 +22,7 @@ import { cleanLocalRunFixture, localRunFixture } from './support/local-run-fixtu
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { fakeThreadMachines } from './support/thread-machine-fake'
+import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { templateModelsFixture } from './support/template-models'
 import { verifyGatewayToken } from '../lib/model-gateway/token'
 import { withBasePath } from '../lib/base-path'
@@ -905,6 +906,121 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(refreshed.models, [native])
     await assert.rejects(queue(kept, runId), cloud ? { status: 409, message: 'Bot subscription unavailable' } : { code: 'executionAccountUnavailable' })
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [p.issueId])).rowCount, 1)
+  })
+
+  await t.test('explicit repository threads use the selected Factory on a device and in the cloud', async t => {
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const p = await person('repository-thread')
+    const key = await addKey(p.id, 'anthropic', `sk-ant-${randomBytes(16).toString('hex')}`, ['key-model-a'])
+    const github = githubAppStub()
+    t.after(() => github.restore())
+    const repositoryKey = normalizeRepository(p.remote).key
+    const repository = repositoryKey.slice('v2/github.com/'.length)
+    const account = (await pool.query(`SELECT "accountId" FROM account WHERE "userId"=$1 AND "providerId"='github'`, [p.id])).rows[0].accountId
+    await connectGitHub(github, p.id, account, [repository])
+    const { rows: [{ environmentId }] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [p.botId])
+    await pool.query(`UPDATE workspace_environments SET scope='personal',"ownerId"=$2 WHERE id=$1`, [environmentId, p.id])
+    const input = {
+      expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
+      botId: p.botId, environmentId, message: 'Fix private checkout rounding 🧾', repositoryKey,
+      delivery: 'pull_request' as const, machine: { kind: 'device' as const, deviceId: p.deviceId, agentId: p.agents.claude_code },
+      model: { id: 'key-model-a' },
+    }
+    const submit = (overrides: Partial<Parameters<typeof startStandaloneThread>[2]> = {}) =>
+      startStandaloneThread({ id: p.id }, p.workspaceId, { ...input, ...overrides })
+    const rows = async () => (await pool.query(`SELECT r.id,r.thread_id,r."issueId",r."botId",r."deviceId",r."agentId",r."agentDefinition" AS worker,
+      r.kind,substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") AS opening,
+      r.origin,t.route,t.stage,t.status,e.payload,e.tier,e."deliveredAt",i.title,i.content,p."remoteKey",m.state AS machine
+      FROM agent_runs r JOIN issues i ON i.id=r."issueId"
+      JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t.id=a."taskId" AND t."issueId"=i.id
+      JOIN coordinator_events e ON t."sourceEventId"=e.id AND e."issueId"=i.id AND e."botId"=r."botId"
+      LEFT JOIN run_publications p ON p."runId"=r.id LEFT JOIN thread_machines m ON m."runId"=r.id
+      WHERE r."userId"=$1 ORDER BY r."createdAt"`, [p.id])).rows
+    for (const missing of [{ botId: null }, { environmentId: null }, { repositoryKey: undefined }])
+      await assert.rejects(submit(missing), { code: 'validationGeneric' })
+    await assert.rejects(submit({ repositoryKey: 'v2/github.com/other/forbidden' }), { code: 'projectRepositoryDenied' })
+    await assert.rejects(submit({ model: { id: 'unavailable' } }), { code: 'threadModelUnavailable' })
+    await assert.rejects(submit({ machine: { ...input.machine, deviceId: randomUUID() } }), { code: 'agentProfilePinConflict' })
+    const { saveWorkspaceRepositoryPolicy } = await import('../lib/project-resources/store')
+    t.after(async () => {
+      await workspacePool.query('DELETE FROM workspace_repository_policies WHERE "workspaceId"=$1', [p.workspaceId])
+      await workspacePool.query('DELETE FROM workspace_resource_events WHERE "workspaceId"=$1', [p.workspaceId])
+    })
+    const policy = await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: 0, mode: 'restricted', repositoryKeys: [] })
+    await assert.rejects(submit(), { code: 'projectRepositoryDenied' })
+    await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: policy.revision, mode: 'inherit', repositoryKeys: [] })
+    assert.deepEqual((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [p.id])).rows, [{ id: p.issueId }])
+    assert.equal((await pool.query(`SELECT id FROM agent_runs WHERE "userId"=$1
+      UNION ALL SELECT id FROM factory_tasks WHERE "userId"=$1
+      UNION ALL SELECT id FROM coordinator_events WHERE "userId"=$1`, [p.id])).rowCount, 0)
+
+    const receipts = await Promise.all([submit(), submit()])
+    assert.deepEqual(receipts.map(item => item.duplicate).sort(), [false, true])
+    const { threadId } = receipts[0]
+    assert.equal(receipts[1].threadId, threadId)
+    await assert.rejects(submit({ delivery: 'plan' }), { code: 'submissionConflict' })
+    await assert.rejects(submit({ delivery: undefined }), { code: 'submissionConflict' })
+    const [run] = await rows()
+    assert.equal(run.thread_id, threadId)
+    assert.equal((await readOwnedThread(appPool, { ownerId: p.id, workspaceId: p.workspaceId, threadId }))?.rootRunId, run.id)
+    assert.equal(new Set([run.id, run.thread_id, run.issueId]).size, 3)
+    assert.deepEqual([run.botId, run.deviceId, run.agentId, run.origin], [p.botId, p.deviceId, p.agents.claude_code, 'web'])
+    assert.deepEqual([run.kind, run.stage, run.status, run.route.outcome], ['implement', 'execute', 'running', 'pull_request'])
+    assert.equal(run.worker.factoryExecution.entrypoint, 'thread')
+    assert.equal(run.worker.factoryExecution.nextStageAfterExecute, 'review')
+    assert.equal(run.worker.apiKey.keyId, key.id)
+    assert.equal(run.worker.projectExecution.environment.id, environmentId)
+    assert.equal(run.worker.projectExecution.repositoryKey, repositoryKey)
+    assert.equal(run.remoteKey, repositoryKey)
+    assert.equal(run.payload.text, input.message)
+    assert.equal(run.tier, 'background')
+    assert.ok(run.deliveredAt)
+    assert.equal(run.opening, input.message)
+    assert.ok(!JSON.stringify([run.title, run.content]).includes(input.message))
+    assert.equal((await pool.query('SELECT id FROM coordinator_messages WHERE "userId"=$1', [p.id])).rowCount, 0)
+
+    const workflow = await import('workflow/api')
+    const scheduler = mock.module('workflow/api', { namedExports: { ...workflow, start: async () => ({ runId: 'synthetic-thread-lifecycle' }) } })
+    const machines = await fakeThreadMachines(pool, taskMachine)
+    const catalogue = templateModelsFixture(['key-model-a'], { hostedSizes: true })
+    t.after(() => { catalogue.restore(); machines.restore(); scheduler.restore() })
+    const plan = { delivery: 'plan' as const, machine: { kind: 'cloud' as const }, requestId: randomUUID() }
+    const first = await submit(plan)
+    assert.deepEqual(await submit(plan), { threadId: first.threadId, duplicate: true })
+    const saved = await rows()
+    assert.equal(saved.length, 2)
+    const planner = saved[1]
+    assert.equal(planner.thread_id, first.threadId)
+    assert.deepEqual([planner.kind, planner.stage, planner.route.outcome, planner.machine], ['plan', 'spec', 'pull_request', 'running'])
+    assert.equal(planner.worker.factoryExecution.initialStage, 'spec')
+    assert.equal(planner.worker.readOnly, true)
+    assert.equal(planner.worker.repositoryAdmission, undefined)
+    assert.equal(planner.remoteKey, null)
+    assert.equal(planner.worker.apiKey.keyId, key.id)
+    assert.equal(planner.worker.projectExecution.environment.id, environmentId)
+    assert.equal(planner.worker.projectExecution.repositoryKey, repositoryKey)
+    assert.equal(planner.opening, input.message)
+    assert.equal(machines.publications, 1)
+
+    const hosted = await submit({ machine: plan.machine, requestId: randomUUID() })
+    const cloud = (await rows()).find(row => row.thread_id === hosted.threadId)
+    assert.deepEqual([cloud.kind, cloud.stage, cloud.route.outcome, cloud.machine], ['implement', 'execute', 'pull_request', 'running'])
+    assert.equal(cloud.remoteKey, repositoryKey)
+    assert.equal(cloud.worker.factoryExecution.nextStageAfterExecute, 'review')
+    assert.equal(cloud.worker.apiKey.keyId, key.id)
+    assert.equal(cloud.opening, input.message)
+    assert.equal(machines.publications, 2)
+
+    // Merely selecting a repository never authorizes a publication.
+    const requestId = randomUUID()
+    const direct = await submit({ delivery: undefined, requestId })
+    await assert.rejects(submit({ requestId }), { code: 'submissionConflict' })
+    const { rows: [answer] } = await pool.query(`SELECT "issueId","agentDefinition" AS worker FROM agent_runs
+      WHERE "userId"=$1 AND thread_id=$2`, [p.id, direct.threadId])
+    assert.equal(answer.issueId, null)
+    assert.equal(answer.worker.repositoryAdmission, undefined)
+    assert.equal(answer.worker.factoryExecution.githubWriteAllowed, false)
   })
 
   await t.test('standalone cloud claim keeps the thread, gateway identity and private machine across turns', async t => {

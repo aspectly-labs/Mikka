@@ -106,7 +106,7 @@ export async function acceptLocalRun(input: {
     } else if (input.pinnedEnvironmentId !== undefined) {
       environmentId = input.pinnedEnvironmentId
       preserveChosen = false
-    } else if (!input.continuation) {
+    } else if (!input.continuation || (input.factoryContext && input.requestEventId)) {
       environmentId = (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
     }
     return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch, runtime: 'local', harness: input.definition.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },

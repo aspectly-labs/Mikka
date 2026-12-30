@@ -148,7 +148,7 @@ export function enforceSourceFactoryExecution(
     initialStage: resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, {
       missingInformation: [],
       missingPermissions: [],
-      needsSpec: false,
+      needsSpec: envelope.initialStage === 'spec',
       outcome: effectiveOutcome,
     }),
     nextStageAfterExecute: evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {

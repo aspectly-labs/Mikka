@@ -8,8 +8,9 @@ import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { messageReferences } from '@/lib/composer-references'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
-import { pool } from '@/lib/db'
+import { pool, withDatabaseClient } from '@/lib/db'
 import { admitDirectTurn } from '@/lib/factory/direct-turn-store'
+import { withFactoryTransaction } from '@/lib/factory/transaction'
 import { agentRuns, devices, runMessages, threads } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
@@ -74,13 +75,17 @@ async function enqueue(client: PoolClient, input: StandaloneAdmission, dispatchK
   return runId
 }
 
-async function wake(userId: string, workspaceId: string, runId: string, deviceId: string | null) {
+async function wake(userId: string, workspaceId: string, runId: string, deviceId: string | null,
+  mode: 'standalonePending' | 'factoryPending' = 'standalonePending') {
   if (deviceId) notifyDeviceWork(deviceId)
-  await runListChanged(pool, runId)
-  await runChanged(pool, runId)
+  // The Factory queues already register their live updates on commit.
+  if (mode === 'standalonePending') {
+    await runListChanged(pool, runId)
+    await runChanged(pool, runId)
+  }
   if (deviceId) return
   const { startThreadMachine } = await import('@/lib/run-leases')
-  await startThreadMachine({ userId, workspaceId }, runId, true, 'standalonePending')
+  await startThreadMachine({ userId, workspaceId }, runId, true, mode)
 }
 
 async function admissionReceipt(database: typeof pool | PoolClient, userId: string, workspaceId: string, key: string, fingerprint: string) {
@@ -98,7 +103,7 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   const parsed = startThreadInput.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { expectedOwnerId, expectedWorkspaceId, requestId, message, machine = { kind: 'cloud' },
-    botId = null, environmentId = null, model, repositoryKey } = parsed.data
+    botId = null, environmentId = null, model, repositoryKey, delivery } = parsed.data
   const userId = reader.id
   if (userId !== expectedOwnerId) throw new ActionFailureError('authRequired')
   if (workspaceId !== expectedWorkspaceId.toLowerCase()) throw new ActionFailureError('workspaceAccessDenied')
@@ -109,7 +114,7 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   // Keep the original request serialization when no Bot was specified. An
   // accepted request must replay even if the default Bot has since changed.
   const request = { userId, workspaceId, message, machine, environmentId: requestedEnvironmentId, model, repositoryKey,
-    botId: requestedBotId ?? undefined }
+    botId: requestedBotId ?? undefined, delivery }
   const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
   const receipt = await admissionReceipt(pool, userId, workspaceId, key, fingerprint)
   if (receipt) return receipt
@@ -118,7 +123,7 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
     userId, workspaceId, botId: binding.botId, message, machine,
     environmentId: binding.environmentId, model, repositoryKey,
   }
-  const result = await withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
+  const admit = async (client: PoolClient) => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
     // unique index also fences retries from another workspace.
@@ -133,13 +138,22 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
     await assertCredentialSafeChat(userId, message)
     if (messageReferences(message).length && (await unavailableReferences({ userId, workspaceId }, message)).length)
       throw new ActionFailureError('referenceBroken')
+    if (delivery) {
+      const { queueRepositoryThread } = await import('./queue-repository')
+      return withDatabaseClient(client, () => queueRepositoryThread(client, {
+        ...params, repositoryKey: repositoryKey!, delivery, key, fingerprint,
+      }))
+    }
     const thread = await createThread(tx, {
       workspaceId, ownerId: userId, botId: params.botId, environmentId: params.environmentId,
     })
     const runId = await enqueue(client, { ...params, threadId: thread.id }, key, fingerprint)
     return { threadId: thread.id, runId, duplicate: false as const }
-  }))
-  if (!result.duplicate) await wake(userId, workspaceId, result.runId, machine.kind === 'device' ? machine.deviceId : null)
+  }
+  const result = await withProjectResourceLease(reader, workspaceId, () =>
+    delivery ? withFactoryTransaction(pool, admit) : writeTransaction(pool, admit))
+  if (!result.duplicate) await wake(userId, workspaceId, result.runId, machine.kind === 'device' ? machine.deviceId : null,
+    delivery ? 'factoryPending' : 'standalonePending')
   return { threadId: result.threadId, duplicate: result.duplicate }
 }
 

@@ -7,13 +7,13 @@ import { agentRuns, coordinatorEvents, runGoalProgress } from '@/lib/db/schema'
 import { queueFactoryRun, type queueRun, type RunDispatchOrigin } from '@/lib/agent-runs'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ActionFailureError } from '@/lib/action-error'
-import { queueFactoryTask } from './task-dispatch'
+import { queueFactoryTask, type FactoryTaskTransaction } from './task-dispatch'
 import type { ThreadReplacement } from '../thread-dispatch'
 import type { TaskDispatchCommand } from './profile-request'
 import { continuedRunPolicyCeiling } from '@/lib/computer/run-model'
 
 export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { command?: TaskDispatchCommand; replacement?: ThreadReplacement; needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
-  execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}) {
+  execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}, existing?: FactoryTaskTransaction) {
   // Entry provenance never enters the selection digest: a retry from another
   // entry is the same work, not a conflict. Production callers pass `origin`;
   // lib/run-origin-writes.test.ts enumerates them so a new caller cannot rely
@@ -24,7 +24,7 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
   input = { ...input, policyCeiling: await continuedRunPolicyCeiling(pool, userId, input.issueId, input.threadRunId, input.policyCeiling) }
   const { rows: [agent] } = await pool.query('SELECT "deviceId" FROM agents WHERE id=$1 AND "userId"=$2', [input.agentId, userId])
   if (!agent?.deviceId) throw new ActionFailureError('agentNoDevice')
-  const repo = await ensureDeviceRepository(userId, agent.deviceId, input.repo)
+  const repo = await ensureDeviceRepository(userId, agent.deviceId, input.repo, existing?.client)
   const previous = input.threadRunId ? (await pool.query(`SELECT t."botId",t.status FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY a.position DESC LIMIT 1`, [input.threadRunId, userId])).rows[0] : undefined
   if (previous && !['cancelled','revoked'].includes(previous.status)) botId = previous.botId
   return queueFactoryTask(pool, userId, {
@@ -73,7 +73,7 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
       }
       return result
     },
-  })
+  }, existing)
 }
 
 async function readPausedGoalUsage(executor: NodePgDatabase, input: {
