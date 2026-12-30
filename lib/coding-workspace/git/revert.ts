@@ -5,15 +5,12 @@ import {
   type GitRevertApplied, type GitRevertFile, type GitRevertPreviewInternal, type GitRevertTarget, type GitUndone, type WorkspaceGitRevertApplyRequest,
 } from '@mikka/protocol/coding-workspace-git'
 import type { DiffFileMetadata } from '@mikka/protocol/coding-workspace-review'
-import { secretMaskerFor } from '../../secrets/runtime'
-import { runChanged } from '../../live/panels'
-import { requestWorkspaceRead } from '../requests'
+import { requestWorkspaceMutation, requestWorkspaceRead } from '../requests'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor } from '../diff/authority'
 import { readDiffSnapshot, readSnapshotFileMetadata } from '../diff/store'
 import { gitDigest } from './evidence'
 import {
-  claimUndo, finishUndo, insertPreview, latestUndoable,
-  releaseUndoClaim, type GitOperationRow,
+  claimUndo, insertPreview, latestUndoable,
 } from './ops'
 import { applyGitPreview, type GitDependencies } from './service'
 import { undoCaptureFile } from './undo'
@@ -79,42 +76,23 @@ export async function applyRevert(dependencies: GitDependencies, actor: ReviewAc
  * only while its masked capture still matches the current secret policy. */
 export async function undoLastOperation(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
   input: { operationId: string; undoOf: string }, signal?: AbortSignal): Promise<GitUndone> {
-  const claimed = await withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId, async client => {
+  const result = await requestWorkspaceMutation(dependencies.database, dependencies.membership, actor, runId, repoId, signal, async (client, _scope, mask) => {
     const candidate = await latestUndoable(client, actor.userId, runId, repoId, input.undoOf)
-    if (!candidate) throw new WorkspaceGitError('workspace_git_undo_unavailable')
-    if (candidate.state === 'undone') {
-      const receipt = candidate.undoReceipt
-      if (!receipt || typeof receipt !== 'object') throw new WorkspaceGitError('workspace_git_undo_unavailable')
-      return { kind: 'finished' as const, receipt: receipt as GitUndone }
+    if (!candidate || candidate.workspaceId !== actor.workspaceId) throw new WorkspaceGitError('workspace_git_undo_unavailable')
+    const claimed = await claimUndo(client, actor.userId, input.undoOf)
+    if (claimed.kind === 'finished') {
+      const receipt = claimed.row.undoReceipt as GitUndone | null
+      if (receipt?.operationId !== input.operationId) throw new WorkspaceGitError('workspace_git_undo_unavailable')
+      return { result: receipt }
     }
-    return claimUndo(client, actor.userId, input.undoOf)
-  }, { historical: true, signal })
-  if (claimed.kind === 'finished') return 'receipt' in claimed ? claimed.receipt : finishedUndo(claimed.row)
-  const row = claimed.row
-  try {
+    const row = claimed.row
     const receipt = row.receipt as { headSha?: unknown } | null
     if (!row.undoFiles?.length || typeof receipt?.headSha !== 'string') throw new WorkspaceGitError('workspace_git_undo_unavailable')
-    const mask = await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })
-    const files = row.undoFiles.map(file => undoCaptureFile(file, mask))
-    const request: WorkspaceReadRequest = { mode: 'files', kind: 'git_undo', operationId: input.operationId,
-      undoOf: input.undoOf, expected: { headSha: receipt.headSha }, files: { files } }
-    const result = await requestWorkspaceRead(dependencies.database, dependencies.membership, actor, runId, repoId, request, signal,
-      { ttlMs: 60_000 })
-    if (!result.ok) throw new CodingWorkspaceError(result.code)
-    const undone = result as GitUndone
-    return await withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId, async client => {
-      await finishUndo(client, actor.userId, input.undoOf, undone)
-      await runChanged(client, runId)
-      return undone
-    }, { historical: true, signal })
-  } catch (error) {
-    await releaseUndoClaim(dependencies.database, actor.userId, input.undoOf)
-    throw error
-  }
-}
-
-function finishedUndo(row: GitOperationRow): GitUndone {
-  const receipt = row.undoReceipt
-  if (!receipt || typeof receipt !== 'object') throw new WorkspaceGitError('workspace_git_undo_unavailable')
-  return receipt as GitUndone
+    const currentMask = await mask()
+    const files = row.undoFiles.map(file => undoCaptureFile(file, currentMask))
+    return { request: { mode: 'files', kind: 'git_undo', operationId: input.operationId,
+      undoOf: input.undoOf, expected: { headSha: receipt.headSha }, files: { files } } }
+  })
+  if (!result.ok) throw new CodingWorkspaceError(result.code)
+  return result as GitUndone
 }

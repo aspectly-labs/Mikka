@@ -8,7 +8,8 @@ export type WorkspaceAuthorizedActor = WorkspaceActor & { credential:
   | { kind: 'session'; id: string }
   | { kind: 'pat'; id: string }
   | { kind: 'device'; id: string; deviceId: string } }
-export type WorkspaceAuthorityLease = { signal: AbortSignal; check: () => Promise<void> }
+export type WorkspaceAuthorityLease = { signal: AbortSignal; check: () => Promise<void>;
+  bindLive: (repoId: string) => ReturnType<typeof resolveRunWorktree> }
 export type WorkspaceAuthorityOptions = { live?: RunWorktreeIdentity; signal?: AbortSignal; runLock?: 'share' | 'update';
   /** Trusted host adapters preserve an existing domain's transaction and lock
    * order. Request JSON can never choose these callbacks. */
@@ -53,7 +54,20 @@ export async function withWorkspaceAuthority<T>(database: Pool, membership: Pool
   const failApp = () => { appFailed = true; abort() }
   workspace.on('error', failWorkspace); workspace.on('end', failWorkspace)
   const check = () => { controller.signal.throwIfAborted(); if (workspaceFailed) throw denied() }
-  const lease: WorkspaceAuthorityLease = { signal: controller.signal, check: async () => {
+  let live: RunWorktreeIdentity | undefined
+  const bindLive = async (repoId: string) => {
+    check()
+    if (!client || !appBegan) throw denied()
+    await client.query(`SELECT d.id,p.id,t.id FROM agent_runs r JOIN devices d ON d.id=r."deviceId"
+      JOIN device_repos p ON p.id=r."deviceRepoId" JOIN device_tokens t ON t.id=r."deviceTokenId"
+      WHERE r.id=$1 FOR SHARE OF d,p,t`, [runId])
+    await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR SHARE', [runId])
+    const checkout = await resolveRunWorktree(client, workspace, actor, runId, repoId)
+    if (live && checkout.identity.bindingId !== live.bindingId) throw new CodingWorkspaceError('workspace_version_conflict')
+    live = checkout.identity
+    return checkout
+  }
+  const lease: WorkspaceAuthorityLease = { signal: controller.signal, bindLive, check: async () => {
     check()
     if (!client || !appBegan) throw denied()
     await lockCredential(client, actor, runId)
@@ -88,17 +102,11 @@ export async function withWorkspaceAuthority<T>(database: Pool, membership: Pool
     if (!locked.rowCount || locked.rows[0]!.issueId !== initial.issueId) throw new CodingWorkspaceError('workspace_version_conflict')
     await lockCredential(client, actor, runId)
     if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [actor.workspaceId])).rowCount) throw denied()
-    if (options.live) {
-      await client.query(`SELECT d.id,p.id,t.id FROM agent_runs r JOIN devices d ON d.id=r."deviceId"
-        JOIN device_repos p ON p.id=r."deviceRepoId" JOIN device_tokens t ON t.id=r."deviceTokenId"
-        WHERE r.id=$1 FOR SHARE OF d,p,t`, [runId])
-      await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR SHARE', [runId])
-      if ((await resolveRunWorktree(client, workspace, actor, runId, options.live.repoId)).identity.bindingId !== options.live.bindingId)
-        throw new CodingWorkspaceError('workspace_version_conflict')
-    }
+    if (options.live && (await bindLive(options.live.repoId)).identity.bindingId !== options.live.bindingId)
+      throw new CodingWorkspaceError('workspace_version_conflict')
     result = await work(client, workspace, lease)
     await lockCredential(client, actor, runId)
-    if (options.live && (await resolveRunWorktree(client, workspace, actor, runId, options.live.repoId)).identity.bindingId !== options.live.bindingId)
+    if (live && (await resolveRunWorktree(client, workspace, actor, runId, live.repoId)).identity.bindingId !== live.bindingId)
       throw new CodingWorkspaceError('workspace_version_conflict')
     check(); await workspace.query('SELECT 1'); check()
     if (options.transaction) await options.transaction.commit(client, workspace)
