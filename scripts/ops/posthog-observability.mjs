@@ -96,7 +96,7 @@ export const INSIGHTS = [
     description: 'Latest snapshot within one hour must be healthy and contain supplier usage. During billing rollover a fresh closed-period hour can establish collection health while budget data is pending.',
     query: hogql(sql('heartbeat'), single) },
   { key: 'alert-source-anomaly', shortId: 'k3M88Rs8', name: '[1324] Mikka 来源数据库小时异常', tags: ['mikka', 'issue-1324', 'observability', 'source-alerts'],
-    description: 'DB queries/JSON bytes > max(3×7d median, 2,000 queries/10MB), with 24 comparable route hours. An observed count or a finite known-weight lower bound can prove a query breach. Byte checks require complete weights and ≥95% weighted byte coverage. An incomplete or nonfinite estimate cannot establish a clear hour. Attribution uses the same request.',
+    description: 'After 24 comparable route hours, DB queries or JSON bytes must exceed both 3× the 7-day hourly median and a floor of 2,000 queries or 10 MB. For after:github-webhook, if every DB weight is 1, raise the query floor by one per distinct valid request ID on DB spans (up to 4,000 extra). Observed or finite weighted counts can prove a breach. Bytes require complete weights and ≥95% weighted coverage.',
     query: hogql(sql('alert-source-anomaly'), { display: 'ActionsTable' }) },
   { key: 'alert-daily-pace', shortId: 'E08gP1zi', name: '[1324] Mikka 日速率外推超过500GB月额度', tags: ['mikka', 'issue-1324', 'observability', 'source-alerts'],
     description: 'UTC today bytes / elapsed hours through reported bucket ×24×month days vs 500GB. ≥3h; same UTC day; healthy snapshot≤60m/provider≤180m. Assumes complete provider day cumulative. Daily pace equivalent, not billing-period forecast; monthly 50% retained.',

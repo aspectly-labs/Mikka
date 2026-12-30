@@ -102,6 +102,26 @@ test('inspect and cleanup-plan do not mutate pool, auth users, accounts or sessi
   assert.deepEqual(await metadataSnapshot(), before)
 })
 
+test('owned rows follow schema changes and composite keys without including views or other owners', async () => {
+  const userId = randomUUID()
+  const { owned, afterRollback } = await accounts.transaction(async client => {
+    await client.query('SAVEPOINT footprint')
+    await client.query(`CREATE TABLE public.pool_items (id int, revision int, owner_id text, PRIMARY KEY (id, revision));
+      CREATE VIEW public.pool_items_view AS SELECT * FROM public.pool_items;
+      CREATE TABLE public.pool_details (item_id int, revision int,
+        FOREIGN KEY (item_id, revision) REFERENCES public.pool_items (id, revision))`)
+    await client.query('INSERT INTO public.pool_items VALUES (7, 1, $1), (7, 2, $2)', [userId, randomUUID()])
+    await client.query('INSERT INTO public.pool_details VALUES (7, 1), (7, 2)')
+    const owned = await accounts.ownedRows(client, userId)
+    await client.query('ROLLBACK TO SAVEPOINT footprint')
+    return { owned, afterRollback: await accounts.ownedRows(client, userId) }
+  })
+  assert.deepEqual(owned.get('pool_items').map(row => row.value), [{ id: 7, revision: 1, owner_id: userId }])
+  assert.deepEqual(owned.get('pool_details').map(row => row.value), [{ item_id: 7, revision: 1 }])
+  assert.equal(owned.has('pool_items_view'), false)
+  assert.equal(afterRollback.has('pool_items'), false)
+})
+
 test('wrong descriptor or actual PostgreSQL schema is rejected before pool writes', async () => {
   const before = await metadataSnapshot()
   for (const mismatch of [

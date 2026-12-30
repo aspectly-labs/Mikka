@@ -7,14 +7,9 @@ import type { FlagKey } from './feature-flags'
 const key = (value: string) => value as FlagKey
 
 function fake(answer: () => Promise<boolean | string | undefined>) {
-  const captured: { distinctId: string; event: string; properties?: Record<string, unknown> }[] = []
   let checks = 0
-  const posthog: ServerPostHog = {
-    getFeatureFlag: async () => { checks++; return answer() },
-    capture: message => { captured.push(message) },
-    flush: async () => {},
-  }
-  return { posthog, captured, checks: () => checks }
+  const posthog = { getFeatureFlag: async () => { checks++; return answer() } }
+  return { posthog, checks: () => checks }
 }
 
 test('a person flag is on only when PostHog answers exactly true', async () => {
@@ -108,10 +103,8 @@ test('production and unclassified runtimes ignore local overrides, including mal
 test('task provider targets the authenticated person and workspace, with no stale run-to-run cache', async () => {
   const contexts: unknown[] = []
   let variant: string | boolean = 'cloudflare'
-  const posthog: ServerPostHog = {
+  const posthog: Pick<ServerPostHog, 'getFeatureFlag'> = {
     getFeatureFlag: async (key, user, options) => { contexts.push([key, user, options]); return variant },
-    capture() {},
-    async flush() {},
   }
   assert.equal(await serverTaskProviderVariant('u1', 'w1', { posthog }), 'cloudflare')
   variant = 'e2b'

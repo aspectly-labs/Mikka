@@ -1,13 +1,13 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { publishedPullReviewTargets } from '../tenant-data/thread-bindings'
+import { publishedPullReviewTargets, type PendingPullMerge } from '../tenant-data/thread-bindings'
 import { z } from 'zod'
 import { githubPullRequestKey } from '@/lib/issue-metadata'
 import { pool } from '@/lib/db'
 import { factoryCommitted } from '@/lib/live/factory'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
 import { runListChanged } from '@/lib/live/lists'
-import { reviewCheckEvent } from './review-checks'
+import type { ReviewCheckEvent } from './review-checks'
 import { jsonbFlagIsTrueSql, jsonbSafeNumericExprSql, jsonbSafeNumericSql } from '../primitives/jsonb-predicates'
 
 const pullRequestEvent = z.object({
@@ -77,36 +77,45 @@ WITH delivered AS (
 INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
 SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priority, 'system', 'github-webhook' FROM saved`
 
+export async function refreshPublishedCheck(delta: ReviewCheckEvent) {
+  // One atomic update prevents concurrent runs/statuses from losing each
+  // other's entries. IDs order reruns, and terminal states never regress on
+  // redelivery. Only the exact repository and current PR head can change.
+  const { rows: [targets] } = await pool.query<{ taskIds: string[]; pending: PendingPullMerge[] }>(`WITH saved AS (
+    UPDATE run_publications p SET "pullRequest"=jsonb_set(p."pullRequest",'{reviewChecks}',jsonb_build_object(
+      'headSha',$2::text,'complete',CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN ${jsonbFlagIsTrueSql(`p."pullRequest"->'reviewChecks'`, 'complete')} ELSE false END,
+      'updatedAt',greatest(coalesce(p."pullRequest"#>>'{reviewChecks,updatedAt}',''),$4::jsonb->>'at'),
+      'entries',(CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN coalesce(p."pullRequest"#>'{reviewChecks,entries}','{}'::jsonb) ELSE '{}'::jsonb END)||jsonb_build_object($3::text,$4::jsonb))),"updatedAt"=now()
+    WHERE starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
+      AND (p."pullRequest"#>>'{reviewChecks,headSha}' IS DISTINCT FROM $2 OR p."pullRequest"#>ARRAY['reviewChecks','entries',$3] IS NULL
+        OR (${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})<(${jsonbSafeNumericSql('$4::jsonb', 'id')})
+        OR ((${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})=(${jsonbSafeNumericSql('$4::jsonb', 'id')})
+          AND p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']<>$4::jsonb->>'state'
+          AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']='pending'
+            OR ($4::jsonb->>'state'<>'pending' AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'at'])<($4::jsonb->>'at')))))
+    RETURNING p."runId",p."userId"
+  ), tasks AS (
+    SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
+      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"
+  ), intents AS (
+    -- A replay or a check with no matching publication can still wake a merge.
+    SELECT id,"ownerId","workspaceId","runId" FROM thread_pull_merge_intents
+    WHERE $4::jsonb->>'state' IN ('passed','skipped') AND state='armed' AND lower(repo)=lower($5) AND "headSha"=$2
+    ORDER BY "updatedAt" LIMIT 20
+  ) SELECT ARRAY(SELECT id FROM tasks) AS "taskIds", ARRAY(SELECT to_json(i) FROM intents i) AS pending
+    WHERE EXISTS (SELECT FROM tasks) OR EXISTS (SELECT FROM intents)`,
+  [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check), delta.repository])
+  if (!targets) return
+  await Promise.all(targets.taskIds.map(factoryCommitted))
+  if (targets.pending.length) (await import('../thread-pull-recovery')).schedulePullMerges(targets.pending)
+}
+
 /** Called only after verification of the GitHub webhook signature. Updates only
  * deliveries already associated with this exact repository and PR URL, and the
  * tasks those deliveries belong to. A delivery that changes nothing stored
  * writes nothing; a PR Mikka never delivered costs one statement (#1212). */
 export async function refreshPublishedPullRequest(event: string, payload: unknown, database: Pick<Pool, 'query'> = pool) {
-  if (event !== 'pull_request') {
-    const delta = reviewCheckEvent(event, payload)
-    if (!delta) return
-    // One atomic update prevents concurrent runs/statuses from losing each
-    // other's entries. IDs order reruns, and terminal states never regress on
-    // redelivery. Only the exact repository and current PR head can change.
-    const { rows } = await database.query<{ id: string }>(`WITH saved AS (
-      UPDATE run_publications p SET "pullRequest"=jsonb_set(p."pullRequest",'{reviewChecks}',jsonb_build_object(
-        'headSha',$2::text,'complete',CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN ${jsonbFlagIsTrueSql(`p."pullRequest"->'reviewChecks'`, 'complete')} ELSE false END,
-        'updatedAt',greatest(coalesce(p."pullRequest"#>>'{reviewChecks,updatedAt}',''),$4::jsonb->>'at'),
-        'entries',(CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN coalesce(p."pullRequest"#>'{reviewChecks,entries}','{}'::jsonb) ELSE '{}'::jsonb END)||jsonb_build_object($3::text,$4::jsonb))),"updatedAt"=now()
-      WHERE starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
-        AND (p."pullRequest"#>>'{reviewChecks,headSha}' IS DISTINCT FROM $2 OR p."pullRequest"#>ARRAY['reviewChecks','entries',$3] IS NULL
-          OR (${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})<(${jsonbSafeNumericSql('$4::jsonb', 'id')})
-          OR ((${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})=(${jsonbSafeNumericSql('$4::jsonb', 'id')})
-            AND p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']<>$4::jsonb->>'state'
-            AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']='pending'
-              OR ($4::jsonb->>'state'<>'pending' AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'at'])<($4::jsonb->>'at')))))
-      RETURNING p."runId",p."userId"
-    ) SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
-      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
-    [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
-    await Promise.all(rows.map(task => factoryCommitted(task.id)))
-    return delta.check.state === 'passed' || delta.check.state === 'skipped' ? delta : null
-  }
+  if (event !== 'pull_request') return
   const parsed = pullRequestEvent.safeParse(payload)
   if (!parsed.success) return
   const { repository, pull_request: pr } = parsed.data

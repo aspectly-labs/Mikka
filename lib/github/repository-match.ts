@@ -1,8 +1,3 @@
-import { withBasePath } from '@/lib/base-path'
-
-/** Resolve the deployment's GitHub App on the server, including runtime configuration. */
-export const GITHUB_APP_INSTALL_URL = withBasePath('/api/integrations/github/install')
-
 /** A repository named without its owner ("Mikka_test"): not owner/repo, not a URL or SSH address. */
 export function isBareRepositoryName(repo: string) {
   const name = repo.trim()

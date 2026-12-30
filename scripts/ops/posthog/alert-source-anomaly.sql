@@ -1,5 +1,6 @@
 WITH
     toStartOfHour(now()) - INTERVAL 1 HOUR AS evaluated_hour,
+    'after:github-webhook' AS github_webhook_route,
     spans AS (
         SELECT timestamp, service_name,
             toFloatOrNull(attributes['mikka.trace.sample_rate']) AS sample_rate,
@@ -40,6 +41,8 @@ WITH
     hourly AS (
         SELECT service_name, route, toStartOfHour(timestamp) AS hour,
             count() AS observed_queries, countIf(isNull(sample_weight)) AS unknown_weight_queries,
+            countIf(sample_weight = 1) = count() AS all_unit_weights,
+            uniqExactIf(request_id, timestamp >= evaluated_hour AND route = github_webhook_route AND request_id != '') AS github_requests,
             coalesce(sum(sample_weight), 0) AS estimated_queries,
             coalesce(sumIf(span_bytes * sample_weight, bytes_known), 0) AS estimated_bytes,
             coalesce(sumIf(sample_weight, bytes_known), 0) AS estimated_queries_with_bytes
@@ -140,7 +143,10 @@ WITH
             coalesce(a.actions, '') AS action_breakdown, coalesce(a.group_count, 0) AS action_groups,
             coalesce(u.unattributed_queries, 0) AS user_unattributed_queries,
             coalesce(a.unattributed_queries, 0) AS action_unattributed_queries,
-            greatest(3 * coalesce(b.median_queries, 0), 2000) AS threshold_queries,
+            -- CI check webhooks require one synchronization query per request.
+            coalesce(c.github_requests, 0) AS github_requests,
+            2000 + if(c.all_unit_weights, least(4000, github_requests), 0) AS query_floor,
+            greatest(3 * coalesce(b.median_queries, 0), toFloat(query_floor)) AS threshold_queries,
             greatest(3 * coalesce(bb.median_bytes, 0), 10000000) AS threshold_bytes
         FROM sources s
         LEFT JOIN current_service cs ON s.service_name = cs.service_name
@@ -167,6 +173,8 @@ SELECT
         ' | observed queries=', toString(observed_queries), ' unknown weights=', toString(unknown_weight_queries),
         ' | weighted known queries=', if(current_service_observed AND isFinite(current_queries), toString(current_queries), 'unknown'), ' median=', if(covered_hours > 0 AND isFinite(median_queries), toString(median_queries), 'unavailable'),
         ' threshold=', if(isFinite(threshold_queries), toString(threshold_queries), 'unavailable'),
+        if(route = github_webhook_route AND current_service_observed,
+            concat(' distinct DB requests=', toString(github_requests), ' query floor=', toString(query_floor)), ''),
         '; estimated JSON bytes=', if(current_service_observed AND unknown_weight_queries = 0 AND isFinite(current_bytes), toString(round(current_bytes, 0)), 'unknown'), ' median=', if(byte_covered_hours > 0, toString(round(median_bytes, 0)), 'unavailable'),
         ' threshold=', toString(round(threshold_bytes, 0)), '; known-weight queries without bytes=', ifNull(toString(missing_byte_queries), 'unknown'), '/', if(isFinite(current_queries), toString(current_queries), 'unknown'),
         ' | history queries=', toString(covered_hours), '/168h bytes=', toString(byte_covered_hours), '/168h',

@@ -80,7 +80,6 @@ export class RouteResponse<_Body = unknown> extends Response {
     return new RouteResponse(null, { ...options, status, headers })
   }
 }
-export function after(task: (() => unknown) | PromiseLike<unknown>): void {
-  const scope = requireRequestScope()
-  scope.after.add(typeof task === 'function' ? bindRequestCallback(task) : task)
+export function after(task: () => unknown): void {
+  requireRequestScope().after.add(bindRequestCallback(task))
 }

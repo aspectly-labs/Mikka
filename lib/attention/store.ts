@@ -1,5 +1,6 @@
 import 'server-only'
-import { and, desc, eq, gte, inArray, lte, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { randomUUID } from 'node:crypto'
 import { db } from '@/lib/db'
 import { attentionLog, attentionMatters, attentionSettings, coordinatorEvents, type AttentionMatterState } from '@/lib/db/schema'
@@ -50,17 +51,15 @@ export async function setAttentionEnabled(userId: string, enabled: boolean, exec
   })
 }
 
-/** What a judgment or a handoff brief reads of a matter. Its evidence and assessment (often tens of KB each) stay
- * in the database: ingest reads up to 11 matters per notification (#1212). */
-const briefColumns = {
+/** Ingest reads up to 11 matters per notification. Evidence and assessment stay in the database (#1212). */
+const judgmentColumns = {
   id: attentionMatters.id, title: attentionMatters.title, level: attentionMatters.level, state: attentionMatters.state, reason: attentionMatters.reason,
+}
+const briefColumns = {
+  ...judgmentColumns,
   personAsked: attentionMatters.personAsked, recheck: attentionMatters.recheck, updatedAt: attentionMatters.updatedAt,
 }
 type MatterSummary = Pick<Matter, keyof typeof briefColumns>
-
-function context(matter: MatterSummary, id = matter.id): MatterContext {
-  return { id, title: matter.title, level: matter.level, state: matter.state, reason: matter.reason }
-}
 
 const byKey = (userId: string, key: string) => and(eq(attentionMatters.userId, userId),
   or(eq(attentionMatters.matterKey, key), sql`${attentionMatters.evidence}->'keys' @> ${JSON.stringify([key])}::jsonb`))
@@ -71,12 +70,27 @@ const byKey = (userId: string, key: string) => and(eq(attentionMatters.userId, u
  * (m1, m2…) for the `continues` question. `ids` maps a short id back.
  */
 export async function judgmentContext(userId: string, key: string, now = new Date()): Promise<{ same: MatterContext | null; matters: MatterContext[]; ids: Map<string, string> }> {
-  const [same] = await db.select(briefColumns).from(attentionMatters).where(byKey(userId, key)).limit(1)
-  const recent = await db.select(briefColumns).from(attentionMatters)
-    .where(and(eq(attentionMatters.userId, userId), gte(attentionMatters.updatedAt, new Date(now.getTime() - MATTERS_DAYS * 86_400_000)), ...(same ? [ne(attentionMatters.id, same.id)] : [])))
+  const columns = { matter: judgmentColumns, updatedAt: attentionMatters.updatedAt }
+  const matched = db.$with('matched').as(db.select({ ...columns, isMatch: sql<boolean>`true`.as('isMatch') })
+    .from(attentionMatters).where(byKey(userId, key)).limit(1))
+  const matchedId = db.select({ id: matched.matter.id }).from(matched)
+  const since = new Date(now.getTime() - MATTERS_DAYS * 86_400_000)
+  // A missing match yields a null ID. IS DISTINCT FROM keeps all recent candidates in that case.
+  const recent = db.select({ ...columns, isMatch: sql<boolean>`false`.as('isMatch') }).from(attentionMatters)
+    .where(and(eq(attentionMatters.userId, userId), gte(attentionMatters.updatedAt, since),
+      sql`${attentionMatters.id} is distinct from ${matchedId}`))
     .orderBy(desc(attentionMatters.updatedAt)).limit(MATTERS_FOR_JUDGMENT)
-  const ids = new Map(recent.map((matter, index) => [`m${index + 1}`, matter.id]))
-  return { same: same ? context(same) : null, matters: recent.map((matter, index) => context(matter, `m${index + 1}`)), ids }
+  const candidates = db.select().from(matched).unionAll(recent).as('candidates')
+  const rows = await db.with(matched).select({ matter: candidates.matter, isMatch: candidates.isMatch }).from(candidates)
+    .orderBy(desc(candidates.isMatch), desc(candidates.updatedAt))
+  const same = rows[0]?.isMatch ? rows[0].matter : null
+  const ids = new Map<string, string>()
+  const matters = rows.slice(same ? 1 : 0).map(({ matter }, index) => {
+    const id = `m${index + 1}`
+    ids.set(id, matter.id)
+    return { ...matter, id }
+  })
+  return { same, matters, ids }
 }
 
 /**
@@ -235,14 +249,20 @@ export async function releaseAttention(userId: string, now = new Date(), call: A
   const stale = await db.select({ ...briefColumns, userId: attentionMatters.userId }).from(attentionMatters)
     .where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'), lte(attentionMatters.handedAt, new Date(now.getTime() - HANDED_STALE_MS)), delivered))
   const settled = stale.length ? await settlements(userId, stale, now, call) : []
+  const inHand = alias(attentionMatters, 'in_hand')
+  const eligible = and(
+    eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'),
+    notExists(db.select({ id: inHand.id }).from(inHand).where(and(eq(inHand.userId, userId), eq(inHand.state, 'handed')))),
+    sql`not exists (select 1 from suggestions s where s.id = ${attentionMatters.suggestionId}
+      and (s."rejectedAt" is not null or exists (select 1 from inbox_snoozes z
+        where z."userId" = ${userId} and z."itemType" = 'suggestion' and z."itemId" = s.id)))`,
+  )
   const waiting = await db.transaction(async tx => {
     await lock(tx, userId)
     await applySettlements(tx, settled, now)
     await tx.update(attentionMatters).set({ state: 'waiting', recheck: true, runAt: null, updatedAt: now })
       .where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'snoozed'), lte(attentionMatters.runAt, now)))
-    const [inHand] = await tx.select({ id: attentionMatters.id }).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'))).limit(1)
-    if (inHand) return []
-    return tx.select(briefColumns).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'), sql`not exists (select 1 from suggestions s where s.id=${attentionMatters.suggestionId} and (s."rejectedAt" is not null or exists(select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=s.id)))`)).orderBy(attentionMatters.updatedAt).limit(20)
+    return tx.select(briefColumns).from(attentionMatters).where(eligible).orderBy(attentionMatters.updatedAt).limit(20)
   })
   if (!waiting.length) return false
   const handed = await spends(db, userId, 'handoff', now)
@@ -257,9 +277,7 @@ export async function releaseAttention(userId: string, now = new Date(), call: A
   return db.transaction(async tx => {
     await lock(tx, userId)
     if (!await attentionEnabled(userId, tx)) return false
-    const [inHand] = await tx.select({ id: attentionMatters.id }).from(attentionMatters).where(and(eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'handed'))).limit(1)
-    if (inHand) return false
-    const [matter] = await tx.select().from(attentionMatters).where(and(eq(attentionMatters.id, pick), eq(attentionMatters.userId, userId), eq(attentionMatters.state, 'waiting'), sql`not exists (select 1 from suggestions s where s.id=${attentionMatters.suggestionId} and (s."rejectedAt" is not null or exists(select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=s.id)))`)).limit(1)
+    const [matter] = await tx.select().from(attentionMatters).where(and(eq(attentionMatters.id, pick), eligible)).limit(1)
     if (!matter || !budgetState('handoff', await spends(tx, userId, 'handoff', now), now).open) return false
     const evidence = matter.evidence as unknown as ItemEvidence
     const payload: HandoffPayload = {

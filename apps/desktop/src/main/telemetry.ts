@@ -145,11 +145,16 @@ export class DesktopTelemetry {
     const input = properties && typeof properties === 'object' && !Array.isArray(properties) ? properties as Record<string, unknown> : {}
     void this.load().then(preferences => {
       if (!preferences.enabled || !this.identity.cloud()) return
-      const distinctId = this.identity.userId() ?? preferences.anonymousId
+      const now = this.now()
+      if (budget) {
+        while (budget.length && now - budget[0]! >= REPORT_LIMIT_WINDOW_MS) budget.shift()
+        if (budget.length >= limit) return
+      }
+      const userId = this.identity.userId()
       // Main's tags win over anything the renderer put under the same names.
       const sanitized = sanitizeAnalyticsEvent({ event, properties: {
         ...input,
-        token: this.config.key, distinct_id: distinctId, $process_person_profile: this.identity.userId() !== null,
+        token: this.config.key, distinct_id: userId ?? preferences.anonymousId, $process_person_profile: userId !== null,
         $lib: 'mikka-desktop', $lib_version: this.config.version,
         app: 'mikka', runtime: 'electron', environment: this.config.flavor === 'prod' ? 'production' : 'development',
         platform: 'desktop', app_version: this.config.version,
@@ -157,14 +162,9 @@ export class DesktopTelemetry {
         ...(this.config.overlaySha ? { overlay_sha: this.config.overlaySha } : {}),
       } })
       if (!sanitized) return
-      if (budget) {
-        const now = this.now()
-        while (budget.length && now - budget[0]! >= REPORT_LIMIT_WINDOW_MS) budget.shift()
-        if (budget.length >= limit) return
-        budget.push(now)
-      }
+      budget?.push(now)
       if (this.queue.length >= QUEUE_LIMIT) this.queue.shift()
-      this.queue.push({ ...withoutErrorMessages(sanitized), timestamp: new Date(this.now()).toISOString() })
+      this.queue.push({ ...withoutErrorMessages(sanitized), timestamp: new Date(now).toISOString() })
       if (this.queue.length >= FLUSH_AT) void this.flush()
       else this.timer ??= setTimeout(() => { void this.flush() }, FLUSH_AFTER_MS)
     }).catch(() => {})

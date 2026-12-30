@@ -76,7 +76,6 @@ import {
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
-  type RunCommand,
   type RunCheckpoint,
   type RunCompletion,
   type RunPatch,
@@ -392,7 +391,7 @@ export class HttpServerLink implements ServerLink {
       { timeoutMs: options.timeoutMs, signal: options.signal, initialRepository: options.initialRepository }
     )
     if (response.status === 503 && options.gatewayRequired) {
-      const body: unknown = await response.clone().json().catch(() => null)
+      const body: unknown = await response.json().catch(() => null)
       if (refusalCode(body) === 'deviceGatewayRequired') throw new DeviceGatewayRequiredError()
     }
     if (response.status >= 500 || response.status === 429)
@@ -577,37 +576,17 @@ export class HttpServerLink implements ServerLink {
 
   async fetchCommands(
     deviceId: string,
-    waitSeconds: number,
-    {
-      signal,
-      skipRuns = [],
-      onQueuedRuns,
-      updates,
-      onUpdates,
-      workspaceSkip = [],
-      onWorkspaceRequests,
-      onMcpChecks,
-    }: FetchCommandsOptions = {}
-  ): Promise<RunCommand[]> {
-    const response = await this.call(
+    { signal, skipRuns = [], updates, workspaceSkip = [] }: FetchCommandsOptions = {}
+  ) {
+    return this.call(
       "GET",
       devicePaths.commands(
         checkId(deviceId),
-        waitSeconds,
         skipRuns.map(checkId),
         updates && { daemonLatest: updates.daemonLatest, skipDeviceCommands: updates.skipDeviceCommands?.map(checkId) }
       ) + (workspaceSkip.length ? `&skipWorkspaceRequests=${workspaceSkip.map(checkId).join(',')}` : ''),
-      {
-        schema: runCommandsResponse,
-        timeoutMs: (waitSeconds + 15) * 1000,
-        signal,
-      }
+      { schema: runCommandsResponse, signal }
     )
-    if (response.queuedRuns?.length) onQueuedRuns?.(response.queuedRuns)
-    if (response.workspaceRequests?.length) onWorkspaceRequests?.(response.workspaceRequests)
-    if (response.mcpChecks?.length) onMcpChecks?.(response.mcpChecks)
-    if (response.daemonVersions || response.deviceCommands?.length) onUpdates?.({ daemonVersions: response.daemonVersions, deviceCommands: response.deviceCommands ?? [] })
-    return response.commands
   }
 
   async answerWorkspaceRead(deviceId: string, requestId: string, receipt: WorkspaceReadReceipt, options: { expiresAt: string; signal?: AbortSignal }) {

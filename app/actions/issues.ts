@@ -2,7 +2,6 @@
 
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { JSONContent } from '@tiptap/core'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { currentUser } from '@/lib/acting-user'
@@ -27,7 +26,6 @@ import { createUnstartedTask } from '@/lib/task-create-only'
 import { readTaskDispatchReceipt } from '@/lib/task-dispatch-receipt'
 import { nextTaskListCursor, taskListPageInput, type TaskListPageInput } from '@/lib/task-list-page'
 import { withTaskWorkspace } from '@/lib/task-workspace'
-import { createTeamIssueForUser } from '@/lib/team-issue-create'
 import { promoteExistingIssueForUser } from '@/lib/team-issue-promotion'
 import { readIssueSnapshotImpl, type IssueSnapshotProjectDeps } from './_internal/task-snapshot'
 import {
@@ -122,18 +120,6 @@ export async function pollIssue(id: string, known?: string): Promise<ActionResul
 
 export async function saveIssue(input: SaveIssueInput) {
   return persistIssue(input)
-}
-
-/** Explicit local team choice. Use a stable requestId on retries. No Linear
- * destination is inferred; the returned task is blocked from provider sync. */
-export async function createIssueForTeam(input: { requestId: string; teamId: string; title: string; content: JSONContent; status: string; priority: string }) {
-  return runAction(async () => {
-    // An actAs context can represent an agent or a trusted internal caller;
-    // neither is evidence of a signed-in human choosing this team.
-    if (actingContext.getStore()) return { error: 'teamIssueAccessDenied' as const }
-    const userId = await getUserId()
-    return createTeamIssueForUser(userId, input)
-  })
 }
 
 export async function createTaskOnly(input: CreateOnlyCommand) {

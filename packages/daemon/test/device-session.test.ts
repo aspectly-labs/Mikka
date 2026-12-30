@@ -57,7 +57,8 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   Reflect.set(daemon, 'supervisor', supervisor)
   Reflect.set(daemon, 'outbox', { pending: () => 0, flushAll: async () => {}, close: async () => {} })
   Reflect.set(daemon, 'worktrees', { diskUsage: async () => 0, cachedDiskUsage: () => 0 })
-  Reflect.set(daemon, 'runnerReport', async () => undefined)
+  const inventory = { harnesses: [] as protocol.HarnessInfo[], refresh: () => undefined }
+  Reflect.set(daemon, 'inventory', inventory)
   Reflect.set(daemon, 'saveDevice', function (this: Daemon, patch: object) { Reflect.set(this, 'device', { ...Reflect.get(this, 'device'), ...patch }) })
   Reflect.set(daemon, 'pruneWorktrees', async () => {})
   Reflect.set(daemon, 'swept', true)
@@ -71,7 +72,7 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   daemons.push(daemon)
   const start = () => Reflect.get(daemon, 'startSession').call(daemon)
   const named = (name: string) => calls.filter(call => call.name === name)
-  return { daemon, calls, named, supervisor, start, link }
+  return { daemon, calls, named, supervisor, start, link, inventory }
 }
 
 beforeEach(() => {
@@ -118,7 +119,7 @@ it('sends the session header on every request, including the ones the daemon sen
   await link.registerDevice('fixture', { name: 'host', hostname: 'host', platform: 'linux', arch: 'x64', daemonVersion: '0.0.1', protocolVersion: 1, harnesses: [] })
   await link.report('device-1', {})
   await link.deviceGateway('device-1')
-  await link.fetchCommands('device-1', 0)
+  await link.fetchCommands('device-1')
   await link.ackCommands('device-1', ['message-1'])
   await link.listRepos('device-1')
   await link.pendingRuns('device-1')
@@ -140,10 +141,12 @@ it('426 from any route raises DaemonUpgradeRequiredError and tells the daemon, w
 
 it('maps 503 deviceGatewayRequired on the ticket and 409 deviceSessionRequired on a claim', async () => {
   vi.useRealTimers()
+  const ticketRefusal = new Response(JSON.stringify({ error: 'deviceGatewayRequired' }), { status: 503 })
   const link = new HttpServerLink('https://mikka.example.test', (async (input: URL | string) => String(input).endsWith('/gateway')
-    ? new Response(JSON.stringify({ error: 'deviceGatewayRequired' }), { status: 503 })
+    ? ticketRefusal
     : new Response(JSON.stringify({ error: 'deviceSessionRequired' }), { status: 409 })) as typeof fetch)
   await expect(link.deviceGateway('device-1')).rejects.toBeInstanceOf(DeviceGatewayRequiredError)
+  expect(ticketRefusal.bodyUsed).toBe(true)
   await expect(link.claimRun('device-1', 'run-1')).rejects.toBeInstanceOf(DeviceSessionRequiredError)
 })
 
@@ -192,11 +195,10 @@ it('coalesces a work burst into one additional serial read and closes the socket
 })
 
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
-  const { start, calls, supervisor, named } = sessionDaemon()
+  const { start, calls, supervisor } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   expect(calls.map(call => call.name)).toEqual(['deviceGateway', 'report', 'fetchCommands', 'listRepos', 'pendingRuns'])
-  expect(named('fetchCommands')[0]!.args[1]).toBe(0)
   expect(supervisor.sessionOpened).toHaveBeenCalledOnce()
   const before = calls.length
   await vi.advanceTimersByTimeAsync(60 * 60_000)
@@ -207,7 +209,7 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
 })
 
 it('only work triggers a new read, and reports go out on open and on changes', async () => {
-  const { start, daemon, named } = sessionDaemon()
+  const { start, inventory, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   last().emit('message', { data: 'pong' })
@@ -217,7 +219,7 @@ it('only work triggers a new read, and reports go out on open and on changes', a
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
   expect(named('report').length).toBe(1)
-  Reflect.set(daemon, 'harnesses', [{ harness: 'codex', installed: true, version: '1.0.0' }])
+  inventory.harnesses = [{ harness: 'codex', installed: true, version: '1.0.0' }]
   last().emit('message', { data: 'work' })
   await vi.advanceTimersByTimeAsync(0)
   expect(named('report').length).toBe(2)
@@ -404,7 +406,7 @@ it('a device removed while connected asks its report once when the commands read
   const { start, daemon } = sessionDaemon({
     // Nothing changed on the device, so the push itself sends no report.
     report: async (_id, sent) => { reports.push(sent); return removed ? { deviceCommands: [command] } : {} },
-    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return [] },
+    fetchCommands: async () => { if (removed) throw new SessionRejectedError(); return { commands: [] } },
   })
   start()
   await vi.advanceTimersByTimeAsync(0)
@@ -422,7 +424,7 @@ it('a device removed while connected asks its report once when the commands read
 
 it('a refused commands read with no uninstall waiting signs the device out', async () => {
   let refused = false
-  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return [] } })
+  const { start, daemon } = sessionDaemon({ fetchCommands: async () => { if (refused) throw new SessionRejectedError(); return { commands: [] } } })
   start()
   await vi.advanceTimersByTimeAsync(0)
   refused = true

@@ -60,8 +60,8 @@ export async function createIssueFromRequest(userId: string, input: z.input<type
         if (command.projectId) await attachInitialProject(tx, userId, source.workspaceId!, created.taskId, command.projectId, actor, confirmAccess)
       } else {
         const issue = await createIssueForUserInTransaction(tx, userId, fields, systemActor('coordinator'), { workspaceId: source.workspaceId! })
-        if (!issue?.identifier) throw new FactoryError('factoryInvalid')
-        created = { taskId: issue.id, identifier: issue.identifier }
+        if (!issue?.issuedIdentifier) throw new FactoryError('factoryInvalid')
+        created = { taskId: issue.id, identifier: issue.issuedIdentifier }
       }
       return created
     }

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { productionReleaseRun } from './rebuild-provenance.mjs'
 import { committedPromoters, isBreakGlassPhase, promoterGateExpression } from './release-policy.mjs'
 import test from 'node:test'
 const require = createRequire(import.meta.url)
@@ -338,17 +339,22 @@ test('every manual deployment job is gated on the committed promoters list befor
   }
 })
 
-test('the build workflow names a rebuild by its release intent; nothing else can carry that name', async () => {
-  const image = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
+test('only a trusted dispatch can use the build title to request production', async () => {
+  const path = '.github/workflows/cloudflare-api-image.yml'
+  const image = yaml.load(await readFile(new URL('../../' + path, import.meta.url), 'utf8'))
   assert.deepEqual(image.on.workflow_dispatch.inputs.release, { description: image.on.workflow_dispatch.inputs.release.description,
     type: 'choice', options: ['staging', 'production'], default: 'staging', required: false })
   const name = image['run-name'].replace(/^\$\{\{\s*|\s*\}\}$/g, '')
-  const title = (github, inputs = {}) => evaluate(name, { github, inputs })
-  const dispatch = { event_name: 'workflow_dispatch' }
-  assert.equal(title(dispatch, { overlay_sha: '', release: 'production' }), 'Release main to production')
-  assert.equal(title(dispatch, { overlay_sha: '', release: 'staging' }), 'Rebuild main')
-  assert.equal(title(dispatch, { overlay_sha: 'a'.repeat(40), release: 'production' }), 'Publish API image')
-  assert.equal(title({ event_name: 'push', event: { head_commit: { message: 'Release main to production' } } }), 'Release main to production',
-    'a push may carry any title: only a dispatch is read as intent (rebuild-provenance.mjs)')
-  assert.equal(title({ event_name: 'pull_request', event: { pull_request: { title: 'feat: x' } } }), 'feat: x')
+  const title = inputs => evaluate(name, { github: { event_name: 'workflow_dispatch' }, inputs })
+  const production = title({ overlay_sha: '', release: 'production' })
+  assert.equal(production, 'Release main to production')
+  assert.equal(title({ overlay_sha: '', release: 'staging' }), 'Rebuild main')
+  assert.equal(title({ overlay_sha: 'a'.repeat(40), release: 'production' }), 'Publish API image')
+
+  const [actor] = committedPromoters()
+  const run = { path, event: 'workflow_dispatch', head_branch: 'main', run_attempt: 1, actor, triggering_actor: actor, display_title: production }
+  assert.equal(productionReleaseRun(run), true)
+  const outsider = { id: 7, login: 'outsider' }
+  for (const patch of [{ event: 'push' }, { event: 'pull_request' }, { actor: outsider }, { triggering_actor: outsider }])
+    assert.equal(productionReleaseRun({ ...run, ...patch }), false, JSON.stringify(patch))
 })

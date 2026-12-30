@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { measured } from './helpers/read-metrics'
+import { inRequest } from './support/thread-action-request'
 import { dbUrl, seedAgent, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
@@ -148,6 +150,32 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     const { rows } = await pool.query('select action, category, "targetLabel", metadata from workspace_audit_events where "workspaceId"=$1 order by "createdAt", id', [auditWs.id])
     assert.deepEqual(rows.map(row => [row.action, row.category, row.targetLabel]), [['secret.created', 'secret', 'VERCEL_TOKEN'], ['secret.replaced', 'secret', 'VERCEL_TOKEN'], ['secret.deleted', 'secret', 'VERCEL_TOKEN']])
     assert.ok(!JSON.stringify(rows).includes(SECRET), 'the value never reaches the audit log')
+  })
+
+  await t.test('Settings lists metadata with one fresh role read for the selected workspace', async () => {
+    const { listSecrets } = await import('../app/actions/workspace-secrets')
+    const { actAs } = await import('../lib/acting-user')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const home = await seedPersonalWorkspace(pool, member)
+    const team = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: member, role: 'member' }])
+    const saved = await store.createWorkspaceSecret(admin, team.id, { name: 'TEAM_KEY', kind: 'secret', value: SECRET })
+    const list = (workspaceId?: string, pinned?: string) => inRequest(new Request('https://mikka.test/api/desktop/rpc'),
+      () => actAs({ id: member, [tokenWorkspace]: pinned }, () => listSecrets(workspaceId)))
+
+    let roleReads = 0
+    const { value } = await measured(() => list(team.id), sql => {
+      if (sql.includes('mikka_workspace_members') && /\brole\b/i.test(sql)) roleReads++
+    })
+    assert.ok(!value.error)
+    assert.equal(value.role, 'member')
+    assert.deepEqual(value.secrets.map(row => row.id), [saved.id])
+    assert.deepEqual(Object.keys(value.secrets[0]).sort(), META_KEYS)
+    assert.equal(roleReads, 1)
+    assert.deepEqual(await list(), { role: 'admin', secrets: [] })
+    assert.deepEqual(await list(team.id, home), { error: 'workspaceAccessDenied' })
+    assert.deepEqual(await list(other.id), { error: 'workspaceAccessDenied' })
+    await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [team.id, member])
+    assert.deepEqual(await list(team.id), { error: 'workspaceAccessDenied' })
   })
 
   await t.test('secret value is never returned; DB holds ciphertext only', async () => {

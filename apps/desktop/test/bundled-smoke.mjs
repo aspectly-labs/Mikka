@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -58,10 +59,10 @@ async function unusedPort() {
   return port
 }
 
-/** A loopback stand-in for #1556's discovery read on a second origin. It
- * answers the signed-out page's config read and nothing that signs anyone in. */
+/** A signed-out loopback server for discovery, configuration and stream disposal. */
 async function startDiscoveryStub() {
   let configReads = 0
+  const streams = []
   const server = createServer((request, response) => {
     const path = new URL(request.url, 'http://stub').pathname
     if (path === '/mikka/api/desktop/discovery') {
@@ -71,6 +72,10 @@ async function startDiscoveryStub() {
       configReads++
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ googleEnabled: false, githubEnabled: false, emailEnabled: true }))
+    } else if (path === '/mikka/api/agents/eve/v1/session/wrun_smoke/stream') {
+      streams.push(response)
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' })
+      response.write('{"ready":true}\n')
     } else if (path === '/mikka/api/desktop/rpc') {
       response.writeHead(401, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ version: 1, ok: false, error: { code: 'desktop_session_expired' } }))
@@ -78,7 +83,8 @@ async function startDiscoveryStub() {
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const address = `http://127.0.0.1:${server.address().port}`
-  return { address, url: `${address}/mikka`, configReads: () => configReads, close: () => new Promise(done => server.close(done)) }
+  return { address, url: `${address}/mikka`, configReads: () => configReads, streams,
+    close: () => new Promise(done => { server.close(done); server.closeAllConnections() }) }
 }
 
 try {
@@ -170,8 +176,35 @@ try {
     for (let attempt = 0; attempt < 100 && selfHosted.configReads() === 0; attempt++) await new Promise(done => setTimeout(done, 100))
     assert.ok(selfHosted.configReads() > 0, 'the signed-out page must read the chosen server')
   }
+  // Keep one reader alive at the same URL. Neither cancellation should close
+  // its connection until switching servers replaces the document.
+  const live = await page.waitForFunction(async () => {
+    const open = async signal => {
+      const response = await fetch('/mikka/api/agents/eve/v1/session/wrun_smoke/stream', { signal, cache: 'no-store' })
+      const reader = response.body.getReader()
+      if (!response.ok || (await reader.read()).done) throw new Error('Expected a live Eve stream')
+      return reader
+    }
+    const active = await open()
+    const controller = new AbortController()
+    await open(controller.signal)
+    controller.abort()
+    const cancelled = await open()
+    await cancelled.cancel()
+    return active
+  }, undefined, { timeout: 10_000 })
+  assert.equal(selfHosted.streams.length, 3)
+  const [active, aborted, cancelled] = selfHosted.streams
+  const waitForClose = async stream => {
+    if (!stream.closed) await once(stream, 'close', { signal: AbortSignal.timeout(5_000) })
+  }
+  await Promise.all([waitForClose(aborted), waitForClose(cancelled)])
+  assert.equal(active.closed, false)
   await selectBundledServer(page, null, builtIn)
+  await waitForClose(active)
+  await live.dispose()
   await rendered(page)
+  check('aborting, cancelling and reloading a streamed response release its backend connection')
   check(`server choice: probe states, probed-only selection, the ${headless ? 'renderer transport' : 'signed-out page'} follows the chosen server and returns`)
   browser = await chromium.launch({ headless: true })
   const context = await browser.newContext({ timezoneId: 'UTC', storageState: scope.owner.storageStatePath })
@@ -242,7 +275,7 @@ try {
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link reaches the renderer (no official UI in this build)')
   } else {
-    await page.getByRole('heading', { name: '设备', exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: /^(?:Devices|设备)$/ }).waitFor({ state: 'visible' })
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link and shared devices page')
   }

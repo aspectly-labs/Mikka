@@ -9,7 +9,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { teamIssues, teams, teamMembers } from '@/lib/db/team-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { loadWorkspaceContext, requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
-import { accessibleTeams, lockTeamRelations, requireActiveTeam, requireTeam } from '@/lib/team-access'
+import { accessibleTeams, lockTeamRelations, requireActiveTeam, requireTeam, teamDirectory } from '@/lib/team-access'
 import type { ActionResult } from '@/lib/action-result'
 import { workspaceAction } from '@/lib/workspace-admin/action'
 import { archiveTeamData, deleteTeamData, readTeamLifecycleAudit, removeTeamGroupingData, restoreTeamData, teamDeletionImpact, teamLifecycleImpact, type TeamDeletion, type TeamDeletionImpact } from '@/lib/workspace-admin/teams'
@@ -55,15 +55,7 @@ export async function listTeams() {
 }
 export async function loadTeamDirectory(workspaceId?: string) {
   const context = await loadWorkspaceContext(workspaceId)
-  const [all, counts] = await Promise.all([
-    accessibleTeams(context.currentUserId, context.workspace.id, { includeArchived: true }),
-    workspaceDb.select({ teamId: teamMembers.teamId, total: count() }).from(teamMembers)
-      .innerJoin(teams, and(eq(teams.id, teamMembers.teamId), eq(teams.workspaceId, context.workspace.id)))
-      .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, context.workspace.id), eq(workspaceMembers.userId, teamMembers.userId), eq(workspaceMembers.status, 'active')))
-      .groupBy(teamMembers.teamId),
-  ])
-  const memberCounts = new Map(counts.map(row => [row.teamId, row.total]))
-  return { ...context, teams: all.map(team => ({ ...team, memberCount: memberCounts.get(team.id) ?? 0 })) }
+  return { ...context, teams: await teamDirectory(context.currentUserId, context.workspace.id) }
 }
 export async function saveTeam(input: { id?: string; workspaceId: string; name: string; identifier: string; description: string }) {
   const i18nText = await getTranslations();

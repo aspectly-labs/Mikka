@@ -5,9 +5,8 @@ import { headers } from '@/lib/server-runtime/headers'
 import { auditRequestContext } from '@/lib/audit/events'
 import { secretAuditHook } from '@/lib/secrets/audit'
 import type { SettingsActionResult } from '@/lib/workspace-admin/settings-action'
-import { getE2BKeyCapabilityForUser, getE2BKeyStatus, removeE2BKey, setE2BKey, type E2BKeyStatus } from '@/lib/secrets/e2b'
-import { createWorkspaceSecret, deleteWorkspaceSecret, importWorkspaceSecrets, listWorkspaceSecrets, replaceWorkspaceSecret, workspaceRole, type ImportResult, type SavedSecretView, type SecretAuditHook, type WorkspaceSecretView } from '@/lib/secrets/store'
-import type { WorkspaceRole } from '@/lib/secrets/permissions'
+import { getE2BKeyCapabilityForUser, removeE2BKey, setE2BKey, type E2BKeyStatus } from '@/lib/secrets/e2b'
+import { createWorkspaceSecret, deleteWorkspaceSecret, importWorkspaceSecrets, listCurrentWorkspaceSecrets, replaceWorkspaceSecret, type ImportResult, type SavedSecretView, type SecretAuditHook } from '@/lib/secrets/store'
 import { settingsWorkspaceAction } from '@/lib/workspace-admin/settings-action'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 import type { SecretDeliveryInput } from '@/lib/secrets/delivery'
@@ -21,8 +20,8 @@ const withActor = <T>(fn: (userId: string, workspaceId: string, audit: SecretAud
 })
 
 /** `role` lets the page offer only what the reader may do (members: repository entries, no delete). */
-export async function listSecrets(workspaceId?: string): Promise<SettingsActionResult<{ secrets: WorkspaceSecretView[]; role: WorkspaceRole }>> {
-  return withActor(async (u, w) => { const [secrets, role] = await Promise.all([listWorkspaceSecrets(u, w), workspaceRole(u, w)]); return { secrets, role } }, workspaceId)
+export async function listSecrets(workspaceId?: string) {
+  return settingsWorkspaceAction(() => listCurrentWorkspaceSecrets(workspaceId))
 }
 type ScopeInput = { type: 'workspace' } | { type: 'repository'; repository: string }
 export async function createSecret(input: { name: string; kind: 'secret' | 'env'; value: string; note?: string; scope?: ScopeInput; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedSecretView>> {
@@ -37,9 +36,6 @@ export async function importSecrets(input: { text: string; masked: boolean; scop
 }
 export async function deleteSecret(input: { id: string }, workspaceId?: string): Promise<SettingsActionResult<{ id: string }>> {
   return withFreshSession(() => withActor((u, w, audit) => deleteWorkspaceSecret(u, w, input, audit), workspaceId))
-}
-export async function getE2BKey(workspaceId?: string): Promise<SettingsActionResult<E2BKeyStatus>> {
-  return withActor((u, w) => getE2BKeyStatus(u, w), workspaceId)
 }
 export async function saveE2BKey(input: { apiKey: string }, workspaceId?: string): Promise<SettingsActionResult<E2BKeyStatus>> {
   return withFreshSession(() => withActor((u, w, audit) => setE2BKey(u, w, input, { audit }), workspaceId))

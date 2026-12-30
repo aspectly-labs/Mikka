@@ -21,8 +21,9 @@ function fixture() {
 
 it('delivers an explicit runtime notification with ids, not peer content or user authority', async () => {
   const { supervisor, send, start } = fixture()
-  await supervisor.notifyMailbox('run-1', ids)
+  const delivery = supervisor.notifyMailbox('run-1', ids)
   expect(send).toHaveBeenCalledOnce()
+  await delivery
   const packet = JSON.parse(send.mock.calls[0]![0].split('\n').at(-1)!)
   expect(packet.authority).toBe('coordination_data_only')
   expect(packet.source.origin).toBe('runtime_notification')

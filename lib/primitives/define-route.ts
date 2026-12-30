@@ -74,10 +74,6 @@ type RouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
   request: Request,
   context?: RouteHandlerContext<P>,
 ) => Promise<Response>
-type PublicRouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
-  request?: Request,
-  context?: RouteHandlerContext<P>,
-) => Promise<Response>
 
 export type WebhookVerifyResult<TWebhook = unknown> =
   | { ok: true; payload?: TWebhook }
@@ -289,8 +285,8 @@ function sanitizeParam(raw: unknown): string | undefined {
   return trimmed && SAFE_PARAM_PATTERN.test(trimmed) ? trimmed : undefined
 }
 
-function resolveRequestId(request?: Request): string {
-  const incoming = request?.headers?.get(REQUEST_ID_HEADER)?.trim()
+function resolveRequestId(request: Request): string {
+  const incoming = request.headers.get(REQUEST_ID_HEADER)?.trim()
   return incoming && REQUEST_ID_PATTERN.test(incoming) ? incoming : generateRequestId()
 }
 
@@ -717,10 +713,9 @@ function createRouteExecutor<
   handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
   sessionQuery: SessionQuery | undefined,
   deps: RouteGuardDependencies,
-): PublicRouteHandler<P> {
-  return async (maybeRequest, context) => {
-    const request = maybeRequest as Request
-    const requestId = requestLog.currentRequestId() ?? resolveRequestId(maybeRequest)
+): RouteHandler<P> {
+  return async (request, context) => {
+    const requestId = requestLog.currentRequestId() ?? resolveRequestId(request)
     let idempotencyKey: string | undefined
 
     const run = async (): Promise<Response> => {
@@ -801,19 +796,7 @@ function createRouteExecutor<
 export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
   const resolvedDeps = { ...defaultDependencies, ...deps }
 
-  function defineRoute<
-    P extends RouteHandlerParams = Record<string, string>,
-  >(
-    spec: RouteSpec<'public', 'none', P> & {
-      origin: 'any'
-      route?: undefined
-      bodySchema?: undefined
-      maxBodyBytes?: undefined
-      idempotency?: undefined
-    },
-    handler: (ctx: RouteContext<'public', 'none', P>) => Promise<Response> | Response,
-  ): PublicRouteHandler<P>
-  function defineRoute<
+  return function defineRoute<
     Auth extends RouteAuthMode,
     Workspace extends RouteWorkspacePolicy,
     P extends RouteHandlerParams = Record<string, string>,
@@ -823,18 +806,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
   >(
     spec: RouteSpec<Auth, Workspace, P, TWebhook, TBody, Idempotency>,
     handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
-  ): RouteHandler<P>
-  function defineRoute<
-    Auth extends RouteAuthMode,
-    Workspace extends RouteWorkspacePolicy,
-    P extends RouteHandlerParams = Record<string, string>,
-    TWebhook = unknown,
-    TBody = undefined,
-    Idempotency extends RouteIdempotencyPolicy | undefined = undefined,
-  >(
-    spec: RouteSpec<Auth, Workspace, P, TWebhook, TBody, Idempotency>,
-    handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
-  ): PublicRouteHandler<P> {
+  ): RouteHandler<P> {
     validateSpec(spec as AnyRouteSpec)
     const sessionQuery = spec.freshSession || spec.disableRefresh
       ? {
@@ -844,18 +816,14 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
       : undefined
 
     const execute = createRouteExecutor(spec, handler, sessionQuery, resolvedDeps)
-    const withFreshness: PublicRouteHandler<P> = spec.freshSession
+    const withFreshness: RouteHandler<P> = spec.freshSession
       ? (request, context) => withFreshSession(() => execute(request, context))
       : execute
 
-    return (
-      spec.route
-        ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>, undefined, { resolveRequestId })
-        : withFreshness
-    ) as PublicRouteHandler<P>
+    return spec.route
+      ? requestLog.withRequestLog(spec.route, withFreshness, undefined, { resolveRequestId })
+      : withFreshness
   }
-
-  return defineRoute
 }
 
 /**

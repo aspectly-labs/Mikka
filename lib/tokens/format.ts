@@ -70,9 +70,3 @@ export function checkExpiry(expiresAt: string | null | undefined, now: Date): Da
   if (at.getTime() - now.getTime() > PAT_MAX_LIFETIME_DAYS * 86_400_000) throw new RangeError('tooFar')
   return at
 }
-
-/** The bearer token in an Authorization header, when it has our shape. The scheme is case-insensitive (RFC 7235). */
-export function bearerToken(header: string | null | undefined): string | null {
-  const match = /^Bearer ([^\s]+)$/i.exec(header?.trim() ?? '')
-  return match && PAT_SHAPE.test(match[1]) ? match[1] : null
-}
