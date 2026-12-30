@@ -129,7 +129,6 @@ export function factoryWorkStatus(
     case 'failed':
       return 'blocked';
   }
-  if (flow.stage === 'handoff') return 'waiting';
   return (turn ?? (task.status === 'running' ? 'running' : null)) === 'running' ? 'working' : 'waiting';
 }
 

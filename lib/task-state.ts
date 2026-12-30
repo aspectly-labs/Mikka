@@ -36,7 +36,7 @@ export function taskGroupOf(state: TaskState): TaskGroup {
 }
 
 /** A reason from fixed run facts only; never infer status from provider prose. */
-function attemptBlockReason(run: TaskStateRun): 'blocked' | 'quota' | 'offline' | null {
+export function attemptBlockReason(run: TaskStateRun): 'blocked' | 'quota' | 'offline' | null {
   if (run.deviceOffline || run.waitingFor || run.stopReason === 'device_lost') return 'offline'
   if (run.pauseReason === 'quota_exhausted' || run.stopReason === 'quota_exhausted' || run.failureDetails?.category === 'quota' || run.failureDetails?.code === 'run_quota_exceeded') return 'quota'
   if (run.status === 'paused' && run.pauseReason !== 'human_control') return 'quota' // historical pauses predate pauseReason
