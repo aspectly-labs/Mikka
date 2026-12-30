@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { PoolClient } from 'pg'
-import { singleFlight, singleFlightJoined } from './single-flight'
+import { singleFlight } from './single-flight'
 import { withDatabaseClient } from './db/request-scope'
 
 const deferred = () => { let resolve!: (value: string) => void; const promise = new Promise<string>(done => { resolve = done }); return { promise, resolve } }
@@ -10,13 +10,12 @@ test('identical concurrent keys share one read; any differing part, or a settled
   let reads = 0
   const gate = deferred()
   const read = () => { reads++; return gate.promise }
-  const joined = singleFlightJoined()
   const same = [singleFlight(['/read', 'user-a', 'workspace-1', 'admin'], read), singleFlight(['/read', 'user-a', 'workspace-1', 'admin'], read)]
+  assert.equal(same[0], same[1])
   const other = [singleFlight(['/read', 'user-b', 'workspace-1', 'admin'], read), singleFlight(['/read', 'user-a', 'workspace-2', 'admin'], read), singleFlight(['/read', 'user-a', 'workspace-1', 'member'], read)]
   gate.resolve('value')
   assert.deepEqual(await Promise.all([...same, ...other]), Array(5).fill('value'))
   assert.equal(reads, 4, 'only the identical user, workspace and role shared')
-  assert.equal(singleFlightJoined() - joined, 1)
   await singleFlight(['/read', 'user-a', 'workspace-1', 'admin'], async () => { reads++; return 'next' })
   assert.equal(reads, 5, 'no result outlives its flight')
 })
