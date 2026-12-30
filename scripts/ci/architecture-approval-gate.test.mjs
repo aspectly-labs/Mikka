@@ -171,6 +171,14 @@ test('fails closed when major architectural changes lack ADR/Spec/Issue authorit
   assert.equal(templateOnly.ok, false)
   assert.match(templateOnly.missingReason, /ADR, Spec, or Issue/)
   assert.equal(stripHtmlComments('a <!-- #123 --> b'), 'a  b')
+
+  const retiredSpecifyRef = evaluateArchitectureApprovalGate({
+    files: [{ path: 'AGENTS.md', status: 'M' }],
+    prTitle: 'chore: edit governance',
+    prBody: 'Retires .specify/memory/constitution.md without an ADR or Issue.',
+  })
+  assert.equal(retiredSpecifyRef.requiresApproval, true)
+  assert.equal(retiredSpecifyRef.ok, false)
 })
 
 test('accepts ADR reference, Spec path, Issue ID, commit evidence, or new ADR file in PR', () => {
@@ -184,7 +192,7 @@ test('accepts ADR reference, Spec path, Issue ID, commit evidence, or new ADR fi
 
   const bySpec = evaluateArchitectureApprovalGate({
     files: [{ path: 'packages/protocol/src/version.ts', status: 'M' }],
-    prBody: 'Follows .specify/specs/001-protocol-v2/plan.md',
+    prBody: 'Spec: docs/engineering/templates/design-doc.md',
   })
   assert.equal(bySpec.ok, true)
   assert.equal(bySpec.evidence[0]?.kind, 'spec')
@@ -230,6 +238,6 @@ test('.github/CODEOWNERS protects all required L4 architecture and governance su
 
   const incomplete = validateCodeownersCoverage('/AGENTS.md @alexj11324\n', '@alexj11324')
   assert.equal(incomplete.ok, false)
-  assert.ok(incomplete.missing.includes('/.specify/'))
+  assert.ok(incomplete.missing.includes('/docs/engineering/HANDBOOK.md'))
   assert.ok(incomplete.missing.includes('/scripts/ci/'))
 })

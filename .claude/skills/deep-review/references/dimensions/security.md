@@ -46,4 +46,4 @@ Injection, authorization, tenant isolation, credential boundaries, secret hygien
 ## Not violations
 
 - Inputs strictly constrained upstream by validated schema/enum at the trust boundary (verify and cite).
-- Product-level conclusions citing a reference without private internals (e.g., *"matches Capy's behavior"*, pointing to private `mikka-hosted-ui/docs/research/`).
+- Product-level conclusions citing a reference without private competitor internals (e.g., *"matches Capy's behavior"*, with zero competitor filenames, bundle names, offsets, or source quotes).
