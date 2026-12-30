@@ -21,8 +21,7 @@ export function auditTarget(env) {
   return env.APPLICATION_SHA
 }
 
-/** A PAT is used only for GET. In particular, the sharing PATCH is never sent
- * with it, even with an invalid body: production never attempts a grant bypass. */
+/** A PAT is used only for bounded Factory reads. */
 export function patReadAllowed(path, method = 'GET') {
   return method === 'GET' && (/^\/api\/factory\/tasks\?issueId=[a-f0-9-]{36}$/.test(path)
     || /^\/api\/factory\/tasks\/[a-f0-9-]{36}$/.test(path))
@@ -30,7 +29,7 @@ export function patReadAllowed(path, method = 'GET') {
 
 export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}) {
   const report = { issues: [1597, 1600], startedAt: new Date().toISOString(), status: 'failed',
-    checks: {}, cleanup: {}, limitations: ['human MCP checks use an invalid body and cannot mutate grants',
+    checks: {}, cleanup: {}, limitations: ['human MCP checks use a read-only workspace listing',
       'browser cookie and native bearer HTTP contracts; no OS UI or OAuth-provider round trip'] }
   const client = createSessionClient(ORIGIN, fetchImpl)
   const teamJson = (path, body) => client.json(path.slice('/mikka'.length), body ? { ...post(body),
@@ -44,11 +43,10 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     report.overlaySha = version.overlaySha ?? null
   }
   const humanBoundary = async request => {
-    const response = await request('/api/integrations/mcp/shares', { method: 'PATCH',
-      headers: { 'content-type': 'application/json' }, body: '{}' })
+    check(uuid(originalWorkspaceId), 'workspace_missing')
+    const response = await request('/api/workspaces/' + originalWorkspaceId + '/mcp-servers')
     const body = await response.json()
-    // The retired share route (decision 2026-11-27-1700) still authenticates a human session, then answers 410.
-    check(response.status === 410 && body?.error === 'mcpSharingRetired', 'human_boundary_failed')
+    check(response.ok && body?.workspaceId === originalWorkspaceId && Array.isArray(body.servers), 'human_boundary_failed')
     return { httpStatus: response.status, authenticated: true, noGrantMutation: true }
   }
   try {
@@ -60,6 +58,7 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     const identity = await client.json('/api/auth/get-session?disableCookieCache=true')
     check(identity.user?.email?.toLowerCase() === email.toLowerCase(), 'identity_failed')
     report.checks.browserLogin = true
+    originalWorkspaceId = (await client.json('/api/workspace')).workspace?.id
     report.checks.browserMcpHuman = await humanBoundary(client.request)
     // Better Auth's existing bearer plugin supplies a signed human session.
     nativeToken = login.headers.get('set-auth-token')
@@ -71,7 +70,6 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     check(nativeSession.ok && nativeIdentity.user?.id === identity.user.id, 'identity_failed')
     report.checks.nativeLogin = true
     report.checks.nativeMcpHuman = await humanBoundary(native)
-    originalWorkspaceId = (await client.json('/api/workspace')).workspace?.id
     const selected = await selectTeamWorkspace({ ownerId: identity.user.id,
       onSelected: selection => { teamId = selection.workspaceId }, json: teamJson })
     report.team = selected

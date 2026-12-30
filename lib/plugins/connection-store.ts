@@ -22,25 +22,22 @@ export class McpConnectionStore {
   private async members() { return this.personal.membership ?? (await import('@/lib/workspace-db')).workspacePool }
 
   async detail(userId: string, serverId: string, workspaceId?: string): Promise<McpConnectionDetails> {
-    const candidates = workspaceId ? (await new WorkspaceMcpStore(this.personal.pool, this.personal.membership).list(userId, workspaceId)).servers : await this.personal.listMcp(userId)
-    const server = candidates.find(row => row.id === serverId)
-    if (!server) throw new PluginError('mcpNotFound', 404)
-    return this.readDetail(userId, server, workspaceId)
+    if (workspaceId) await new WorkspaceMcpStore(this.personal.pool, this.personal.membership).workspace(userId, workspaceId)
+    return this.readDetail(userId, serverId)
   }
 
-  private async readDetail(userId: string, server: { id: string; enabled: boolean; mine?: boolean }, workspaceId?: string): Promise<McpConnectionDetails> {
-    const { id: serverId, mine = true } = server
-    const { rows: [state] } = await this.personal.pool.query<{ connection_status: McpConnectionStatus; last_checked_at: Date | null; check_failure: string | null }>(
-      'SELECT connection_status,last_checked_at,check_failure FROM personal_mcp_servers WHERE id=$1', [serverId])
+  private async readDetail(userId: string, serverId: string): Promise<McpConnectionDetails> {
+    const { rows: [state] } = await this.personal.pool.query<{ enabled: boolean; connection_status: McpConnectionStatus; last_checked_at: Date | null; check_failure: string | null }>(
+      'SELECT enabled,connection_status,last_checked_at,check_failure FROM personal_mcp_servers WHERE id=$1 AND user_id=$2', [serverId, userId])
     if (!state) throw new PluginError('mcpNotFound', 404)
     const { rows: tools } = await this.personal.pool.query<McpToolView>(`SELECT tool_name AS name,enabled,description,available FROM mcp_server_tools
-      WHERE server_id=$1 AND ($2::boolean OR (enabled AND available)) ORDER BY tool_name`, [serverId, mine])
+      WHERE server_id=$1 ORDER BY tool_name`, [serverId])
     const { rows: environments } = await this.personal.pool.query<{ environment_id: string }>(`SELECT environment_id FROM mcp_server_environments
-      WHERE server_id=$1 AND ($2::boolean OR workspace_id=$3) ORDER BY environment_id`, [serverId, mine, workspaceId ?? null])
-    const { rows: [deviceCheck] } = mine ? await this.personal.pool.query<{ id: string; device_id: string; expires_at: Date }>(`SELECT id,device_id,expires_at FROM mcp_device_checks WHERE server_id=$1 AND completed_at IS NULL ORDER BY created_at DESC LIMIT 1`, [serverId]) : { rows: [] }
+      WHERE server_id=$1 ORDER BY environment_id`, [serverId])
+    const { rows: [deviceCheck] } = await this.personal.pool.query<{ id: string; device_id: string; expires_at: Date }>(`SELECT id,device_id,expires_at FROM mcp_device_checks WHERE server_id=$1 AND completed_at IS NULL ORDER BY created_at DESC LIMIT 1`, [serverId])
     const expired = deviceCheck && deviceCheck.expires_at.getTime() <= Date.now()
-    return { id: serverId, status: server.enabled ? expired ? 'check_failed' : state.connection_status : 'disabled', lastCheckedAt: state.last_checked_at?.toISOString() ?? null,
-      failureReason: expired ? 'deviceCheckExpired' : state.check_failure, authorizationUrl: mine ? await this.oauth.authorizationUrl(userId, serverId) : null,
+    return { id: serverId, status: state.enabled ? expired ? 'check_failed' : state.connection_status : 'disabled', lastCheckedAt: state.last_checked_at?.toISOString() ?? null,
+      failureReason: expired ? 'deviceCheckExpired' : state.check_failure, authorizationUrl: await this.oauth.authorizationUrl(userId, serverId),
       tools, environmentIds: environments.map(row => row.environment_id), deviceCheck: deviceCheck ? { id: deviceCheck.id, deviceId: deviceCheck.device_id,
         expiresAt: deviceCheck.expires_at.toISOString(), status: deviceCheck.expires_at.getTime() > Date.now() ? 'pending' : 'expired' } : null }
   }
@@ -55,22 +52,20 @@ export class McpConnectionStore {
     const ids = servers.map(server => server.id)
     const { rows: bindings } = await this.personal.pool.query<{ server_id: string; workspace_id: string; environment_id: string }>(
       'SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [ids])
-    const ownedIds = servers.filter(server => !('mine' in server) || server.mine).map(server => server.id)
     const { rows: toolRows } = await this.personal.pool.query<{ server_id: string; name: string }>(
       `SELECT server_id,tool_name AS name FROM mcp_server_tools
-      WHERE server_id=ANY($1::uuid[]) AND (server_id=ANY($2::uuid[]) OR (enabled AND available))`, [ids, ownedIds])
+      WHERE server_id=ANY($1::uuid[])`, [ids])
     const candidates = servers.filter(server => {
       const scoped = bindings.filter(binding => binding.server_id === server.id)
-      // A connection bound only to other workspaces cannot run here, even though a teammate's
-      // detail hides those bindings and so shows an empty, apparently unrestricted list.
+      // A connection bound only to other workspaces cannot run here.
       if (scoped.length && options.workspaceId && !scoped.some(binding => binding.workspace_id === options.workspaceId)) return false
       const visible = scoped.filter(binding => !options.workspaceId || binding.workspace_id === options.workspaceId)
       if (options.environmentId && visible.length && !visible.some(binding => binding.environment_id === options.environmentId)) return false
       const tools = toolRows.filter(tool => tool.server_id === server.id)
       return !query || [server.name, server.url ?? '', ...tools.map(tool => tool.name)].some(value => value.toLowerCase().includes(query))
     })
-    const matched = await Promise.all(candidates.map(async server => ({ ...server, ...await this.readDetail(userId, server, options.workspaceId) })))
-    return { ...(page ? { workspaceId: page.workspaceId, workspaceKind: page.workspaceKind, canShare: page.canShare } : {}), servers: matched, count: matched.length }
+    const matched = await Promise.all(candidates.map(async server => ({ ...server, ...await this.readDetail(userId, server.id) })))
+    return { ...(page ? { workspaceId: page.workspaceId, workspaceKind: page.workspaceKind } : {}), servers: matched, count: matched.length }
   }
 
   /** Owner-only changes that invalidate frozen references (the revision bump fails runs admitted

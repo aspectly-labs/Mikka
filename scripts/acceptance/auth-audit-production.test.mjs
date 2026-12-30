@@ -61,9 +61,9 @@ function fixture({ leak = false, mixed = false, strictScope = false, missingPers
     if (headers.has('authorization')) assert.equal(headers.has('cookie'), false)
     if (path === '/api/auth/sign-out') { loggedOut = true; return ok({ success: true }) }
     if (path === '/api/auth/get-session') return ok({ user: { id: owner, email: credentials.SMOKE_OWNER_EMAIL } })
-    if (path === '/api/integrations/mcp/shares') {
-      assert.equal(method, 'PATCH'); assert.deepEqual(body, {})
-      return ok({ error: 'mcpSharingRetired' }, 410)
+    if (path === '/api/workspaces/' + personal + '/mcp-servers') {
+      assert.equal(method, 'GET'); assert.equal(body, undefined)
+      return ok({ workspaceId: personal, servers: [] })
     }
     if (path === '/api/workspace') {
       const chosen = url.searchParams.get('workspace') ?? workspace
