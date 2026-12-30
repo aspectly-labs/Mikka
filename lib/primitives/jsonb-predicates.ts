@@ -150,26 +150,9 @@ export function jsonbFlagIsTrueSql(expr: string, key: string): string {
   return `COALESCE(${wrapSqlExpr(expr)}->${formatSegmentSql(assertValidKey(key))}, 'false'::jsonb) = 'true'::jsonb`
 }
 
-/** Raw SQL equivalent of `jsonbFlagIsNotTrue`. */
-export function jsonbFlagIsNotTrueSql(expr: string, key: string): string {
-  return `COALESCE(${wrapSqlExpr(expr)}->${formatSegmentSql(assertValidKey(key))}, 'false'::jsonb) IS DISTINCT FROM 'true'::jsonb`
-}
-
 /** Raw SQL equivalent of `jsonbFlagIsNotFalse`. */
 export function jsonbFlagIsNotFalseSql(expr: string, key: string): string {
   return `COALESCE(${wrapSqlExpr(expr)}->${formatSegmentSql(assertValidKey(key))}, 'true'::jsonb) IS DISTINCT FROM 'false'::jsonb`
-}
-
-/** Raw SQL equivalent of `jsonbSafeBool`. */
-export function jsonbSafeBoolSql(expr: string, key: string): string {
-  const target = wrapSqlExpr(expr)
-  const k = formatSegmentSql(assertValidKey(key))
-  return `CASE WHEN ${target}->${k} = 'true'::jsonb THEN true WHEN ${target}->${k} = 'false'::jsonb THEN false ELSE NULL END`
-}
-
-/** Raw SQL equivalent of `jsonbUnsetOrFalse`. */
-export function jsonbUnsetOrFalseSql(expr: string, key: string): string {
-  return `COALESCE(${wrapSqlExpr(expr)}->${formatSegmentSql(assertValidKey(key))}, 'null'::jsonb) IN ('null'::jsonb, 'false'::jsonb, '""'::jsonb)`
 }
 
 /** Raw SQL equivalent of `jsonbText`. */
