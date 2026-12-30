@@ -1,3 +1,4 @@
+import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { workspaceMutationKinds, workspaceReceiptGrace } from './git/ops'
 import type { WorkspaceQuery } from './identity'
 
@@ -14,13 +15,13 @@ export async function cleanupWorkspaceEphemera(database: WorkspaceQuery) {
   ), expired_writes AS (
     UPDATE coding_workspace_git_operations op SET state='failed',receipt='{"ok":false,"code":"workspace_request_expired"}',
       payload=NULL,"updatedAt"=now() FROM uncertain q
-    WHERE q.request->>'kind'<>'git_undo' AND op."operationId"=(q.request->>'operationId')::uuid AND op.state='delivering'
+    WHERE q.request->>'kind'<>'git_undo' AND op."operationId"=${jsonbSafeUuidSql('q.request', 'operationId')} AND op.state='delivering'
       AND (op."ownerId",op."workspaceId",op."runId",op."repoId")=(q."ownerId",q."workspaceId",q."runId",q."repoId")
   ), expired_undo AS (
     UPDATE coding_workspace_git_operations op SET "undoClaimedAt"=NULL,"undoFiles"=NULL,"undoMaskPolicy"=NULL,
       "undoAvailable"=false,"undoReason"='none',"updatedAt"=now(),
       "undoReceipt"=jsonb_build_object('ok',false,'code','workspace_request_expired','operationId',q.request->>'operationId')
-    FROM uncertain q WHERE q.request->>'kind'='git_undo' AND op."operationId"=(q.request->>'undoOf')::uuid
+    FROM uncertain q WHERE q.request->>'kind'='git_undo' AND op."operationId"=${jsonbSafeUuidSql('q.request', 'undoOf')}
       AND op.state='applied' AND op."undoClaimedAt" IS NOT NULL
       AND (op."ownerId",op."workspaceId",op."runId",op."repoId")=(q."ownerId",q."workspaceId",q."runId",q."repoId")
   ) SELECT count(*)::int AS count FROM removed`, [workspaceMutationKinds])
