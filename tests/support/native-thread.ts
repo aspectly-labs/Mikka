@@ -61,7 +61,7 @@ async function admissionReceipt(database: typeof pool | PoolClient, userId: stri
   return { threadId: prior.threadId, duplicate: true as const }
 }
 
-/** Seed a historical native-only conversation through the actual queue and Factory admission. */
+/** Seed a worker using a real Foreman grant and the native queue. */
 export async function seedNativeThread(reader: { id: string }, workspaceId: string, input: StartThreadInput) {
   const parsed = startThreadInput.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -105,11 +105,16 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
     const thread = await createThread(tx, {
       workspaceId, ownerId: userId, botId: params.botId, environmentId: params.environmentId,
     })
-    const { runId } = await queueStandaloneDevice(client, { ...params, threadId: thread.id })
+    const { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } = await import('../../lib/factory/foreman')
+    const scope = { threadId: thread.id, ownerId: userId, workspaceId, botId: params.botId }
+    const { attemptId } = await admitForemanTurn(client, scope, crypto.randomUUID())
+    await authorizeForemanDelegation(client, scope, attemptId, { outcome: 'deliverable', needsSpec: false })
+    await settleForemanTurn(client, scope, attemptId, 'execution')
+    const { runId } = await queueStandaloneDevice(client, { ...params, threadId: thread.id, foremanAttemptId: attemptId })
     await tx.update(agentRuns).set({ dispatchKey: key, dispatchFingerprint: fingerprint }).where(and(
       eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.threadId, thread.id),
     ))
-    await admitDirectTurn(client, runId, userId, workspaceId)
+    await admitDirectTurn(client, runId, userId, workspaceId, attemptId)
     return { threadId: thread.id, runId, duplicate: false as const }
   }))
   if (!result.duplicate) await wakeThreadExecution(userId, workspaceId, result.runId, machine.deviceId)
