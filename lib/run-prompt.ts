@@ -53,9 +53,4 @@ export function runPromptParts(
   return { prompt, taskLength: Math.min(codePoints(task.join('\n\n')), codePoints(prompt)) }
 }
 
-/** The issue, optional run note and the executing agent's standing role. */
-export function runPrompt(title: string, body: string, instructions: string, note?: string): string {
-  return runPromptParts(title, body, instructions, note).prompt
-}
-
 function codePoints(text: string) { let n = 0; for (const _ of text) n++; return n }
