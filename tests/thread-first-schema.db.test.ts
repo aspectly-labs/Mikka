@@ -643,4 +643,44 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
     assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 4, threadsCreated: 1, runsLinked: 1 })
     await assertChain([root], workspaceId, null, null)
   })
+
+  await t.test('a Run finishing between link staging and UPDATE rolls back and succeeds with fresh updated_at on retry', async () => {
+    const root = await seedRun(app, { userId, agentId, workspaceId, botId })
+    const child = await seedRun(app, { userId, agentId, workspaceId, continuesRunId: root })
+    const finishedAt = new Date(Date.now() + 60_000)
+    let raced = false
+    const racingApp = {
+      query: app.query.bind(app),
+      connect: async () => {
+        const client = await app.connect()
+        const query = client.query.bind(client)
+        return Object.assign(Object.create(client), {
+          query: async (sql: string, values?: unknown[]) => {
+            if (!raced && typeof sql === 'string' && sql.includes('UPDATE agent_runs target')) {
+              raced = true
+              await app.query('UPDATE agent_runs SET "finishedAt"=$2 WHERE id=$1', [child, finishedAt])
+            }
+            return query(sql, values)
+          },
+          release: (destroy?: boolean) => client.release(destroy),
+        })
+      },
+    }
+
+    await assert.rejects(
+      backfillRunThreads(racingApp, { workspaceId, workspace }),
+      (error: unknown) => error instanceof Error && (error.cause as Error | undefined)?.message === 'runThreadLinkCountMismatch',
+    )
+    assert.equal(raced, true)
+    await assertUnlinked([root, child])
+    const { rowCount: leftoverTemp } = await app.query("SELECT 1 FROM pg_class WHERE relname = 'backfill_links'")
+    assert.equal(leftoverTemp, 0)
+
+    const retried = await backfillRunThreads(app, { workspaceId, workspace })
+    assert.deepEqual(retried, { threadsCreated: 1, runsLinked: 2 })
+    await assertChain([root, child], workspaceId, botId, sharedEnv)
+    const { rows: [thread] } = await app.query('SELECT updated_at FROM threads WHERE id=$1', [root])
+    assert.equal(new Date(thread.updated_at).toISOString(), finishedAt.toISOString())
+    assert.deepEqual(await backfillRunThreads(app, { workspaceId, workspace }), { threadsCreated: 0, runsLinked: 0 })
+  })
 })

@@ -307,7 +307,7 @@ export async function backfillRunThreads(application, { workspaceId = null, work
     }
     params.push(standaloneBots.size ? await standaloneVersions(client, workspaceClient, standaloneBots) : {})
 
-    await client.query('CREATE TEMP TABLE backfill_links (run_id uuid, thread_id uuid) ON COMMIT DROP')
+    await client.query('CREATE TEMP TABLE backfill_links (run_id uuid, thread_id uuid, run_xmin xid) ON COMMIT DROP')
     const { rows: [result] } = await client.query(`
       ${chainCte},
       chain_activity AS (
@@ -345,9 +345,10 @@ export async function backfillRunThreads(application, { workspaceId = null, work
         RETURNING id
       ),
       staged AS (
-        INSERT INTO pg_temp.backfill_links (run_id, thread_id)
-        SELECT res.run_id, COALESCE(root.thread_id, root.id)
+        INSERT INTO pg_temp.backfill_links (run_id, thread_id, run_xmin)
+        SELECT res.run_id, COALESCE(root.thread_id, root.id), r.xmin
         FROM resolved res
+        JOIN agent_runs r ON r.id = res.run_id
         JOIN agent_runs root ON root.id = res.root_id
         RETURNING run_id
       )
@@ -364,8 +365,9 @@ export async function backfillRunThreads(application, { workspaceId = null, work
       FROM pg_temp.backfill_links links
       WHERE target.id = links.run_id
         AND target.thread_id IS NULL
+        AND target.xmin = links.run_xmin
     `)
-    // Roll back the new Threads if a staged Run was deleted or linked concurrently.
+    // Roll back the new Threads if a staged Run was modified, deleted, or linked concurrently.
     if (runsLinked !== result.planned) throw new Error('runThreadLinkCountMismatch')
 
     await client.query('COMMIT')
