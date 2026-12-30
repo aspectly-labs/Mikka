@@ -132,13 +132,14 @@ try {
     const access = await backfillProjectResourceAccess(application, workspace)
     console.log(`migrate: project ACL registered=${access.registered} quarantined=${access.quarantined} tasksBound=${access.tasksBound}`)
   }
+  const heldBotIds = new Set()
   if (application && workspace && files.includes('20261120044916_bot_settings.sql')) {
     const { backfillBotEnvironments } = await import('./bot-environment-backfill.mjs')
-    const moved = await backfillBotEnvironments(application, workspace)
+    const moved = await backfillBotEnvironments(application, workspace, { heldBotIds })
     console.log(`migrate: bot environments bound=${moved.bound} created=${moved.created} skipped=${moved.skipped}`)
   }
   if (application && files.includes('20261206190808_thread_first_additive_schema.sql')) {
-    const result = await backfillRunThreads(application)
+    const result = await backfillRunThreads(application, { heldBotIds })
     console.log(`migrate: thread-first backfill threadsCreated=${result.threadsCreated} runsLinked=${result.runsLinked}`)
   }
 } finally { await Promise.all(states.map(({ pool }) => pool.end())) }
