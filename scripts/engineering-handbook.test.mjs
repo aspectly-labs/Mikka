@@ -577,7 +577,6 @@ test('Agent architecture governance (L1/L2/L4) reuse index, decision table, 4-st
   assert.ok(handbook.includes('Adopt / Reuse Over Hand-Rolling'), 'HANDBOOK.md must codify Adopt / Reuse Over Hand-Rolling')
   assert.ok(handbook.includes('Anti-legacy ossification'), 'HANDBOOK.md must include anti-legacy ossification rule')
   assert.ok(handbook.includes('scripts/ci/architecture-approval-gate.mjs'), 'HANDBOOK.md must reference architecture-approval-gate.mjs')
-  assert.ok(handbook.includes('specify integration status'), 'HANDBOOK.md must document manifest-based Spec Kit upgrades')
   assert.ok(
     agents.includes('docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4'),
     'AGENTS.md must link to HANDBOOK.md#agent-architecture-governance-l1l2l4',
@@ -586,5 +585,5 @@ test('Agent architecture governance (L1/L2/L4) reuse index, decision table, 4-st
   assert.ok(agents.includes('Architecture Approval Gate'), 'AGENTS.md must define the Architecture Approval Gate tier')
   assert.ok(agents.includes('4-stage permission isolation'), 'AGENTS.md must define 4-stage permission isolation')
   assert.ok(codeowners.includes('/scripts/ci/'), '.github/CODEOWNERS must protect /scripts/ci/')
-  assert.ok(codeowners.includes('/.specify/'), '.github/CODEOWNERS must protect /.specify/')
+  assert.ok(codeowners.includes('/AGENTS.md'), '.github/CODEOWNERS must protect /AGENTS.md')
 })

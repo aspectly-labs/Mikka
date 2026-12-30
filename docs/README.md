@@ -132,8 +132,7 @@ do not rewrite shared history to reduce size.
 Dated audits and screenshot snapshots are not a second source of operating instructions. Consult live code, accepted current rules and the active release owner first; use Git history only when investigating old evidence.
 
 Use [`update-docs`](../.claude/skills/update-docs/SKILL.md) to discover affected
-pages and [`technical-documentation`](../.claude/skills/technical-documentation/SKILL.md)
-to verify facts and improve writing. Use
+pages and verify facts against code. Use
 [`writing-for-agents`](../.claude/skills/writing-for-agents/SKILL.md) for Agent
 instructions. Sources, pinned revisions and licenses are listed in the
 [project skill registry](../.claude/skills/README.md).

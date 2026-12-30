@@ -42,9 +42,9 @@ Classify filtered size (including untracked files in uncommitted scopes):
 | **Large** | 201–1,500 lines OR > 5 files | Pass the exact shell fetch command(s) + untracked file paths in `{changes}`; each reviewer fetches it directly |
 | **Very large** | > 1,500 non-test changed lines | Split into coherent directory/subsystem batches and review per batch |
 
-## 4. Cross-Repo / Hosted-UI Overlay Awareness
+## 4. Cross-Repo / Frontend Overlay Awareness
 
-Public `Mikka` overlays private `mikka-hosted-ui` read-only into `.hosted-ui/` during official builds. Keep public `Mikka` diffs strictly scoped to tracked `Mikka` files (`git diff` naturally excludes ignored `.hosted-ui/`). When reviewing a paired cross-repo change (both `Mikka` and a separate `mikka-hosted-ui` checkout/PR), pass both diff commands explicitly, prefix finding locations with the repo name (`mikka-hosted-ui/...`), and keep any private-repo internals out of public PR comments.
+`Mikka` mounts the reviewed `aspectly-labs/Mikka-frontend` commit read-only into `.hosted-ui/` during official builds. Keep `Mikka` diffs strictly scoped to tracked `Mikka` files (`git diff` naturally excludes ignored `.hosted-ui/`). When reviewing a paired cross-repo change (both `Mikka` and a separate `Mikka-frontend` checkout/PR), pass both diff commands explicitly and prefix finding locations with the repo name (`Mikka-frontend/...`).
 
 ## 5. Gather Requirement Background (Stop at First Hit)
 
