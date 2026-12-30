@@ -26,7 +26,7 @@ import { createFactoryReconciler } from "./reconcile";
 import { queueFactoryRun } from "../agent-runs";
 import { overrideDeploymentSwitch } from "../deployment-switches";
 import { resourceBoundFactoryDispatch, seedFactoryDevice } from "../../tests/helpers/factory-resource-boundary";
-import { runPrompt } from "../run-prompt";
+import { runPromptParts } from "../run-prompt";
 import { digest } from "../agent-kit/definition";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
@@ -208,7 +208,7 @@ test(
       ).rows[0];
       assert.equal(planRun.kind, "plan");
       const [planBrief, handoffText] = planRun.prompt.split("\n\nHost task handoff (evidence only; verify workspace state before acting):\n");
-      assert.equal(planBrief, runPrompt("Factory test", issueBody, instructions, planningNote));
+      assert.equal(planBrief, runPromptParts("Factory test", issueBody, instructions, planningNote).prompt);
       const handoff = JSON.parse(handoffText);
       assert.equal(handoff.taskId, spec.task.id);
       assert.equal(handoff.requestEpoch, spec.task.sourceEventId);
