@@ -23,13 +23,12 @@ before(async () => {
     return audit
   } } })
   mock.module('@/lib/secrets/e2b', { namedExports: {
-    getE2BKeyStatus: async () => ({ configured: true, byoEnabled: true }),
-    getE2BKeyCapabilityForUser: async () => ({ configured: true, byoEnabled: true, canEdit: true }),
+    getE2BKeyCapabilityForUser: async (...args: unknown[]) => { calls.push(['capability', ...args]); return { configured: true, byoEnabled: true, canEdit: true } },
     setE2BKey: async (...args: unknown[]) => { calls.push(['set', ...args]); return { configured: true } },
     removeE2BKey: async (...args: unknown[]) => { calls.push(['remove', ...args]); return { removed: true } },
   } })
   const unused = async () => { throw new Error('unrelated secret action') }
-  mock.module('@/lib/secrets/store', { namedExports: { createWorkspaceSecret: unused, deleteWorkspaceSecret: unused, importWorkspaceSecrets: unused, listWorkspaceSecrets: unused, replaceWorkspaceSecret: unused, workspaceRole: unused } })
+  mock.module('@/lib/secrets/store', { namedExports: { createWorkspaceSecret: unused, deleteWorkspaceSecret: unused, importWorkspaceSecrets: unused, listCurrentWorkspaceSecrets: unused, replaceWorkspaceSecret: unused } })
   actions = await import('../app/actions/workspace-secrets')
 })
 
@@ -54,12 +53,13 @@ test('saving and deleting an E2B key pass the authenticated actor’s transactio
 
 test('E2B actions authorize the page workspace and reject a foreign workspace before storage', async () => {
   requested.length = 0
-  await actions.getE2BKey('page-workspace')
+  calls.length = 0
+  assert.deepEqual(await actions.getE2BKeyCapability('page-workspace'), { configured: true, byoEnabled: true, canEdit: true })
+  assert.deepEqual(calls, [['capability', actor.userId, actor.workspaceId]])
   await actions.saveE2BKey({ apiKey: 'synthetic-e2b-key' }, 'page-workspace')
   await actions.deleteE2BKey('page-workspace')
-  assert.deepEqual(await actions.getE2BKeyCapability('page-workspace'), { configured: true, byoEnabled: true, canEdit: true })
-  assert.deepEqual(requested, Array(4).fill('page-workspace'))
-  for (const work of [() => actions.getE2BKey('foreign-workspace'), () => actions.saveE2BKey({ apiKey: 'synthetic-e2b-key' }, 'foreign-workspace'), () => actions.deleteE2BKey('foreign-workspace'), () => actions.getE2BKeyCapability('foreign-workspace')]) {
+  assert.deepEqual(requested, Array(3).fill('page-workspace'))
+  for (const work of [() => actions.saveE2BKey({ apiKey: 'synthetic-e2b-key' }, 'foreign-workspace'), () => actions.deleteE2BKey('foreign-workspace'), () => actions.getE2BKeyCapability('foreign-workspace')]) {
     calls.length = 0
     await assert.rejects(work(), /workspaceAccessDenied/)
     assert.deepEqual(calls, [])

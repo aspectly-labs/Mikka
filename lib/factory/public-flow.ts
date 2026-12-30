@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { ReviewVerdict } from '@mikka/protocol/run';
 import type { FactoryTask } from './store';
 import { factoryOutcome, type FactoryOutcome } from './contract';
-import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
+import type { UserWorkStatus } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
 // These fragments operate on the same latest, reader- and tenant-bound Factory
@@ -56,10 +56,11 @@ function isHandoffStage(stage: FactoryTask['stage']): stage is typeof FACTORY_HA
   return FACTORY_HANDOFF_STAGES.some(value => value === stage)
 }
 
-export function publicFactoryStage(stage: FactoryTask['stage'], status: FactoryTask['status'], merged: boolean): FactoryPublicStage {
+export function publicFactoryStage(stage: FactoryTask['stage'], status: FactoryTask['status'], completed: boolean, outcome?: FactoryOutcome): FactoryPublicStage {
   if (status === 'cancelled' || status === 'revoked') return 'cancelled';
-  if (merged) return 'completed';
-  return stage === 'clarify' ? 'triage' : stage === 'execute' || stage === 'verify' ? 'implement' :
+  if (completed) return 'completed';
+  if (stage === 'clarify' || (stage === 'execute' && outcome === 'answer')) return 'triage';
+  return stage === 'execute' || stage === 'verify' ? 'implement' :
     isHandoffStage(stage) ? 'handoff' : stage;
 }
 const iso = (value: Date | string) => new Date(value).toISOString();
@@ -78,16 +79,17 @@ export function factoryWorkStatus(
   task: Pick<FactoryTask, 'stage' | 'status'>,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
 ): UserWorkStatus {
-  const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
-  const run: UserWorkStatusRun | null = terminal
-    ? null
-    : task.status === 'running'
-      ? { status: 'running', outcome: null }
-      : task.status === 'pending'
-        ? { status: 'queued', outcome: null }
-        : null;
-  const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
-  return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
+  if (flow.stage === 'completed' || flow.stage === 'cancelled') return 'done';
+  switch (flow.needsYou?.kind) {
+    case 'question':
+    case 'spec_review':
+    case 'pr_review':
+      return 'needs_you';
+    case 'blocked':
+    case 'failed':
+      return 'blocked';
+  }
+  return task.status === 'running' ? 'working' : 'waiting';
 }
 
 /** Full detail and batched summaries use the same task state and attention rules. */
@@ -95,9 +97,9 @@ export function publicFactoryState(
   task: Pick<FactoryTask, 'stage' | 'status'> & { route?: unknown },
   evidence: FlowStateEvidence = {},
 ): Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'> {
-  const outcome = evidence.outcome ?? (task.route !== undefined ? factoryOutcome(task) : undefined);
+  const outcome = evidence.outcome ?? factoryOutcome(task);
   const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' && task.stage === 'execute'));
-  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true || answered);
+  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true || answered, outcome);
   let needsYou: FactoryNeedsYou | undefined;
   const since = iso(evidence.finishedAt ?? evidence.createdAt ?? new Date());
   if (stage !== 'cancelled' && stage !== 'completed') {
@@ -135,6 +137,13 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
 
 /** Caller has performed the canonical owner/Bot/source/issue check. No report, transcript or run prompt is read. */
 export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: FactoryTask): Promise<FactoryFlowView> {
+  const identity = { version: 2 as const, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision };
+  // An answer ends at triage. No earlier review, publication or candidate belongs to this turn.
+  if (factoryOutcome(task) === 'answer') {
+    const [state] = (await readFactoryFlowStates(tx, [task])).values();
+    return { ...identity, ...state, stages: state.stage === 'triage' ? ['triage'] : ['triage', state.stage],
+      review: null, acceptance: null, pullRequest: null };
+  }
   const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",
     q."updatedAt" AS "questionSince", report."artifactId",report."candidateId" AS "reportCandidateId",report."runId" AS "reportRunId",report.counts,report.media,report_version.version AS "latestVersion",
     review."candidateId" AS "reviewCandidateId",review.output->'completion'->>'reviewVerdict' AS verdict,
@@ -164,7 +173,7 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   if (!stages.includes(stage)) stages.push(stage);
   const verdict = ['passed','changes_requested','needs_judgment'].includes(row?.verdict) ? row.verdict as ReviewVerdict : null;
   const summary = publicReviewSummary(row?.reviewPublication, row?.publicationBranch);
-  return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state, stages,
+  return { ...identity, ...state, stages,
     review: row?.reviewCandidateId || summary ? { verdict, candidateId: row?.reviewCandidateId ?? null, currentCandidateReviewed: Boolean(row?.reviewCandidateId && row.reviewCandidateId === task.candidateId), summary } : null,
     acceptance: row?.artifactId && row.latestVersion ? { artifactId: row.artifactId, version: row.latestVersion, runId: row.reportRunId,
       candidateId: row.reportCandidateId, counts: row.counts, media: row.media } : null,

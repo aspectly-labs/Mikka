@@ -28,7 +28,6 @@ import {
   type RunLocation,
   type StoredEntry,
 } from './model-order-plan'
-import { subscriptionCapabilityReader } from './model-capabilities-server'
 import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
 export {
@@ -232,7 +231,7 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
 export function orderView(query: Query, scope: OrderScope, readDevices: (() => Promise<PoolDevice[]>) | undefined, projection: 'context'): Promise<OrderContextView>
 export async function orderView(query: Query, scope: OrderScope, readDevices: () => Promise<PoolDevice[]> = () => poolDevices(query, scope.ownerId), projection?: 'context'): Promise<OrderView | OrderContextView> {
-  const candidates = await orderCandidates(query, scope)
+  const candidates = await orderCandidates(query, scope, { includeSubscriptionCapabilities: projection !== 'context' })
   const order = await readOrder(query, scope, candidates)
   const states = await credentialStates(query, scope, order.entries, candidates, Date.now(), { probe: false, display: true })
   const devices = await readDevices()
@@ -255,12 +254,9 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const cloudModels = Object.fromEntries(order.entries.map(entry => [entry.id, cloudModelSupport(entry)]))
   const plan = planDispatch({ entries: runnable, harness: viewHarness, location: order.location, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] })
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
-  const subscription = projection !== 'context' ? await subscriptionCapabilityReader(query,
-    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])) : undefined
   const menuCandidates = candidates.map(candidate => {
-    const { capabilities: keyCapabilities, keyOwnerId, ...listed } = candidate
-    const capabilities = projection === 'context' ? undefined : candidate.source.kind === 'subscription'
-      ? subscription?.(candidate.source.connectionId, candidate.provider, candidate.model) : keyCapabilities
+    const { capabilities: routeCapabilities, keyOwnerId, ...listed } = candidate
+    const capabilities = projection === 'context' ? undefined : routeCapabilities
     return {
       ...listed,
       credentialOwnerId: keyOwnerId ?? scope.ownerId,

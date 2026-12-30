@@ -3,17 +3,13 @@ import test from 'node:test'
 import { DEFAULT_POSTHOG_API_HOST } from '../public-env.mjs'
 import {
   DEFAULT_LOCAL_APP_ORIGIN,
-  DEFAULT_LOCAL_DEV_ORIGIN,
   DEFAULT_LOCAL_EVE_ORIGIN,
   INTERNAL_PRODUCT_ORIGIN,
   isLoopbackHost,
-  isLoopbackHttpOrigin,
   loopbackUrl,
   resolveEveProxyOrigin,
   resolveEveServerEndpoint,
   resolveInternalProductOrigin,
-  resolveLocalAppOrigin,
-  resolveLocalDevOrigin,
   syntheticLocalRequest,
 } from './hosts'
 import {
@@ -117,14 +113,10 @@ test('hosts boundary validates loopback checks and resolves local/internal origi
   }
   assert.equal(isLoopbackHost('example.com'), false)
 
-  assert.equal(isLoopbackHttpOrigin('http://127.0.0.1:3000'), true)
-  assert.equal(isLoopbackHttpOrigin('http://localhost:3000'), true)
-  assert.equal(isLoopbackHttpOrigin('https://127.0.0.1:3000'), false)
-  assert.equal(isLoopbackHttpOrigin('http://example.com:3000'), false)
-
-  assert.equal(resolveLocalAppOrigin({}), DEFAULT_LOCAL_APP_ORIGIN)
-  assert.equal(resolveLocalAppOrigin({ MIKKA_APP_ORIGIN: 'https://mikka.example.com/path' }), 'https://mikka.example.com')
-  assert.equal(resolveLocalDevOrigin({}), DEFAULT_LOCAL_DEV_ORIGIN)
+  const origins = { MIKKA_APP_ORIGIN: ' https://app.example.com ', BETTER_AUTH_URL: ' https://auth.example.com ' }
+  assert.equal(resolveInternalProductOrigin(false, origins), 'https://app.example.com')
+  assert.equal(resolveInternalProductOrigin(false, { ...origins, MIKKA_APP_ORIGIN: ' ' }), 'https://auth.example.com')
+  assert.equal(resolveInternalProductOrigin(true, origins), INTERNAL_PRODUCT_ORIGIN)
   assert.equal(resolveInternalProductOrigin(true, {}), INTERNAL_PRODUCT_ORIGIN)
   assert.equal(resolveInternalProductOrigin(false, {}), DEFAULT_LOCAL_APP_ORIGIN)
   assert.equal(resolveEveProxyOrigin({}), DEFAULT_LOCAL_EVE_ORIGIN)

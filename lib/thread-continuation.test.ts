@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { continuationFollowUp, continuationNote } from './thread-continuation'
 import { decideNewThread, NEW_THREAD_THRESHOLD } from './thread-switch'
-import { runPrompt } from './run-prompt'
+import { runPromptParts } from './run-prompt'
 
 const failed = { status: 'failed', stopReason: 'error', error: 'tests failed', summary: 'Added the parser; two tests fail.', lastReply: 'Two tests still fail.' }
 
@@ -14,9 +14,9 @@ test('a thread\'s next run carries the note and how the thread last ended; a res
   assert.match(note, /Summary: Added the parser; two tests fail\./)
   assert.match(note, /do not repeat a push/)
   assert.match(continuationNote(undefined, { ...failed, summary: null, error: null, lastReply: null }), /What to do now: continue the task\./)
-  const prompt = runPrompt('Parser', 'Write the parser.', '', note)
+  const prompt = runPromptParts('Parser', 'Write the parser.', '', note).prompt
   assert.equal(continuationFollowUp(prompt), note)
-  assert.equal(continuationFollowUp(runPrompt('Parser', 'Write the parser.', '', 'plain note')), null)
+  assert.equal(continuationFollowUp(runPromptParts('Parser', 'Write the parser.', '', 'plain note').prompt), null)
 })
 
 test('only a confident Decision API judgment of an explicit request starts a new thread', async () => {

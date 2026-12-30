@@ -131,7 +131,7 @@ export class MemoryServer {
         const run = this.runs.get(runId)
         if (run) run.completion ??= completion
       },
-      fetchCommands: async (deviceId, _, { skipRuns = [] } = {}) => {
+      fetchCommands: async (deviceId, { skipRuns = [] } = {}) => {
         this.check()
         const active = (id: string) => {
           const run = this.runs.get(id)
@@ -141,7 +141,7 @@ export class MemoryServer {
         for (const [messageId, { runId, text, deliveredAt }] of this.inputs) {
           if (!deliveredAt && active(runId) && !this.stops.has(runId)) commands.push({ kind: 'input', runId, messageId, text })
         }
-        return commands
+        return { commands }
       },
       ackCommands: async (_, delivered) => {
         this.check()

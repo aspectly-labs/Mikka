@@ -87,9 +87,9 @@ it('uninstall waits for active threads, persists and sends its receipt, removes 
     }
     // A person asked to remove the device: the next commands read names the uninstall.
     const read = link.fetchCommands.bind(link)
-    link.fetchCommands = async (id, wait, options) => {
-      if (removing) options?.onUpdates?.({ deviceCommands: [{ id: commandId, kind: 'uninstall' }] })
-      return read(id, wait, options)
+    link.fetchCommands = async (...args) => {
+      const response = await read(...args)
+      return removing ? { ...response, deviceCommands: [{ id: commandId, kind: 'uninstall' }] } : response
     }
   })
   current = daemon
@@ -156,8 +156,8 @@ describe("run commands", () => {
     )
 
     // Acked: the next read no longer hands it out.
-    const pending = await server.link().fetchCommands(DEVICE, 0)
-    expect(pending).toEqual([])
+    const { commands } = await server.link().fetchCommands(DEVICE)
+    expect(commands).toEqual([])
   })
 
   it("cancels the run when a person stops it, and closes its message", async () => {

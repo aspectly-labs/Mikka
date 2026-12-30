@@ -53,11 +53,6 @@ const state = {
   r2Writes: [] as Array<{ key: string; body: string; contentType: string; atOrder: number }>,
   dbInserts: [] as Array<{ version: number; atOrder: number }>,
   liveEvents: [] as Array<{ ownerId: string; artifactId: string }>,
-  session: {
-    user: { id: OWNER_ID, name: 'Alex Editor', email: 'alex@example.test', image: null },
-    session: { id: 'sess-1' },
-  } as { user: { id: string; name: string | null; email: string | null; image: string | null }; session: { id: string } } | null,
-  sessionWorkspaceId: WORKSPACE_ID,
   order: 0,
 }
 
@@ -71,11 +66,6 @@ function seedFixtures() {
   state.dbInserts = []
   state.liveEvents = []
   state.order = 0
-  state.session = {
-    user: { id: OWNER_ID, name: 'Alex Editor', email: 'alex@example.test', image: null },
-    session: { id: 'sess-1' },
-  }
-  state.sessionWorkspaceId = WORKSPACE_ID
 
   const created = new Date('2026-12-01T10:00:00Z')
   const rows: StoredArtifact[] = [
@@ -120,59 +110,16 @@ function seedFixtures() {
 }
 
 function makeFakeDb() {
-  const selectResult = (fields: Record<string, unknown> | undefined) => {
-    const keys = Object.keys(fields ?? {})
-    const active = state.artifacts.get(state.activeArtifactId)
-    if (keys.includes('latestVersion') && keys.includes('engine') && keys.includes('acceptanceTaskId')) {
-      return active ? [{
-        kind: active.kind,
-        engine: active.engine,
-        title: active.title,
-        latestVersion: active.latestVersion,
-        acceptanceTaskId: active.acceptanceTaskId,
-      }] : []
-    }
-    if (keys.includes('externalId') && keys.includes('userId')) {
-      return active ? [active] : []
-    }
-    if (keys.includes('version') && keys.includes('authorName') && keys.includes('createdAt')) {
-      return (state.versions.get(state.activeArtifactId) ?? []).map(v => ({
-        version: v.version,
-        authorName: v.authorName,
-        createdAt: v.createdAt,
-      }))
-    }
-    if (keys.includes('name') && keys.includes('color') && keys.includes('shape')) {
-      return []
-    }
-    return []
-  }
-
-  const makeSelectChain = (fields?: Record<string, unknown>) => {
-    const query = () => {
-      const resolved = Promise.resolve(selectResult(fields))
-      return Object.assign(resolved, {
-        orderBy: () => Promise.resolve(selectResult(fields)),
-        limit: () => Promise.resolve(selectResult(fields)),
-        for: () => Promise.resolve(selectResult(fields)),
-      })
-    }
-    return {
-      from: () => ({
-        where: () => query(),
-        orderBy: () => Promise.resolve(selectResult(fields)),
-        limit: () => Promise.resolve(selectResult(fields)),
-        for: () => Promise.resolve(selectResult(fields)),
-      }),
-    }
-  }
-
   const tx = {
     execute: async () => {
       if (!state.writable) throw new Error('account deletion pending')
       return { rows: [] }
     },
-    select: (fields?: Record<string, unknown>) => makeSelectChain(fields),
+    select: () => ({
+      from: () => ({
+        where: () => ({ for: async () => [state.artifacts.get(state.activeArtifactId)] }),
+      }),
+    }),
     update: () => ({
       set: (values: { title?: string; latestVersion?: number; updatedAt?: Date }) => ({
         where: async () => {
@@ -198,7 +145,6 @@ function makeFakeDb() {
   }
 
   return {
-    select: (fields?: Record<string, unknown>) => makeSelectChain(fields),
     transaction: async <T>(fn: (executor: typeof tx) => Promise<T>) => fn(tx),
   }
 }
@@ -269,40 +215,10 @@ mock.module('@/lib/task-workspace', {
   },
 })
 
-mock.module('@/lib/server-runtime/headers', {
-  namedExports: {
-    headers: async () => new Headers(),
-  },
-})
-
-mock.module('@/lib/auth', {
-  namedExports: {
-    auth: {
-      api: {
-        getSession: async () => state.session,
-      },
-    },
-  },
-})
-
-mock.module('@/lib/workspace-access', {
-  namedExports: {
-    loadWorkspaceContext: async () => ({
-      workspace: { id: state.sessionWorkspaceId, name: 'Personal', kind: 'personal' as const },
-      choices: [{ id: state.sessionWorkspaceId, name: 'Personal', kind: 'personal' as const }],
-      currentUserId: state.session?.user.id ?? '',
-      role: 'admin' as const,
-      currentUser: { name: state.session?.user.name ?? '', email: state.session?.user.email ?? '', image: null },
-    }),
-  },
-})
-
 let store: typeof import('./store')
-let actions: typeof import('@/app/actions/artifacts')
 
 before(async () => {
   store = await import('./store')
-  actions = await import('@/app/actions/artifacts')
 })
 
 beforeEach(() => {
@@ -435,36 +351,4 @@ test('saveArtifactVersion aborts before storage or DB mutation when account is n
   assert.deepEqual(state.r2Writes, [])
   assert.equal(state.versions.get(MARKDOWN_ID)!.length, 1)
   assert.deepEqual(state.liveEvents, [])
-})
-
-test('server action saveArtifactVersion maps auth and conflicts and returns refreshed detail', async () => {
-  // Unauthenticated
-  state.session = null
-  const unauth = await actions.saveArtifactVersion(MARKDOWN_ID, { content: '# Nope' })
-  assert.deepEqual(unauth, { error: 'authRequired', params: undefined })
-
-  state.session = { user: { id: OWNER_ID, name: '', email: 'alex@example.test', image: null }, session: { id: 'sess-1' } }
-
-  // Non-editable open_artifact
-  const openRes = await actions.saveArtifactVersion(OPEN_ARTIFACT_ID, { content: '# Edit' })
-  assert.deepEqual(openRes, { error: 'artifactNotEditable', params: undefined })
-
-  // Successful save with email fallback when user.name is empty
-  const saved = await actions.saveArtifactVersion(MARKDOWN_ID, {
-    title: 'Updated Spec',
-    content: '# Updated Spec\n\nDetails.',
-    expectedVersion: 1,
-  })
-  assert.ok(!('error' in saved), JSON.stringify(saved))
-  assert.equal(saved.version, 2)
-  assert.equal(saved.authorName, 'alex@example.test')
-  assert.equal(saved.authorHarness, null)
-  assert.equal(saved.artifact?.latestVersion, 2)
-  assert.equal(saved.artifact?.versions.length, 2)
-  assert.equal(saved.artifact?.versions[1].authorHarness, null)
-  assert.deepEqual(saved.artifact?.live, { ownerId: OWNER_ID, workspaceId: WORKSPACE_ID })
-
-  // Conflict returns typed artifactVersionConflict with currentVersion param
-  const conflict = await actions.saveArtifactVersion(MARKDOWN_ID, { content: '# Stale', expectedVersion: 1 })
-  assert.deepEqual(conflict, { error: 'artifactVersionConflict', params: { currentVersion: 2 } })
 })

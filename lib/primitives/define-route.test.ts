@@ -617,7 +617,7 @@ test('onAuthFailure customizes 401/403 refusal envelopes fail-closed and optiona
   assert.deepEqual(await scimRes.json(), { connectionId: 'conn-1', resource: [] })
 })
 
-test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg public routes work as specified', async () => {
+test('disableRefresh and fail-closed onOriginFailure/onAuthError work as specified', async () => {
   const harness = makeHarness()
 
   // disableRefresh forwards disableRefresh: true without renewing session cookies.
@@ -720,13 +720,17 @@ test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg publ
     () => assert.fail('membership is required'),
   )
   await assert.rejects(() => unavailableWorkspace(req()), error => error === outage)
+})
 
-  // Public routes with origin: 'any', workspace: 'none', no write/route allow zero-arg invocation.
-  const zeroArgRoute = harness.guard(
+test('public routes without logging receive the request and echo its correlation ID', async () => {
+  const publicRoute = defineRoute(
     { auth: 'public', origin: 'any', workspace: 'none' },
-    () => new Response('ok', { status: 200 }),
+    ({ request }) => new Response(request.method),
   )
-  assert.equal((await zeroArgRoute()).status, 200)
+  const response = await publicRoute(req('/api/health', { headers: { [REQUEST_ID_HEADER]: 'public-health' } }))
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'GET')
+  assert.equal(response.headers.get(REQUEST_ID_HEADER), 'public-health')
 })
 
 test('onWorkspaceError preserves anti-enumeration 404 fail-closed', async () => {

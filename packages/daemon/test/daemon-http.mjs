@@ -20,7 +20,7 @@ export async function serveDaemonRun(link, deviceId, runId, credential, mcpCheck
       case 'POST /v1/devices/register': return reply({ ...await link.registerDevice(credential, body), workspaceId })
       case 'GET ' + device + '/gateway': return reply({ ...await link.deviceGateway(deviceId), url: origin.replace('http:', 'ws:') + '/socket' })
       case 'POST ' + device + '/report': return reply(await link.report(deviceId, body))
-      case 'GET ' + device + '/commands': return reply({ commands: await link.fetchCommands(deviceId, 0), mcpChecks })
+      case 'GET ' + device + '/commands': return reply({ ...await link.fetchCommands(deviceId), mcpChecks })
       case 'GET ' + device + '/repos': return reply({ repos: await link.listRepos(deviceId) })
       case 'GET ' + device + '/runs': return reply({ runIds: await link.pendingRuns(deviceId) })
       case 'POST ' + device + '/runs/' + runId + '/claim': return reply(await link.claimRun(deviceId, runId))

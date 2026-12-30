@@ -155,16 +155,22 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
 
   // Invalid states: failed, blocked, running, or cancelled answer tasks must NEVER report completed/answered.
   const failedAnswer = publicFactoryState({ stage: 'execute', status: 'failed' }, { answered: true, outcome: 'answer', finishedAt: now });
-  assert.equal(failedAnswer.stage, 'implement');
+  assert.equal(failedAnswer.stage, 'triage');
   assert.equal(failedAnswer.completion, undefined);
   assert.equal(failedAnswer.needsYou?.kind, 'failed');
   assert.equal(failedAnswer.workStatus, 'blocked');
 
   const runningAnswer = publicFactoryState({ stage: 'execute', status: 'running' }, { answered: true, outcome: 'answer', createdAt: now });
-  assert.equal(runningAnswer.stage, 'implement');
+  assert.equal(runningAnswer.stage, 'triage');
   assert.equal(runningAnswer.completion, undefined);
   assert.equal(runningAnswer.needsYou, undefined);
   assert.equal(runningAnswer.workStatus, 'working');
+
+  const blocked = publicFactoryState({ stage: 'execute', status: 'blocked', route: { outcome: 'answer' } }, { finishedAt: now });
+  assert.deepEqual(blocked, { stage: 'triage', needsYou: { kind: 'blocked', since: now }, workStatus: 'blocked' });
+  for (const outcome of ['pull_request', 'deliverable', 'detect'] as const) {
+    assert.deepEqual(publicFactoryState({ stage: 'execute', status: 'running' }, { outcome }), { stage: 'implement', workStatus: 'working' });
+  }
 
   const cancelledAnswer = publicFactoryState({ stage: 'execute', status: 'cancelled' }, { answered: true, outcome: 'answer', finishedAt: now });
   assert.equal(cancelledAnswer.stage, 'cancelled');
@@ -194,4 +200,18 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
   const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
   assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
+});
+
+test('Factory work status gives completion then attention precedence over an active attempt', () => {
+  const active = { stage: 'execute', status: 'running' } as const;
+  const since = '2026-12-25T06:00:00.000Z';
+  for (const kind of ['question', 'spec_review', 'pr_review', 'blocked', 'failed'] as const) {
+    const needsYou = { kind, since };
+    assert.equal(factoryWorkStatus(active, { stage: 'completed', needsYou, completion: 'merged' }), 'done');
+    assert.equal(factoryWorkStatus(active, { stage: 'cancelled', needsYou }), 'done');
+    assert.equal(factoryWorkStatus(active, { stage: 'implement', needsYou }),
+      kind === 'blocked' || kind === 'failed' ? 'blocked' : 'needs_you');
+  }
+  assert.equal(factoryWorkStatus(active, { stage: 'implement', completion: 'merged' }), 'working');
+  assert.equal(factoryWorkStatus({ stage: 'execute', status: 'failed' }, { stage: 'implement' }), 'waiting');
 });

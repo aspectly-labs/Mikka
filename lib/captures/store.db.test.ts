@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { measured } from '../../tests/helpers/read-metrics'
+import { measured, readMetrics } from '../../tests/helpers/read-metrics'
+import { insertHistoricalCaptureShare } from '../../tests/helpers/capture-share-fixture'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 
 // Run captures belong to one run and its owner: teammates, other devices and
@@ -26,30 +27,67 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...B
 const MP4 = new Uint8Array([0, 0, 0, 0x18, ...Buffer.from('ftypisom-test-video')])
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-dbTest('capture metadata reads do not transfer the inline file', async t => {
-  const [{ createRequestDatabaseScope, pool }, { runEvidence, readCapture }] = await Promise.all([import('../db'), import('./store')])
+dbTest('capture metadata and retries transfer inline files only for verification and download', async t => {
+  const [{ createRequestDatabaseScope, pool }, store] = await Promise.all([import('../db'), import('./store')])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = 'capture-summary-' + randomUUID(), run = randomUUID(), agent = randomUUID(), id = randomUUID()
+  const local = { userId: owner, runId: run, issueId: null, botId: null }
   const at = new Date('2026-01-02T12:00:00.000Z')
   try {
     await scope.run(async () => {
       await pool.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [owner, owner + '@example.invalid'])
       await pool.query(`INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,'Capture','codex')`, [agent, owner])
-      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId",status) VALUES($1,$2,$3,'succeeded')`, [run, owner, agent])
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId",status) VALUES($1,$2,$3,'running')`, [run, owner, agent])
       await pool.query(`INSERT INTO run_captures(id,"userId","runId",kind,"contentType",source,status,title,size,"inlineContent","createdAt","storageKey",sha256)
         VALUES($1,$2,$3,'image','image/png','local','ready','Preview',$4,$5,$6,$7,$8)`, [id, owner, run, PNG.length, PNG, at, 'fixture/' + id, sha(PNG)])
-      const small = await measured(() => runEvidence(owner, run))
+      const small = await measured(() => store.runEvidence(owner, run))
       const expected = { id, kind: 'image', contentType: 'image/png', source: 'local', title: 'Preview', size: PNG.length, durationMs: null, createdAt: at.toISOString() }
       assert.deepEqual(small.value?.captures, [expected])
       const payload = Buffer.concat([PNG, Buffer.alloc(256 * 1024)])
       await pool.query('UPDATE run_captures SET "inlineContent"=$2,size=$3,sha256=$4 WHERE id=$1', [id, payload, payload.length, sha(payload)])
-      const large = await measured(() => runEvidence(owner, run))
+      const large = await measured(() => store.runEvidence(owner, run))
       assert.deepEqual(large.value?.captures, [{ ...expected, size: payload.length }])
-      assert.equal(await runEvidence('foreign-' + owner, run), null)
-      assert.deepEqual((await readCapture(owner, id))?.bytes, new Uint8Array(payload))
-      t.diagnostic(JSON.stringify({ inlineBytes: payload.length, smallResultBytes: small.resultBytes, largeResultBytes: large.resultBytes,
-        smallSocketBytes: small.bytes, largeSocketBytes: large.bytes }))
+      assert.equal(await store.runEvidence('foreign-' + owner, run), null)
+      const download = await measured(() => store.readCapture(owner, id))
+      assert.deepEqual(download.value?.bytes, new Uint8Array(payload))
+
+      const slot = await store.beginUpload(local, { title: 'Retry', contentType: 'image/png', size: payload.length, sha256: sha(payload) })
+      assert.ok(!('error' in slot))
+      const { captureId } = slot
+      assert.deepEqual(await store.receiveUpload(local, captureId, payload), { ok: true })
+      const resume = await measured(() => store.resumeUpload(local, captureId))
+      assert.deepEqual(resume.value, slot)
+      const retry = await measured(() => store.receiveUpload(local, captureId, payload))
+      assert.deepEqual(retry.value, { ok: true })
+      const complete = await measured(() => store.completeUpload(local, captureId))
+      assert.ok(!('error' in complete.value))
+      assert.equal(complete.value.size, payload.length)
+      const replay = await measured(() => store.completeUpload(local, captureId))
+      assert.deepEqual(replay.value, complete.value)
+      assert.deepEqual((await store.readCapture(owner, captureId))?.bytes, new Uint8Array(payload))
+
+      const save = await measured(() => store.saveCapture(local, { bytes: payload, title: 'Screenshot', source: 'local' }))
+      assert.ok(!('error' in save.value))
+      await store.openRecording(local, { title: 'Recording', display: 1, stopsAt: new Date(Date.now() + 60_000) })
+      const recording = await store.currentRecording(run)
+      assert.ok(recording)
+      const video = Buffer.concat([MP4, Buffer.alloc(256 * 1024)])
+      const finish = await measured(() => store.withRecordingFinalization(recording, current =>
+        store.finishRecording(current, { bytes: video, durationMs: 1000 })))
+      assert.ok(!('error' in finish.value))
+      const finished = await measured(() => store.withRecordingFinalization(recording, async () => assert.fail('already finalized')))
+      assert.deepEqual(finished.value, finish.value)
+
+      const metadata = { resume, retry, replay, save, finish, finished }
+      t.diagnostic(JSON.stringify({ inlineBytes: payload.length, small: readMetrics(small), large: readMetrics(large),
+        download: readMetrics(download), complete: readMetrics(complete),
+        ...Object.fromEntries(Object.entries(metadata).map(([name, result]) => [name, readMetrics(result)])) }))
       assert.ok(large.resultBytes < small.resultBytes + 256, 'metadata reads must not transfer the inline file')
+      for (const [name, result] of Object.entries(metadata)) {
+        assert.ok(result.resultBytes < 4096, `${name} must not transfer the inline file`)
+      }
+      assert.ok(complete.resultBytes >= payload.length && complete.resultBytes < download.resultBytes + 4096,
+        'completion reads the inline file once for verification')
     })
   } finally {
     try { await scope.run(async () => {
@@ -480,13 +518,12 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
       assert.equal(objectReads, readsBefore, 'an oversized file is refused from its metadata, not by reading it')
       assert.equal(objects.has(stagingKey), false, 'the refused staging object is deleted')
       assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [oversized.captureId])).rows[0].status, 'failed')
-      const objectShare = await store.createCaptureShare(alice, r2.captureId)
-      assert.ok(objectShare)
-      const sharedObject = await measured(() => store.sharedCapture(objectShare.token))
+      const objectToken = await insertHistoricalCaptureShare(pool, r2.captureId, alice)
+      const sharedObject = await measured(() => store.sharedCapture(objectToken))
       assert.deepEqual(sharedObject.value?.bytes, PNG, 'the authorized shared object still uses its normal storage reader')
       assert.equal(sharedObject.statements, 1)
-      assert.equal(await store.revokeCaptureShares(alice, r2.captureId), 1)
-      assert.equal(await store.sharedCapture(objectShare.token), null)
+      await pool.query('UPDATE run_capture_shares SET "revokedAt"=now() WHERE "captureId"=$1', [r2.captureId])
+      assert.equal(await store.sharedCapture(objectToken), null)
     } finally {
       globalThis.fetch = originalFetch
       for (const name of names) if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name]
@@ -508,20 +545,27 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
     assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [stale.captureId])).rows[0].status, 'failed')
     assert.deepEqual((await store.runEvidence(alice, localRun))?.captures.map(capture => capture.title), ['Sign-in page', 'Checkout', 'R2'], 'only checked files are listed')
 
-    // Share links work as artifact links: the owner makes and ends them.
-    assert.equal(await store.createCaptureShare(bob, saved.id), null)
-    const share = await store.createCaptureShare(alice, saved.id)
-    assert.ok(share?.token.startsWith('mkc_'))
-    const linked = await measured(() => store.sharedCapture(share!.token))
+    const historicalToken = await insertHistoricalCaptureShare(pool, saved.id, alice)
+    const { GET: sharedRoute } = await import('../../app/api/captures/shared/[token]/route')
+    const openShare = (headers?: HeadersInit) => sharedRoute(new Request(`http://localhost/api/captures/shared/${historicalToken}`, { headers }), { params: Promise.resolve({ token: historicalToken }) })
+    const response = await openShare()
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow')
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PNG)
+    const partial = await openShare({ range: 'bytes=0-7' })
+    assert.equal(partial.status, 206)
+    assert.equal(partial.headers.get('content-range'), `bytes 0-7/${PNG.length}`)
+    assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), PNG.slice(0, 8))
+    const linked = await measured(() => store.sharedCapture(historicalToken))
     assert.deepEqual(linked.value?.bytes, PNG)
     assert.equal(linked.statements, 1, 'share authority and ready media must be read in one statement')
     await pool.query("UPDATE run_captures SET status='failed' WHERE id=$1", [saved.id])
-    try { assert.equal(await store.sharedCapture(share!.token), null, 'a live link cannot reveal an unready capture') }
+    try { assert.equal(await store.sharedCapture(historicalToken), null, 'a live link cannot reveal an unready capture') }
     finally { await pool.query("UPDATE run_captures SET status='ready' WHERE id=$1", [saved.id]) }
-    assert.equal(await store.revokeCaptureShares(bob, saved.id), 0)
-    assert.equal(await store.revokeCaptureShares(alice, saved.id), 1)
-    assert.equal(await store.sharedCapture(share!.token), null)
-    assert.equal(await store.sharedCapture(`mks_${share!.token.slice(4)}`), null)
+    await pool.query('UPDATE run_capture_shares SET "revokedAt"=now() WHERE "captureId"=$1', [saved.id])
+    assert.equal((await openShare()).status, 404)
+    assert.equal(await store.sharedCapture(`mks_${historicalToken.slice(4)}`), null)
 
     // A kept capture outlives its owner's row (run_captures.userId has no foreign
     // key), so a link must stop working once the account is gone or its deletion
@@ -536,17 +580,16 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
     // the bytes stay inline, which is how the test database stores files.
     await pool.query(`INSERT INTO run_captures (id,"userId","runId",kind,"contentType",source,status,title,"storageKey","inlineContent",size,sha256) VALUES ($1,$2,$3,'image','image/png','local','ready','Ghost','fixture',$4,$5,$6)`,
       [ghostId, ghost, ghostRun, PNG, PNG.length, sha(PNG)])
-    const orphaned = await store.createCaptureShare(ghost, ghostId)
-    assert.ok(orphaned)
-    assert.deepEqual((await store.sharedCapture(orphaned!.token))?.bytes, PNG, 'the link works while the account exists')
+    const orphaned = await insertHistoricalCaptureShare(pool, ghostId, ghost)
+    assert.deepEqual((await store.sharedCapture(orphaned))?.bytes, PNG, 'the link works while the account exists')
     // A requested deletion blocks the link before the row goes.
     await pool.query(`INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)`, [ghost, randomUUID()])
-    try { assert.equal(await store.sharedCapture(orphaned!.token), null, 'a pending deletion closes the link') }
+    try { assert.equal(await store.sharedCapture(orphaned), null, 'a pending deletion closes the link') }
     finally { await pool.query('DELETE FROM account_deletion_guards WHERE "subjectId"=$1', [ghost]) }
-    assert.ok(await store.sharedCapture(orphaned!.token), 'cancelling the deletion reopens it')
+    assert.ok(await store.sharedCapture(orphaned), 'cancelling the deletion reopens it')
     // The row going is the other half of the same rule.
     await pool.query('DELETE FROM "user" WHERE id=$1', [ghost])
-    assert.equal(await store.sharedCapture(orphaned!.token), null, 'a deleted account leaves no open back door')
+    assert.equal(await store.sharedCapture(orphaned), null, 'a deleted account leaves no open back door')
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [ghostRun])
 
     // Cloud computer: the run's own desktop, through a fake E2B runtime.

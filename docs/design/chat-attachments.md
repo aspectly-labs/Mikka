@@ -4,8 +4,7 @@
   source paths are listed below. Earlier acceptance belongs to its recorded
   revision and environment; [acceptance](../acceptance.md) defines the evidence
   required for a later change.
-- **Figma:** [all-chat attachments, page `917:456`](https://www.figma.com/design/zPe5LKycb2XuT1ivCLRw07?node-id=917-456).
-  A1–A10 are accepted frames.
+- For Web and Electron, see the [Composer designs](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma) in Mikka-frontend.
 - **Source:** [Alex's requested scope](decisions/2026-11-03-1242-all-chat-attachments.md).
 
 ## What the user does
@@ -53,9 +52,8 @@ competitors without checking Mikka's storage and model constraints.
 
 ## Layout and states
 
-Reuse the accepted C3 composer shape and the existing
-`components/ui/attachment.tsx` primitives. Attachments occupy the area above
-the draft, next to any quote. Keep the existing model picker, send and stop
+Reuse the shared Composer and attachment controls. Attachments occupy the area
+above the draft, next to any quote. Keep the existing model picker, send and stop
 behavior. Filename and file type/size identify each file; avoid explanatory
 subtitles. Click opens a preview; each unsent file has a labeled remove action.
 Ready attachments alone can be sent. Pending or failed uploads cannot be
@@ -68,21 +66,11 @@ The remove/retry control never shrinks to make space for a name. Multiple
 cards wrap between cards, rather than wrapping a filename inside a fixed-height
 card. Native/touch remove and retry targets are at least 44px.
 
-Each accepted frame has light and dark versions:
-
-| Frame | Node | State |
-| --- | --- | --- |
-| A0 | `917:457` | Copy of the accepted C3 composer for comparison |
-| A1 | `918:16` | Bot/group: Markdown, spreadsheet and PDF ready |
-| A2 | `918:171` | Agent thread: screenshot, code and Word document ready |
-| A3 | `918:320` | Uploading and parsing |
-| A4 | `918:441` | Failed/offline: draft retained, retry and remove |
-| A5 | `918:570` | Sent files: preview and download |
-| A6 | `918:691` | File drag target |
-| A7 | `918:754` | Long filename and multiple files |
-| A8 | `918:959` | Audio attachment |
-| A9 | `918:1052` | 390px mobile/narrow window, wrapped files |
-| A10 | `918:1173` | Attachment-only message |
+Check light and dark themes with Markdown, spreadsheets and PDFs in Bot and
+group chats, and with screenshots, code and Word documents in Threads. Cover
+uploading, parsing, offline draft retention, retry and removal, preview and
+download, file dragging, long filenames, wrapping at 390px, audio and file-only
+messages.
 
 Keyboard users reach file selection, preview, retry and remove. Native text
 pasting and text dragging keep their normal behavior. File drops cannot
@@ -116,7 +104,7 @@ or thread never sends the previous surface's attachments to the new one.
 - The interface-design and unslop checks were applied: inherited neutral
   surfaces, compact file rows, one send action, no decorative badges or filler.
   A visual pass corrected icon/remove contrast in both themes.
-- Alex identified A7's filename wrapping outside its fixed-height card.
+- Alex identified a long filename wrapping outside its fixed-height card.
   Every accepted card now limits both text rows to one ellipsized line;
   the read-back audit checks text bounds in all attachment states, including
   390px layouts. Full filenames are preserved.

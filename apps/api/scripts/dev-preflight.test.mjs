@@ -3,15 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_DEVELOPMENT_DATABASE, configuredDatabase, overlayStatus, readDevelopmentAccount } from './dev-preflight.mjs'
-
-test('no development account password lives in the source', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mikka-account-'))
-  try {
-    assert.equal(readDevelopmentAccount(root), null, 'a fresh checkout has no stored account until the server runs')
-    assert.match(join(root, '.cache', 'dev-runtime', 'dev-account.json'), /\.cache\/dev-runtime\/dev-account\.json$/, 'the account file lives inside the gitignored runtime directory')
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
+import { DEFAULT_DEVELOPMENT_DATABASE, configuredDatabase, overlayStatus } from './dev-preflight.mjs'
 
 test('the default development database is on this machine', () => {
   const url = new URL(DEFAULT_DEVELOPMENT_DATABASE)

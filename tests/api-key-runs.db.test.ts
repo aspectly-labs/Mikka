@@ -1010,6 +1010,9 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(first.origin, 'web')
     assert.equal(first.kind, 'implement')
     assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
+    assert.partialDeepStrictEqual(first.agentDefinition?.factoryExecution, {
+      entrypoint: 'thread', initialStage: 'execute', readOnly: false, githubWriteAllowed: false,
+    })
     const worker = await machines.start(actor, first.id)
     assert.notEqual(first.deviceId, worker.deviceId)
     const repo = (await pool.query('SELECT "repoPath" FROM device_repos WHERE "deviceId"=$1', [worker.deviceId])).rows[0]
@@ -1035,6 +1038,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const sourceRun = await read(first.id)
     assert.equal(sourceRun.status, 'succeeded')
     assert.equal(sourceRun.stopReason, 'turn_ended')
+    assert.equal(sourceRun.report?.factoryOutcome, 'answer')
     assert.equal(sourceRun.sessionId, sessionId)
     assert.equal(sourceRun.leaseExpiresAt, null)
     const stopBeforeClaim = async (run: Run, expectKill: boolean) => {
@@ -1121,6 +1125,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(next.agentDefinition?.modelDispatch, claimed.agentDefinition?.modelDispatch)
     assert.deepEqual(next.agentDefinition?.executionIdentity, claimed.agentDefinition?.executionIdentity)
     assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
+    assert.deepEqual(next.agentDefinition?.factoryExecution, first.agentDefinition?.factoryExecution)
     machines.beforeNextConnect(async () => { throw new Error('synthetic original machine connection failure') })
     await assert.rejects(machines.start(actor, next.id), /Retained task machine unavailable/)
     const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'startFailures' AS failures,

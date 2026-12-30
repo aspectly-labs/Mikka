@@ -6,8 +6,10 @@ import { z } from 'zod'
 import { scopeAuth, type EveScope } from './scope'
 import type { DynamicModelContext } from 'eve'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
-import { productCatalogueOperation } from './catalogue-operation'
+import { productCatalogueOperation, type ProductCatalogueOperation } from './catalogue-operation'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
+import { WRITE_PLANNING_MODEL } from '../operations/write-planning-model'
+import type { ScheduledRead } from '../schedules/contract'
 
 const scope: EveScope = {
   ownerId: 'fixture-owner', botId: '00000000-0000-4000-8000-000000000001',
@@ -21,11 +23,17 @@ const byokRuntime: HostedRuntimeSnapshot = { ...runtime, modelSelection: {
   keyId: '00000000-0000-4000-8000-000000000003',
 } }
 const policy = { definition: DEFAULT_AGENT_DEFINITION, effectiveTools: ['list_issues', 'inspect_computer'] }
+const catalogueInput: ProductCatalogueOperation = {
+  operation: 'catalogue', version: 1, sessionId: binding.sessionId, turnId: binding.turnId,
+  policy: { effectiveTools: policy.effectiveTools, mailboxTools: [] },
+  runtime: { ...runtime, managed: true },
+}
 const execution = { id: binding.executionId, snapshot: { runtime } }
 const reservations: unknown[] = [], reads: unknown[] = [], principals: unknown[] = [], toolOptions: unknown[] = [], allocationQueries: string[] = []
 let executionClosed = false, toolsEnabled = true, writesEnabled = false, definitions = 0, fetches = 0
 let source: { source_event_id: string; id: string; payload: Record<string, unknown> } | undefined
-let leaseDenied = false, preparationEnabled = true, agentKitEnabled = true, settled = false
+let lease: ScheduledRead | 'denied' | null = null
+let preparationEnabled = true, agentKitEnabled = true, settled = false
 let sourceReads = 0, leaseChecks = 0
 let latestRuntime: HostedRuntimeSnapshot = runtime
 
@@ -76,11 +84,12 @@ mock.module(new URL('./retry-source.ts', import.meta.url).href, { namedExports: 
   async eveTaskRequestSource(actual: EveScope, id: string) { assert.deepEqual(actual, scope); return id },
 } })
 mock.module(new URL('./scheduled-read.ts', import.meta.url).href, { namedExports: {
-  async loadScheduledRead(actual: EveScope) {
+  async loadScheduledRead(actual: EveScope, sourceEventId: string) {
     leaseChecks++
     assert.deepEqual(actual, scope)
-    if (leaseDenied) throw new Error('scheduleReadAuthorityLost')
-    return null
+    assert.equal(sourceEventId, source?.source_event_id)
+    if (lease === 'denied') throw new Error('scheduleReadAuthorityLost')
+    return lease
   },
 } })
 mock.module(new URL('../personal-mailbox-capability.ts', import.meta.url).href, { namedExports: { snapshotMailboxTools: () => [] } })
@@ -90,10 +99,11 @@ mock.module(new URL('../../workflows/coordinator/steps.ts', import.meta.url).hre
 } })
 mock.module(new URL('../../workflows/coordinator/tools.ts', import.meta.url).href, { namedExports: {
   readCoordinatorSwitches: () => ({}), coordinatorWriteCatalogue: [],
-  coordinatorTools(ownerId: string, botId: string, _scheduled: unknown, options: { computerEnabled: boolean }) {
+  coordinatorTools(ownerId: string, botId: string, scheduled: unknown, options: { computerEnabled: boolean }) {
     definitions++
     toolOptions.push(options)
     assert.equal(ownerId, scope.ownerId); assert.equal(botId, scope.botId)
+    if (lease) assert.deepEqual(scheduled, { scheduledRead: { botId, occurrence: lease } })
     const inputSchema = z.object({ id: z.string() })
     return { list_issues: { description: 'Read an issue', inputSchema },
       load_skill: { inputSchema }, call_personal_mcp_tool: { inputSchema },
@@ -113,7 +123,8 @@ mock.module(new URL('./product-tool.ts', import.meta.url).href, { namedExports: 
   },
 } })
 
-const { beginProductAction, productCatalogue, productContext, productTools, readProductCatalogue } = await import('./product-definitions')
+const { productContext, productTools, readProductCatalogue } = await import('./product-definitions')
+const { beginProductAction } = await import('./product-execution')
 const { turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
 const { default: nativeProductTools } = await import('@mikka/eve/agent/tools/product')
@@ -121,7 +132,8 @@ const context = { session: { id: binding.sessionId, auth: { current: scopeAuth(s
 
 beforeEach(t => {
   reservations.length = reads.length = principals.length = toolOptions.length = allocationQueries.length = 0
-  executionClosed = leaseDenied = false
+  executionClosed = false
+  lease = null
   writesEnabled = settled = false
   toolsEnabled = preparationEnabled = agentKitEnabled = true
   latestRuntime = runtime
@@ -167,30 +179,29 @@ test('native discovery reads business capabilities without allocating or reading
   })
 })
 
-test('native catalogue preserves schemas and supplies the scheduled occurrence directly to business tools', async () => {
-  const scheduledRead = { occurrenceId: 'fixture-occurrence', leaseToken: 'fixture-lease', allowedActions: ['list_issues'], prompt: 'Read only' }
-  const catalogue = await productCatalogue(scope, binding, policy, runtime, { sourceEventId: 'fixture-source', scheduledRead })
-  assert.equal(catalogue[0].inputSchema.type, 'object')
-  assert.deepEqual(catalogue[0].inputSchema.required, ['id'])
-  assert.equal(catalogue[0].needsApprovalReview, false)
+test('native catalogue preserves schemas and supplies the stored turn’s scheduled occurrence to business tools', async () => {
+  source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: { source: 'schedule_due' } }
+  lease = { occurrenceId: 'fixture-occurrence', leaseToken: 'fixture-lease', allowedActions: ['list_issues'], prompt: 'Read only' }
+  const { entries } = await readProductCatalogue(scope, catalogueInput)
+  assert.deepEqual(entries.map(entry => entry.name), ['list_issues'])
+  assert.equal(entries[0].inputSchema.type, 'object')
+  assert.deepEqual(entries[0].inputSchema.required, ['id'])
+  assert.equal(entries[0].needsApprovalReview, false)
   assert.equal((toolOptions[0] as { readOnly: boolean }).readOnly, true)
   assert.deepEqual((toolOptions[0] as { readToolIds: string[] }).readToolIds, ['list_issues'])
   assert.deepEqual(principals, [{ id: scope.ownerId, [tokenWorkspace]: scope.workspaceId }])
-  assert.equal(sourceReads + leaseChecks + reservations.length + reads.length, 0)
+  assert.equal(sourceReads, 1)
+  assert.equal(leaseChecks, 1)
+  assert.equal(reservations.length + reads.length, 0)
 })
 
 test('the versioned catalogue resolves turn source and fails if its scheduled authority is lost', async () => {
-  const input = {
-    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
-    policy: { effectiveTools: policy?.effectiveTools ?? [], mailboxTools: [] },
-    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
-  }
   source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: {} }
-  leaseDenied = true
-  await assert.rejects(readProductCatalogue(scope, input), /scheduleReadAuthorityLost/)
+  lease = 'denied'
+  await assert.rejects(readProductCatalogue(scope, catalogueInput), /scheduleReadAuthorityLost/)
   assert.equal(definitions, 0)
-  leaseDenied = false
-  const result = await readProductCatalogue(scope, input)
+  lease = null
+  const result = await readProductCatalogue(scope, catalogueInput)
   assert.equal(result.version, 1)
   assert.deepEqual(result.entries.map(entry => entry.name), ['list_issues', 'inspect_computer'])
   assert.equal(sourceReads, 2)
@@ -198,14 +209,17 @@ test('the versioned catalogue resolves turn source and fails if its scheduled au
   assert.equal(reservations.length, 0)
 })
 
-test('planning restricts both discovery and tool execution from the stored turn source', async () => {
-  const input = {
-    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
-    policy: { effectiveTools: policy.effectiveTools, mailboxTools: [] },
-    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+test('catalogue write planning requires a managed turn even with the same planning model', async () => {
+  writesEnabled = true
+  for (const managed of [true, false]) {
+    await readProductCatalogue(scope, { ...catalogueInput, runtime: { ...runtime, model: WRITE_PLANNING_MODEL, managed } })
+    assert.equal((toolOptions.at(-1) as { writeEnabled: boolean }).writeEnabled, managed)
   }
+})
+
+test('planning restricts both discovery and tool execution from the stored turn source', async () => {
   source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: { planMode: true } }
-  const catalogue = await readProductCatalogue(scope, input)
+  const catalogue = await readProductCatalogue(scope, catalogueInput)
   assert.deepEqual(catalogue.entries.map(entry => entry.name), ['list_issues'])
   const planning = await productContext(scope, binding)
   assert.deepEqual(Object.keys(await productTools(scope, planning)), ['list_issues'])
@@ -264,7 +278,7 @@ test('existing action bindings retain current execution and scheduled authority'
   assert.equal(reservations.length, 0)
   assert.equal(reads.length, 1)
   assert.equal(leaseChecks, 1)
-  leaseDenied = true
+  lease = 'denied'
   await assert.rejects(productContext(scope, binding), /scheduleReadAuthorityLost/)
 })
 

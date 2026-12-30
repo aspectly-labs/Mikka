@@ -5,7 +5,7 @@ import type { workspaceDb } from '../workspace-db'
 import { runtimeEnv } from '@/lib/env/server'
 import { liveIdKey, publishLiveTargets, type Target } from './publish'
 import { liveGatewayConfig, type LiveScope } from './scope'
-import { ownerLiveScope } from './owner-scope'
+import { ownerLiveScopes } from './owner-scope'
 
 type Database = Pick<PoolClient, 'query'>
 export type OwnerListKind = 'thread_list' | 'task_run_list' | 'bot_chat_list' | 'device_list'
@@ -17,9 +17,9 @@ const target = (scope: LiveScope, kinds: readonly ListKind[]): Target => ({
 })
 
 /** A list key contains its already-known scope ID, never the changed entity. */
-async function homeListTargets(workspaceDatabase: Database, ownerId: string, kinds: readonly (OwnerListKind | 'workspace_settings' | 'issue_list')[]) {
-  const scope = await ownerLiveScope(workspaceDatabase, ownerId)
-  return scope ? [target(scope, kinds)] : []
+async function homeListTargets(workspaceDatabase: Database, ownerIds: readonly string[], kinds: readonly (OwnerListKind | 'workspace_settings' | 'issue_list')[]) {
+  const homes = await ownerLiveScopes(workspaceDatabase, [...new Set(ownerIds)])
+  return homes.map(scope => target(scope, kinds))
 }
 
 export async function workspaceScopes(workspaceDatabase: Database, workspaceId: string, owners: readonly string[] | null = null) {
@@ -34,24 +34,22 @@ export async function workspaceScopes(workspaceDatabase: Database, workspaceId: 
 
 type IssueScope = { workspaceId: string | null }
 
-async function issueListScopes(workspaceDatabase: Database, issue: IssueScope): Promise<LiveScope[]> {
-  return issue.workspaceId ? workspaceScopes(workspaceDatabase, issue.workspaceId) : []
-}
-
 /** A task invalidates only its immutable tenant's active members. */
-export async function issueListTargets(database: Database, workspaceDatabase: Database, issueId: string, titleChanged = false): Promise<Target[]> {
+export async function issueListTargets(
+  database: Database, workspaceDatabase: Database, issueId: string, titleChanged = false, previous: readonly LiveScope[] = [],
+): Promise<Target[]> {
   const { rows: [issue] } = await database.query<IssueScope>(`SELECT id,"userId",scope,"workspaceId" FROM issues WHERE id=$1 AND "ownershipState"='bound'`, [issueId])
-  if (!issue) return []
-  const scopes = await issueListScopes(workspaceDatabase, issue)
-  const targets = scopes.map(scope => target(scope, ['issue_list']))
-  if (titleChanged) {
-    // These readers resolve task names, but do not display the task body.
-    // Ordinary autosaves must not invalidate every member's chat/run summary.
-    const { rows: owners } = await database.query<{ userId: string }>('SELECT DISTINCT "userId" FROM agent_runs WHERE "issueId"=$1', [issueId])
-    if (issue.workspaceId) targets.push(...(await workspaceScopes(workspaceDatabase, issue.workspaceId, owners.map(owner => owner.userId))).map(scope => target(scope, ['task_run_list'])))
-    for (const ownerId of new Set(scopes.map(scope => scope.ownerId))) targets.push(...await homeListTargets(workspaceDatabase, ownerId, ['bot_chat_list']))
-  }
-  return mergeTargets(targets)
+  // Read run owners before checking membership so both lists use the same fresh audience.
+  const { rows: owners } = titleChanged && issue?.workspaceId
+    ? await database.query<{ userId: string }>('SELECT DISTINCT "userId" FROM agent_runs WHERE "issueId"=$1', [issueId])
+    : { rows: [] }
+  const runOwners = new Set(owners.map(owner => owner.userId))
+  const scopes = issue?.workspaceId ? await workspaceScopes(workspaceDatabase, issue.workspaceId) : []
+  const targets = scopes.map(scope => target(scope, runOwners.has(scope.ownerId) ? ['issue_list', 'task_run_list'] : ['issue_list']))
+  if (!titleChanged) return targets
+  // Former members may clear their own chat preview, never a former tenant's keys.
+  const homes = await homeListTargets(workspaceDatabase, [...scopes, ...previous].map(scope => scope.ownerId), ['bot_chat_list'])
+  return mergeTargets([...targets, ...homes])
 }
 
 /** Only actual participants receive a private group's list invalidation. A
@@ -67,7 +65,7 @@ async function botListTargets(workspace: Database, { ownerId, workspaceId }: Liv
   const scopes = await workspaceScopes(workspace, workspaceId, [ownerId])
   return [
     ...scopes.map(scope => target(scope, ['bot_list', 'thread_list', 'task_run_list'])),
-    ...await homeListTargets(workspace, ownerId, ['bot_chat_list']),
+    ...await homeListTargets(workspace, [ownerId], ['bot_chat_list']),
   ]
 }
 
@@ -138,7 +136,7 @@ export const archivePreferenceChanged = (executor: object, ownerId: string) => c
 export const threadDirectorySettingsChanged = (executor: object, workspaceId: string, ownerId?: string) =>
   changed(executor, `directory-settings:${workspaceId}:${ownerId ?? 'workspace'}`, async (_db, workspace) =>
     (await workspaceScopes(workspace, workspaceId, ownerId ? [ownerId] : null)).map(scope => target(scope, ['thread_list', 'group_list'])))
-export const ownerListChanged = (executor: object, ownerId: string, kinds: readonly OwnerListKind[]) => changed(executor, `owner:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
+export const ownerListChanged = (executor: object, ownerId: string, kinds: readonly OwnerListKind[]) => changed(executor, `owner:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, [ownerId], kinds))
 /** 自动化: a workspace's schedules, their next run and their history. */
 export const scheduleListChanged = (executor: object, workspaceId: string) => workspaceListChanged(executor, workspaceId, ['schedule_list'])
 export const workspaceListChanged = (executor: object, workspaceId: string, kinds: readonly WorkspaceListKind[]) =>
@@ -154,7 +152,7 @@ export const ownerIssueListsChanged = (executor: object, ownerId: string) => cha
     FROM mikka_workspaces w
     JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m.status='active'
     WHERE w.id=ANY($1::uuid[])`, [tasks.map(task => task.workspaceId)]) : { rows: [] }
-  return [...scopes.map(scope => target(scope, ['issue_list'])), ...await homeListTargets(workspace, ownerId, ['issue_list'])]
+  return [...scopes.map(scope => target(scope, ['issue_list'])), ...await homeListTargets(workspace, [ownerId], ['issue_list'])]
 })
 
 /** A profile update can change a member avatar in settings and issue rows.
@@ -211,7 +209,7 @@ export const ownerWorkspaceSettingsChanged = (executor: object, ownerId: string)
  * across selected workspaces. Their transport still uses the actual owned
  * home, and carries only that known list key. */
 export const ownerWorkspaceListsChanged = (executor: object, ownerId: string, kinds: readonly ('workspace_settings' | 'issue_list')[]) =>
-  changed(executor, `owner-workspaces:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
+  changed(executor, `owner-workspaces:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, [ownerId], kinds))
 
 /** Capture only actual active members through the writer's locked workspace
  * transaction. A removed member may clear this known list after COMMIT; this
@@ -224,24 +222,25 @@ export async function workspaceListScopesBeforeChange(executor: Pick<typeof work
   return rows
 }
 
-/** Membership or deletion clears old workspace lists, then refreshes each
- * affected account's workspace directory at its still-authorized real home. */
-export const workspaceListScopeChanged = (executor: object, workspaceId: string, previous: readonly LiveScope[]) => changed(executor, `workspace-scope:${workspaceId}`, async (_db, workspace) => {
-  const current = await workspaceScopes(workspace, workspaceId)
-  const scopes = [...previous.filter(scope => scope.workspaceId === workspaceId), ...current]
+/** After deletion only the former members' freshly resolved homes can refresh.
+ * A surviving workspace also invalidates its own lists on membership changes. */
+export const workspaceListScopeChanged = (
+  executor: object, workspaceId: string, previous: readonly LiveScope[], state: 'present' | 'deleted' = 'present',
+) => changed(executor, `workspace-scope:${workspaceId}`, async (_db, workspace) => {
+  const former = previous.filter(scope => scope.workspaceId === workspaceId)
+  const scopes = state === 'deleted' ? former : [...former, ...await workspaceScopes(workspace, workspaceId)]
+  const homes = await homeListTargets(workspace, scopes.map(scope => scope.ownerId), ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list'])
+  if (state === 'deleted') return homes
   const targets = scopes.map(scope => target(scope, ['workspace_settings', 'issue_list', 'bot_list', 'group_list']))
-  for (const ownerId of new Set(scopes.map(scope => scope.ownerId))) {
-    targets.push(...await homeListTargets(workspace, ownerId, ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list']))
-  }
-  return targets
+  return [...targets, ...homes]
 })
 
 /** Called with the actual locked issue before its scope changes. */
 export async function issueListScopesBeforeChange(issue: IssueScope): Promise<LiveScope[]> {
-  if (!liveGatewayConfig(runtimeEnv())) return []
+  if (!liveGatewayConfig(runtimeEnv()) || !issue.workspaceId) return []
   try {
     const { workspacePool } = await import('../workspace-db')
-    return await issueListScopes(workspacePool, issue)
+    return await workspaceScopes(workspacePool, issue.workspaceId)
   } catch {
     console.warn('[live] list scope capture unavailable')
     return []
@@ -251,14 +250,10 @@ export async function issueListScopesBeforeChange(issue: IssueScope): Promise<Li
 /** Old list and citation previews must clear after the same durable scope
  * transition. They receive only their own known list key, never an issue ID. */
 export const issueListScopeChanged = (executor: object, issueId: string, previous: readonly LiveScope[]) => changed(executor, `issue-scope:${issueId}`, async (db, workspace) => {
-  const current = await issueListTargets(db, workspace, issueId, true)
+  const current = await issueListTargets(db, workspace, issueId, true, previous)
   const { rows } = previous.length ? await workspace.query<LiveScope>(
     `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
       JOIN mikka_workspaces w ON w.id=s."workspaceId"
       JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`, [JSON.stringify(previous)]) : { rows: [] }
-  const targets = [...current, ...rows.map(scope => target(scope, ['issue_list']))]
-  // A former workspace member may still need to clear their own chat preview.
-  // Home membership is checked afresh and no former workspace/entity is sent.
-  for (const ownerId of new Set(previous.map(scope => scope.ownerId))) targets.push(...await homeListTargets(workspace, ownerId, ['bot_chat_list']))
-  return targets
+  return [...current, ...rows.map(scope => target(scope, ['issue_list']))]
 })

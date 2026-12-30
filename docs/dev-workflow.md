@@ -80,6 +80,8 @@ Vite serves the frontend and proxies API requests to Nitro's development
 worker at the same origin. The API uses Hono, and the Workflow runtime uses
 the local world. Development state lives under `.cache/dev-runtime/<port>/`.
 The default origin is `http://localhost:3000/mikka`.
+`pnpm dev` starts without creating an account, so open the local URL in your
+browser to sign up or sign in.
 
 For production screenshots of a UI change, run
 `NITRO_PRESET=node-server pnpm build:app`, then `pnpm start` in cloud Linux

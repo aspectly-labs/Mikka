@@ -3,10 +3,11 @@ import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { emptyRunReport, runStateForStop, type HandoffReport, type RunCompletion, type RunPublish, type RunState, type StopReason } from "@mikka/protocol"
 import { providerFailureSchema, type ProviderFailure } from "@mikka/protocol/provider-failure"
-import { runCriterion, reviewVerdict, runVisualEvidence, runQuestion, type RunSkillPrompt } from "@mikka/protocol/run"
+import type { RunSkillPrompt } from "@mikka/protocol/run"
 import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
 import { profileSkillLoadReceiptSchema, PROFILE_SKILLS_DIR, PROFILE_SKILL_LOADS_DIR, skillPromptPlan, type ProfileSkillLoadReceipt, type ProfileSkillRef, type ProfileSkillRunReport } from "@mikka/protocol/skill"
 import type { AgentReport, AgentSession, ExitEvent } from "../adapters/types"
+import { decodeAgentReport } from "../agents/handoff"
 import { retainDeliverable } from "../agents/publish"
 import { runPaths } from "../agents/run-context"
 import { runVerify, type VerifyResult } from "../agents/verify"
@@ -96,11 +97,6 @@ interface FinishContext {
 const VERIFY_TIMEOUT_MS = 30 * 60_000
 /** `runReport.filesChanged` holds at most this many paths. */
 const MAX_REPORTED_FILES = 5_000
-/** `runReport.criteria` holds at most this many verdicts (the schema's cap). */
-const MAX_REPORTED_CRITERIA = 200
-/** The server validates `criterionId` as a uuid; anything else is dropped. */
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function pendingStop(active?: RunStop) {
   return active?.forcedStop ?? (active?.cancelRequested ? "cancelled" : undefined)
@@ -119,7 +115,8 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   // The adapter emits one terminal event. Only the live run can supersede it.
   const providerFailure = event.outcome === "failed" && event.providerFailure
     ? providerFailureSchema.safeParse(event.providerFailure).data : undefined
-  const initialStopReason = pendingStop(active) ?? exitReason(event, assignment, providerFailure)
+  const adapterStop = exitReason(event, assignment, providerFailure)
+  const initialStopReason = pendingStop(active) ?? adapterStop
   const error =
     event.error ??
     (initialStopReason === "turn_ended" && assignment.issueId !== null
@@ -129,7 +126,8 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
         : initialStopReason === "device_lost"
           ? "Run lease expired; the server could not be reached"
           : undefined)
-  const agent = pickAgentReport(event.report)
+  // Adapters can supply reports without a file, including during cancellation.
+  const agent = decodeAgentReport(event.report, assignment, adapterStop)
   let outcome: Awaited<ReturnType<typeof collectReport>>
   try {
     if (assignment.benchmark && !active.cancelRequested) {
@@ -420,79 +418,6 @@ function profileSkillReport(runId: string, assignment: RunAssignment, adapterSta
     }
   } catch { /* No loads yet, or an unreadable receipt: nothing is claimed as used. */ }
   return { configured, loaded }
-}
-
-function reportText(value: unknown, limit = 2_000) {
-  return typeof value === "string" ? value.trim().slice(0, limit) || undefined : undefined
-}
-
-/**
- * The only parts of a handoff report the agent may fill, cut to the
- * protocol's limits (`runReport`) so the server never refuses a report for
- * its length.
- */
-function pickAgentReport(agent: AgentReport | undefined): AgentReport {
-  if (!agent) return {}
-  const picked: AgentReport = {}
-  if (agent.awaitingCi) picked.awaitingCi = agent.awaitingCi
-  if (agent.repositorySelection) picked.repositorySelection = agent.repositorySelection
-  const command = reportText(agent.verificationCommand?.command)
-  const basis = reportText(agent.verificationCommand?.basis)
-  if (command && basis) picked.verificationCommand = { command, basis }
-  const visualEvidence = runVisualEvidence.safeParse(agent.visualEvidence)
-  if (visualEvidence.success) picked.visualEvidence = visualEvidence.data
-  const verdict = reviewVerdict.safeParse(agent.reviewVerdict)
-  if (verdict.success) picked.reviewVerdict = verdict.data
-  if (typeof agent.summary === "string")
-    picked.summary = agent.summary.slice(0, 10_000)
-  if (
-    Array.isArray(agent.openQuestions) &&
-    agent.openQuestions.every((q) => typeof q === "string")
-  )
-    picked.openQuestions = agent.openQuestions
-      .slice(0, 50)
-      .map((q) => q.slice(0, 2_000))
-  if (typeof agent.nextStep === "string")
-    picked.nextStep = agent.nextStep.slice(0, 2_000)
-  else if (agent.nextStep === null) picked.nextStep = null
-  if (typeof agent.blockedOn === "string")
-    picked.blockedOn = agent.blockedOn.slice(0, 500)
-  const question = runQuestion.safeParse(agent.question)
-  if (question.success) picked.question = question.data
-  // The planning hand-in was already parsed and checked by the adapter's
-  // `readHandoff`; it is copied whole or not at all (ADR ORV-205).
-  if (agent.plan) picked.plan = agent.plan
-  const preview = reportText(agent.previewDatabaseBranch, 500)
-  if (preview) picked.previewDatabaseBranch = preview
-  // Preserve valid verdicts even when one entry would invalidate the hand-in.
-  if (Array.isArray(agent.criteria)) {
-    const criteria: NonNullable<HandoffReport["criteria"]> = []
-    for (const entry of agent.criteria) {
-      if (criteria.length >= MAX_REPORTED_CRITERIA) break
-      if (!entry || typeof entry !== "object") continue
-      const { criterionId, evidence, exitCode, passed, status } = entry
-      const hasId = typeof criterionId === "string" && UUID_RE.test(criterionId)
-      const text = reportText(entry.text)
-      if (!hasId && !text) continue
-      const reason = reportText(entry.reason)
-      const resolution = reportText(entry.resolution)
-      const command = reportText(entry.command)
-      const criterion = runCriterion.safeParse({
-        ...(hasId ? { criterionId } : {}),
-        ...(text ? { text } : {}),
-        passed,
-        ...(status !== undefined ? { status } : {}),
-        ...(reason ? { reason } : {}),
-        ...(resolution ? { resolution } : {}),
-        ...(command ? { command } : {}),
-        ...(command && (exitCode === null || Number.isSafeInteger(exitCode)) ? { exitCode } : {}),
-        ...(typeof evidence === "string" ? { evidence: evidence.slice(0, 10_000) } : {}),
-      })
-      if (criterion.success) criteria.push(criterion.data)
-    }
-    picked.criteria = criteria
-  }
-  return picked
 }
 
 function verify(context: PublicationContext, command: string): Promise<VerifyResult> {

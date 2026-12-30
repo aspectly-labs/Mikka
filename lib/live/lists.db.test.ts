@@ -5,13 +5,15 @@ import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { after, before, mock, test } from 'node:test'
+import { measured } from '../../tests/helpers/read-metrics'
 import { Pool } from 'pg'
 import { sql } from 'drizzle-orm'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { seedTeam, updateMemberAs } from '../../tests/support/workspace-admin-db'
+import { seedPersonalWorkspace, seedTeam, seedUser, seedWorkspace, updateMemberAs } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { captureDatabaseQuery, observePoolCommits } from '../db/commit-effects'
+import { currentRoute } from '../tracing/labels'
 import { botGroupsChanged, groupListChanged, issueListTargets, issueListScopesBeforeChange, issueListScopeChanged, ownerListChanged, ownerSettingsChanged, ownerWorkspaceSettingsChanged, runListChanged, workspaceListChanged } from './lists'
 import { liveChannelId, type LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
@@ -187,21 +189,41 @@ test('real PG: lists retain their reader scope and publish only the originating 
       })
     }
 
-    await t.test('issue lists follow the task tenant without a Team link; body saves do not invalidate unrelated chat/run summaries', async () => {
+    await t.test('issue lists follow the task tenant without a Team link; body saves do not invalidate unrelated chat/run summaries', async t => {
+      const queries = t.mock.method(database, 'query')
       for (const id of [issueId, unlinkedIssueId]) {
+        queries.mock.resetCalls()
         const targets = await issueListTargets(database, database, id)
+        assert.equal(queries.mock.callCount(), 2, 'a body save reads only the task and its active members')
         assert.deepEqual(targets.sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)),
           activeMembers.map(ownerId => ({ scope: { ownerId, workspaceId: team }, events: [{ kind: 'issue_list', id: team }] })))
       }
       assert.deepEqual(await issueListTargets(database, database, personalIssueId), [
         { scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_list', id: home }] },
       ])
+      queries.mock.resetCalls()
       const renamed = await issueListTargets(database, database, issueId, true)
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'task_run_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']))
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'bot_chat_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']), 'only actual owned personal scopes route the derived previews')
+      assert.equal(queries.mock.callCount(), 4, 'a rename reads the task, run owners, active members and personal homes once each')
+      queries.mock.resetCalls()
+      assert.deepEqual(await issueListTargets(database, database, randomUUID(), true), [])
+      assert.equal(queries.mock.callCount(), 1, 'a missing task has no audience to resolve')
+
+      const setAccess = (status: string) => database.query(`UPDATE mikka_workspace_members SET status=$1
+        WHERE ("workspaceId"=$2 AND "userId"='owner') OR "workspaceId"=$3`, [status, team, foreignHome])
+      await setAccess('suspended')
+      try {
+        const restricted = await issueListTargets(database, database, issueId, true)
+        assert.ok(restricted.every(value => value.scope.ownerId !== 'owner' && value.scope.workspaceId === team),
+          'a former run owner gets no rename and an inactive home gets no preview')
+        assert.deepEqual(restricted.find(value => value.scope.ownerId === 'foreign')?.events, [
+          { kind: 'issue_list', id: team }, { kind: 'task_run_list', id: team },
+        ], 'losing a home does not remove active team access')
+      } finally { await setAccess('active') }
     })
 
-    await t.test('sync-policy changes retain the task tenant and recheck members at delivery, while former members clear only their own previews', async () => {
+    await t.test('sync-policy changes retain the task tenant and recheck members at delivery, while former members clear only their own previews', async t => {
       await clear()
       const beforeTransfer = (await database.query('SELECT * FROM issues WHERE id=$1', [policyIssueId])).rows[0]
       await assert.rejects(database.query('UPDATE issues SET "workspaceId"=$2 WHERE id=$1', [policyIssueId, home]), /taskWorkspaceTransferDenied/)
@@ -221,7 +243,10 @@ test('real PG: lists retain their reader scope and publish only the originating 
         await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='foreign'`, [team])
         await wrongScope.run(() => client.query('COMMIT'))
         assert.deepEqual((await database.query('SELECT "workspaceId",scope,"linearSyncPolicy" FROM issues WHERE id=$1', [policyIssueId])).rows, [{ workspaceId: team, scope: 'workspace', linearSyncPolicy: 'disabled' }])
+        const queries = t.mock.method(database, 'query')
         await wrongScope.run(drain)
+        assert.equal(queries.mock.calls.filter(call => /\bmikka_workspaces\b/.test(call.arguments[0])).length, 3,
+          'current and previous memberships are rechecked separately but their homes are resolved together')
         const oldLists = received.filter(value => value.scope.workspaceId === team && value.events.some(event => event.kind === 'issue_list'))
         assert.deepEqual(new Set(oldLists.map(value => value.scope.ownerId)), new Set(['owner', 'peer', 'no-home']))
         assert.ok(received.every(value => !value.events.some(event => event.kind === 'issue_list') || value.scope.workspaceId === team), 'disabling provider sync never moves issue-list invalidations to a personal tenant')
@@ -413,7 +438,7 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.equal(denied.status, 404); await drain(); assert.equal(received.length, 0)
     })
 
-    await t.test('workspace suspension rolls back silently and refreshes only authorized scopes after commit', async () => {
+    await t.test('workspace suspension rolls back silently and refreshes only authorized scopes after commit', async t => {
       await clear()
       const suspend = () => scope.run(() => updateMemberAs('owner', {
         workspaceId: team, userId: 'foreign', role: 'member', status: 'suspended',
@@ -444,7 +469,10 @@ test('real PG: lists retain their reader scope and publish only the originating 
       }
       assert.equal((await suspend()).ok, true)
       assert.deepEqual(await membership(), { status: 'suspended', audits: 1, suspensions: 1 })
+      const queries = t.mock.method(database, 'query')
       await wrongScope.run(drain)
+      assert.equal(queries.mock.calls.filter(call => /\bmikka_workspaces\b/.test(call.arguments[0])).length, 2,
+        'suspension rechecks active members and resolves all affected homes once')
       const old = received.filter(value => value.scope.ownerId === 'foreign')
       // Capturing a former scope never grants delivery after suspension. The
       // source barrier drops that channel; the still-active Personal home
@@ -456,6 +484,58 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.ok(old.every(value => value.events.every(event => event.id === value.scope.workspaceId)))
       assert.ok(old.find(value => value.scope.workspaceId === foreignHome)!.events.some(event => event.kind === 'workspace_settings'))
       assert.ok(!received.some(value => value.scope.ownerId === 'inactive'))
+    })
+
+    const homeKeys = ['workspace_settings', 'bot_chat_list', 'task_run_list', 'thread_list']
+    const deletionDeliveries = async (write: () => Promise<unknown>) => {
+      const reads = { capture: 0, audience: 0, homes: 0, locks: 0 }
+      const { value: lists } = await measured(() => deliveries(write), statement => {
+        if (!/\bmikka_workspaces\b/i.test(statement)) return
+        const live = currentRoute() === 'after:live-notify'
+        if (/\bm\."userId"\s+AS\s+"ownerId"/i.test(statement) && /\bJOIN\s+"?mikka_workspace_members\b/i.test(statement)) {
+          reads[live ? 'audience' : 'capture']++
+        } else if (live && /\bfor\s+share\b/i.test(statement)) reads.locks++
+        else if (live && /\bpersonal\b/.test(statement)) reads.homes++
+      })
+      return { lists, reads }
+    }
+
+    await t.test('deleting a workspace refreshes only the current homes of formerly active members', async t => {
+      const { deleteWorkspaceData } = await import('../workspace-admin/general')
+      const removed = await seedWorkspace(database, 'owner', [
+        { userId: 'owner', role: 'admin' }, { userId: 'inactive', role: 'member' },
+        { userId: 'no-home', role: 'member' }, { userId: 'foreign', role: 'member', status: 'suspended' },
+      ])
+      const { lists, reads } = await deletionDeliveries(async () => {
+        const result = await deleteWorkspaceData('owner', removed.id, removed.name)
+        assert.equal(result.deleted.members, 4, 'the removal count includes suspended memberships')
+        // Home eligibility can change between the workspace commit and delivery.
+        await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1`, [inactiveHome])
+        t.after(async () => { await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1`, [inactiveHome]) })
+      })
+      assert.deepEqual(lists, [['inactive', inactiveHome, ...homeKeys], ['owner', home, ...homeKeys]])
+      assert.deepEqual(reads, { capture: 0, audience: 1, homes: 1, locks: 2 },
+        'deletion reuses the removed members, the APP commit checks its audience and only the two homes need authorization')
+      assert.equal((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=$1`, [removed.id])).rowCount, 0)
+    })
+
+    await t.test('account deletion refreshes a surviving shared workspace and skips the deleted personal issue list', async () => {
+      const { workspaceDb } = await import('../workspace-db')
+      const { planWorkspaces, deleteWorkspaceData } = await import('../account/delete')
+      const departing = await seedUser(database, 'departing')
+      const solo = await seedPersonalWorkspace(database, departing)
+      const shared = await seedWorkspace(database, 'owner', [{ userId: 'owner', role: 'admin' }, { userId: departing, role: 'member' }])
+      const survivor = { ownerId: 'owner', workspaceId: shared.id }
+      channels.set(`/v1/live/${liveChannelId(survivor)}/push`, survivor)
+      const { lists, reads } = await deletionDeliveries(() => workspaceDb.transaction(async tx => {
+        const plan = await planWorkspaces(tx, departing)
+        assert.ok(!('soleAdminOf' in plan))
+        await deleteWorkspaceData(tx, departing, '0'.repeat(64), plan)
+      }))
+      assert.deepEqual(lists, [['owner', shared.id, 'workspace_settings', 'issue_list', 'bot_list', 'group_list'], ['owner', home, ...homeKeys]].sort())
+      assert.equal(reads.audience, 1, 'only the surviving shared workspace needs a current audience after commit')
+      assert.deepEqual((await database.query(`SELECT id FROM live_revisions WHERE kind='issue_list' AND id=ANY($1::uuid[])`, [[solo, shared.id]])).rows,
+        [{ id: shared.id }])
     })
   } finally {
     await drain().catch(() => {})

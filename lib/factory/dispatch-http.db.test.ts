@@ -10,7 +10,7 @@ import { createFactoryStore } from "./store";
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from "./dispatch";
 import { factoryCheckIndependent } from "./check-independence";
 import { handleFactoryPost } from "./http";
-import { runPrompt } from "../run-prompt";
+import { runPromptParts } from "../run-prompt";
 import { factoryEventId } from "./event-id";
 import { isE2eTarget, E2E_DB_RULE } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
@@ -44,7 +44,7 @@ test("POST /api/factory/tasks dispatches once, replays idempotently and is owner
     // Same prompt builder as the real queue (run-dispatch), so the stored prompt shows what the agent reads.
     const queue: FactoryQueue = async (tx, userId, input, botId) => {
       const runId = randomUUID();
-      await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8)`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId, runPrompt("Fixture", "", "", input.note)]);
+      await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8)`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId, runPromptParts("Fixture", "", "", input.note).prompt]);
       return { runId };
     };
     const dispatch = createFactoryDispatch(pool, store, queue, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });

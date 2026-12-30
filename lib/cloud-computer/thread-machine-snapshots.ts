@@ -2,6 +2,9 @@ import 'server-only'
 import { isCloudEdition } from '@/lib/edition'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, threads } from '@/lib/db/schema'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { taskActivityChanged } from '../factory/activity-live'
 import { ComputerError } from '@/lib/computer/store'
@@ -55,35 +58,62 @@ export async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: stri
   return replaced
 }
 
-/** Delete snapshots this run superseded. A failure keeps the old reference so
- * account cleanup can retry it; a not-found result is already gone. */
-async function releaseSupersededThreadSnapshots(client: Pick<PoolClient, 'query'>, actor: Actor, issueId: string | null,
-  runId: string, keepSnapshotId: string) {
-  if (!issueId) return
-  const { rows } = await client.query<{ runId: string; filesystemSnapshotId: string }>(`SELECT "runId","filesystemSnapshotId" FROM thread_machines
-    WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "issueId"=$3 AND "runId"<>$4
-      AND "filesystemSnapshotId" IS NOT NULL AND "filesystemSnapshotId"<>$5`, [actor.userId, actor.workspaceId, issueId, runId, keepSnapshotId])
-  for (const row of rows) await deleteAndClearSnapshot(client, actor.userId, row.runId, row.filesystemSnapshotId, true)
+async function snapshotHasOtherReader(query: Pick<PoolClient, 'query'>, actor: Actor, runId: string, snapshotId: string) {
+  return Boolean((await query.query(`SELECT 1 FROM thread_machines
+    WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "filesystemSnapshotId"=$3 AND "runId"<>$4 LIMIT 1`,
+    [actor.userId, actor.workspaceId, snapshotId, runId])).rowCount)
 }
 
-/** Adopt one exact per-run image and supersede older task images. */
-async function adoptThreadSnapshot(client: Pick<PoolClient, 'query'>, actor: Actor, runId: string, machine: ThreadSnapshotRow, snapshotId: string) {
+/** Only the same proved Work Thread (or two truly unbound runs of the same
+ * legacy Task) can replace an older snapshot. Lock each old machine before
+ * releasing its reference; handoff also locks the source machine. */
+async function releaseSupersededThreadSnapshots(client: PoolClient, actor: Actor, runId: string, keepSnapshotId: string) {
+  const { rows } = await drizzle(client).execute<{ runId: string; filesystemSnapshotId: string }>(sql`
+    WITH source AS (
+      SELECT r.thread_id,m."issueId" FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."issueId" IS NOT DISTINCT FROM m."issueId"
+      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."issueId" IS NOT NULL
+        AND ((r.thread_id IS NULL AND (r."workspaceId" IS NULL OR r."workspaceId"=m."workspaceId"))
+          OR EXISTS (SELECT 1 FROM ${threads} t WHERE t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.kind='work'
+            AND t.workspace_id=m."workspaceId" AND r."workspaceId"=t.workspace_id AND t.issue_id IS NOT DISTINCT FROM m."issueId"))
+    )
+    SELECT m."runId",m."filesystemSnapshotId" FROM source s JOIN thread_machines m
+      ON m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."issueId" IS NOT DISTINCT FROM s."issueId"
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+      AND r."issueId" IS NOT DISTINCT FROM m."issueId" AND r.thread_id IS NOT DISTINCT FROM s.thread_id
+    WHERE m."runId"<>${runId} AND m."filesystemSnapshotId"<>${keepSnapshotId}
+      AND (r."workspaceId"=m."workspaceId" OR (s.thread_id IS NULL AND r."workspaceId" IS NULL))
+    FOR UPDATE OF m SKIP LOCKED`)
+  for (const row of rows) {
+    if (!await snapshotHasOtherReader(client, actor, row.runId, row.filesystemSnapshotId) &&
+        !await tryDeleteSnapshot(actor.userId, row.filesystemSnapshotId)) continue
+    await client.query(`UPDATE thread_machines SET "filesystemSnapshotId"=NULL,"snapshotOperationId"=NULL,"snapshotTakenAt"=NULL,"snapshotState"='none'
+      WHERE "runId"=$1 AND "filesystemSnapshotId"=$2`, [row.runId, row.filesystemSnapshotId])
+  }
+}
+
+/** The create ACK and exact-name reconciliation share the same fenced writer. */
+async function adoptThreadSnapshot(client: PoolClient, actor: Actor, runId: string, machine: ThreadSnapshotRow,
+  snapshotId: string, retireReplacedImage = false) {
   const updated = await client.query(`UPDATE thread_machines SET "filesystemSnapshotId"=$3,"snapshotTakenAt"=now(),"snapshotState"='ready'
-    WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotState" IN ('none','creating') AND state<>'ended'
-    RETURNING "runId"`, [runId, machine.epoch, snapshotId, machine.sandboxId])
+    WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotState"=$5 AND "snapshotOperationId" IS NOT DISTINCT FROM $6::uuid AND state<>'ended'
+    RETURNING "runId"`, [runId, machine.epoch, snapshotId, machine.sandboxId, machine.snapshotState, machine.snapshotOperationId])
   if (!updated.rowCount) return false
-  await releaseSupersededThreadSnapshots(client, actor, machine.issueId, runId, snapshotId)
+  const stale = machine.filesystemSnapshotId
+  if (retireReplacedImage && stale && stale !== snapshotId && !await snapshotHasOtherReader(client, actor, runId, stale))
+    await tryDeleteSnapshot(actor.userId, stale)
+  await releaseSupersededThreadSnapshots(client, actor, runId, snapshotId)
   return true
 }
 
 async function markThreadSnapshotFailed(client: Pick<PoolClient, 'query'>, runId: string, machine: ThreadSnapshotRow) {
   await client.query(`UPDATE thread_machines SET "snapshotState"='failed'
-    WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3 AND "snapshotState" IN ('none','creating') AND state<>'ended'`,
-  [runId, machine.epoch, machine.sandboxId])
+    WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3 AND "snapshotState"=$4 AND "snapshotOperationId" IS NOT DISTINCT FROM $5::uuid AND state<>'ended'`,
+  [runId, machine.epoch, machine.sandboxId, machine.snapshotState, machine.snapshotOperationId])
 }
 
 async function reconcileSnapshotByName(
-  client: Pick<PoolClient, 'query'>, actor: Actor, runId: string, machine: ThreadSnapshotRow, failIfMissing: boolean,
+  client: PoolClient, actor: Actor, runId: string, machine: ThreadSnapshotRow, failIfMissing: boolean,
 ): Promise<'adopted' | 'failed' | 'missing' | 'unavailable'> {
   let found
   try { found = await threadLifecycleProvider.listSnapshots(machine.sandboxId, actor.userId, threadSnapshotName(runId)) }
@@ -100,7 +130,7 @@ async function reconcileSnapshotByName(
  * name. One match is adopted, zero or several are a recorded failure; a failed
  * listing leaves `creating` so a later pass reconciles instead of taking a
  * second snapshot. DB state, never provider metadata, remains the source. */
-export async function reconcileCreatingSnapshot(client: Pick<PoolClient, 'query'>, actor: Actor, runId: string, machine: ThreadSnapshotRow) {
+export async function reconcileCreatingSnapshot(client: PoolClient, actor: Actor, runId: string, machine: ThreadSnapshotRow) {
   const outcome = await reconcileSnapshotByName(client, actor, runId, machine, true)
   return outcome === 'adopted' || outcome === 'failed'
 }
@@ -110,10 +140,7 @@ export async function reconcileCreatingSnapshot(client: Pick<PoolClient, 'query'
  * an acknowledged delete clears this row. A failed delete keeps the reference
  * so account cleanup can retry it. */
 export async function releaseEndedThreadSnapshot(pool: Pool, actor: Actor, runId: string, snapshotId: string) {
-  const shared = await pool.query(`SELECT 1 FROM thread_machines
-    WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "filesystemSnapshotId"=$3 AND "runId"<>$4 LIMIT 1`,
-  [actor.userId, actor.workspaceId, snapshotId, runId])
-  if (!shared.rowCount && !await tryDeleteSnapshot(actor.userId, snapshotId)) return
+  if (!await snapshotHasOtherReader(pool, actor, runId, snapshotId) && !await tryDeleteSnapshot(actor.userId, snapshotId)) return
   await pool.query(`UPDATE thread_machines SET "filesystemSnapshotId"=NULL,"snapshotOperationId"=NULL,"snapshotTakenAt"=NULL,"snapshotState"='none'
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "filesystemSnapshotId"=$4`,
   [runId, actor.userId, actor.workspaceId, snapshotId])
@@ -147,25 +174,16 @@ export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId
     return
   }
   const operationId = randomUUID()
-  const staleSnapshotId = machine.filesystemSnapshotId
   const intent = await client.query(`UPDATE thread_machines SET "snapshotOperationId"=$3,"snapshotState"='creating'
     WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotState" IN ('none','failed') AND state<>'ended' RETURNING "runId"`,
   [runId, machine.epoch, operationId, machine.sandboxId])
   if (!intent.rowCount) return
+  const current = { ...machine, snapshotState: 'creating', snapshotOperationId: operationId }
   try {
     const created = await threadLifecycleProvider.createSnapshot(machine.sandboxId, actor.userId, threadSnapshotName(runId))
-    const updated = await client.query(`UPDATE thread_machines SET "filesystemSnapshotId"=$3,"snapshotTakenAt"=now(),"snapshotState"='ready'
-      WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotOperationId"=$5 AND state<>'ended' RETURNING "runId"`,
-    [runId, machine.epoch, created.snapshotId, machine.sandboxId, operationId])
-    if (updated.rowCount) {
-      // A stale image from before a restore is replaced by this newer one.
-      if (staleSnapshotId && staleSnapshotId !== created.snapshotId) {
-        await tryDeleteSnapshot(actor.userId, staleSnapshotId)
-      }
-      await releaseSupersededThreadSnapshots(client, actor, machine.issueId, runId, created.snapshotId)
-    }
+    await adoptThreadSnapshot(client, actor, runId, current, created.snapshotId, true)
   } catch {
-    await reconcileSnapshotByName(client, actor, runId, machine, true)
+    await reconcileSnapshotByName(client, actor, runId, current, true)
   }
 }
 

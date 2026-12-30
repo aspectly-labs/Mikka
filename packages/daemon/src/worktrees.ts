@@ -524,28 +524,27 @@ export class WorktreeManager {
     if (path && existsSync(join(path, ".git"))) {
       if ((await this.changedFiles(path)).length > 0) return false
     }
-    const branches: string[] = []
-    for (const runId of runIds) {
-      const branch = runBranch(runId)
-      // simple-git resolves a silent non-zero exit (`--quiet`), so the
-      // answer is the printed sha, not whether the call threw.
-      const exists = await git
-        .raw(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])
-        .then((out) => out.trim().length > 0)
-        .catch(() => false)
-      if (!exists) continue
-      const ahead = await git.raw([
-        "rev-list",
-        "--count",
-        `refs/heads/${branch}`,
-        "--not",
-        "--exclude=mikka/run-*",
-        "--branches",
-        "--remotes",
-      ])
-      if (Number(ahead.trim()) > 0) return false
-      branches.push(branch)
+    const inspect = async (args: string[]) => {
+      const { stdout, stderr } = await execa("git", args, {
+        cwd: repoPath, env: buildChildEnv(), extendEnv: false,
+      })
+      // Git can skip a broken ref with only a warning and exit successfully.
+      if (stderr) throw new Error("Git warned while inspecting run branches")
+      return stdout
     }
+    const requested = runIds.map(id => `refs/heads/${runBranch(id)}`)
+    const listed = await inspect(["for-each-ref", "--format=%(refname)", ...requested])
+    // A literal for-each-ref pattern also matches descendants of that ref.
+    const existing = new Set(listed.split("\n"))
+    const refs = requested.filter(ref => existing.has(ref))
+    if (refs.length) {
+      const ahead = await inspect([
+        "rev-list", "--max-count=1", "--count", ...refs,
+        "--not", "--exclude=mikka/run-*", "--branches", "--remotes", "--",
+      ])
+      if (ahead !== "0") return false
+    }
+    const branches = refs.map(ref => ref.slice("refs/heads/".length))
     if (path) await this.removePath(path, repoPath)
     await withRepoConfig(repoPath, async () => {
       for (const branch of branches)

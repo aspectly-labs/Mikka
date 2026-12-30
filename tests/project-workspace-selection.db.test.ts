@@ -56,9 +56,6 @@ test('registered Project RPC reads and writes stay inside a native human session
     assert.equal(selected.length, paths.size, 'load the actual generated route modules')
     application = createApiHandler(selected, undefined, createWebTransport({
       authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-      // Same outer scope as apps/api/src/index.ts. The generated native RPC
-      // route installs its own verified session and principal scope.
-      scope: (_identity, work) => work(),
     }))
 
     const userId = `project-workspace-${randomUUID()}`, email = `${userId}@example.invalid`, password = randomBytes(32).toString('base64url')

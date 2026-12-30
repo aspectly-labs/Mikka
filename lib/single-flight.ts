@@ -20,7 +20,6 @@ import { inDatabaseTransaction } from './db/request-scope'
  */
 const flights = new Map<string, Promise<unknown>>()
 const scopedFlights = new WeakMap<object, Map<string, Promise<unknown>>>()
-let joined = 0
 
 export function singleFlight<T>(parts: readonly (string | number | boolean | null | undefined)[], read: () => Promise<T>, scope?: object): Promise<T> {
   if (inDatabaseTransaction()) return read()
@@ -30,11 +29,8 @@ export function singleFlight<T>(parts: readonly (string | number | boolean | nul
   if (!pending) { pending = new Map(); scopedFlights.set(scope!, pending) }
   const key = JSON.stringify(parts)
   const current = pending.get(key)
-  if (current) { joined++; return current as Promise<T> }
+  if (current) return current as Promise<T>
   const flight = read().finally(() => { if (pending.get(key) === flight) pending.delete(key) })
   pending.set(key, flight)
   return flight
 }
-
-/** Reads served by another request's flight on this instance (tests and diagnostics). */
-export function singleFlightJoined() { return joined }

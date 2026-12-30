@@ -12,9 +12,6 @@ function executionBotValue<Value>(bot: SQL<Value>, fallback: SQL<Value>) {
   )`
 }
 
-/** A standalone execution identity uses its owning Bot, or the Coordinator for local work. */
-export const executionBotName = executionBotValue(savedBotName, fallbackBotName)
-
 /**
  * A Bot that dispatched a run and still exists, even though it carried no owner for the two
  * tiers above to match. That is a Bot kept for an admin to take over: `lib/account/delete.ts:421`
@@ -23,7 +20,7 @@ export const executionBotName = executionBotValue(savedBotName, fallbackBotName)
  *
  * Read from the identity frozen at dispatch (lib/execution-identity.ts:96) rather than from
  * `agent_runs.botId`, which `agent_runs_bot_fk` (ON DELETE SET NULL) clears when a Bot is deleted.
- * A deleted Bot leaves no row here, so its runs still fall through to `executionBotName`'s
+ * A deleted Bot leaves no row here, so its runs still fall through to `executionBotValue`'s
  * Coordinator, which is the Bot that ran them. A run with no recorded identity has nothing to
  * read, so it too falls through: a gap in the record, not a claim about who dispatched it.
  */

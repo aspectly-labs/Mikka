@@ -11,7 +11,6 @@ import { workspaces } from '@/lib/db/workspace-schema'
 import { workspaceDb } from '@/lib/workspace-db'
 import { activeTaskWorkspaces, requireTaskWorkspace, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { WorkspaceError } from '@/lib/workspace-error'
-import { issueForUser } from '@/lib/issue-access'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { clampSubject, subjectKey } from './facts'
@@ -308,43 +307,26 @@ export async function mayCorrectMemoryFact(reader: MemoryReader, workspaceId: st
   return true
 }
 
-/**
- * Internal only. The event is attributable to an existing owner-visible bot chat or task.
- * Repeated event IDs do not inflate the use count; deleted, pending or out-of-scope facts cannot be recorded.
- */
-export async function recordMemoryFactUsage(reader: MemoryReader, workspaceId: string,
-  event: { eventId: string; kind: 'thread' | 'task'; targetId: string; url?: string | null },
-  factIds: readonly string[]) {
-  if (!factIds.length) return 0
+/** Recheck the original reader's access and the shown facts before recording this turn. */
+async function recordBotPromptUsage(reader: MemoryReader, workspaceId: string, botId: string, eventId: string, factIds: readonly string[]) {
   const { userId } = taskReaderScope(reader)
-  return withTaskWorkspace(reader, workspaceId, async workspace => {
-    if (event.kind === 'thread') {
-      const [session] = await db.select({ id: coordinatorSessions.botId }).from(coordinatorSessions)
-        .innerJoin(bots, eq(coordinatorSessions.botId, bots.id))
-        .where(and(eq(coordinatorSessions.userId, userId), eq(bots.ownerId, userId),
-          eq(bots.workspaceId, workspaceId), eq(coordinatorSessions.botId, event.targetId))).limit(1)
-      if (!session) return 0
-    } else if ((await issueForUser(reader, event.targetId))?.workspaceId !== workspaceId) return 0
-    // A project-bound fact may be used only for a task actually attached to that project.
-    // A general bot chat is not a project and cannot borrow its restricted facts.
-    const targetProjects = event.kind === 'task'
-      ? new Set((await projectDb.select({ id: projects.id }).from(projects)
-        .where(sql`${projects.issueIds} @> ${JSON.stringify([event.targetId])}::jsonb`)).map(p => p.id))
-      : new Set<string>()
-    const allowedProjects = targetProjects.size
-      ? new Set((await projectsInWorkspace(userId, workspaceId, workspace.kind)).map(p => p.id).filter(id => targetProjects.has(id)))
-      : targetProjects
+  await withTaskWorkspace(reader, workspaceId, async () => {
+    const [session] = await db.select({ id: coordinatorSessions.botId }).from(coordinatorSessions)
+      .innerJoin(bots, eq(coordinatorSessions.botId, bots.id))
+      .where(and(eq(coordinatorSessions.userId, userId), eq(bots.ownerId, userId),
+        eq(bots.workspaceId, workspaceId), eq(coordinatorSessions.botId, botId))).limit(1)
+    if (!session) return
     const rows = await db.select(factScope).from(userFacts).where(and(
       eq(userFacts.userId, userId), eq(userFacts.state, 'active'), eq(userFacts.reviewStatus, 'approved'),
       inArray(userFacts.id, [...new Set(factIds)]),
     ))
-    const eligible = rows.filter(row => factScopeApplies(row, workspaceId, allowedProjects))
-    if (!eligible.length) return 0
-    const url = memoryTargetUrl(event.kind, event.targetId)
-    const stored = await db.insert(userFactUses).values(eligible.map(fact => ({
-      factId: fact.id, userId, eventId: event.eventId, targetKind: event.kind, targetId: event.targetId, targetUrl: url,
-    }))).onConflictDoNothing().returning({ factId: userFactUses.factId })
-    return stored.length
+    const noProjects = new Set<string>()
+    const eligible = rows.filter(row => factScopeApplies(row, workspaceId, noProjects))
+    if (!eligible.length) return
+    const targetUrl = memoryTargetUrl('thread', botId)
+    await db.insert(userFactUses).values(eligible.map(fact => ({
+      factId: fact.id, userId, eventId, targetKind: 'thread' as const, targetId: botId, targetUrl,
+    }))).onConflictDoNothing()
   })
 }
 
@@ -436,7 +418,7 @@ export async function memoryForBotPrompt(reader: MemoryReader, botId: string, en
       hash[8] = (hash[8] & 63) | 128
       const hex = hash.subarray(0, 16).toString('hex')
       const eventId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-      await recordMemoryFactUsage(reader, bot.workspaceId, { eventId, kind: 'thread', targetId: botId }, shown.map(f => f.id))
+      await recordBotPromptUsage(reader, bot.workspaceId, botId, eventId, shown.map(f => f.id))
     }
     return section
   })

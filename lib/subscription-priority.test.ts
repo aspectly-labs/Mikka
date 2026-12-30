@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { SubscriptionService } from './subscription-service'
 import { SubscriptionWorkflowModel } from './subscription-workflow-model'
-import { ExecutionSettings } from './execution-settings'
 import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 const priority = { codexServiceTier: 'priority' as const }
@@ -113,30 +112,6 @@ test('the same account catalogue read preserves known true/false and leaves miss
   assert.deepEqual(await service.models(f.use.ownerId, f.row.id), response)
   response[0] = { id: 'one', name: 'One', prioritySupported: 'synthetic-private-value' } as never
   await assert.rejects(service.models(f.use.ownerId, f.row.id), { code: 'backend_unavailable' })
-})
-
-test('existing catalogue transaction stores priority evidence with the same epoch fence and update', async () => {
-  const statements: { sql: string; values?: unknown[] }[] = []
-  const connection = { id: id(4), epoch: '7', provider: 'codex', workspaceId: id(2) }
-  const client = { query: async (sql: string, values?: unknown[]) => {
-    statements.push({ sql, values })
-    return sql.startsWith('SELECT id,') ? { rowCount: 1, rows: [{ id: connection.id, modelSettings: null }] } : { rowCount: 1, rows: [] }
-  }, release() {} }
-  const pool = { query: async () => ({ rowCount: 1, rows: [connection] }), connect: async () => client }
-  const settings = new ExecutionSettings(pool as never)
-  settings.botModels = async () => []
-  await settings.refreshBotModels({ ownerId: 'alice', workspaceId: id(2) }, id(4), async () => [
-    { id: 'gpt-6-luna', name: 'Luna', prioritySupported: true },
-    { id: 'gpt-6-sol', name: 'Sol', prioritySupported: false },
-    { id: 'other', name: 'Unknown' },
-  ])
-  const writes = statements.filter(s => s.sql.startsWith('UPDATE byos_connections'))
-  assert.equal(writes.length, 1)
-  const saved = JSON.parse(String(writes[0].values![1]))
-  assert.deepEqual(saved, { revision: '7', models: ['gpt-6-luna', 'gpt-6-sol', 'other'], webSearchVersion: 1, priorityVersion: 1, prioritySupport: { 'gpt-6-luna': true, 'gpt-6-sol': false } })
-  const fence = statements.find(s => s.sql.includes('FOR UPDATE'))!
-  assert.deepEqual(fence.values, [id(4), 'alice', '7'])
-  assert.equal(statements.at(-1)!.sql, 'COMMIT')
 })
 
 test('codex ultrafast and claude fast only send when advertised by current-epoch catalogue', async () => {

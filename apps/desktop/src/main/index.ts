@@ -16,8 +16,6 @@ import { connectForUpdate, updateLocalDaemon } from './daemon-update'
 import { deviceEnrollment } from './local-setup'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
-import { startReturnListener, type ReturnListener } from './return-listener'
-import { catchClaudeCallback } from './subscription-callback'
 import { NotificationCenter } from './notification-center'
 import { appExternalUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision } from './security'
 import { Updates, updateCopy, updateFailure } from './updates'
@@ -27,7 +25,7 @@ import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
-import { bundledProtocol } from './bundled-protocol'
+import { bundledProtocol, registerBundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
@@ -140,36 +138,6 @@ async function prepareAuth(rawState: unknown): Promise<string> {
   return listener.callback
 }
 
-let returnListener: ReturnListener | null = null
-let returnTimer: NodeJS.Timeout | null = null
-function closeReturnListener(): void {
-  returnListener?.close(); returnListener = null
-  if (returnTimer) { clearTimeout(returnTimer); returnTimer = null }
-}
-
-/**
- * A link the page finishes in the system browser (Plugins → GitHub): a
- * one-shot 127.0.0.1 listener for its return. When it comes, the window comes
- * forward and the page is told the result, then finishes the link itself.
- */
-async function prepareReturn(rawState: string): Promise<string> {
-  closeReturnListener()
-  const listener = await startReturnListener({
-    state: rawState,
-    onReturn: result => {
-      returnListener = null
-      if (returnTimer) { clearTimeout(returnTimer); returnTimer = null }
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      bringToFront()
-      const contents = mainWindow.webContents
-      if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(IPC.appReturned, { state: rawState, result })
-    },
-  })
-  returnListener = listener
-  returnTimer = setTimeout(closeReturnListener, 10 * 60_000)
-  return listener.returnTo
-}
-
 function deliverClick(href: string): void {
   if (gate) { bringToFront(); return }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -229,17 +197,14 @@ function registerSession(): void {
     callback(permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
   })
   appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
-  appSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    try {
-      if (!BUNDLED && new URL(details.url).origin === APP_ORIGIN) {
-        details.requestHeaders['x-mikka-client'] = 'desktop'
-        details.requestHeaders['x-mikka-client-version'] = APP_VERSION
-        Object.assign(details.requestHeaders, HOSTED_API_HEADERS)
-      }
-    } catch {
-      // A malformed request URL is left untouched; the request still goes out.
+  if (BUNDLED) return
+  appSession.webRequest.onBeforeSendHeaders(({ url, requestHeaders }, callback) => {
+    if (URL.parse(url)?.origin === APP_ORIGIN) {
+      requestHeaders['x-mikka-client'] = 'desktop'
+      requestHeaders['x-mikka-client-version'] = APP_VERSION
+      Object.assign(requestHeaders, HOSTED_API_HEADERS)
     }
-    callback({ requestHeaders: details.requestHeaders })
+    callback({ requestHeaders })
   })
 }
 
@@ -755,7 +720,7 @@ async function start(): Promise<void> {
       appVersion: APP_VERSION,
       enforceMinimum: app.isPackaged && FLAVOR === 'prod',
     }), telemetry)
-    session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
+    registerBundledProtocol(session.fromPartition(PARTITION), bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
@@ -783,8 +748,6 @@ async function start(): Promise<void> {
       await shell.openExternal(target)
     },
     prepareAuth: BUNDLED ? async () => { throw new Error('Use main-owned bundled sign-in / 请使用桌面登录') } : prepareAuth,
-    prepareReturn,
-    claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
     quota: localQuota,
@@ -807,9 +770,9 @@ async function start(): Promise<void> {
   appSettings.apply()
   runActivity = watchLocalRunActivity(active => appSettings?.setActive(active))
   if (app.isPackaged && FLAVOR !== 'dev') {
-    // This app may just have updated: the daemon on this computer updates too, when idle (daemon-update.ts).
+    // Refresh activity even if the local daemon is absent or too old to accept the update request.
     void updateLocalDaemon(FLAVOR, { connect: connectForUpdate({ name: 'mikka-desktop', version: APP_VERSION }) })
-      .then(() => runActivity?.refresh())
+      .then(runActivity.refresh, runActivity.refresh)
     setTimeout(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_DELAY_MS)
     setInterval(() => { void checkForUpdates(false) }, BACKGROUND_UPDATE_INTERVAL_MS)
   }
@@ -834,7 +797,6 @@ if (!app.requestSingleInstanceLock()) {
   })
   app.on('before-quit', closeAuthServer)
   app.on('before-quit', () => { tray?.destroy(); tray = null })
-  app.on('before-quit', closeReturnListener)
   app.on('before-quit', () => runActivity?.close())
   app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
   app.on('window-all-closed', () => {

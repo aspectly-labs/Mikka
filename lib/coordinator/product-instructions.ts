@@ -58,9 +58,6 @@ export async function composeEveInstructions(userId: string, botId: string, snap
     githubPromptContext(userId, githubScope, undefined, undefined, botId),
     conversation.memoryEnabled ? memoryForBotPrompt(userId, botId, conversation.memoryEnabled, nativeTurn) : Promise.resolve(''),
   ])
-  // Rules keep an earlier cache breakpoint. This context contains current model facts and either lazy GitHub discovery
-  // guidance or the complete legacy/fallback repository context; it can change between turns (lib/prompt-cache.ts).
-  // The person's memory and what Mikka knows about them ride together just after it, then live model availability.
-  const prompt = promptWithCachedContext(rules, cachedContextLines(github, execution.models), memory, factoryPolicy + '\n' + SCHEDULE_INSTRUCTIONS + (execution.live ? '\n' + execution.live : ''), approvedFacts)
-  return prompt.instructions
+  const tail = factoryPolicy + '\n' + SCHEDULE_INSTRUCTIONS + (execution.live ? '\n' + execution.live : '')
+  return promptWithCachedContext(rules, cachedContextLines(github, execution.models), memory, tail, approvedFacts).instructions
 }

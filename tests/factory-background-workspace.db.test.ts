@@ -94,6 +94,48 @@ test('background Factory transactions use persisted tenants before the APP pool 
     assert.equal(result.task.workspaceId, workspaceId)
     return { issueId, sourceEventId, input, task: result.task }
   }
+
+  await t.test('deleted Tasks stay out of scheduled recovery until restored without suppressing exact Run completion', async () => {
+    const { nextRunRecoveryDue, runRecoveryDueSweeps } = await import('../lib/run-recovery-due')
+    const { reconcileDue } = await import('../lib/reconcile-due')
+    const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
+    const { issueId, task } = await fixture(alpha, alphaBot)
+    const runId = randomUUID(), deletedAt = new Date().toISOString()
+    await controls.query(`UPDATE factory_attempts SET status='running',"runId"=$2 WHERE id=$1`, [task.attemptId, runId])
+    await controls.query(`UPDATE factory_tasks SET status='running',"updatedAt"=now()-interval '2 minutes' WHERE id=$1`, [task.id])
+    const options = { factoryLifecycle: true }
+    const setAttrs = (attrs: object) => controls.query(`UPDATE issues SET content=jsonb_set(content,'{attrs}',$2::jsonb) WHERE id=$1`, [issueId, attrs])
+    for (const attrs of [
+      { mikka: { number, deletedAt } },
+      { mikka: { number }, orvilo: { deletedAt } },
+      { mikka: { number, deletedAt: null }, orvilo: { deletedAt } },
+    ]) {
+      await setAttrs(attrs)
+      assert.deepEqual({
+        next: await nextRunRecoveryDue(pool, options),
+        due: (await runRecoveryDueSweeps(pool, options)).due,
+        recovery: (await reconcileDue(pool, options)).recovery,
+        scanned: (await sweepFactoryWatchdog(pool)).scanned,
+      }, { next: null, due: new Set(), recovery: false, scanned: 0 })
+    }
+    const scanCompletion = async (userId: string, completedRunId: string) => {
+      const completion = await sweepFactoryWatchdog(pool, undefined, new Date(), Date.now() + 5000, { userId, runId: completedRunId })
+      return completion.scanned
+    }
+    assert.equal(await scanCompletion(owner, runId), 1)
+    await setAttrs({ mikka: { number } })
+    assert.deepEqual((await runRecoveryDueSweeps(pool, options)).due, new Set(['tasks']))
+    assert.equal((await reconcileDue(pool, options)).recovery, true)
+    assert.equal(await scanCompletion(stranger, runId), 0)
+    assert.equal(await scanCompletion('', runId), 0)
+    assert.equal(await scanCompletion(owner, randomUUID()), 0)
+    assert.equal((await sweepFactoryWatchdog(pool)).scanned, 1)
+    const next = await nextRunRecoveryDue(pool, options)
+    assert.ok(next !== null && next > Date.now(), 'the restored Task records its next watchdog check')
+    assert.equal((await sweepFactoryWatchdog(pool)).scanned, 0)
+    assert.equal(await scanCompletion(owner, runId), 1)
+  })
+
   const a = await fixture(alpha, alphaBot), b = await fixture(beta, betaBot)
 
   const state = async () => (await controls.query(`SELECT

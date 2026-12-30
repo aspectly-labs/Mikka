@@ -1,6 +1,7 @@
 import { getTranslations } from '@/lib/intl/i18n-server'
 import 'server-only'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, count, eq, isNull, sql, type SQL } from 'drizzle-orm'
+import { alias, type PgSelect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { workspaceDb } from '@/lib/workspace-db'
 import { workspaces, workspaceMembers } from '@/lib/db/workspace-schema'
@@ -21,13 +22,34 @@ export async function accessibleTeamScopes(userId: string, workspaceId?: string)
     .orderBy(teams.createdAt)
 }
 
-export async function accessibleTeams(userId: string, workspaceId?: string, options: { includeArchived?: boolean } = {}) {
-  return workspaceDb.select({ id: teams.id, workspaceId: teams.workspaceId, name: teams.name, identifier: teams.identifier, description: teams.description, archivedAt: teams.archivedAt, workspaceRole: workspaceMembers.role, role: teamMembers.role })
-    .from(teams).innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, teams.workspaceId), eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active')))
+const teamFields = {
+  id: teams.id, workspaceId: teams.workspaceId, name: teams.name, identifier: teams.identifier,
+  description: teams.description, archivedAt: teams.archivedAt, workspaceRole: workspaceMembers.role, role: teamMembers.role,
+}
+
+function teamRows<T extends PgSelect>(query: T, userId: string, workspaceId: string, filter?: SQL) {
+  return query
+    .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, teams.workspaceId), eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active')))
     .innerJoin(workspaces, and(eq(workspaces.id, teams.workspaceId), eq(workspaces.kind, 'team')))
     .leftJoin(teamMembers, and(eq(teamMembers.teamId, teams.id), eq(teamMembers.userId, userId)))
-    .where(and(workspaceId ? eq(teams.workspaceId, workspaceId) : undefined, options.includeArchived ? undefined : isNull(teams.archivedAt))).orderBy(teams.createdAt)
+    .where(and(eq(teams.workspaceId, workspaceId), filter)).orderBy(teams.createdAt)
 }
+
+export async function accessibleTeams(userId: string, workspaceId: string) {
+  const query = workspaceDb.select(teamFields).from(teams).$dynamic()
+  return teamRows(query, userId, workspaceId, isNull(teams.archivedAt))
+}
+
+export async function teamDirectory(userId: string, workspaceId: string) {
+  const roster = alias(teamMembers, 'roster')
+  const active = alias(workspaceMembers, 'active')
+  const query = workspaceDb.select({ ...teamFields, memberCount: count(active.userId) }).from(teams).$dynamic()
+  return teamRows(query, userId, workspaceId)
+    .leftJoin(roster, eq(roster.teamId, teams.id))
+    .leftJoin(active, and(eq(active.workspaceId, teams.workspaceId), eq(active.userId, roster.userId), eq(active.status, 'active')))
+    .groupBy(teams.id, workspaceMembers.role, teamMembers.role)
+}
+
 export async function requireTeam(tx: WorkspaceTransaction, id: string, userId: string, manage = false, expectedWorkspaceId?: string) {
   const i18nText = await getTranslations();
   z.uuid().parse(id)

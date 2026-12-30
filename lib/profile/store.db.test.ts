@@ -23,8 +23,8 @@ const seen = (at: string, suggestionId: string, fields: Record<string, unknown> 
 })
 
 dbTest('facts stay with their person, merge on repeat, and keep the person\'s corrections', async t => {
-  const [{ createRequestDatabaseScope, db }, schema, { workspaces, workspaceMembers }, store, preferences, { and, eq, inArray, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('../db/workspace-schema'), import('./store'), import('../preferences'), import('drizzle-orm'),
+  const [{ createRequestDatabaseScope, db }, schema, { workspaces, workspaceMembers }, store, memory, preferences, { and, eq, inArray, sql }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('../db/workspace-schema'), import('./store'), import('./memory'), import('../preferences'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const alex = `test-facts-alex-${randomUUID()}`
@@ -53,34 +53,45 @@ dbTest('facts stay with their person, merge on repeat, and keep the person\'s co
 
     assert.equal(await store.recordFacts(alex, [seen('2026-10-01T01:00:00Z', 's1')]), 1)
     assert.equal(await store.recordFacts(alex, [seen('2026-10-08T01:00:00Z', 's2', { subject: '  川菜调料。' })]), 1, 'the same fact, spelt differently, merges')
-    const [fact] = await store.listFacts(alex)
-    assert.equal((await store.listFacts(alex)).length, 1)
-    assert.ok(fact.confidence > 0.6, 'a repeat raises confidence')
-    assert.equal(fact.lastSeenAt.toISOString(), '2026-10-08T01:00:00.000Z')
-    assert.equal((fact.value.purchases as unknown[]).length, 2)
+    const extracted = await memory.readMemoryView(alex, workspaceId)
+    assert.deepEqual(extracted.facts, [])
+    assert.equal(extracted.pending.length, 1)
+    const [fact] = extracted.pending
+    const { confidence, lastSeenAt, value, state, evidence } = schema.userFacts
+    const [merged] = await db.select({ confidence, lastSeenAt, value }).from(schema.userFacts).where(eq(schema.userFacts.id, fact.id))
+    assert.ok(merged.confidence > 0.6, 'a repeat raises confidence')
+    assert.equal(merged.lastSeenAt.toISOString(), '2026-10-08T01:00:00.000Z')
+    assert.equal((merged.value.purchases as unknown[]).length, 2)
 
-    // Teammates: nothing of Alex's shows to Dana, and Dana cannot change it.
-    assert.deepEqual(await store.listFacts(dana), [])
-    assert.equal(await store.deleteFact(dana, fact.id), false)
+    // A teammate cannot see or change the pending fact, even with the same subject.
+    assert.deepEqual((await memory.readMemoryView(dana, workspaceId)).pending, [])
+    assert.equal(await memory.removeMemoryFact(dana, workspaceId, fact.id), false)
     assert.equal(await store.correctFact(dana, fact.id, 'Dana was here'), false)
-    assert.equal((await store.listFacts(alex))[0].subject, '川菜调料')
     await store.recordFacts(dana, [seen('2026-10-02T01:00:00Z', 'd1')])
-    assert.equal((await store.listFacts(dana)).length, 1, 'the same fact for Dana is Dana\'s own row')
-    assert.equal((await store.listFacts(alex)).length, 1)
+    const peer = await memory.readMemoryView(dana, workspaceId)
+    assert.deepEqual(peer.pending.map(item => item.subject), ['川菜调料'])
+    assert.notEqual(peer.pending[0].id, fact.id)
+    assert.deepEqual((await memory.readMemoryView(alex, workspaceId)).pending.map(item => [item.id, item.subject]), [[fact.id, '川菜调料']])
 
-    // A correction is the person's: the model only moves lastSeenAt.
+    // A correction approves the fact and protects its details from later extraction.
     assert.equal(await store.correctFact(alex, fact.id, '四川菜调料'), true)
     assert.equal(await store.recordFacts(alex, [seen('2026-10-15T01:00:00Z', 's3', { subject: '四川菜调料', confidence: 0.1 })]), 0)
-    const [corrected] = await store.listFacts(alex)
-    assert.deepEqual([corrected.subject, corrected.userEdited, corrected.confidence], ['四川菜调料', true, 1])
-    assert.equal((corrected.value.purchases as unknown[]).length, 2, 'the model adds nothing to a corrected fact')
+    const corrected = await memory.readMemoryView(alex, workspaceId)
+    assert.deepEqual(corrected.pending, [])
+    assert.deepEqual(corrected.facts.map(item => [item.id, item.subject, item.userEdited]), [[fact.id, '四川菜调料', true]])
+    const [stored] = await db.select({ confidence, value }).from(schema.userFacts).where(eq(schema.userFacts.id, fact.id))
+    assert.equal(stored.confidence, 1)
+    assert.deepEqual(stored.value, merged.value, 'the model adds nothing to a corrected fact')
 
-    // A deleted fact is not learnt again and keeps no details.
-    assert.equal(await store.deleteFact(alex, fact.id), true)
+    // Another extraction cannot revive a deleted fact during its undo window.
+    assert.equal(await memory.removeMemoryFact(alex, workspaceId, fact.id), true)
     await store.recordFacts(alex, [seen('2026-10-16T01:00:00Z', 's4', { subject: '四川菜调料' })])
-    assert.deepEqual(await store.listFacts(alex), [])
-    const [tombstone] = await db.select().from(schema.userFacts).where(eq(schema.userFacts.id, fact.id))
-    assert.deepEqual([tombstone.state, tombstone.value, tombstone.evidence], ['deleted', {}, []])
+    const removed = await memory.readMemoryView(alex, workspaceId)
+    assert.deepEqual(removed.facts, [])
+    assert.deepEqual(removed.pending, [])
+    assert.deepEqual(removed.undoable.map(item => item.id), [fact.id])
+    const [tombstone] = await db.select({ state, value, evidence }).from(schema.userFacts).where(eq(schema.userFacts.id, fact.id))
+    assert.deepEqual(tombstone, { state: 'deleted', value: {}, evidence: [] })
 
     // The daily cap and usage (proactive.md § 3).
     const day = store.usageDay(new Date('2026-10-28T12:00:00Z'))
@@ -112,8 +123,8 @@ dbTest('facts stay with their person, merge on repeat, and keep the person\'s co
       question.type === 'choice' && question.choices.some(choice => choice.value === 'interest') ? [[question.name, { type: 'choice' as const, name: question.name, choice: 'interest' }]] : []))
     const first = await store.consolidateDueFacts({ entitled, now: morning, decider })
     assert.equal(first.written, 1, 'only Alex: Dana has 记忆 off, the outsider is not entitled')
-    assert.ok((await store.listFacts(alex)).some(item => item.kind === 'interest' && item.subject === '川菜'), 'scattered purchases become an interest when the Decision API says so')
-    assert.equal((await store.listFacts(dana)).some(item => item.subject === '川菜'), false)
+    assert.ok((await memory.readMemoryView(alex, workspaceId)).pending.some(item => item.kind === 'interest' && item.subject === '川菜'), 'scattered purchases become an interest when the Decision API says so')
+    assert.equal((await memory.readMemoryView(dana, workspaceId)).pending.some(item => item.subject === '川菜'), false)
     const [settings] = await db.select().from(schema.userFactConsolidations).where(eq(schema.userFactConsolidations.userId, alex))
     assert.equal(settings.consolidatedOn, '2026-10-28')
     assert.equal((await db.select().from(schema.userFactConsolidations).where(eq(schema.userFactConsolidations.userId, outsider))).length, 0, 'not entitled: not merged or claimed')
@@ -170,16 +181,11 @@ dbTest('facts are scoped to a repository, so one project\'s habits stay out of a
     assert.equal(await store.recordFacts(owner, [fact('acme/widget', 'Test command: pnpm test')]), 1)
     assert.equal(await store.recordFacts(owner, [fact('acme/gadget', 'Test command: npm test')]), 1)
     assert.equal(await store.recordFacts(owner, [fact(null, 'Prefers terse replies')]), 1)
-    // All three are the person's own profile: 记忆 shows every one of them.
-    assert.equal((await store.listFacts(owner)).length, 3)
-
-    // recordFacts writes every extracted fact as `pending` (lib/profile/store.ts), and
-    // only 记忆's approve action makes one `approved` (lib/profile/memory.ts
-    // reviewMemoryFact). The prompt must therefore state none of them yet: a fact the
-    // person has not agreed to is not something Mikka may act on.
+    // With auto-approval off, all three await review and stay out of the prompt.
+    assert.equal((await memory.readMemoryView(owner, workspaceId)).pending.length, 3)
     assert.equal(await inRepository('acme/widget'), '',
       'an unapproved fact never reaches the agent prompt')
-    // Approve all three, which is what the person does in 记忆.
+    // Seed approved, unedited facts so later extractions can still merge.
     await db.update(schema.userFacts).set({ reviewStatus: 'approved' }).where(eq(schema.userFacts.userId, owner))
 
     // A chat working in one repository is told that repository's facts and the person's, never the other's.
@@ -204,17 +210,15 @@ dbTest('facts are scoped to a repository, so one project\'s habits stay out of a
 
     // A repeat merges into its own repository's row instead of colliding or duplicating.
     assert.equal(await store.recordFacts(owner, [fact('acme/widget', 'Test command: pnpm test')]), 1)
-    const widget = await db.select().from(schema.userFacts)
-      .where(and(eq(schema.userFacts.userId, owner), eq(schema.userFacts.repository, 'acme/widget')))
+    const widget = (await memory.readMemoryView(owner, workspaceId)).facts.filter(item => item.repository === 'acme/widget')
     assert.equal(widget.length, 1, 'one row per repository and subject')
-    assert.ok(widget[0].confidence > 0.7, 'the repeat raised its confidence')
+    const [repeated] = await db.select({ confidence: schema.userFacts.confidence }).from(schema.userFacts).where(eq(schema.userFacts.id, widget[0].id))
+    assert.ok(repeated.confidence > 0.7, 'the repeat raised its confidence')
 
     // Correcting a fact in one repository never deletes the same subject's row in another.
     assert.equal(await store.correctFact(owner, widget[0].id, 'Test command: pnpm test --watch'), true)
-    const gadget = await db.select().from(schema.userFacts)
-      .where(and(eq(schema.userFacts.userId, owner), eq(schema.userFacts.repository, 'acme/gadget')))
-    assert.equal(gadget.length, 1, 'the other repository\'s fact survives a correction')
-    assert.equal(gadget[0].state, 'active')
+    const gadget = (await memory.readMemoryView(owner, workspaceId)).facts.filter(item => item.repository === 'acme/gadget')
+    assert.deepEqual(gadget.map(item => item.subject), ['Test command: npm test'])
 
     // A chat working nowhere keeps the person-level facts and nothing else, and its
     // text is the composed section rather than a second copy built here.

@@ -233,7 +233,7 @@ acceptance('prepare/acquire/real owner-peer HTTP/clean release safely reuses the
     // A run chunk has no userId. The clean-account fingerprint must follow its
     // run's ownership instead of missing indirect fixture mutations.
     await database.query('insert into agents(id,"userId",harness,name) values($1,$2,\'codex\',$3)', [agentId, first.owner.userId, first.owner.namespace])
-    await database.query('insert into agent_runs(id,"userId","agentId",status) values($1,$2,$3,\'succeeded\')', [runRecordId, first.owner.userId, agentId])
+    await database.query('insert into agent_runs(id,"userId","agentId","workspaceId",status) values($1,$2,$3,$4,\'succeeded\')', [runRecordId, first.owner.userId, agentId, workspace.id])
     const fingerprint = () => pool.transaction(client => pool.fingerprint(client, first.owner.userId), { readOnly: true })
     const beforeChunk = await fingerprint()
     await database.query('insert into run_chunks(id,"runId",seq,chunk) values($1,$2,1,$3)', [chunkId, runRecordId, JSON.stringify({ type: 'text-delta', delta: 'synthetic fixture' })])
@@ -319,12 +319,14 @@ acceptance('prepare/acquire/real owner-peer HTTP/clean release safely reuses the
   }
 })
 
-acceptance('retained session revocation preserves rows and denies old bearer credentials', async () => {
+// This GET checks PostgreSQL even when the signed session cookie is still cached.
+const freshSessionPath = '/api/integrations/mcp'
+
+acceptance('revocation retains session rows and rejects old cookies on fresh session reads', async () => {
   const scope = await acquire('retained-auth-lifecycle')
   try {
-    const path = '/api/conversations/coordinator/read'
-    assert.equal((await scope.owner.request(path)).status, 200)
-    assert.equal((await scope.peer.request(path)).status, 200)
+    assert.equal((await scope.owner.request(freshSessionPath)).status, 200)
+    assert.equal((await scope.peer.request(freshSessionPath)).status, 200)
     const tracked = (await database.query("select id,owner_id from mikka_test_accounts.resources where lease_id=$1 and type='session' and state='created' order by id", [scope.lease.id])).rows
     assert.equal(tracked.length, 2)
     const ids = tracked.map(row => row.id)
@@ -335,34 +337,33 @@ acceptance('retained session revocation preserves rows and denies old bearer cre
     assert.equal(after.length, before.length, 'revocation retains every tracked session row')
     assert.deepEqual(after.map(row => [row.id, row.userId]), before.map(row => [row.id, row.userId]))
     assert.ok(after.every((row, index) => row.expired && row.token !== before[index].token), 'tokens rotate and expire without exposing values')
-    assert.equal((await scope.owner.request(path)).status, 401)
-    assert.equal((await scope.peer.request(path)).status, 401)
+    assert.equal((await scope.owner.request(freshSessionPath)).status, 401)
+    assert.equal((await scope.peer.request(freshSessionPath)).status, 401)
     assert.equal((await database.query('select count(*)::int as count from public.session where id=any($1::text[])', [ids])).rows[0].count, 2, 'rejected old cookies must not delete retained rows')
     assert.equal((await release(scope)).state, 'released')
   } finally { if (active.has(scope)) await release(scope, 'dirty') }
 })
 
-acceptance('actual expired session, sign-out and revocation deny subsequent HTTP reads', async () => {
+acceptance('fresh session reads reject expired, signed-out and revoked sessions', async () => {
   const scope = await acquire('auth-lifecycle')
   try {
-    const path = '/api/conversations/coordinator/read'
-    assert.equal((await scope.owner.request(path)).status, 200)
-    assert.equal((await scope.peer.request(path)).status, 200)
+    assert.equal((await scope.owner.request(freshSessionPath)).status, 200)
+    assert.equal((await scope.peer.request(freshSessionPath)).status, 200)
     await scope.assertActive()
     await database.query('update public.session set "expiresAt"=clock_timestamp()-interval \'1 second\' where "userId"=$1', [scope.owner.userId])
-    assert.equal((await scope.owner.request(path)).status, 401)
-    assert.equal((await scope.peer.request(path)).status, 200)
+    assert.equal((await scope.owner.request(freshSessionPath)).status, 401)
+    assert.equal((await scope.peer.request(freshSessionPath)).status, 200)
     assert.equal((await scope.peer.request('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 200)
-    assert.equal((await scope.peer.request(path)).status, 401)
+    assert.equal((await scope.peer.request(freshSessionPath)).status, 401)
     assert.equal((await release(scope)).state, 'released')
   } finally { if (active.has(scope)) await release(scope, 'dirty') }
 
   const next = await acquire('auth-relogin')
   try {
-    assert.equal((await next.owner.request('/api/conversations/coordinator/read')).status, 200)
+    assert.equal((await next.owner.request(freshSessionPath)).status, 200)
     await next.pool.revokeSessions(next.lease)
-    assert.equal((await next.owner.request('/api/conversations/coordinator/read')).status, 401)
-    assert.equal((await next.peer.request('/api/conversations/coordinator/read')).status, 401)
+    assert.equal((await next.owner.request(freshSessionPath)).status, 401)
+    assert.equal((await next.peer.request(freshSessionPath)).status, 401)
     assert.equal((await release(next)).state, 'released')
   } finally { if (active.has(next)) await release(next, 'dirty') }
 })

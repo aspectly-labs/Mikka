@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { lostRunOutcome, MAX_RUN_ATTEMPTS, pickTakeover, remoteKey, retryFields, retryNote, retryPrompt, type TakeoverCandidate } from './run-retry'
+import { remoteKey } from '@mikka/protocol/repository'
+import { lostRunOutcome, MAX_RUN_ATTEMPTS, pickTakeover, retryFields, retryNote, retryPrompt, type TakeoverCandidate } from './run-retry'
 
 const run = { attempt: 1, stopRequestedAt: null, issueId: 'issue-1', deviceRepoId: 'repo-1' }
 

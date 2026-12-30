@@ -115,11 +115,11 @@ it('restarts only after a successful exact-version install', async () => {
 it('keeps session passes responsive while an install is held', async () => {
   const { daemon, internal } = maintenanceDaemon()
   const report = vi.fn(async () => ({}))
-  const fetchCommands = vi.fn(async () => [])
+  const fetchCommands = vi.fn(async () => ({ commands: [] }))
   Object.assign(internal, {
     device: { credential: 'fixture', deviceId: 'device-1' }, registered: true,
     options: { link: { report, fetchCommands, listRepos: async () => [] } },
-    worktrees: { diskUsage: async () => 0 }, outbox: { flushAll: async () => {} }, runnerReport: async () => undefined,
+    worktrees: { diskUsage: async () => 0 }, outbox: { flushAll: async () => {} }, inventory: { harnesses: [] },
     journal: { all: () => [] }, pruneWorktrees: async () => {}, sweepEmptyRuns: async () => {},
     supervisor: { activeRunIds: () => [] },
   })

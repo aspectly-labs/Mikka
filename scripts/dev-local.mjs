@@ -1,20 +1,17 @@
 // pnpm dev:local runs the product against loopback HTTP fakes by default.
-// A deliberate manual opt-in can configure a real LiteLLM; acceptance forbids it.
 import { spawn, execFileSync } from 'node:child_process'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import pg from 'pg'
-import { FAKE_MODEL_KEY } from '../tests/fakes/litellm.mjs'
 import { stripInheritedObjectStorage } from './dev-local/object-storage-env.mjs'
-import { assertDevLocal } from './dev-local/guard.mjs'
+import { devLocalDatabaseEnv } from './dev-local/guard.mjs'
 import { startLocalCron } from './dev-local/cron.mjs'
 import { localSecretsKey } from './dev-local/secrets-key.mjs'
-import { refreshQueue } from './dev-local/refresh-queue.mjs'
+import { startLocalSetup } from './dev-local/setup.mjs'
 import { stopOwnedServices, waitForApiReady } from './dev-local/shutdown.mjs'
 import { prepareLocalHarnesses } from './dev-local/prepare-harnesses.mjs'
-import { grantLocalCredits, localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL, LOCAL_RESEND_KEY } from './dev-local/services.mjs'
+import { localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_GITHUB_ACCOUNT_ID, LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL, LOCAL_RESEND_KEY } from './dev-local/services.mjs'
 import { startMvpServices } from '../tests/mvp/services.mjs'
 import { MVP_SERVICES, REPOSITORY } from '../tests/mvp/isolated-env.mjs'
 
@@ -22,7 +19,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 if (process.env.MIKKA_DEV_SKIP_ENV_FILES !== '1') {
   for (const file of ['.env.development.local', '.env.local']) if (existsSync(join(root, file))) process.loadEnvFile(join(root, file))
 }
-assertDevLocal(process.env)
+const databaseEnv = devLocalDatabaseEnv(process.env)
 
 const port = Number(process.env.MIKKA_DEV_PORT ?? 3000)
 const server = `http://localhost:${port}/mikka`
@@ -30,13 +27,15 @@ const dataDir = resolve(process.env.MIKKA_DEV_DAEMON_DIR ?? join(root, '.cache/d
 if (process.platform === 'linux' && Buffer.byteLength(join(dataDir, 'local-computer.sock')) >= 108) {
   throw new Error('MIKKA_DEV_DAEMON_DIR is too long for the local daemon Unix socket; use a shorter owned directory')
 }
-// One synthetic GitHub identity for every local account; the fake grants it write.
-const GITHUB_ACCOUNT_ID = '4242'
 const daemonUser = process.getuid?.() === 0 ? process.env.MIKKA_DEV_DAEMON_USER : undefined
 const children = []
 const closers = []
 // Keep local API/fixture traffic on loopback, preserving inherited exclusions.
-const childEnv = { ...stripInheritedObjectStorage(process.env), MIKKA_DEV_SKIP_ENV_FILES: '1', NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
+const childEnv = {
+  ...stripInheritedObjectStorage(process.env), ...databaseEnv,
+  MIKKA_DEV_SKIP_ENV_FILES: '1', NODE_USE_ENV_PROXY: '1',
+  NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(','),
+}
 const log = message => console.log(`dev:local ${message}`)
 let stopping = false
 const stop = (exitCode = 0) => {
@@ -53,42 +52,25 @@ const watch = (child, name) => {
   child.once('exit', (code, signal) => { if (!stopping) { log(`${name} exited (${signal ?? code}); stopping local services`); stop(code || 1) } })
   return child
 }
-let refresh = async () => { throw new Error('local setup is not ready') }
-const substitutes = localServiceRoutes({ log, origin: MVP_SERVICES }).routes
-
-const fixtures = await startMvpServices(3191, { routes: async (request, response, url) => {
-  // The fixture server is bound to loopback. Acceptance can provision a newly
-  // registered account immediately, without waiting for a polling interval.
-  if (url.pathname === '/refresh' && request.method === 'POST') {
-    try { await refresh(); response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify({ ready: true })) }
-    catch { response.writeHead(503, { 'content-type': 'application/json' }); response.end(JSON.stringify({ ready: false })) }
-    return true
-  }
-  return substitutes(request, response, url)
-} })
+const fixtures = await startMvpServices(3191, localServiceRoutes({ log, origin: MVP_SERVICES }))
 closers.push(() => fixtures.close())
 const scenario = await (await fetch(`${MVP_SERVICES}/scenario`, {
   method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ marker: `mvp-${randomUUID()}`, title: 'dev:local', githubAccountId: GITHUB_ACCOUNT_ID, harness: 'any' }),
+  body: JSON.stringify({ marker: `mvp-${randomUUID()}`, title: 'dev:local', githubAccountId: LOCAL_GITHUB_ACCOUNT_ID, harness: 'any' }),
 })).json()
 // Root containers run the daemon as another user (bubblewrap); it must reach the origin.
 if (daemonUser) execFileSync('chown', ['-R', daemonUser, dirname(dirname(scenario.barePath))])
 log(`fake GitHub on ${MVP_SERVICES}; repository ${REPOSITORY} → ${scenario.barePath} (branch ${scenario.baseBranch})`)
 
 const cronSecret = process.env.CRON_SECRET || LOCAL_CRON_SECRET
-// One value for the API and the model key seeder: what one seals, the other opens.
+// The API and explicit fixture setup share the local sealing key.
 const secretsKey = process.env.WORKSPACE_SECRETS_KEY || localSecretsKey(join(root, '.cache/dev-local'))
-// Preserve normal key validation/sealing/selection while the key is a public
-// placeholder. No secret-store lookup is needed for scripted development.
-const skipModelSetup = process.env.MIKKA_DEV_SKIP_MODEL_SETUP === '1'
-const deepseekKey = skipModelSetup ? undefined : FAKE_MODEL_KEY
 for (const key of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_GATEWAY_API_KEY']) {
   delete process.env[key]
   delete childEnv[key]
 }
 childEnv.MIKKA_LITELLM_URL = LOCAL_LITELLM_URL
 childEnv.MIKKA_LITELLM_MASTER_KEY = LOCAL_LITELLM_KEY
-log(skipModelSetup ? 'model setup skipped' : 'model setup uses the loopback LiteLLM fixture')
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const preload = pathToFileURL(join(root, 'scripts/dev-local/preload.mjs')).href
 const apiProcess = watch(spawn(process.execPath, ['apps/api/scripts/dev.mjs', '--port', String(port)], {
@@ -115,61 +97,9 @@ const harnessPreparation = process.env.MIKKA_DEV_SKIP_DAEMON === '1' ? Promise.r
 })
 void harnessPreparation.catch(failed)
 
-// Plugins › GitHub signs in on github.com; locally each account gets the synthetic identity.
-const db = new pg.Pool({ connectionString: process.env.MIKKA_DATABASE_URL ?? process.env.DATABASE_URL, max: 1 })
-// Workspaces live in DATABASE_URL (lib/workspace-db.ts); locally usually the same database.
-const workspaceDb = process.env.DATABASE_URL && process.env.DATABASE_URL !== process.env.MIKKA_DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 }) : db
-closers.push(() => db.end())
-if (workspaceDb !== db) closers.push(() => workspaceDb.end())
-const linkAccounts = async () => {
-  const { rowCount } = await db.query(`INSERT INTO account (id, "accountId", "providerId", "userId", "createdAt", "updatedAt")
-    SELECT gen_random_uuid()::text, $1, 'github', u.id, now(), now() FROM "user" u
-    WHERE NOT EXISTS (SELECT 1 FROM account a WHERE a."userId" = u.id AND a."providerId" = 'github')`, [GITHUB_ACCOUNT_ID])
-  if (rowCount) log(`linked ${rowCount} local account(s) to the synthetic GitHub identity`)
-}
-// Stripe verifies a card before Mikka 默认 runs; locally every workspace gets a local allowance.
-const grantCredits = async () => {
-  const count = await grantLocalCredits(db, workspaceDb)
-  if (count) log(`granted local credit to ${count} workspace(s)`)
-}
 await apiReady
-// Every local account gets the model key through lib/model-api-keys.ts (scripts/dev-local/seed-model-keys.ts).
-let seeder
-let seederReady
-if (deepseekKey) {
-  seeder = spawn(process.execPath, ['--import', './tests/support/server-only.mjs', '--import', 'tsx', 'scripts/dev-local/seed-model-keys-loop.ts'], {
-    cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'ipc'], env: { ...childEnv, WORKSPACE_SECRETS_KEY: secretsKey, DEEPSEEK_API_KEY: deepseekKey },
-  })
-  watch(seeder, 'model setup')
-  seederReady = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('model setup startup timed out')), 120_000)
-    const message = value => { if (value?.type === 'ready') finish() }
-    const exited = () => finish(new Error('model setup process stopped'))
-    const finish = error => { clearTimeout(timer); seeder.off('message', message); seeder.off('exit', exited); if (error) reject(error); else resolve() }
-    seeder.on('message', message); seeder.once('exit', exited)
-  })
-}
-const seedNow = async () => {
-  if (!seeder) return
-  await seederReady
-  const id = randomUUID()
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('model setup timed out')), 120_000)
-    const message = value => { if (value?.type === 'refreshed' && value.id === id) finish() }
-    const exited = () => finish(new Error('model setup process stopped'))
-    const finish = error => { clearTimeout(timer); seeder.off('message', message); seeder.off('exit', exited); if (error) reject(error); else resolve() }
-    seeder.on('message', message); seeder.once('exit', exited)
-    seeder.send({ type: 'refresh', id }, error => { if (error) finish(error) })
-  })
-}
-// A request after signup must scan after the previous owner's snapshot.
-refresh = refreshQueue(async () => { await linkAccounts(); await Promise.all([grantCredits(), seedNow()]) })
-await refresh()
-let periodicRefresh
-const linking = setInterval(() => {
-  periodicRefresh ??= refresh().catch(() => log('local account setup unavailable; retrying later')).finally(() => { periodicRefresh = undefined })
-}, 5000)
-closers.push(() => clearInterval(linking))
+const setup = await startLocalSetup({ ...childEnv, NODE_ENV: 'development', WORKSPACE_SECRETS_KEY: secretsKey })
+if (setup) closers.push(setup.close)
 // Compile the daemon's dynamic handlers before its short live-policy probes.
 // Unauthenticated synthetic IDs cannot mutate application state.
 const warmId = '00000000-0000-4000-8000-000000000000'
@@ -188,7 +118,7 @@ await harnessPreparation
 const stopCron = startLocalCron({ appUrl: server, secret: cronSecret, log: line => console.log(`dev:local ${line}`) })
 closers.push(stopCron)
 mkdirSync(join(root, '.cache/dev-local'), { recursive: true })
-writeFileSync(join(root, '.cache/dev-local/runtime.json'), JSON.stringify({ version: 1, server, origin: new URL(server).origin, services: MVP_SERVICES, scenario, daemonDataDir: dataDir }, null, 2))
+writeFileSync(join(root, '.cache/dev-local/runtime.json'), JSON.stringify({ version: 1, server, origin: new URL(server).origin, services: MVP_SERVICES, scenario, daemonDataDir: dataDir, setupSocket: setup?.socketPath }, null, 2))
 // Only the daemon's git sees this rewrite: the GitHub-shaped repository clones and pushes the local
 // origin. A config file, because a run's GitHub delivery sets its own GIT_CONFIG_COUNT entries.
 const gitConfig = join(dirname(dataDir), 'dev-local.gitconfig')
@@ -196,7 +126,7 @@ mkdirSync(dirname(gitConfig), { recursive: true })
 writeFileSync(gitConfig, `[url "${pathToFileURL(scenario.barePath).href}"]\n\tinsteadOf = ${REPOSITORY}\n[protocol "file"]\n\tallow = always\n`)
 chmodSync(gitConfig, 0o644) // readable by MIKKA_DEV_DAEMON_USER whatever the umask
 const tsx = join(root, 'packages/daemon/node_modules/.bin/tsx')
-// Installed after assertDevLocal, outside all agent-writable run/worktree paths.
+// Installed outside all agent-writable run/worktree paths.
 // The fixed shim only serves this disposable repository on the loopback fake.
 const fixtureBin = join(root, '.cache/dev-local/bin')
 mkdirSync(fixtureBin, { recursive: true, mode: 0o755 })
@@ -232,4 +162,5 @@ if (process.env.MIKKA_DEV_SKIP_DAEMON !== '1') {
     })
   }
 }
-log(`ready: ${server} — ask the Coordinator to change ${REPOSITORY.replace('https://github.com/', '').replace('.git', '')}`)
+log(`ready: ${server}`)
+if (setup) log('optional fixture setup: node scripts/dev-local/setup.mjs ACCOUNT_ID WORKSPACE_ID')

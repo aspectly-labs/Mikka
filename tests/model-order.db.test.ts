@@ -5,9 +5,11 @@
 // device that takes part (参与调度) and supports credential injection, or says why nothing can.
 // Model ids are fixtures standing for what an account or CLI reported.
 import { gatewayCatalog } from './support/gateway-catalog'
+import { measured } from './helpers/read-metrics'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+import type { OrderChange } from '../lib/model-order'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -148,22 +150,55 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(requests.mock.callCount(), 0)
   })
 
+  await t.test('display keeps each account’s model order but drops stale speed, effort and Daybreak offers', async () => {
+    const scope = await person('order-display-accounts')
+    const claude = await subscribe(scope, 'claude', ['shared', 'second'])
+    const codex = await subscribe(scope, 'codex', ['second', 'shared'])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [claude, JSON.stringify({ fastSupport: { shared: true }, effortSupport: { shared: [] } })])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [codex, JSON.stringify({ ultrafastSupport: { shared: true }, prioritySupport: { second: true },
+        effortSupport: { shared: ['high'] }, defaultEffort: { shared: 'high' }, daybreakSupport: { shared: ['red', 'blue'] } })])
+    const read = async () => (await order.orderView(pool, scope, async () => [])).candidates
+    const current = await read()
+    assert.deepEqual(current.map(row => [row.provider, row.model, row.speedModes]), [
+      ['claude', 'shared', ['fast']], ['claude', 'second', undefined],
+      ['codex', 'second', ['fast']], ['codex', 'shared', ['ultrafast']],
+    ])
+    assert.deepEqual(current[0].capabilities, { efforts: [], effortSource: 'provider', speedModes: ['fast'], pro: false })
+    assert.deepEqual(current[3].capabilities, { efforts: ['high'], effortSource: 'provider', defaultEffort: 'high', speedModes: ['ultrafast'], daybreak: 'blue', pro: false })
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"=jsonb_set("modelCatalog",'{revision}','0') WHERE id=$1`, [codex])
+    const stale = await read()
+    assert.deepEqual(stale.slice(0, 2), current.slice(0, 2))
+    assert.deepEqual(stale.slice(2).map(row => row.model), ['second', 'shared'])
+    for (const row of stale.slice(2)) {
+      assert.equal(row.speedModes, undefined)
+      assert.deepEqual(row.capabilities, { efforts: [], effortSource: 'none', speedModes: [], pro: false })
+    }
+  })
+
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when personal credential use is ${allowed}`, async t => {
     const gateway = gatewayCatalog(t)
     const scope = await person('order-context-count')
-    await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+    const connections = [
+      await subscribe(scope, 'claude', ['claude-haiku-5-5', 'second-model']),
+      await subscribe(scope, 'codex', ['second-model']),
+    ].sort()
     await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
       fetch: async () => Response.json({ data: [{ id: 'count-fixture', service_tiers: ['priority'] }] }),
     })
     await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,$2)', [scope.workspaceId, allowed])
-    type Statement = { sql: string; values: unknown[] }
+    type Statement = { sql: string; values: unknown[]; columns?: string[] }
     const failure = new Error('order query refused')
     const countRead = 'SELECT id::text AS id FROM byos_connections WHERE'
-    const tracked = (statements: Statement[], failOn?: string) => ({ query: (sql: string, values: unknown[] = []) => {
-      statements.push({ sql, values: structuredClone(values) })
-      if (failOn && sql.includes(failOn)) return Promise.reject(failure)
-      return pool.query(sql, values)
+    const tracked = (statements: Statement[], failOn?: string) => ({ query: async (sql: string, values: unknown[] = []) => {
+      const statement: Statement = { sql, values: structuredClone(values) }
+      statements.push(statement)
+      if (failOn && sql.includes(failOn)) throw failure
+      const result = await pool.query(sql, values)
+      statement.columns = result.fields.map(field => field.name)
+      return result
     } }) as Pick<typeof pool, 'query'>
     const fullStatements: Statement[] = [], contextStatements: Statement[] = []
     const full = await order.orderView(tracked(fullStatements), scope, async () => [])
@@ -172,27 +207,40 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.ok(candidates.every(candidate => candidate.capabilities), 'Settings receives populated route capabilities')
     const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, ...candidate }) => candidate)
     assert.deepEqual(context, { location, preferredHarness, entries, candidates: promptCandidates, cloudReady, cloudModels })
-    // 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): the own key no longer serves here; the connected subscription is still counted.
-    assert.equal(full.credentials, allowed ? 2 : 1, 'the page counts the connected subscription and the keys usable here')
+    // 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): the own key no longer serves here; connected subscriptions are still counted.
+    assert.equal(full.credentials, connections.length + (allowed ? 1 : 0), 'the page counts connected subscriptions and the keys usable here')
     assert.equal(candidates.length > 0, allowed, 'off: no own subscription or key is a candidate here')
     assert.equal(Object.hasOwn(context, 'credentials'), false)
     const countStart = fullStatements.findIndex(row => row.sql.startsWith(countRead))
     // The connected-subscription count, the usable-key read and its switch read.
     const countReads = 3
-    const readsCapabilities = (row: Statement) => row.sql.includes('AS "effortSupport"')
-    const capabilityRead = fullStatements.findIndex(readsCapabilities)
     assert.ok(countStart >= 0)
     assert.deepEqual(fullStatements[countStart].values, [scope.ownerId])
-    // Capabilities are read for the candidates only; with the switch off there are none to read.
-    assert.equal(contextStatements.some(readsCapabilities), false)
-    if (allowed) assert.ok(capabilityRead >= countStart + countReads)
-    else assert.equal(capabilityRead, -1, 'off: no candidate, so no capability read')
-    const saved = countReads + (allowed ? 1 : 0)
-    assert.equal(fullStatements.length - contextStatements.length, saved)
-    assert.deepEqual(contextStatements, fullStatements.filter((_, i) => (i < countStart || i >= countStart + countReads) && i !== capabilityRead),
+    const catalogue = ({ sql }: Statement) => sql.includes('FROM byos_connections') && sql.includes('"modelCatalog"')
+    for (const statements of [fullStatements, contextStatements]) {
+      const reads = statements.filter(catalogue)
+      assert.equal(reads.length, allowed ? 1 : 0, 'one catalogue read per connection set, none for an empty set')
+      if (allowed) {
+        const [ids, owner] = reads[0].values
+        assert.ok(Array.isArray(ids))
+        assert.deepEqual(ids.toSorted(), connections)
+        assert.equal(owner, scope.ownerId)
+        assert.match(reads[0].sql, /"ownerId"\s*=\s*\$2/)
+        assert.ok(reads[0].columns?.includes('models'))
+      }
+    }
+    assert.equal(fullStatements.length - contextStatements.length, countReads)
+    assert.deepEqual(contextStatements.filter(row => !catalogue(row)), fullStatements.filter((row, i) => !catalogue(row) && (i < countStart || i >= countStart + countReads)),
       'every remaining SQL statement and scoped argument is unchanged')
-    t.diagnostic(JSON.stringify({ kind: 'order_projection_pg_query_budget', allowed, full: fullStatements.length, context: contextStatements.length, saved }))
+    t.diagnostic(JSON.stringify({ kind: 'order_projection_pg_query_budget', allowed, full: fullStatements.length, context: contextStatements.length, saved: countReads }))
     if (allowed) {
+      const flags = 'AS "effortSupport"'
+      assert.ok(fullStatements.find(catalogue)?.columns?.includes('effortSupport'))
+      assert.deepEqual(contextStatements.find(catalogue)?.columns, ['id', 'models'])
+      const candidateStatements: Statement[] = []
+      await order.orderCandidates(tracked(candidateStatements), scope)
+      assert.deepEqual(candidateStatements.filter(catalogue), contextStatements.filter(catalogue), 'ordinary candidate reads only need provider order')
+      await assert.rejects(order.orderView(tracked([], flags), scope, async () => []), error => error === failure)
       assert.deepEqual(candidates.find(row => row.source.kind === 'api_key')?.speedModes, ['fast'])
       assert.ok(context.entries.length)
       const attempts: Statement[] = []
@@ -201,7 +249,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       attempts.length = 0
       assert.deepEqual(await order.orderView(withoutCount, scope, async () => [], 'context'), context)
       assert.deepEqual(attempts, contextStatements, 'the prompt never attempts the failing count')
-      for (const required of ['FROM byos_bindings', 'FROM byos_connections c']) {
+      for (const required of ['FROM byos_bindings', `"modelCatalog"->'models' AS models`, 'FROM byos_connections c']) {
         const reads: Statement[] = []
         await assert.rejects(order.orderView(tracked(reads, required), scope, async () => [], 'context'), error => error === failure, required)
         assert.equal(reads.some(row => row.sql.includes(countRead)), false)
@@ -341,21 +389,51 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
 
-  await t.test('a refresh follows reported order, availability and explicit opt-outs', async () => {
-    const { ExecutionSettings } = await import('../lib/execution-settings')
+  await t.test('subscription refresh returns the authorized model count and follows reported order and opt-outs', async t => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { actAs } = await import('../lib/acting-user')
+    const { refreshSubscriptionModels } = await import('../app/actions/model-order')
     const { changeEnabledModels } = await import('../lib/enabled-models')
     const scope = await person('order-refresh')
     const id = await subscribe(scope, 'codex', [])
-    const settings = new ExecutionSettings(pool)
+    let reported: string[]
+    t.mock.module(new URL('../lib/subscription-runtime.ts', import.meta.url).href, { namedExports: {
+      subscriptionRuntime: () => ({ models: async () => reported.map(id => ({ id })) }),
+    } })
     const refresh = async (models: string[]) => {
-      await settings.refreshBotModels(scope, id, async () => models.map(id => ({ id })))
-      return (await order.readOrder(pool, scope)).entries.map(entry => entry.model)
+      reported = models
+      const request = createRequestScope(new Request('http://localhost/mikka/api/rpc'))
+      try {
+        const result = await runRequestScope(request, () => actAs(scope.ownerId, () => refreshSubscriptionModels(id, scope.workspaceId)))
+        assert.equal(result.error, undefined)
+        return { count: result.models, entries: result.view.entries.map(entry => entry.model) }
+      } finally { await request.after.finish() }
     }
-    assert.deepEqual(await refresh(['gpt-5', 'gpt-6', 'unknown-tier']), ['gpt-5'])
-    assert.deepEqual(await refresh(['unknown-tier', 'gpt-6', 'gpt-5']), ['unknown-tier'])
+    assert.deepEqual(await refresh(['first', 'second', 'first', 'unknown-tier']), { count: 3, entries: ['first'] })
+    assert.deepEqual(await refresh(['unknown-tier', 'second', 'first']), { count: 3, entries: ['unknown-tier'] })
     await changeEnabledModels(pool, scope, id, { kind: 'model', modelId: 'unknown-tier', enabled: false })
-    assert.deepEqual(await refresh(['unknown-tier', 'gpt-5']), ['gpt-5'])
-    assert.deepEqual(await refresh(['unknown-tier']), [], 'a stale binding offers no model')
+    assert.deepEqual(await refresh(['unknown-tier', 'first']), { count: 1, entries: ['first'] })
+    assert.deepEqual(await refresh(['unknown-tier']), { count: 0, entries: [] }, 'a stale binding offers no model')
+    await subscribe(scope, 'claude', ['unknown-tier'])
+    assert.deepEqual(await refresh(['unknown-tier']), { count: 0, entries: ['unknown-tier'] }, 'another account cannot increase the count')
+    await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [scope.workspaceId])
+    assert.deepEqual(await refresh(['first', 'second']), { count: 0, entries: [] })
+  })
+
+  await t.test('search refreshes missing capabilities and rechecks the saved binding without listing other models', async () => {
+    const { SubscriptionService } = await import('../lib/subscription-service')
+    const scope = await person('order-search')
+    const connection = await subscribe(scope, 'claude', ['searchable'])
+    const { rows: [binding] } = await pool.query('SELECT id AS "bindingId","consumerId" FROM byos_bindings WHERE "connectionId"=$1', [connection])
+    const worker = { call: async () => [{ id: 'searchable', name: 'Searchable', webSearchSupported: true }] }
+    const service = new SubscriptionService(new SubscriptionRepository(pool), () => worker as never, { ready: () => true, nativeIsolation: 'none' })
+    const search = () => service.modelSearchBackend({ ...scope, ...binding, execution: 'model' }, true)
+    const cold = await measured(search)
+    const cached = await measured(search)
+    assert.equal(cold.value, 'anthropic')
+    assert.equal(cached.value, 'anthropic')
+    assert.equal(cached.statements, 1)
+    assert.ok(cold.statements <= 10, `search refresh issued ${cold.statements} statements`)
   })
 
   await t.test('an untouched list is each Agent\'s default, with no extra models, whatever the old routing column says; nothing is stored', async () => {
@@ -498,6 +576,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
 
   await t.test('edits: the first change stores what was shown; adds must be candidates; reorder, remove and 运行位置 save', async () => {
     const scope = await person('order-edit')
+    const measureEdit = async (change: OrderChange) => {
+      let entryInserts = 0
+      const { statements } = await measured(() => order.changeOrder(pool, scope, change), sql => {
+        if (/\bINSERT\s+INTO\s+"?model_order_entries\b/i.test(sql)) entryInserts++
+      })
+      return { entryInserts, statements }
+    }
     const claude = await subscribe(scope, 'claude', ['acct-opus-b', 'acct-sonnet-b'])
     const before = await order.orderView(pool, scope)
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'acct-sonnet-b', source: { kind: 'subscription', connectionId: claude } }] })
@@ -507,12 +592,20 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.notEqual(view.entries[0].id, before.entries[0].id, 'stored under a real id')
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'never-reported', source: { kind: 'subscription', connectionId: claude } }] }), { code: 'executionModelUnknown' })
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'codex', model: 'acct-opus-b', source: { kind: 'subscription', connectionId: claude } }] }), { code: 'executionModelUnknown' }, 'the same model under another Agent is not a candidate')
-    await order.changeOrder(pool, scope, { kind: 'reorder', ids: [view.entries[1].id, view.entries[0].id] })
+    const ids = [view.entries[1].id, view.entries[0].id]
+    const reorder = await measureEdit({ kind: 'reorder', ids })
+    // BEGIN, scope lock, settings and list reads, DELETE, settings upsert and COMMIT, plus one insert for a nonempty list.
+    assert.equal(reorder.entryInserts, 1, 'both entries are written in one statement')
+    assert.ok(reorder.statements <= 8, `reordering a saved list took ${reorder.statements} statements`)
     view = await order.orderView(pool, scope)
+    assert.deepEqual(view.entries.map(entry => entry.id), ids)
     assert.deepEqual(view.entries.map(entry => entry.model), ['acct-sonnet-b', 'acct-opus-b'])
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [view.entries[0].id] }), { code: 'executionRuleOrderInvalid' })
     await order.changeOrder(pool, scope, { kind: 'remove', id: view.entries[0].id })
-    await order.changeOrder(pool, scope, { kind: 'remove', id: (await order.orderView(pool, scope)).entries[0].id })
+    const last = (await order.orderView(pool, scope)).entries[0]
+    const empty = await measureEdit({ kind: 'remove', id: last.id })
+    assert.equal(empty.entryInserts, 0, 'an empty list needs no entry insert')
+    assert.ok(empty.statements <= 7, `emptying a saved list took ${empty.statements} statements`)
     view = await order.orderView(pool, scope)
     assert.deepEqual([view.entries, view.customized], [[], true], 'an emptied list stays empty')
     // 云端 is the default (decision 2026-11-02-2330); 本地 is stored.

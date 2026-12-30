@@ -91,7 +91,7 @@ describe.skipIf(HARNESSES.length === 0)(
             baseBranch: "main",
             harness,
             kind: "plan",
-            // The brief `runPrompt()` builds for a plan run: the title and the
+            // The brief `runPromptParts()` builds for a plan run: the title and the
             // goal, and no criteria — writing them is what the run is for.
             // The goal settles the product decisions a planner would otherwise
             // have to ask about, which is the other correct ending (ADR ORV-205)
