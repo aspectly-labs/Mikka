@@ -128,7 +128,7 @@ export async function persistIssue(input: SaveIssueInput, block?: BlockFlag, sta
       const save = () => db.transaction(async tx => {
         if (!id) {
           const issue = await createIssueForUserInTransaction(tx, userId, parsed.data, activityActor(userId), { workspaceId: context.workspace.id })
-          return issue ? { issue } : { error: 'issueCreateFailed' }
+          return issue ? { issue: await issueView(issue, tx) } : { error: 'issueCreateFailed' }
         }
         const [latest] = await tx.select().from(issues).where(and(eq(issues.id, id), eq(issues.userId, ownerId))).for('update')
         if (!latest) return { error: 'issueNotFound' }
