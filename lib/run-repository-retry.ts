@@ -17,6 +17,7 @@ import { recordCoordinatorEvent } from './coordinator-event-store'
 import { runRetriedEvent } from './coordinator-events'
 import { revokeRunTokens } from './mcp/worker'
 import { FactoryError } from './factory/contract'
+import { authorizeBlueprintWorker } from './factory/blueprint-authority'
 import { deviceOnlineStates } from './device-presence'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { isNoLooserThan, networkDomainsWithin } from '@mikka/protocol/agent-policy'
@@ -47,16 +48,11 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', original.userId, original.issueId])])
       const { factoryClaimTask } = await import('./factory/claim')
       const identity = await factoryClaimTask(tx, original.id)
-      let requestEpoch: string | undefined
-      if (identity) {
-        const { factoryRuntimeForBot } = await import('./factory/runtime')
-        const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, original.userId, identity.id)
-        const { rows: [attempt] } = await tx.query('SELECT "runId",status,output FROM factory_attempts WHERE id=$1 AND "taskId"=$2', [task.attemptId, task.id])
-        if (task.status !== 'running' || attempt?.status !== 'running' || attempt.runId !== original.id) return { retried: false }
-        if (attempt.output?.requestEpoch !== task.sourceEventId)
-          return { retried: false, blocked: 'The execution has no matching current request epoch. Retry from the current task request before choosing another device.' }
-        requestEpoch = task.sourceEventId
-      }
+      if (!identity || !stored?.workspaceId || !original.deviceId || !await authorizeBlueprintWorker(tx, {
+        userId: original.userId, workspaceId: stored.workspaceId, deviceId: original.deviceId, runId: original.id,
+      })) return { retried: false, blocked: 'Recovery requires the current authorized Factory attempt.' }
+      const { factoryRuntimeForBot } = await import('./factory/runtime')
+      const { sourceEventId: requestEpoch } = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, original.userId, identity.id)
       const { rows: [run] } = await tx.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
       if (!run || run.deletedAt || run.workspaceId !== stored?.workspaceId || run.stopRequestedAt || (queued ? run.status !== 'queued' : !LEASED_RUN_STATUSES.includes(run.status as typeof LEASED_RUN_STATUSES[number]) || !run.leaseExpiresAt || new Date(run.leaseExpiresAt) >= now)) return { retried: false }
       if (hasNativeThreadGoal(run.agentDefinition)) return { retried: false, blocked: 'The Goal stopped when its device disconnected.' }
@@ -144,6 +140,10 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
         SET kind=${run.kind},"baseBranch"=${run.baseBranch},cli_policy_hierarchy=${originalPolicy.hierarchy ?? null}
         WHERE id=${retryId} AND "userId"=${run.userId} AND "workspaceId"=${run.workspaceId} AND "retryOf"=${run.id} RETURNING *`)
       if (!retry || !await admittedRepositoryRetryMatches(tx, run, retry)) throw new ActionFailureError('runInvalid', { reason: 'repositoryMismatch' })
+      const { adoptDeviceContinuation } = await import('./factory/store')
+      if (await adoptDeviceContinuation(tx, run.userId, run.id, retryId) !== 1 || !await authorizeBlueprintWorker(tx, {
+        userId: run.userId, workspaceId: stored.workspaceId, runId: retryId, deviceId: target.deviceId,
+      })) throw new FactoryError('factoryStale')
       if (cloudMachine) {
         // Provider-confirmed pause and old device-token revocation happen
         // before B is visible. A refused pause rolls back B's fresh receipt;

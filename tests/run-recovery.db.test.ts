@@ -1,4 +1,5 @@
 import { seedFixtureWorkspace } from './helpers/task-workspace'
+import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
@@ -19,6 +20,7 @@ if (connection) {
 if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Recovery DB tests cannot skip when required')
 
 test('independent run recovery: concurrency, STOP, renewed leases and attempt fencing', { skip: !connection, timeout: 120_000 }, async t => {
+  t.mock.property(process, 'env', { ...process.env, MIKKA_BYOS_ENABLED: '1' })
   const pool = new Pool({ connectionString: connection, max: 14 })
   const { reclaimLostRuns, sweepExpiredRunLeases, latestCheckpoint, failQueuedSubscriptionRuntime, failRunForDaemonUpgrade } = await import('../lib/run-leases')
   const { checkpointRecoveryError } = await import('../lib/run-retry')
@@ -29,11 +31,11 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
   })
   const now = new Date()
   // The other device takes part in dispatch (参与调度) unless a test says otherwise (decision 2026-11-02-1400).
-  const fixtureOriginRef = { kind: 'telegram', chatId: '42', messageId: 7 }
-  async function fixture(attempt = 1, definition: unknown = null, otherTakesPart = true) {
+  const fixtureOriginRef = { kind: 'telegram', chatId: '42', messageId: 7 } as const
+  async function fixture(attempt = 1, definition: unknown = null, otherTakesPart = true, admission?: 'worker' | 'pinned') {
     const userId = `recovery-${randomUUID()}`, issueId = randomUUID(), agentId = randomUUID()
     const deviceId = randomUUID(), otherDeviceId = randomUUID(), repoId = randomUUID(), id = randomUUID()
-    const remote = 'https://github.com/isolated/recovery-fixture.git'
+    const remote = admission ? `https://github.com/isolated/recovery-${issueId}.git` : 'https://github.com/isolated/recovery-fixture.git'
     await pool.query('INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())', [userId, `${userId}@example.invalid`])
     const workspaceId = await seedFixtureWorkspace(pool, userId)
     await pool.query('INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,\'Recovery fixture\',\'{}\',\'todo\',\'normal\')', [issueId, userId, workspaceId])
@@ -41,6 +43,28 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
       [deviceId, otherDeviceId, userId, JSON.stringify([{ harness: 'codex', installed: true }]), new Date(now.getTime() - 600_000), DAEMON_PROTOCOL_VERSION, now, otherTakesPart])
     await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,\'codex\',\'Recovery worker\')', [agentId, userId, deviceId])
     await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)', [repoId, deviceId, userId, remoteKey(remote), remote])
+    if (admission) {
+      await pool.query(`INSERT INTO issue_prefixes ("userId",prefix) VALUES ($1,'RCVR')`, [userId])
+      await pool.query(`UPDATE issues SET content=$2 WHERE id=$1`,
+        [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 1 } }, content: [] })])
+      await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex','Recovery destination')`,
+        [randomUUID(), userId, otherDeviceId])
+      await seedAllowedModel(pool, userId, { workspaceId, deviceIds: [deviceId, otherDeviceId] })
+      const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+      const { queueRun } = await import('../lib/agent-runs')
+      const { botId } = await coordinatorBot(userId, workspaceId)
+      const { chooseLocalRunModel } = await import('../lib/computer/run-model')
+      const selected = await chooseLocalRunModel(pool, { ownerId: userId, workspaceId, botId },
+        { id: agentId, deviceId, harness: 'codex' }, ALLOWED_MODEL)
+      assert.ok(!('error' in selected) && selected.subscriptionBindingId)
+      const { runId } = await queueRun(userId, { issueId, agentId, repo: remote, ...selected,
+        ...(admission === 'pinned' ? { pinnedDeviceId: deviceId } : {}) }, botId, undefined, undefined,
+      { origin: 'telegram', originRef: fixtureOriginRef })
+      await pool.query(`UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1`, [deviceId])
+      await pool.query(`UPDATE agent_runs SET status='running', "startedAt"=now(), "leaseExpiresAt"=$2 WHERE id=$1`,
+        [runId, new Date(now.getTime() - 1000)])
+      return { id: runId, userId, workspaceId, deviceId, otherDeviceId, issueId, agentId, repoId, botId }
+    }
     await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,attempt,"leaseExpiresAt","agentDefinition",origin,"originRef") VALUES ($1,$2,$3,$4,$5,$6,\'running\',\'Controlled recovery fixture\',$7,$8,$9,\'telegram\',$10)',
       [id, userId, issueId, agentId, deviceId, repoId, attempt, new Date(now.getTime() - 1000), definition, JSON.stringify(fixtureOriginRef)])
     return { id, userId, workspaceId, deviceId, otherDeviceId, issueId, agentId, repoId }
@@ -137,7 +161,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
 
   await t.test('subscription takeover ignores a failed target harness without excluding a different healthy provider', async () => {
     for (const failedHarness of ['codex', 'claude_code']) {
-      const run = await fixture(1, { harness: 'codex', subscription: { bindingId: randomUUID(), modelId: 'fixture-model', route: 'codex_cli' } })
+      const run = await fixture(1, null, true, 'worker')
       await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [run.otherDeviceId, JSON.stringify([
         { harness: 'codex', installed: true, subscriptionBroker: true, ...(failedHarness === 'codex' ? { subscriptionPreflight: 'env_not_clean' } : {}) },
         { harness: 'claude_code', installed: true, subscriptionBroker: true, ...(failedHarness === 'claude_code' ? { subscriptionPreflight: 'env_not_clean' } : {}) },
@@ -165,7 +189,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
   })
 
   await t.test('ten independent cron scans create one retry and fence the old attempt', async () => {
-    const run = await fixture()
+    const run = await fixture(1, null, true, 'worker')
     const { prompt, taskLength } = runPromptParts('Recovery 🧪', 'Keep the task body.', 'SYNTHETIC_INTERNAL_STANDING_INSTRUCTION')
     const prefix = 'Factory host guidance 🔍\n\n'
     await pool.query('UPDATE agent_runs SET prompt=$2,"promptTaskStart"=$3,"promptTaskLength"=$4 WHERE id=$1',
@@ -215,7 +239,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
   })
 
   await t.test('STOP arriving during target lookup cannot create a new retry', async () => {
-    const run = await fixture()
+    const run = await fixture(1, null, true, 'worker')
     await locked(async blocker => {
       await blocker.query('LOCK TABLE device_repos IN ACCESS EXCLUSIVE MODE')
       const scan = reclaimLostRuns(run.userId, now)
@@ -304,11 +328,23 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     assert.ok(event.payload.noMachine, 'the bot gets the card of what the person can do')
   })
 
-  await t.test('a run handed to another device records where it went', async () => {
-    const run = await fixture()
+  for (const admission of [undefined, 'pinned'] as const) await t.test(`a ${admission ?? 'legacy'} lease cannot acquire another device`, async () => {
+    const run = await fixture(1, null, true, admission)
+    await reclaimLostRuns(run.userId, now)
+    assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "retryOf"=$1', [run.id])).rowCount, 0)
+    assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [run.id])).rows[0].status, 'failed')
+  })
+
+  await t.test('a device takeover preserves the private Bot on the retry, active task and coordinator event', async () => {
+    const run = await fixture(1, null, true, 'worker')
     await reclaimLostRuns(run.userId, now)
     const event = (await pool.query('SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind=\'run_retried\'', [run.id])).rows[0]
     assert.deepEqual(event.payload.movedTo, { kind: 'device', deviceId: run.otherDeviceId })
+    const { rows: [bound] } = await pool.query(`SELECT r."botId",t."botId" AS "taskBot",e."botId" AS "eventBot"
+      FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t."attemptId"=a.id AND a."taskId"=t.id
+      JOIN coordinator_events e ON e."runId"=r."retryOf" AND e.kind='run_retried' WHERE r."retryOf"=$1`, [run.id])
+    assert.ok(run.botId)
+    assert.deepEqual(bound, { botId: run.botId, taskBot: run.botId, eventBot: run.botId })
   })
 
   await t.test('STOP wins over a retry-cap ending and over an offline queued takeover', async () => {

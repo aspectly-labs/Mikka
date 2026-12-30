@@ -1,5 +1,8 @@
 import 'server-only'
 import { pool } from '@/lib/db'
+import { agents, agentRuns } from './db/schema'
+import { sql } from 'drizzle-orm'
+import { pgStatement } from './tenant-data/pg-statement'
 import { orderCandidates, personalRunDefaults } from '@/lib/model-order'
 import { sourceId } from '@/lib/model-order-plan'
 import { threadModelChoice, type ThreadModelMenu } from '@/lib/thread-model-choice'
@@ -15,14 +18,14 @@ export async function threadModelMenu(reader: IssueReader, workspaceId: string, 
 }
 
 async function readMenu(ownerId: string, workspaceId: string, issueId: string, runId: string): Promise<ThreadModelMenu | null> {
-  const { rows: [run] } = await pool.query(`SELECT r.status, coalesce(r."agentDefinition"->>'harness', a.harness) AS harness,
+  const { rows: [run] } = await pool.query(...pgStatement(sql`SELECT r.status, coalesce(r."agentDefinition"->>'harness', a.harness) AS harness,
     r."agentDefinition"->>'model' AS model, r."agentDefinition"#>'{modelDispatch,entry,source}' AS source,
     r."agentDefinition"#>>'{agentProfile,effort}' AS "fixedEffort",
     r."agentDefinition"#>>'{modelDispatch,pro}'='true' AS pro,
     coalesce(r."agentDefinition"#>>'{modelDispatch,effort}', r."agentDefinition"#>>'{agentProfile,effort}',
       r."agentDefinition"#>>'{modelDispatch,routing,effort}') AS effort
-    FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."workspaceId"=$4
+    FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${ownerId} AND r."issueId"=${issueId} AND r."workspaceId"=${workspaceId}
       AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND r."deviceRepoId" IS NOT NULL AND (r."deviceId" IS NOT NULL OR EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"))
       AND (r."agentDefinition"#>>'{agentProfile,definition,model,mode}' IS DISTINCT FROM 'fixed'
@@ -31,7 +34,7 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string, r
       AND NOT EXISTS (SELECT 1 FROM factory_questions q WHERE q."originRunId"=r.id AND q."userId"=r."userId")
       AND NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks t ON t.id=f."taskId"
         WHERE f."runId"=r.id AND (t."attemptId" IS DISTINCT FROM f.id OR f.stage<>'execute' OR t.stage<>'execute'
-          OR t.status IN ('cancelled','revoked')))`, [runId, ownerId, issueId, workspaceId])
+          OR t.status IN ('cancelled','revoked')))`))
   if (!run?.model || !['codex', 'claude_code'].includes(run.harness) || UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
   const scope = { ownerId, workspaceId }
   const candidates = await orderCandidates(pool, scope, { includeSubscriptionCapabilities: true })

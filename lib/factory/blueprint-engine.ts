@@ -109,6 +109,8 @@ export function evaluateBlueprintNextStage(
   // A handoff needs the owner's decision before publication. A change request
   // leaves it immediately.
   if (input.currentInternalStage === 'approval' && !input.acceptedDelivery && outcome !== 'answer' && !ctx.repair && current.ownedInternalStages.includes('publish')) {
+    if (matched.to !== 'completed' || stageRequiresGate(blueprint, input.currentInternalStage, outcome) !== 'human_review')
+      throw new FactoryError('factoryTransition')
     return { nextInternalStage: 'publish', matchedTransition: matched, transitionIds: [] }
   }
   const transitionIds = [current.stage.id + ':' + current.stage.to.indexOf(matched)]
@@ -123,6 +125,28 @@ export function evaluateBlueprintNextStage(
     nextInternalStage: resolveTargetInternalStage(blueprint, matched.to, ctx),
     matchedTransition: matched, transitionIds,
   }
+}
+
+/** Eve interprets the request. The graph authorizes a pause or a non-worker
+ * exit. A reply cannot implicitly run a worker or waive a human decision. */
+export function foremanResultPath(blueprint: FactoryBlueprint, result: 'answer' | 'question') {
+  const entry = blueprintEntry(blueprint)
+  const node = findEntryForInternalStage(flattenBlueprintStages(blueprint), entry)
+  if (!node?.stage.intake || node.stage.intake.harness !== 'eve' || entry !== 'clarify') throw new FactoryError('factoryTransition')
+  const intake = blueprintStart(blueprint)
+  if (result === 'question') {
+    if (node.stage.intake.onMissingInput !== 'wait') throw new FactoryError('factoryTransition')
+    return { intake, status: 'waiting' as const }
+  }
+  const next = evaluateBlueprintNextStage(blueprint, {currentInternalStage:entry, outcome:'answer',directAnswer:true})
+  const path = [...intake,...next.transitionIds]
+  const status = 'passed' as const
+  if (!next.nextInternalStage && next.matchedTransition.to === 'completed') return { intake:path, status }
+  const handoff = next.nextInternalStage
+  if (handoff !== 'approval' || stageRequiresGate(blueprint, handoff, 'answer')) throw new FactoryError('factoryTransition')
+  const exit = evaluateBlueprintNextStage(blueprint, {currentInternalStage:handoff, outcome:'answer',directAnswer:true})
+  if (exit.nextInternalStage || exit.matchedTransition.to !== 'completed') throw new FactoryError('factoryTransition')
+  return { intake:path, status, handoff:{ stage:handoff, transitionIds:[...path, ...exit.transitionIds] } }
 }
 
 type Intake = { directAnswer?:boolean; missingInformation?: readonly string[]; missingPermissions?: readonly string[]; needsSpec?: boolean; outcome?: FactoryOutcome }

@@ -98,15 +98,7 @@ async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTa
       AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4))
     ORDER BY t."createdAt" DESC,t.id DESC LIMIT 1 FOR UPDATE OF t`,
     [userId, input.issueId, input.botId, input.previousRunId ?? input.replacement?.runId ?? null])).rows[0]
-  if (input.previousRunId && !task) {
-    // Only a genuinely unbound historical run can acquire a first Factory
-    // request. Never substitute another thread or revive a different Bot.
-    const prior = await tx.query(`SELECT 1 FROM agent_runs r JOIN issues i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
-      WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."botId" IS NOT DISTINCT FROM $4::uuid
-        AND r."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id) FOR SHARE OF r`,
-    [input.previousRunId, userId, input.issueId, input.botId])
-    if (!prior.rowCount) throw new FactoryError('factorySourceMismatch')
-  }
+  if (input.previousRunId && !task) throw new FactoryError('factorySourceMismatch')
   if (task && !isFactoryStage(task.stage)) throw new FactoryError('factoryNotFound')
   const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
     (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))
@@ -115,6 +107,10 @@ async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTa
       input.sourceEventId ? { eventId: input.sourceEventId, botId: input.botId } : undefined)
     : null
   const pendingSpec = task?.stage === 'spec' && task.status === 'pending' && !input.previousRunId
+  const sameRequest = task?.stage === 'execute' && task.status === 'pending' && !input.previousRunId &&
+    !!input.sourceEventId && input.sourceEventId === task.sourceEventId
+  if (task && !input.previousRunId && !input.replacement && !sameRequest && !pendingSpec &&
+      ['pending','running','waiting'].includes(task.status)) throw new FactoryError('factoryRunStillActive')
   if (input.needsSpec && task && task.stage !== 'spec' && !['cancelled','revoked'].includes(task.status)) throw new FactoryError('factoryStale')
   if (task?.stage === 'spec' && !['cancelled','revoked'].includes(task.status)) {
     // A generic dispatch cannot replace a plan or act as its human approval.
@@ -122,7 +118,7 @@ async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTa
     if (input.sourceEventId && input.sourceEventId !== task.sourceEventId) throw new FactoryError('factorySourceMismatch')
     if (!input.needsSpec) throw new FactoryError('factoryStale')
   }
-  return { task, initializeDelegate, pendingSpec }
+  return { task, initializeDelegate, keepPending: pendingSpec || sameRequest }
 }
 
 const startingSuggestion = `s."runId" IS NULL AND s.status='starting'`
@@ -212,9 +208,9 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
     const machineWorkspace = input.fork?.workspaceId ?? replacement?.cloudWorkspaceId
     const machine = machineWorkspace && { userId, workspaceId: machineWorkspace }
     if (machine) await (await import('../cloud-computer/thread-machines')).lockTaskMachine(tx, machine, input.issueId)
-    const { task: current, initializeDelegate, pendingSpec } = await lockDispatchTask(tx, userId, input)
+    const { task: current, initializeDelegate, keepPending } = await lockDispatchTask(tx, userId, input)
     let task = current
-    let sourceEventId = input.sourceEventId ?? (pendingSpec ? task?.sourceEventId : undefined)
+    let sourceEventId = input.sourceEventId ?? (keepPending ? task?.sourceEventId : undefined)
     if (!sourceEventId) {
       sourceEventId = factoryEventId('dispatch-source', `${userId}:${key}`)
       await tx.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,$4,'user_message',$5,$6) ON CONFLICT DO NOTHING`, [sourceEventId, userId, input.botId, input.issueId, `factory-dispatch:${key}`, JSON.stringify({ text: input.note?.trim() || 'Run this task.', source: 'host_dispatch' })])
@@ -241,7 +237,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
     // adopt a different thread's machine, so wait for it to park before admission.
     if (machine) await (await import('../cloud-computer/thread-machines')).assertTaskMachineAvailable(
       tx, machine, input.issueId, awaitingStop ? replacement.runId : undefined)
-    if (task && !input.previousRunId && !pendingSpec && !['cancelled','revoked'].includes(task.status)) {
+    if (task && !input.previousRunId && !keepPending && !['cancelled','revoked'].includes(task.status)) {
       await runtime.store.apply(userId, factoryBinding(task), factoryEventId('replace-thread', key), { action: 'cancel', reason: 'The person requested a new thread.', internal: true }, tx)
       task = undefined
     }
@@ -262,7 +258,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
         task = (await runtime.store.apply(userId, factoryBinding(task), factoryEventId('continue-repair', key), { action: 'repair', reason: input.note?.slice(0, 4000) || 'Revise the candidate.' }, tx)).task
       } else if (task.status === 'passed') task = undefined
       if (task && (task.stage !== 'execute' || task.status !== 'pending')) throw new FactoryError('factoryRunStillActive')
-    } else if (!pendingSpec) task = undefined
+    } else if (!keepPending) task = undefined
     if (!task) task = (await runtime.store.route(userId, { issueId: input.issueId, eventId: factoryEventId('host-route', key), sourceEventId, needsSpec: Boolean(input.needsSpec), rationale: 'Authenticated task dispatch; placement and model selected by the host.' }, tx)).task
     await existing?.prepareAttempt?.(tx, task)
     const dispatch = createFactoryDispatch(pool, runtime.store, input.queue, { ...defaultFactoryDispatchAdapters, previousRunId: input.previousRunId })

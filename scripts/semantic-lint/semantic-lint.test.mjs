@@ -460,6 +460,8 @@ test('per-rule allowlists, excluded directories, TSX files, and mixed unit/stub 
 
       // Excluded build/fixture directories must never be scanned
       'node_modules/pkg/index.js': 'export const TRIAL_DAYS = 14\n',
+      'packages/daemon/.retained-build-A3bX87/main.js': 'export const isHostedMode = true\n',
+      'packages/daemon/.retained-package-test-9n5abx/index.mjs': 'export const isCloudMode = true\n',
       'dist/bundle.js': 'export const isHostedMode = true\n',
       '.output/server.mjs': "export const x = (provider) => provider === 'openai'\n",
       'apps/api/generated/routes.ts': 'export const FREE_PLAN_LIMIT = 5\n',

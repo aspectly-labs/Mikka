@@ -53,17 +53,18 @@ const admissionColumns = {
 
 /** Sibling continuations and retries compete only with their own thread; primary runs ignore independent siblings. */
 function siblingAdmissionScope(
-  input: { delegation?: unknown; fork?: unknown; frozenSourceRunId?: string; retryAttempt?: number; factoryContext?: { repositoryThread?: unknown } },
+  input: { delegation?: unknown; fork?: unknown; frozenSourceRunId?: string; retryAttempt?: number; factoryContext?: import('./factory/dispatch').FactoryQueueContext },
   source: { id: string; attempt: number; threadId: string | null; threadRelation: string | null } | undefined,
 ) {
   const retry = input.frozenSourceRunId && source ? retryFields(source, input.retryAttempt ?? source.attempt) : null
-  const siblingRelation = !input.delegation && !input.fork && !input.factoryContext?.repositoryThread && source
-    ? retry?.threadRelation ?? (source.threadRelation === 'fork' || source.threadRelation === 'side' ? source.threadRelation : null)
+  const binding = input.delegation || input.fork ? undefined : input.factoryContext?.repositoryThread ?? source
+  const siblingRelation = binding
+    ? retry?.threadRelation ?? (binding.threadRelation === 'fork' || binding.threadRelation === 'side' ? binding.threadRelation : null)
     : null
-  const activeScope = siblingRelation && source?.threadId
-    ? eq(agentRuns.threadId, source.threadId)
+  const activeScope = siblingRelation && binding?.threadId
+    ? eq(agentRuns.threadId, binding.threadId)
     : or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side', 'subagent']))
-  return { retry, siblingRelation, activeScope }
+  return { retry, siblingRelation, activeScope, threadSource: binding }
 }
 
 /** Existing rows and JSON only: admission, run and publication commit together. */
@@ -237,7 +238,7 @@ export async function acceptLocalRun(input: {
       }
     }
     if (input.replayRunId) throw new ActionFailureError('runDispatchKeyConflict')
-    const { retry, siblingRelation, activeScope } = siblingAdmissionScope(input, source)
+    const { retry, siblingRelation, activeScope, threadSource } = siblingAdmissionScope(input, source)
     const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), activeScope))
     // Delegation admits only while the declared parent is this task's one live
     // run (docs/factory/3089-run-delegation.md). Validate the caller's declared
@@ -262,8 +263,6 @@ export async function acceptLocalRun(input: {
     // Non-destructive user Fork (#4073) is an independent sibling thread and never conflicts with an active primary run.
     const conflict = input.fork ? undefined : input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
-    // A delegate inherits the parent's execution policy but owns a distinct history.
-    const threadSource = input.delegation || input.fork ? undefined : input.factoryContext?.repositoryThread ?? source
     // Internal retries and delegates can inherit a profile without continuing its history.
     const continuesRunId = input.continuation ? input.factoryContext?.previousRunId : threadSource && input.profileSourceRunId
     const threadId = await admitWorkThread(tx, {

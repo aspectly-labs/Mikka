@@ -5,6 +5,7 @@ import { resourceBoundDispatchConstructor, resourceBoundReconcilerConstructor } 
 // signals stand for terminal adapter events after their native short retries;
 // this suite never sends a paid model request or fabricates a worker snapshot.
 import assert from 'node:assert/strict'
+import { threadBranchMessage } from './support/thread-branch-fixture'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
@@ -151,7 +152,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   for (const harness of ['codex', 'claude_code'] as const) {
     await t.test(`standalone ${harness} claims, submits and resumes an isolated workspace without a publication`, async () => {
       const { p, entries } = await twoModels('standalone-device')
-      const { seedNativeThread } = await import('./support/native-thread')
+      const { seedNativeThread, resumeNativeWorker } = await import('./support/native-thread')
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const { requestRunStop } = await import('../lib/agent-runs')
       const { threadId } = await seedNativeThread({ id: p.id }, p.workspaceId, {
@@ -160,12 +161,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         model: { id: entries.find(item => item.harness === harness)!.model },
       })
       const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
-      const turns = async () => (await pool.query(`SELECT a."runId", a.status, a.id=t."attemptId" AS current
+      const turns = async () => (await pool.query(`SELECT a."runId", a.status, a.stage, a.id=t."attemptId" AS current
         FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id
         WHERE t."threadId"=$1 AND t."userId"=$2 AND t."issueId" IS NULL ORDER BY a.position`, [threadId, p.id])).rows
-      assert.deepEqual(await turns(), [{ runId: root.id, status: 'pending', current: true }])
+      const delegated = { runId: null, stage: 'clarify', status: 'passed', current: false }
+      assert.deepEqual(await turns(), [delegated, { runId: root.id, stage: 'execute', status: 'pending', current: true }])
       const first = await claim(p, root.id, { standalone: true })
-      assert.deepEqual(await turns(), [{ runId: root.id, status: 'running', current: true }])
+      assert.deepEqual(await turns(), [delegated, { runId: root.id, stage: 'execute', status: 'running', current: true }])
       assert.equal(first.harness, harness)
       assert.equal(first.threadId, threadId)
       assert.equal(first.issueId, null)
@@ -198,7 +200,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal((await row(root.id)).status, 'succeeded')
       assert.equal((await row(root.id)).leaseExpiresAt, null)
       const message = 'Continue\n\n## More work in this thread\n\nQuoted text\n\n---\n\nKeep this too'
-      const second = await sendThreadMessage(p.id, root.id, message, 'user', randomUUID())
+      const second = await resumeNativeWorker(p.id, root.id, message, randomUUID())
       const resumed = await claim(p, second.runId, { standalone: true })
       assert.equal(resumed.threadId, threadId)
       assert.equal(resumed.repoId, first.repoId)
@@ -224,9 +226,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       await persistRunCompletion(p.id, retry.id, { stopReason: 'cancelled' }, p.deviceId)
       assert.equal((await row(retry.id)).status, 'cancelled')
       assert.deepEqual(await turns(), [
-        { runId: root.id, status: 'passed', current: false },
-        { runId: second.runId, status: 'failed', current: false },
-        { runId: retry.id, status: 'cancelled', current: true },
+        delegated,
+        { runId: root.id, stage: 'execute', status: 'passed', current: false },
+        delegated,
+        { runId: second.runId, stage: 'execute', status: 'failed', current: false },
+        { runId: retry.id, stage: 'execute', status: 'cancelled', current: true },
       ])
       assert.equal((await pool.query('SELECT 1 FROM run_publications WHERE "userId"=$1', [p.id])).rowCount, 0)
       assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [p.workspaceId])).rowCount, 0)
@@ -235,8 +239,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
 
   await t.test('a direct thread keeps the selected model and exposes a terminal provider failure without a phantom fallback', async () => {
     const { p, entries } = await twoModels('standalone-pinned-provider', true)
-    const { seedNativeThread } = await import('./support/native-thread')
-    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const { seedNativeThread, resumeNativeWorker } = await import('./support/native-thread')
     const { threadId } = await seedNativeThread({ id: p.id }, p.workspaceId, {
       expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
       message: 'Explain the last edit', machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents.claude_code },
@@ -262,7 +265,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const [before] = await turns()
     assert.ok(['blocked', 'failed'].includes(before.status))
     assert.equal(before.runId, root.id)
-    const next = await sendThreadMessage(p.id, root.id, 'Try the same request again', 'user', randomUUID())
+    const next = await resumeNativeWorker(p.id, root.id, 'Try the same request again', randomUUID())
     assert.notEqual(next.runId, root.id)
     assert.deepEqual(await turns(), [{ id: before.id, status: 'pending', runId: next.runId }])
     assert.equal((await row(next.runId)).agentDefinition.model, original.agentDefinition.model)
@@ -275,18 +278,31 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       const { p } = await twoModels(`provider-blocked-${stage}`, true)
       const runId = await running(p)
       const { issueId } = await row(runId)
-      const taskId = randomUUID(), attemptId = randomUUID(), source = randomUUID()
-      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
-        VALUES($1,$2,$3,$4,'user_message',$5,'{}')`, [source, p.id, p.botId, issueId, `historical:${source}`])
-      await pool.query(`WITH task AS (
-        INSERT INTO factory_tasks(id,"userId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-        VALUES($1,$2,$3,$4,$5,'{}',$8,'running',$6,'Non-worker stage') RETURNING id
-      ) INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
-        SELECT $6,id,$8,1,1,'running',$7,'Non-worker stage' FROM task`, [taskId, p.id, p.botId, issueId, source, attemptId, runId, stage])
+      // The real run is already bound. Moving its existing stage out of a
+      // worker stage must prevent the next model from acquiring that attempt.
+      const changed = await pool.query(`WITH prior AS (
+        UPDATE factory_attempts SET stage=$2 WHERE "runId"=$1 RETURNING "taskId",id
+      ) UPDATE factory_tasks t SET stage=$2 FROM prior
+        WHERE t.id=prior."taskId" AND t."attemptId"=prior.id AND t."userId"=$3 AND t."issueId"=$4`, [runId, stage, p.id, issueId])
+      assert.equal(changed.rowCount, 1)
       await end(p, runId, balance)
       assert.equal((await row(runId)).report.modelFallback.state, 'blocked')
       assert.equal(await recoverProviderFailure(pool, p.id, runId), null)
       assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 1)
+    })
+
+  for (const fault of ['missing binding', 'missing blueprint'] as const)
+    await t.test(`provider recovery cannot promote a source with a ${fault}`, async () => {
+      const { p } = await twoModels('provider-grant-' + fault.replace(' ', '-'), true)
+      const runId = await running(p)
+      const changed = fault === 'missing binding'
+        ? await pool.query('UPDATE factory_attempts SET "runId"=NULL WHERE "runId"=$1', [runId])
+        : await pool.query(`UPDATE factory_attempts SET output=output-'blueprint' WHERE "runId"=$1`, [runId])
+      assert.equal(changed.rowCount, 1)
+      await end(p, runId, balance)
+      assert.equal((await row(runId)).report.modelFallback.state, fault === 'missing binding' ? 'stopped' : 'blocked')
+      assert.equal(await recoverProviderFailure(pool, p.id, runId), null)
+      assert.equal((await children(runId)).length, 0)
     })
 
   await t.test('a real Factory review keeps its candidate checkout SHA and frozen Project Environment across provider fallback', async () => {
@@ -543,7 +559,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const { p } = await twoModels(`provider-${relation}`, true)
     const primary = await running(p)
-    const branch = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation })
+    const branch = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation,
+      fromMessageId: relation === 'side' ? await threadBranchMessage(pool, p.id, primary) : undefined })
     assert.ok(branch)
     const source = await row(branch.id)
     assert.ok(source.thread_id)
@@ -613,7 +630,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const p = await person('manual-profile'), { original, high } = await effortOffers(p)
     await preferences(p, [original, high])
     const primary = await running(p, 'codex', { profile: 'contentOnly' })
-    await persistRunCompletion(p.id, primary, { stopReason: 'error', report: emptyRunReport('Task failed') })
+    // A repairable error already has an active replacement. End this attempt
+    // with exhausted recovery so the owner's model change is the next work.
+    await persistRunCompletion(p.id, primary, { stopReason: 'device_lost', report: emptyRunReport('Recovery exhausted') })
     const { model, source } = high, requestId = randomUUID()
     const human = { source: 'human' as const, sessionId: (await (await auth.$context).internalAdapter.createSession(p.id)).id }
     const send = (actor: typeof human | 'user', id: string) => sendThreadMessage(p.id, primary, 'Continue', actor, id, undefined, { model, source })
@@ -637,12 +656,17 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { original, low, high } = await effortOffers(p)
     await preferences(p, [original, low, high])
     const primary = await running(p, 'codex', { profile: 'frozen' })
-    const side = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation: 'side' })
+    const side = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation: 'side',
+      fromMessageId: await threadBranchMessage(pool, p.id, primary) })
     assert.ok(side)
     assert.equal((await claim(p, side.id)).effort, 'high')
-    await persistRunCompletion(p.id, side.id, { stopReason: 'error', report: emptyRunReport('Task failed') })
+    await persistRunCompletion(p.id, side.id, { stopReason: 'device_lost', report: emptyRunReport('Recovery exhausted') })
     await order.changeOrder(pool, scope(p), { kind: 'effort', effort: 'low' })
-    const pick = ({ model, source }: Entry) => sendThreadMessage(p.id, side.id, 'Continue', 'user', randomUUID(), undefined, { model, source })
+    const { auth } = await import('../lib/auth')
+    const human = { source: 'human' as const, sessionId: (await (await auth.$context).internalAdapter.createSession(p.id)).id }
+    const pick = ({ model, source }: Entry) => sendThreadMessage(p.id, side.id, 'Continue', human, randomUUID(), undefined, { model, source })
+    await assert.rejects(sendThreadMessage(p.id, side.id, 'Continue', 'user', randomUUID(), undefined,
+      { model: high.model, source: high.source }), { detail: 'continuation_mismatch' })
     await assert.rejects(pick(low), { code: 'threadModelUnavailable' })
     const { runId } = await pick(high)
     assert.equal((await row(runId)).agentDefinition.apiKey.keyId, high.source.keyId)
@@ -971,8 +995,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       await drain()
       // The continuation's own writer also wakes its new run, whose key names its parent.
       const delivered = sent.splice(0), path = `/v1/live/${liveChannelId({ ownerId: p.id, workspaceId: homeId })}/push`
-      assert.ok(delivered.every(value => value.path === path && value.events.every(event => event.kind === 'run')), 'only the task workspace receives run keys')
-      assert.ok(delivered.some(value => value.events.some(event => event.id === runId)), 'the existing thread is woken')
+      assert.ok(delivered.every(value => value.path === path && value.events.every(event =>
+        ['run', 'factory_task', 'factory_issue'].includes(event.kind))), 'run and Factory keys stay in the task workspace')
+      assert.ok(delivered.some(value => value.events.some(event => event.kind === 'run' && event.id === runId)), 'the existing thread is woken')
       await recoverProviderFailure(pool, p.id, runId)
       assert.equal(scheduled.length, 0, 'a replay cannot notify an unchanged receipt')
     }

@@ -1,7 +1,7 @@
 import type { DynamicModelContext } from 'eve'
 import { defineState } from 'eve/context'
 import { scopeFromAuth } from './scope'
-import { foremanInstructions, threadForeman } from './foreman/session'
+import { foremanInstructions, threadForeman, triageInstructions } from './foreman/session'
 import { replyOnlyModel } from './foreman/model'
 import { deviceForeman } from './foreman/device'
 import { subscriptionCommand, subscriptionCommandModel } from './subscription-command'
@@ -116,12 +116,12 @@ export async function instructionsForSession(ctx: DynamicModelContext) {
     const { instructionsWithWorkspace } = await import('../coordinator/context')
     const { readWorkspaceInstructionsForBot } = await import('../coordinator/workspace-instructions')
     return asProductPrincipal(scope, async () => instructionsWithWorkspace(
-      COORDINATOR_INSTRUCTIONS + '\nUse only this Slack conversation. Do not access private web chat history or memories. Reply in the same thread; call no_reply when no useful response is needed.',
+      COORDINATOR_INSTRUCTIONS + '\nUse only this Slack conversation. Do not access private web chat history or memories. Reply in the same thread; call no_reply when no useful response is needed.\n' + triageInstructions,
       await readWorkspaceInstructionsForBot(scope.ownerId, scope.botId)))
   }
   return asProductPrincipal(scope, async () => {
     const { composeEveInstructions } = await import('../coordinator/product-instructions')
-    const instructions = await composeEveInstructions(scope.ownerId, scope.botId, undefined, { sessionId: ctx.session.id, turnId: ctx.turn!.id }, turnPolicy.get() ?? undefined)
+    const instructions = triageInstructions + '\n\n' + await composeEveInstructions(scope.ownerId, scope.botId, undefined, { sessionId: ctx.session.id, turnId: ctx.turn!.id }, turnPolicy.get() ?? undefined)
     if (goal && !ctx.session.parent) return `${instructions}\n\nGoal mode is active. Work toward the person's goal below. If verified complete or genuinely blocked, call report_goal_result once with the concrete evidence or blocker. Repeat that evidence in the final reply. Otherwise use this turn to make concrete progress.\n\n${goal.objective}`
     if (!planMode) return instructions
     return instructions + '\n\nPlan Mode is active for this request. Investigate with the available read tools, ask about material uncertainties, then return a concrete plan. Do not implement it, dispatch work, or change external state.'

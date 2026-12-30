@@ -929,7 +929,18 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const [queued] = await continuations(runId), child = { runId: queued.id }, before = starts.length
     await (await import('../lib/run-completion-effects')).reconcileFactoryAfterCompletion(appPool, p.id, runId)
     await assertAdopted(child.runId)
-    assert.equal((await row(child.runId)).retryOf, null)
+    const review = await row(runId)
+    const resumed = await row(child.runId)
+    assert.ok(review.thread_id)
+    assert.partialDeepStrictEqual(resumed, {
+      thread_id: review.thread_id, sessionId: null, retryOf: null, continuesRunId: null, questionContinuation: null,
+    })
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    for (const id of [runId, child.runId]) {
+      const chain = await readOwnedThread(pool, { ownerId: p.id, workspaceId: p.workspaceId, runId: id })
+      assert.equal(chain?.latestRunId, child.runId)
+      assert.deepEqual(chain?.attempts.slice(-2).map(attempt => attempt.runId), [runId, child.runId])
+    }
     assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), child)
     assert.deepEqual(starts.slice(before), [child.runId])
     // Recreate the old interruption after Factory adopted its independent check.

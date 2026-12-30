@@ -22,7 +22,7 @@ import { factoryEventId } from './factory/event-id'
 import { afterRunEnded, lockFactoryCompletionTasks, reconcileFactoryAfterCompletion } from './run-completion-effects'
 import { wakeCoordinatorAfterCommit } from './coordinator/wake-after-commit'
 import type { PendingTaskStartup } from './computer/queued-thread-placeholder'
-import { authorizeBlueprintWorker } from './factory/blueprint-authority'
+import { authorizeBlueprintWorker, authorizeQuotaRecovery } from './factory/blueprint-authority'
 import type { RunApiKey } from './run-credential-source'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
@@ -276,7 +276,8 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
   // The independent check may already own the grant when recovery repairs
   // the prior run's interrupted terminal write.
   const assignedRunId = prior && attempt?.adoptedId === prior.id ? prior.id : runId
-  if (paused && !await authorizeBlueprintWorker(client, { runId: assignedRunId, userId, workspaceId })) throw new ActionFailureError('runNotActive')
+  const recover = assignedRunId === runId ? authorizeQuotaRecovery : authorizeBlueprintWorker
+  if (paused && !await recover(client, { runId: assignedRunId, userId, workspaceId })) throw new ActionFailureError('runNotActive')
   if (replay && (!queued || stopped || run.status !== 'failed' || !quotaContinuationMatches(run, prior))) return replay
   if (stopped || (!prior && attempt && !attempt.current)) throw new ActionFailureError('runNotActive')
   const scope = await quotaScope(client, run)

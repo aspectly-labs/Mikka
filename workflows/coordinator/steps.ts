@@ -340,7 +340,6 @@ async function taskModelRefusal(userId: string, workspaceId: string, request: { 
 
 export async function dispatchRun(userId: string, input: { brief?: string; issueId: string; profileId?: string; agentId?: string; repo?: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; newThread?: boolean; sourceEventId?: string; origin?: RunOrigin; originRef?: RunOriginRef | null; target?: import('@/lib/dispatch-target').DispatchTarget; model?: { harness: 'claude_code' | 'codex'; model?: string } }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string) {
   'use step'
-  // The performance boundary includes initial scope and Profile admission.
   const { brief, ...request } = input
   return withDispatchBrief(userId, brief, await withDispatchTiming(() => dispatchRunBody(userId, request, scope, botId, execution, requestEventId)))
 }
@@ -398,7 +397,7 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
       : initial
     if (previous && !asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
     const sponsoredDefault = (pin?.kind === 'cloud' && pin.provider === 'cloudflare') || ('sponsored' in asked && asked.sponsored === true)
-    return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, command, ...(asked.model ? { model: asked.model } : {}), ...(asked.profileId ? { profileId: asked.profileId } : {}), ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, replacement, recovery, requestedModel: previous ? undefined : requestedModel, readOnly: Boolean(request.readOnly || previous?.readOnly),
+    return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, command, ...(asked.model ? { model: asked.model } : {}), profileId: asked.profileId, ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, replacement, recovery, requestedModel: previous ? undefined : requestedModel, readOnly: Boolean(request.readOnly || previous?.readOnly),
       ...(sponsoredDefault ? { sponsoredDefault: true as const } : {}) }, scope, botId, execution, requestEventId, asked.place))
   }
   // The thread's repository is not the one named: a different one, or a name that is not one repository yet (its card comes from the new thread's lookup).
@@ -419,7 +418,8 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     start: async (previous, note, replaces) => {
       if (!previous) {
         const worker = await (await import('@/lib/coordinator/task-worker')).initialTaskWorker(pool,
-          { ownerId: userId, workspaceId, botId }, { ...request, profileId: initial.profileId }, replaces?.primary)
+          { ownerId: userId, workspaceId, botId }, request, replaces?.primary)
+        initial.profileId = worker.profileId
         request.needsSpec = worker.needsSpec
         if (worker.asked) {
           initial.model = worker.asked
@@ -488,7 +488,7 @@ type BillingLocalRecovery = { billingRefusal: import('@/lib/abuse/policy').PaidR
 
 /** Where a new run goes and on which model (decision 2026-11-02-1400): a named computer, else 运行位置; the model by the same rule either way. */
 async function dispatchByRules(userId: string, { followed, sponsoredDefault, recovery, requestedModel, ...input }: { command?: TaskDispatchCommand; replacement?: ThreadReplacement; recovery?: BillingLocalRecovery; requestedModel?: TaskRunSettings['model']; threadRunId?: string; issueId: string; profileId?: string; agentId?: string; repo: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; origin?: RunOrigin; originRef?: RunOriginRef | null; model?: { harness: 'claude_code' | 'codex'; model?: string }; followed?: true; /** The Bot's default is the Cloudflare coding machine and the task named no place. */ sponsoredDefault?: true }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string, place?: import('@/lib/dispatch-target').DispatchTarget) {
-  const stage = input.needsSpec ? 'spec' : 'execute'
+  const stage = (await import('@/lib/coordinator/task-worker')).taskEntryStage(input.needsSpec)
   // A computer the person named: theirs, not removed, online; otherwise refused or the card at once, never another computer.
   if (place && place !== 'cloud') {
     const { targetDevice, chooseDeviceAgent } = await import('@/lib/dispatch-target')
@@ -648,8 +648,6 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   if ('error' in selection) return selection
   const { dispatch: command, model: requestedModel } = selection
   request.profileId = selection.profileId
-  const initialAgent = command?.creation ? selection.agent : request.harness
-  const fallback = initialAgent && { harness: initialAgent, model: requestedModel?.id ?? (command?.creation ? undefined : offered) }
   const proposal = request.harness && { harness: request.harness, model: offered }
   const { bindAgentToConnection } = await import('@/lib/model-dispatch')
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
@@ -657,7 +655,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
     note: request.note, newThread, sourceEventId: requestEventId, command,
     explicit: !sourceEventId ? undefined : () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
     checkModel: async (previous, working) => {
-      if (previous && (previous.cloud?.botId !== request.botId || previous.cloud.workspaceId !== bot.workspaceId)) return { error: 'threadProfileMismatch' as const, issueId: request.issueId }
+      if (previous && ((previous.cloud?.botId ?? previous.botId) !== request.botId || (previous.cloud && previous.cloud.workspaceId !== bot.workspaceId))) return { error: 'threadProfileMismatch' as const, issueId: request.issueId }
       if (previous && !proposal && offered && !command?.creation) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
       if (previous) return taskModelRefusal(userId, bot.workspaceId, request, proposal, previous, working)
     },
@@ -665,6 +663,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
       let harness: 'claude_code' | 'codex'
       let runModel: import('@/lib/computer/run-model').RunModel
       if (previous) {
+        if (!previous.cloud) return { error: 'threadProfileMismatch' as const, issueId: request.issueId }
         if (previous.harness !== 'claude_code' && previous.harness !== 'codex') return { error: 'threadModelUnavailable' as const }
         const kept = previous.runModel
         const customProfile = kept?.agentProfile && kept.agentProfile.source !== 'default'
@@ -684,14 +683,15 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
       } else {
         const worker = await (await import('@/lib/coordinator/task-worker')).initialTaskWorker(pool,
           { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId }, request, replaces?.primary)
-        const initial = worker.asked ?? fallback
+        request.needsSpec = worker.needsSpec
+        const inherited = (command?.creation ? selection.agent : request.harness) ?? worker.defaultAgent
+        const initial = worker.asked ?? (inherited && { harness: inherited, model: requestedModel?.id ?? (command?.creation ? undefined : offered) })
         if (!initial) return { error: offered && !command?.creation ? 'modelNotAllowed' as const : 'agentRequired' as const, issueId: request.issueId }
         const refusal = !worker.asked ? await taskModelRefusal(userId, bot.workspaceId, request, initial, null, false) : undefined
         if (refusal) return refusal
-        request.needsSpec = worker.needsSpec
         const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
         const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, {
-          issueId: request.issueId, stage: worker.stage, note, profileId: request.profileId, location: 'cloud', cloudPurpose: 'desktop',
+          issueId: request.issueId, stage: worker.stage, note, profileId: worker.profileId, location: 'cloud', cloudPurpose: 'desktop',
           asked: initial, requestedModel: worker.model ?? requestedModel,
         })
         if (target.kind !== 'cloud') return { error: 'machineUnavailable' as const, ...(target.kind === 'none' ? { reason: target.reason, card: target.card } : {}) }

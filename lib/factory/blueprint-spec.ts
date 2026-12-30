@@ -36,6 +36,13 @@ const blueprintStageSchema = z.strictObject({
   internalStage: z.enum(FACTORY_STAGES).optional(),
   internalStages: z.array(z.enum(FACTORY_STAGES)).min(1).max(4).optional(),
   workerId: blueprintIdentifierSchema.optional(),
+  intake: z.strictObject({
+    harness: z.literal('eve'),
+    onMissingInput: z.literal('wait'),
+    answer: z.string().trim().min(1).max(600),
+    question: z.string().trim().min(1).max(600),
+    execution: z.string().trim().min(1).max(600),
+  }).optional(),
   gate: blueprintIdentifierSchema.optional(),
   scopeId: blueprintIdentifierSchema.optional(),
   skippable: z.boolean().optional(),
@@ -132,6 +139,39 @@ export const factoryBlueprintSchema = z.strictObject({
 }).superRefine(validateBlueprintTopology)
 export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
 
+// The exchange schema can describe other Open Factory graphs. Compile the
+// deployed graph against the handlers we have before admitting any requests.
+// Every runnable stage needs one owner. An unsupported node is a configuration
+// error, never an instruction to skip part of the workflow.
+export function executableBlueprint(input: unknown): FactoryBlueprint {
+  const definition = factoryBlueprintSchema.parse(input)
+  const nodes = flattenBlueprintStages(definition)
+  const entry = definition.scopes.find(scope => scope.id === definition.entry)?.entry ?? definition.entry
+  const invalid = (id: string): never => { throw new Error('Unsupported Factory Blueprint binding for ' + id) }
+  const assigned = new Set<FactoryStage>()
+  for (const { stage, gate, ownedInternalStages } of nodes) {
+    const handler = stage.internalStage
+    if (!handler || !ownedInternalStages.length) return invalid(stage.id)
+    for (const role of ownedInternalStages) {
+      if (assigned.has(role) || (role !== handler && !(handler === 'approval' && role === 'publish'))) return invalid(stage.id)
+      assigned.add(role)
+    }
+    if (handler === 'clarify') {
+      if (stage.id !== entry || stage.workerId !== 'triager' || !stage.intake || stage.skippable || gate) return invalid(stage.id)
+    } else if (stage.intake) return invalid(stage.id)
+    else if (handler === 'approval') {
+      if (gate?.kind !== 'human_review' || stage.workerId || !ownedInternalStages.includes('publish')) return invalid(stage.id)
+    } else {
+      if (handler === 'publish' || !stage.workerId || stage.workerId === 'triager') return invalid(stage.id)
+      if (gate?.kind !== (handler === 'spec' ? 'spec_approval' : undefined)) return invalid(stage.id)
+    }
+    if (gate?.stageId && gate.stageId !== stage.id) return invalid(stage.id)
+    if (stage.to.some(edge => definition.scopes.some(scope => scope.id === edge.to))) return invalid(stage.id)
+  }
+  for (const stage of FACTORY_STAGES) if (!assigned.has(stage)) return invalid(stage)
+  return immutable(definition)
+}
+
 function immutable<T>(source:T):T {
   if (source && typeof source==='object' && !Object.isFrozen(source)) {
     for (const value of Object.values(source)) immutable(value)
@@ -142,7 +182,7 @@ function immutable<T>(source:T):T {
 
 /** The checked-in graph is the sole definition. The executor, receipts,
  * workflow explorer and YAML export all read this validated instance. */
-export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = immutable(factoryBlueprintSchema.parse(coreDefinition))
+export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = executableBlueprint(coreDefinition)
 
 export function blueprintDigest(bp: FactoryBlueprint): string {
   return digest(bp)

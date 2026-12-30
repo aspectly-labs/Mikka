@@ -102,7 +102,10 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   await settle(eventId, 'question')
   assert.deepEqual(await task('work'), receipt)
   const [projected] = await db.select({ flow: foremanFlowSubquery(ownerId, sql`th.id`) }).from(sql`threads th`).where(sql`th.id=${work.id}`)
+  assert.ok(projected.flow)
+  assert.deepEqual(projected.flow.visited, ['clarify','approval'])
   assert.deepEqual(publicForemanFlow(projected.flow), answer)
+  assert.equal(publicForemanFlow({...projected.flow,visited:['clarify']}),undefined, 'status cannot stand in for a handoff')
   for (const changed of [{ botId: otherBot }, { workspaceId: randomUUID() }, { ownerId: 'other' }]) {
     await assert.rejects(db.transaction(tx => admitForemanTurn(tx, { ...target, ...changed }, randomUUID())), { code: 'factoryNotFound' })
   }
@@ -293,7 +296,8 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
   await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||'{"effortSupport":{"gpt-5":["low","high"]}}'
     WHERE "ownerId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId])
   const route = { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'inherit', provider: null } as const
-  await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', route))
+  const claude = await (await import('./helpers/hosted-worker')).addClaudeWorker(pool, scope, deviceId)
+  await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model }))
   await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'implementer', { ...route, effort: 'low' }))
   const runDefinition = async (runId: string) => (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0].agentDefinition
   const sessionId = 'wrun_' + randomUUID()
@@ -358,11 +362,23 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     await assert.rejects(check(randomUUID(), 'spec'), { code: 'factorySourceMismatch' })
     await assert.rejects(check(binding.issueId, 'execute'), { code: 'factoryTransition' })
   })
+  const otherDevice = randomUUID(), otherAgent = await seedAgent(pool, ownerId)
+  await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,$2,'Other machine','local')`, [otherDevice, ownerId])
+  await pool.query('UPDATE agents SET "deviceId"=$2 WHERE id=$1', [otherAgent, otherDevice])
+  const refused = await (await current.invoke(call.name, { ...call.input, agentId: otherAgent })).json()
+  assert.equal(refused.output?.error, 'agentProfileModelUnavailable', JSON.stringify(refused))
+  assert.deepEqual(await count(), { issues: 2, runs: 0 })
   const worker = await (await current.invoke(call.name, call.input)).json()
   assert.ok(worker.output?.runId, JSON.stringify(worker))
-  assert.partialDeepStrictEqual(await runDefinition(worker.output.runId), { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' } })
+  assert.partialDeepStrictEqual(await runDefinition(worker.output.runId), { harness: 'claude_code', model: claude.model, modelDispatch: { effort: 'high' } })
+  const placed = await pool.query('SELECT "deviceId","agentId","deviceRepoId" FROM agent_runs WHERE id=$1', [worker.output.runId])
+  assert.deepEqual(placed.rows[0], { deviceId, agentId: claude.agentId, deviceRepoId: repoId })
+  // A changed preference cannot alter the committed run or its original-session question continuation.
+  await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', route))
   const recorded = (await current.receipt()).botDelegation
   assert.deepEqual(recorded, { taskId: binding.taskId, attemptId: binding.attemptId, runId: worker.output.runId })
+  const changed = await (await current.invoke(call.name, { ...call.input, agentId: claude.agentId })).json()
+  assert.equal(changed.output?.error, 'factoryReplayMismatch', JSON.stringify(changed))
   const replay = await (await current.invoke(call.name, call.input)).json()
   assert.equal(replay.output?.runId, worker.output.runId, JSON.stringify(replay))
   assert.deepEqual(await count(), { issues: 2, runs: 1 })
@@ -388,6 +404,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     assert.deepEqual(await count(), { issues: 2, runs: 1 })
     const resumed = await (await asking.invoke('answer_factory_context', answer)).json()
     assert.ok(resumed.output?.continuationRunId, JSON.stringify(resumed))
+    assert.partialDeepStrictEqual(await runDefinition(resumed.output.continuationRunId), { harness: 'claude_code', model: claude.model })
     assert.deepEqual(await count(), { issues: 2, runs: 2 })
     assert.deepEqual((await current.receipt()).botDelegation, recorded)
   })
@@ -412,6 +429,170 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     assert.ok(result.output?.runId, JSON.stringify(result))
     assert.partialDeepStrictEqual(await runDefinition(result.output.runId), {
       harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'low' }, pinnedDeviceId: deviceId,
+    })
+
+    await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model }))
+    await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async () => {
+      const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
+      const { relayForeman } = await import('../lib/threads/device-relay')
+      const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
+      const { persistRunCompletion } = await import('../lib/run-publications')
+      const { finishNativeDelegation } = await import('./support/native-thread')
+      const actor = { ownerId,deviceId,tokenId:randomUUID() }
+      const { rows: [{threadId}] } = await pool.query('SELECT thread_id AS "threadId" FROM agent_runs WHERE id=$1',[runId])
+      const anchor = await firstWorkerAnchor(pool,ownerId,threadId,runId)
+      assert.equal(anchor?.botId,botId)
+      assert.deepEqual(anchor?.settings.machine,{kind:'device',deviceId})
+      assert.equal(await firstWorkerAnchor(pool,ownerId,threadId,result.output.runId),undefined)
+      const request = {expectedOwnerId:ownerId,expectedWorkspaceId:workspaceId,expectedLatestRunId:runId,
+        threadId,requestId:randomUUID(),expectedTurnId:null,text:'Why did you make that change?'}
+      const prior = async () => (await pool.query(`SELECT t.id,t.route,t."sourceEventId",t."attemptId",t."candidateId"
+        FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1`,[runId])).rows[0]
+      await relayForeman(actor,{action:'configure',model:'device-eve'})
+      try {
+        await assert.rejects(replyFactoryThread(scope,request),{code:'threadCannotContinue'})
+        await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now()-interval '2 seconds' WHERE id=$1`,[runId,randomUUID()])
+        await persistRunCompletion(ownerId,runId,{stopReason:'submitted',report:{
+          summary:'Implemented the glossary.',filesChanged:[],verify:{status:'passed'},openQuestions:[],nextStep:'Read the glossary.',
+        }})
+        const runtime=(await import('../lib/factory/runtime')).factoryRuntimeForBot(botId)
+        await runtime.reconcile.run(ownerId,runId)
+        const initial=await prior()
+        await Promise.all([replyFactoryThread(scope,request),replyFactoryThread(scope,request)])
+        const claimed=await relayForeman(actor,{action:'next'})
+        assert.ok('job' in claimed && claimed.job)
+        const {attemptId,leaseId,previousWork}=claimed.job
+        assert.equal(previousWork?.summary,'Implemented the glossary.')
+        assert.equal(await firstWorkerAnchor(pool,ownerId,threadId,runId),undefined)
+        await assert.rejects(replyFactoryThread(scope,{...request,requestId:randomUUID()}),{code:'threadReplaced'})
+        assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind:'answer',text:'To clarify the terms.'}}),{accepted:true})
+        assert.deepEqual(await prior(),initial)
+        assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount,1)
+        assert.equal((await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE thread_id=$1',[threadId])).rowCount,1)
+        const text='Add one more example.'
+        await replyFactoryThread(scope,{...request,text,requestId:randomUUID(),expectedTurnId:attemptId})
+        const next=await finishNativeDelegation(ownerId,threadId,deviceId,text)
+        const {rows:[work]}=await pool.query(`SELECT r.thread_id,a."taskId",r."deviceId",r."continuesRunId",r."issueId" FROM agent_runs r
+          JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=$1`,[next.runId])
+        assert.deepEqual(work,{thread_id:threadId,taskId:initial.id,deviceId,continuesRunId:runId,issueId})
+        assert.deepEqual((await prior()).route,initial.route)
+      } finally {await relayForeman(actor,{action:'configure',model:null})}
+    })
+
+    await t.test('approval keeps a new repository thread intact when Claude hands off to Codex', async () => {
+      const { assertApprovedThread } = await import('./helpers/factory-stage-thread')
+      const { startFactoryThread } = await import('../lib/threads/foreman-intake')
+      const { relayForeman } = await import('../lib/threads/device-relay')
+      const { persistRunCompletion } = await import('../lib/run-publications')
+      const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+      const { automaticFactoryDispatch } = await import('../lib/factory/automatic-dispatch')
+      const { createFactorySpecApproval } = await import('../lib/factory/spec-approval')
+      const { withFactoryBackgroundWorkspace } = await import('../lib/factory/background-workspace')
+      const { handleFactoryFlow } = await import('../lib/factory/flow-http')
+      const device = { ownerId, deviceId, tokenId: randomUUID() }
+      const { rows: [{ environmentId }] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [botId])
+      await relayForeman(device, { action: 'configure', model: 'device-eve' })
+      try {
+        const { threadId } = await startFactoryThread(scope, {
+          expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId,
+          delivery: 'plan', repositoryKey: 'v2/github.com/' + repo, environmentId, message: 'Plan this change before implementation.',
+        })
+        const next = await relayForeman(device, { action: 'next' })
+        assert.ok('job' in next && next.job)
+        const { leaseId, attemptId } = next.job
+        assert.equal(next.job.threadId, threadId)
+        await relayForeman(device, { action: 'finish', leaseId, attemptId, result: { kind: 'execution', text: 'Write the plan first.' } })
+        const { rows: [turn] } = await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1', [attemptId])
+        assert.equal(turn.outcome, 'execution', JSON.stringify(turn))
+        const { rows: [plan] } = await pool.query(`SELECT r.*,a."taskId" FROM agent_runs r
+          JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=$1`, [turn.worker_run_id])
+        assert.equal(plan.thread_id, threadId)
+        assert.equal(plan.kind, 'plan')
+        assert.partialDeepStrictEqual(plan.agentDefinition, { harness: 'claude_code', model: claude.model, modelDispatch: { effort: 'high' } })
+        await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now()-interval '1 second' WHERE id=$1`, [plan.id, randomUUID()])
+        await persistRunCompletion(ownerId, plan.id, { stopReason: 'submitted', report: {
+          summary: 'Implement the approved local change and run the regression test.', filesChanged: [], verify: { status: 'not_run' },
+          openQuestions: [], nextStep: 'Approve this plan.',
+        } })
+        const runtime = factoryRuntimeForBot(botId)
+        await runtime.reconcile.run(ownerId, plan.id)
+        const { task } = await runtime.store.read(ownerId, plan.taskId)
+        assert.equal(task.status, 'passed')
+        // A fork now shares this issue, Bot and Environment. The approved stage
+        // must follow the plan's exact thread instead of looking one up by issue.
+        const { spawnThread } = await import('../lib/thread-lifecycle')
+        const { tokenWorkspace } = await import('../lib/tokens/principal')
+        const user = { id: ownerId, name: 'Planner', email: ownerId + '@example.invalid', image: null, [tokenWorkspace]: workspaceId }
+        const sibling = await spawnThread(user, plan.id, { relation: 'fork', mode: 'summary' })
+        assert.ok(sibling?.id)
+        const sessionId = randomUUID()
+        await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`,
+          [sessionId, randomUUID(), ownerId])
+        const approve = createFactorySpecApproval(pool, runtime.store, automaticFactoryDispatch(pool))
+        const origin = 'https://mikka.example'
+        const result = await withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
+          actor: { userId: ownerId, sessionId }, authorization: null, method: 'POST', origin, url: origin + '/api/factory/tasks/' + task.id + '/flow',
+          taskId: task.id, body: { operation: 'approve_spec', input: { binding: { taskId: task.id, revision: task.revision }, eventId: randomUUID() } },
+        }))
+        assert.equal(result.status, 200, JSON.stringify(result.body))
+        const { rows: [implementation] } = await pool.query(`SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
+          WHERE a."taskId"=$1 AND a.stage='execute'`, [task.id])
+        assert.partialDeepStrictEqual(implementation, { kind: 'implement', deviceId, continuesRunId: null, retryOf: null, sessionId: null,
+          agentDefinition: { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'low' } } })
+        await assertApprovedThread(pool, scope, plan, implementation)
+        const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+        const fork = await readOwnedThread(pool, { ...scope, runId: sibling.id })
+        assert.notEqual(fork?.threadId, threadId)
+        assert.deepEqual(fork?.attempts.map(attempt => attempt.runId), [sibling.id])
+      } finally {
+        await relayForeman(device, { action: 'configure', model: null })
+      }
+    })
+    await t.test('MCP uses the pending planner on the requested computer, then the implementer for a fresh task', async () => {
+      const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+      const { withMcpWorkspace } = await import('../lib/mcp/workspace')
+      const { dispatchRun } = await import('../lib/mcp/actions')
+      const { AgentProfileStore } = await import('../lib/factory/agent-profile-store')
+      const assigned = await new AgentProfileStore(pool).create(scope, {
+        name: 'Writer', description: 'Draft reports', instructions: 'Describe the evidence.', skills: [],
+      }, undefined, undefined, route)
+      await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1', [botId, assigned.id])
+      const auth = { token: 'fixture', clientId: 'mcp', scopes: [], extra: { userId: ownerId, workspaceId } }
+      const request = (issueId: string, agentId: string) => withMcpWorkspace(auth, workspaceId, id =>
+        dispatchRun(id, { issueId, agentId, repo, requestKey: randomUUID() }))
+      const routeTask = async (missingPermissions: string[]) => {
+        const issueId = await seedIssue(pool, ownerId, workspaceId)
+        const sourceEventId = randomUUID()
+        await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+          VALUES($1,$2,$3,$4,'user_message',$5,$6,now())`, [sourceEventId, ownerId, botId, issueId, sourceEventId,
+          { text: 'Plan this change.', taskDestination: { kind: 'device', deviceId } }])
+        return (await factoryRuntimeForBot(botId).store.route(ownerId, {
+          issueId, sourceEventId, eventId: randomUUID(), needsSpec: true, missingPermissions, rationale: 'Plan first.',
+        })).task
+      }
+      const waiting = await routeTask(['Confirm repository access.'])
+      assert.equal(waiting.stage, 'clarify')
+      assert.deepEqual(await request(waiting.issueId, agentId), { error: 'factoryTransition' })
+      assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [waiting.issueId])).rowCount, 0)
+      const task = await routeTask([])
+      const { issueId } = task
+      assert.equal(task.stage, 'spec')
+      assert.partialDeepStrictEqual(await request(issueId, otherAgent), { error: 'runInvalid', params: { reason: 'taskDestinationMismatch' } })
+      const planned = await request(issueId, agentId)
+      assert.ok('runId' in planned, JSON.stringify(planned))
+      const { rows } = await pool.query(`SELECT r."agentId",r."deviceId",r.source,r.origin,r.kind,a.stage,a.id
+        FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id WHERE r."issueId"=$1 AND r."userId"=$2`, [issueId, ownerId])
+      assert.deepEqual(rows, [{ agentId: claude.agentId, deviceId, source: 'mcp', origin: 'api', kind: 'plan', stage: 'spec', id: task.attemptId }])
+      assert.partialDeepStrictEqual(await runDefinition(planned.runId), {
+        harness: 'claude_code', model: claude.model, modelDispatch: { effort: 'high' }, pinnedDeviceId: deviceId,
+        agentProfile: { profileId: 'default' },
+      })
+      const fresh = await request(await seedIssue(pool, ownerId, workspaceId), claude.agentId)
+      assert.ok('runId' in fresh, JSON.stringify(fresh))
+      assert.partialDeepStrictEqual(await runDefinition(fresh.runId), {
+        harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' }, pinnedDeviceId: deviceId,
+        agentProfile: { profileId: assigned.id },
+      })
     })
   })
   await t.test('a new message can supersede a choice during placement', async () => {

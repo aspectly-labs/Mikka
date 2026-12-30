@@ -1,5 +1,8 @@
 import 'server-only'
 import { z } from 'zod'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../../db/schema'
+import { pgStatement } from '../../tenant-data/pg-statement'
 import { POST, type RouteHandlerArgs } from 'eve/channels'
 import { writeTransaction } from '../../operations/write-transaction'
 import { authorizeBlueprintWorker } from '../../factory/blueprint-authority'
@@ -34,16 +37,13 @@ export function eveFactoryAttemptsRoute() {
           runId: string; ownerId: string; issueId: string; botId: string | null; status: string; prompt: string
           agentDefinition: Record<string, unknown> | null; attemptId: string; taskId: string; stage: string
           attemptStatus: string; taskStatus: string; candidateId: string | null; output: Record<string, unknown>
-        }>(
-          `SELECT r.id AS "runId",r."userId" AS "ownerId",r."issueId",r."botId",r.status,r.prompt,r."agentDefinition",
+        }>(...pgStatement(sql`SELECT r.id AS "runId",r."userId" AS "ownerId",r."issueId",r."botId",r.status,r.prompt,r."agentDefinition",
             a.id AS "attemptId",a."taskId",a.status AS "attemptStatus",a.output,
             t.stage,t.status AS "taskStatus",t."candidateId"
-           FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
+           FROM ${agentRuns} r JOIN factory_attempts a ON a."runId"=r.id
            JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
-           JOIN computer_run_bindings b ON b."runId"=r.id AND b."botId"=$3::uuid AND b."workspaceId"=$4::uuid AND b."ownerId"=r."userId"
-           WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF a,r`,
-          [runId, scope.ownerId, scope.botId, scope.workspaceId],
-        )
+           JOIN computer_run_bindings b ON b."runId"=r.id AND b."botId"=${scope.botId}::uuid AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"
+           WHERE r.id=${runId} AND r."userId"=${scope.ownerId} AND r."workspaceId"=${scope.workspaceId} FOR UPDATE OF a,r`))
         const plan = readEveFactoryPlan(row?.output), route = readEveFactoryRoute(row?.output)
         if (!row || !plan || !route || !row.agentDefinition || !isEveFactoryDefinition(row.agentDefinition)
           || row.taskId !== grant.taskId || row.attemptId !== grant.attemptId || row.stage !== grant.stage
@@ -77,10 +77,9 @@ export function eveFactoryAttemptsRoute() {
             eveFactory: { ...plan, sessionId: session.id, deliveryId, sessionOpens: plan.sessionOpens + 1 },
           }), session.id],
         )
-        await tx.query(
-          `UPDATE agent_runs SET "sessionId"=$2,"startedAt"=COALESCE("startedAt",clock_timestamp()),"updatedAt"=now() WHERE id=$1 AND "userId"=$3`,
-          [runId, session.id, row.ownerId],
-        )
+        await tx.query(...pgStatement(sql`UPDATE ${agentRuns}
+          SET "sessionId"=${session.id},"startedAt"=COALESCE("startedAt",clock_timestamp()),"updatedAt"=now()
+          WHERE id=${runId} AND "userId"=${row.ownerId} AND "workspaceId"=${scope.workspaceId}`))
         return { ok: true as const, sessionId: session.id, deliveryId }
       })
       return Response.json(payload)

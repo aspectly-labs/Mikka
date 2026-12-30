@@ -1,15 +1,11 @@
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import 'server-only'
-import { and, eq, sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/node-postgres'
-import type { PoolClient } from 'pg'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runMessages } from '@/lib/db/schema'
 import { threadModelKey, type ThreadModelChoice } from '@/lib/thread-model-choice'
 import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import type { OrderEntry } from '@/lib/model-order-plan'
 import { ActionFailureError } from '@/lib/action-error'
-import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { runChanged } from '@/lib/live/panels'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
@@ -102,6 +98,7 @@ export async function resolveContinuationRunModel(
   run: typeof agentRuns.$inferSelect,
   previous: TaskThreadRun,
   modelChoice?: ThreadModelChoice,
+  skipCatalogueRefresh = false,
 ) {
   const prior = previous.runModel
   let runModel = prior
@@ -115,8 +112,8 @@ export async function resolveContinuationRunModel(
     const scope = { ownerId: userId, workspaceId: run.workspaceId, botId: run.botId }
     const entry: OrderEntry = { model: modelChoice.model, source: modelChoice.source, harness, id: threadModelKey(modelChoice) }
     const selected = previous.cloud
-      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, entry.model, 'task', entry, profile?.effort, modelChoice.effort)
-      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, entry.model, entry, profile?.effort, modelChoice.effort) : null
+      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, entry.model, 'task', entry, profile?.effort, modelChoice.effort, skipCatalogueRefresh)
+      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, entry.model, entry, profile?.effort, modelChoice.effort, skipCatalogueRefresh) : null
     if (!selected || 'error' in selected || selected.model !== modelChoice.model) throw new ActionFailureError('threadModelUnavailable')
     runModel = {
       ...selected,
@@ -126,11 +123,26 @@ export async function resolveContinuationRunModel(
   }
   if (!runModel) throw new ActionFailureError('threadModelUnavailable')
   // An explicit pick was just bound for this Agent. Recheck the inherited account before queueing.
+  const source = runModel.modelDispatch?.entry?.source
+  if (!modelChoice && source && (
+    (source.kind === 'subscription' && !runModel.subscriptionBindingId) ||
+    (source.kind === 'api_key' && source.keyId !== runModel.apiKeyId)
+  )) throw new ActionFailureError('executionAccountUnavailable')
+  if (!modelChoice && runModel.apiKeyId) {
+    const { usableApiKeys } = await import('./model-api-keys')
+    const { gatewayKeyHarnesses } = await import('./model-api-key-providers')
+    const [key] = await usableApiKeys(pool, userId, run.workspaceId, runModel.apiKeyId)
+    if (!key || key.id !== runModel.apiKeyId || key.modelsError === 'invalid' || !key.models.includes(runModel.model) ||
+        !gatewayKeyHarnesses(key).some(harness => harness === previous.harness))
+      throw new ActionFailureError('executionAccountUnavailable')
+  }
   if (!modelChoice && runModel.subscriptionBindingId) {
     const { nativeRunBinding } = await import('@/lib/computer/native-run-binding')
     const binding = run.workspaceId && previous.harness
       ? await nativeRunBinding(pool, run.userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId) : null
-    if (!binding || binding.modelId !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
+    if (!binding || binding.ownerId !== userId || binding.id !== runModel.subscriptionBindingId || binding.modelId !== runModel.model ||
+        (source && (source.kind !== 'subscription' || binding.connectionId !== source.connectionId)))
+      throw new ActionFailureError('executionAccountUnavailable')
   }
   return runModel
 }
@@ -160,152 +172,6 @@ export async function prepareContinuationRequest(
   return { sourceEventId: eventId, botId }
 }
 
-async function prepareLocalSideDefinition(
-  client: PoolClient,
-  userId: string,
-  run: typeof agentRuns.$inferSelect,
-  previous: TaskThreadRun,
-  runModel: Awaited<ReturnType<typeof resolveContinuationRunModel>>,
-  promptText: string,
-  modelChoice?: ThreadModelChoice,
-  control?: ThreadMessageControl,
-): Promise<Record<string, unknown>> {
-  const { workerDefinitionDigest } = await import('@/lib/agent-kit/worker-digest')
-  const nextDef = structuredClone(run.agentDefinition ?? {}) as Record<string, unknown>
-  delete nextDef.codexGoal
-  delete nextDef.codexGoalClearedAt
-  nextDef.prompt = promptText
-  nextDef.model = runModel.model
-  if (runModel.modelDispatch) nextDef.modelDispatch = runModel.modelDispatch
-  if (runModel.agentProfile) nextDef.agentProfile = runModel.agentProfile
-  if (runModel.policyCeiling) nextDef.policyCeiling = runModel.policyCeiling
-  if (control) nextDef.followUpControl = control
-  else delete nextDef.followUpControl
-
-  if (modelChoice) {
-    if (!run.workspaceId || !previous.harness || runModel.model !== modelChoice.model) throw new ActionFailureError('executionAccountUnavailable')
-    const [{ nativeRunBinding }, { runCredentialSource }] = await Promise.all([
-      import('@/lib/computer/native-run-binding'),
-      import('@/lib/run-credential-source'),
-    ])
-    const binding = runModel.subscriptionBindingId
-      ? await nativeRunBinding(client, userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId) : null
-    const { apiKey, subscription } = await runCredentialSource(client, {
-      ownerId: userId, workspaceId: run.workspaceId, harness: previous.harness, model: runModel.model,
-      keyId: runModel.apiKeyId, selection: runModel, subscription: binding, localLogin: true,
-    })
-    const { source } = modelChoice
-    if (source.kind === 'subscription') {
-      if (!subscription || subscription.id !== runModel.subscriptionBindingId || subscription.connectionId !== source.connectionId ||
-          subscription.modelId !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
-      nextDef.subscription = (await import('./agent-kit/worker')).workerSubscriptionSnapshot(subscription)
-      delete nextDef.apiKey
-    } else {
-      if (apiKey?.keyId !== source.keyId || apiKey.model !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
-      nextDef.apiKey = apiKey
-      delete nextDef.subscription
-    }
-    delete nextDef.credits
-    delete nextDef.profileOriginRunId
-    nextDef.modelSource = source.kind
-    nextDef.cliModelSelection = 'explicit'
-  }
-  if (typeof nextDef.harness === 'string' && nextDef.harness && typeof nextDef.instructions === 'string') {
-    nextDef.definitionDigest = workerDefinitionDigest(nextDef as Parameters<typeof workerDefinitionDigest>[0])
-  }
-  // Re-freeze executionIdentity after credential/model updates (or revalidate when unchanged) so local daemon claim matches.
-  if (run.deviceId && run.workspaceId && (modelChoice || nextDef.executionIdentity)) {
-    const { freezeExecutionIdentity, revalidateExecutionIdentity, rethrowIdentityFailure } = await import('@/lib/execution-identity')
-    const authority = {
-      userId,
-      botId: run.botId,
-      deviceId: run.deviceId,
-      agentDefinition: nextDef as unknown as NonNullable<typeof run.agentDefinition>,
-    }
-    nextDef.executionIdentity = await (modelChoice
-      ? freezeExecutionIdentity(client, authority, undefined, run.workspaceId)
-      : revalidateExecutionIdentity(client, authority)).catch(rethrowIdentityFailure)
-  }
-  return nextDef
-}
-
-/** Local side continuation: preserves the side run's device, worktree chain, and credentials without colliding with primary Factory runs. */
-export async function queueLocalSideRun(
-  userId: string,
-  run: typeof agentRuns.$inferSelect,
-  previous: TaskThreadRun,
-  runModel: Awaited<ReturnType<typeof resolveContinuationRunModel>>,
-  promptText: string,
-  sourceEventId?: string,
-  modelChoice?: ThreadModelChoice,
-  control?: ThreadMessageControl,
-  isReplyVersion = false,
-): Promise<{ runId: string }> {
-  const issueId = run.issueId!
-  const [{ createHash }, { notifyDeviceWork }, { runListChanged }] = await Promise.all([
-    import('node:crypto'),
-    import('@/lib/device-gateway-notify'),
-    import('@/lib/live/lists'),
-  ])
-  // Standard dispatch key lets submitThreadOnce recover committed side continuations if the display write is interrupted.
-  const dispatchKey = sourceEventId ? `thread:${run.id}:${sourceEventId}` : null
-  const dispatchFingerprint = dispatchKey
-    ? createHash('sha256').update(JSON.stringify([run.id, promptText, runModel.model, control ?? null])).digest('hex')
-    : null
-  const nextId = crypto.randomUUID()
-  const client = await pool.connect()
-  let createdRunId: string | null = null
-  let replayed = false
-  try {
-    await client.query('BEGIN')
-    const nextDef = await prepareLocalSideDefinition(client, userId, run, previous, runModel, promptText, modelChoice, control)
-    const tx = drizzle(client)
-    const scope = and(
-      eq(agentRuns.userId, userId), eq(agentRuns.issueId, issueId),
-      sql`${agentRuns.workspaceId} is not distinct from ${run.workspaceId}::uuid`,
-    )
-    // Copy the current thread binding in the insert itself. Unkeyed sends
-    // fall outside the partial unique index, even on the same source run.
-    const { rows: [inserted] } = await tx.execute<{ id: string }>(sql`
-      INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
-        "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation",
-        "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-      SELECT ${nextId},${agentRuns.threadId},"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
-        ${JSON.stringify(nextDef)}::jsonb,kind,"baseBranch","machineAuthority",source,'queued',${promptText},${agentRuns.id},'side',
-        now(),now()+interval '60 seconds','web',${dispatchKey},${dispatchFingerprint}
-      FROM ${agentRuns} WHERE ${and(scope, eq(agentRuns.id, run.id))}
-      ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
-      RETURNING id`)
-    if (inserted) {
-      createdRunId = inserted.id
-    } else {
-      if (!dispatchKey) throw new ActionFailureError('runNotFound')
-      const [existing] = await tx.select({ id: agentRuns.id, dispatchFingerprint: agentRuns.dispatchFingerprint })
-        .from(agentRuns).where(and(scope, eq(agentRuns.dispatchKey, dispatchKey), eq(agentRuns.continuesRunId, run.id))).limit(1)
-      if (!existing) throw new ActionFailureError('threadCannotContinue')
-      if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ActionFailureError('submissionConflict')
-      createdRunId = existing.id
-      replayed = true
-    }
-    if (isReplyVersion && sourceEventId) {
-      await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: createdRunId, issueId })
-    }
-    await client.query('COMMIT')
-  } catch (error) {
-    // boundary-fallback: preserve primary transaction error if PostgreSQL connection already closed before ROLLBACK
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
-  if (!replayed && createdRunId) {
-    if (run.deviceId) notifyDeviceWork(run.deviceId)
-    await runListChanged(pool, createdRunId)
-    await runChanged(pool, createdRunId)
-  }
-  return { runId: createdRunId! }
-}
-
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
 export async function queueNextRun(
   userId: string,
@@ -314,10 +180,11 @@ export async function queueNextRun(
   note: string | undefined,
   request?: { sourceEventId: string; botId: string | null },
   modelChoice?: ThreadModelChoice,
-  fork?: { requestId: string; parentRunId?: string },
+  fork?: { requestId: string; parentRunId: string },
   control?: ThreadMessageControl,
   systemEventId?: string,
   codexGoal?: CodexGoalIntent,
+  scheduled = false,
 ) {
   const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
@@ -356,8 +223,7 @@ export async function queueNextRun(
     return dispatchComputerTask(userId, {
       botId: previous.cloud.botId, issueId, harness: previous.harness,
       ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), note, ...(request ? { sourceEventId: request.sourceEventId, factoryBotId: request.botId } : {}), withoutBot: targetBotId === null,
-      // A person's continuation in an open thread is an app entry.
-      origin: 'web', originRef: null,
+      origin: !fork && scheduled ? 'schedule' : 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
       ...runModel, ...(fork ? { ...forkEnvironment, forkParentRunId: fork.parentRunId } : { threadRunId: run.id }), ...turnSettings, ...readOnly,
     }, fork ? `fork:${run.id}:${fork.requestId}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
@@ -368,9 +234,7 @@ export async function queueNextRun(
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, {
       issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
-      ...(fork.parentRunId
-        ? { fork: { parentRunId: fork.parentRunId }, requestKey: `fork:${run.id}:${fork.requestId}` }
-        : { threadRunId: run.id, threadSubmissionId: modelChoice ? fork.requestId : undefined, requestKey: `thread:${run.id}:${fork.requestId}` }), ...readOnly,
+      fork: { parentRunId: fork.parentRunId }, requestKey: `fork:${run.id}:${fork.requestId}`, ...readOnly,
     }, targetBotId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
@@ -379,7 +243,7 @@ export async function queueNextRun(
     ...(codexGoal ? { codexGoal } : {}),
     ...((codexGoal || claudeGoal) && run.deviceId ? { pinnedDeviceId: run.deviceId } : {}),
     threadRunId: run.id, ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly,
-  }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+  }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: scheduled ? 'schedule' : 'web', originRef: null })
 }
 
 export async function recordForkDisplayMessage(userId: string, runId: string, requestId: string, text: string) {

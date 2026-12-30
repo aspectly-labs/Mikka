@@ -12,7 +12,13 @@
       "internalStage": "clarify",
       "workerId": "triager",
       "scopeId": "work",
-      "skippable": true,
+      "intake": {
+        "harness": "eve",
+        "onMissingInput": "wait",
+        "answer": "Answer directly when the person asks for an explanation, advice or a result you can provide from this conversation.",
+        "question": "Ask one useful question when you lack a necessary decision, detail or permission.",
+        "execution": "Delegate only when the request requires work by a worker. Describe the requested work faithfully."
+      },
       "to": [
         {
           "to": "handoff",

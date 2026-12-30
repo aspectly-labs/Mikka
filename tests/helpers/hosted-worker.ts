@@ -42,3 +42,21 @@ export async function scheduledWorkerRequest(pool: Pool, scope: Scope, deviceId:
   await markEventAccepted(scope, eventId)
   return { eventId, issueId: receipt.id }
 }
+export async function addClaudeWorker(pool: Pool, scope: Scope, deviceId: string) {
+  const { ownerId, workspaceId } = scope
+  const agentId = randomUUID(), connection = randomUUID(), model = 'claude-sonnet-4-6'
+  const catalogue = { revision: '1', models: [model], effortSupport: { [model]: ['high'] } }
+  const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null,
+    observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .1, resetsAt: null }] }
+  await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
+    VALUES ($1,$2,$3,'claude','connected',1,$4,$5,'fixture-subject',$6,$7)`,
+  [connection, ownerId, workspaceId, `fixture-${connection}`, 'b'.repeat(64), catalogue, quota])
+  await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+    VALUES ($1,$2,$3,'catalogue',$4,1,'claude_cpa',$5)`, [randomUUID(), ownerId, workspaceId, connection, model])
+  await pool.query(`UPDATE devices SET harnesses=harnesses||$2::jsonb WHERE id=$1`, [deviceId, JSON.stringify([
+    { harness: 'claude_code', installed: true, subscriptionBroker: true, toolApproval: true, modelSlots: [{ slot: model, model, name: model }] },
+  ])])
+  await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,$2,'Claude planner','claude_code',$3)`,
+    [agentId, ownerId, deviceId])
+  return { agentId, model }
+}

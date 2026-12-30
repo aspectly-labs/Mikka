@@ -38,7 +38,7 @@ function validateThreadSendInput(input: SendIssueThreadMessageInput) {
   if (!text.success) throw new ActionFailureError('messageRequired')
   if (input.retryOriginalSession !== undefined && input.retryOriginalSession !== true) throw new ActionFailureError('runInvalid')
   if (input.expectedLatestRunId !== undefined && (!z.uuid().safeParse(input.expectedLatestRunId).success ||
-    !input.requestId || input.delivery || input.goal)) throw new ActionFailureError('validationGeneric')
+    !input.requestId || (input.delivery && input.delivery !== 'queue') || input.goal)) throw new ActionFailureError('validationGeneric')
   if (input.delivery !== undefined && (!['queue', 'steer', 'interrupt'].includes(input.delivery) || !input.requestId || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if (input.requestId !== undefined && !z.uuid().safeParse(input.requestId).success) throw new ActionFailureError('validationGeneric')
   if (input.modelChoice !== undefined && (input.retryOriginalSession || !input.requestId || !threadModelChoice.safeParse(input.modelChoice).success)) throw new ActionFailureError('validationGeneric')
@@ -167,9 +167,10 @@ export async function executeBtwThreadMessage(
   const { spawnThread } = await import('@/lib/thread-lifecycle')
   const { appendThreadSystemEvent } = await import('@/lib/thread-commands')
   const sideRun = await spawnThread(user, row.id, { relation: 'side', fromMessageId: input.fromMessageId ?? null, question: text.data })
-  if (!sideRun) throw new ActionFailureError('threadCannotContinue')
-  await appendThreadSystemEvent(latestRunId, user.id, { kind: 'side_note', question: text.data, sideRunId: String(sideRun.id), status: 'pending' })
-  return { stored: true, sideRunId: String(sideRun.id) }
+  if (!sideRun?.threadId) throw new ActionFailureError('threadCannotContinue')
+  const sideThreadId = String(sideRun.threadId)
+  await appendThreadSystemEvent(latestRunId, user.id, { kind: 'side_note', question: text.data, sideThreadId, status: 'pending' })
+  return { stored: true, sideThreadId }
 }
 
 export async function executeCompactThread(assertWritable: AssertWritableFn, input: { issueId: string | null; runId: string; instructions?: string }) {
@@ -233,8 +234,8 @@ export async function executeClearThreadGoal(assertWritable: AssertWritableFn, i
 
 async function ownedReplyThread(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  await requireThreadHumanSession(user.id, 'runNotFound')
-  return { row, user }
+  const session = await requireThreadHumanSession(user.id, 'runNotFound')
+  return { row, user: session.user }
 }
 
 export async function executeCreateThreadReplyVersion(
@@ -248,11 +249,15 @@ export async function executeCreateThreadReplyVersion(
   })
 }
 
-export async function changeQueuedThreadReply(input: { issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
+export async function changeQueuedThreadReply(input: { expectedOwnerId: string; expectedWorkspaceId: string; issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
   return runAction(async () => {
     if (!z.uuid().safeParse(input.messageId).success || !['cancel', 'sendNow', 'edit'].includes(input.action)
       || (input.action === 'edit' && !z.string().min(1).max(10_000).safeParse(input.text).success)) throw new ActionFailureError('validationGeneric')
     const { row, user } = await ownedReplyThread(input)
+    if (user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
+    if (row.workspaceId !== input.expectedWorkspaceId ||
+        (await loadWorkspaceContext(undefined, user)).workspace.id !== input.expectedWorkspaceId)
+      throw new ActionFailureError('workspaceAccessDenied')
     const { cancelQueuedThreadReply, deliverQueuedThreadReply, editQueuedThreadReply } = await import('@/lib/thread-delivery-queue')
     if (input.action === 'cancel') return { status: await cancelQueuedThreadReply(pool, user.id, row.id, input.messageId) }
     if (input.action === 'edit') {

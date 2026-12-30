@@ -10,7 +10,7 @@ import type { Command, Definition, GitHubEventTrigger } from './contract'
 import type { WebhookBatch, WebhookBatchClosure } from './automation-view'
 
 type Schedule = { id: string; version: number; status: string; owner_id?: string; bot_id?: string | null; source_event_id: string | null; next_at: Date | null }
-type Occurrence = { id: string; status: string; error: string | null; result: { id: string; title: string; identifier: string | null; eventId: string } | null }
+type Occurrence = { id: string; status: string; error: string | null; result: { id: string; title: string; identifier: string | null; eventId: string; runId?: string } | null }
 
 test('dispatch_task automations run as their creator through the existing create-and-dispatch path', { skip: !dbUrl, timeout: 120_000 }, async t => {
   // Own the database: the store sweeps every due occurrence it can see.
@@ -60,7 +60,7 @@ test('dispatch_task automations run as their creator through the existing create
   })
   const page = <T>(who: string, bot: string, command: Command) => runtime.executeScheduleCommand(who, bot, undefined, command, { direct: true }) as Promise<T>
   const create = async (def = definition(), requestId = randomUUID()) => (await page<{ schedule: Schedule; replayed: boolean }>(owner, chat, { action: 'create', requestId, definition: def }))
-  const runNow = (schedule: Schedule, requestId = randomUUID(), who = owner, bot = chat) =>
+  const runNow = (schedule: Schedule, requestId = randomUUID(), who = owner, bot: string = chat) =>
     page<{ occurrence: Occurrence; replayed: boolean }>(who, bot, { action: 'run_now', scheduleId: schedule.id, version: schedule.version, requestId })
   const occurrence = async (id: string) => (await fixture.query<Occurrence>('SELECT id,status,error,result FROM schedule_occurrences WHERE id=$1', [id])).rows[0]!
   const tick = () => runtime.schedules().tick()
@@ -764,6 +764,125 @@ test('dispatch_task automations run as their creator through the existing create
     await tick()
     assert.deepEqual(await occurrence(later.id).then(row => [row.status, row.error]), ['failed', 'scheduleEnvironmentUnavailable'])
     assert.deepEqual((await fixture.query('SELECT status,disabled_reason FROM user_schedules WHERE id=$1', [schedule.id])).rows[0], { status: 'paused', disabled_reason: 'scheduleEnvironmentUnavailable' })
+  })
+
+  await t.test('recurring work steers its active worker and resumes the same Blueprint thread after completion', async t => {
+    const byos = process.env.MIKKA_BYOS_ENABLED
+    process.env.MIKKA_BYOS_ENABLED = '1'
+    t.after(() => { if (byos === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = byos })
+    const { localRunFixture } = await import('../../tests/support/local-run-fixture')
+    const { ALLOWED_MODEL, seedAllowedModel } = await import('../../tests/support/allowed-model')
+    const { chooseLocalRunModel } = await import('../computer/run-model')
+    const { queueTaskRun } = await import('../factory/queue-local')
+    const { authorizeBlueprintWorker } = await import('../factory/blueprint-authority')
+    const { sendThreadMessage } = await import('../thread-continue')
+    const { factoryEventId } = await import('../factory/event-id')
+    const p = await (await localRunFixture(fixture, [], 'scheduled-thread')).person('schedule-worker')
+    const { id: userId, workspaceId, botId, deviceId, agents: { codex: agentId } } = p
+    const { connectionId } = await seedAllowedModel(fixture, userId, { workspaceId, deviceIds: [deviceId] })
+    const model = await chooseLocalRunModel(fixture, { ownerId: userId, workspaceId, botId },
+      { id: agentId, deviceId, harness: 'codex' }, ALLOWED_MODEL)
+    assert.ok(!('error' in model) && model.subscriptionBindingId)
+    const def = definition(botId)
+    assert.equal(def.task.kind, 'dispatch_task')
+    const task = def.task
+    const scheduleFor = async (mode: Pick<Definition, 'eachRun' | 'singleThreadId'>) =>
+      (await page<{ schedule: Schedule }>(userId, botId, { action: 'create', requestId: randomUUID(), definition: { ...def, ...mode } })).schedule
+    const fire = async (schedule: Schedule) => {
+      const { occurrence: pending } = await runNow(schedule, randomUUID(), userId, botId)
+      await tick()
+      const result = await occurrence(pending.id)
+      assert.equal(result.status, 'succeeded', result.error ?? result.status)
+      return result
+    }
+    const standing = await scheduleFor({ eachRun: 'same_task' })
+    const first = await fire(standing)
+    const { id: issueId, eventId } = first.result!
+    assert.equal((await fixture.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 0)
+    const { runId: root } = await queueTaskRun(userId, { issueId, agentId, repo: p.remote, ...model }, botId, undefined, eventId,
+      { origin: 'schedule', originRef: { kind: 'schedule', scheduleId: standing.id, occurrenceId: first.id } })
+    const existing = await scheduleFor({ eachRun: 'existing_thread', singleThreadId: root })
+    const assignment = (runId: string) => authorizeBlueprintWorker(fixture, { userId, workspaceId, deviceId, runId })
+    const receiptId = (id: string) => factoryEventId('thread-submission', JSON.stringify([userId, id]))
+    const receipt = async (id: string) => (await fixture.query(`SELECT payload->'threadSubmission' AS submission
+      FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND "issueId"=$3`, [receiptId(id), userId, issueId])).rows[0]?.submission
+    const runs = async () => (await fixture.query(`SELECT id,thread_id,origin,"userId","workspaceId","botId","agentId","deviceId",
+        "agentDefinition"->>'model' AS model,"agentDefinition"#>>'{subscription,bindingId}' AS "bindingId"
+      FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2 AND "threadRelation" IS NULL ORDER BY "createdAt",id`, [userId, issueId])).rows
+    const [initial] = await runs()
+    assert.ok(initial.thread_id)
+    assert.equal(initial.model, ALLOWED_MODEL)
+    assert.equal(initial.bindingId, model.subscriptionBindingId)
+    const work = { userId, workspaceId, issueId, botId, agentId, deviceId }
+    const siblings = []
+    for (const threadRelation of ['side', 'fork'] as const)
+      siblings.push(await seedWorkRun(fixture, { ...work, parentRunId: root, threadRelation, status: 'running' }))
+    const dispatch = (schedule: Schedule, occurrenceId: string) => runtime.automationSeams.dispatch!({
+      ownerId: userId, workspaceId, scheduleId: schedule.id, occurrenceId, task,
+      ...(schedule === standing ? { single: true } : { thread: root }),
+    })
+    let head = root
+    for (const schedule of [standing, existing]) {
+      const admitted = await assignment(head)
+      assert.equal(admitted?.stage, 'execute')
+      await fixture.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"sessionId"=$2,
+        "leaseExpiresAt"=now()+interval '5 minutes' WHERE id=$1`, [head, randomUUID()])
+      const active = await fire(schedule)
+      assert.equal(active.result?.runId, head)
+      assert.equal((await receipt(active.id)).scheduled, true)
+      assert.equal((await fixture.query('SELECT 1 FROM run_messages WHERE id=$1 AND "runId"=$2', [receiptId(active.id), head])).rowCount, 1)
+      const { occurrence: cancelled } = await runNow(schedule, randomUUID(), userId, botId)
+      await page(userId, botId, { action: 'cancel_run', scheduleId: schedule.id, version: schedule.version, runId: cancelled.id })
+      await fixture.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [head])
+      const followUp = await fire(schedule)
+      const next = followUp.result?.runId
+      assert.ok(next && next !== head)
+      assert.equal(followUp.result?.id, issueId)
+      assert.equal((await occurrence(cancelled.id)).status, 'cancelled')
+      assert.equal(await receipt(cancelled.id), undefined)
+      assert.equal((await receipt(followUp.id)).scheduled, true)
+      const current = await assignment(next)
+      assert.equal(current?.taskId, admitted?.taskId)
+      assert.equal(current?.stage, 'execute')
+      assert.equal(current?.digest, admitted?.digest)
+      assert.equal(current?.workerId, admitted?.workerId)
+      assert.notEqual(current?.attemptId, admitted?.attemptId)
+      assert.equal(await assignment(head), null)
+      const rows = await runs()
+      assert.deepEqual(rows.at(-1), { ...initial, id: next, origin: 'schedule' })
+      assert.equal((await dispatch(schedule, active.id)).runId, head)
+      assert.equal((await dispatch(schedule, followUp.id)).runId, next)
+      await assert.rejects(sendThreadMessage(userId, (await receipt(followUp.id)).requestedRunId, task.prompt, 'user', followUp.id),
+        { code: 'submissionConflict' })
+      assert.deepEqual(await runs(), rows)
+      head = next
+    }
+    assert.equal((await runs()).length, 3)
+    assert.deepEqual(await occurrence(first.id), first)
+    await fixture.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [head])
+    const waiting = randomUUID()
+    await assert.rejects(dispatch(existing, waiting), { code: 'threadDeliveryUnavailable' })
+    const reserved = await receipt(waiting)
+    assert.equal(reserved.scheduled, true)
+    assert.equal(reserved.result, undefined)
+    assert.equal((await fixture.query('SELECT 1 FROM run_messages WHERE id=$1', [receiptId(waiting)])).rowCount, 0)
+
+    // Losing the original execution account must block a fresh continuation.
+    await fixture.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`, [head, randomUUID()])
+    await fixture.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connectionId])
+    try {
+      await assert.rejects(dispatch(standing, randomUUID()), { code: 'executionAccountUnavailable' })
+      assert.equal((await runs()).length, 3)
+    } finally { await fixture.query('UPDATE byos_connections SET paused=false WHERE id=$1', [connectionId]) }
+
+    // A different primary thread cannot take over the standing schedule.
+    const replacement = await seedWorkRun(fixture, { ...work, status: 'running' })
+    const { occurrence: blocked } = await runNow(standing, randomUUID(), userId, botId)
+    await tick()
+    const denied = await occurrence(blocked.id)
+    assert.deepEqual([denied.status, denied.error], ['failed', 'scheduleStandingTaskUnavailable'])
+    assert.equal(await receipt(blocked.id), undefined)
+    assert.equal((await fixture.query('SELECT 1 FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[...siblings, replacement]])).rowCount, 0)
   })
 
   await t.test('Runs in an existing thread: every run is a follow-up there; another person’s thread is refused', async () => {

@@ -12,7 +12,7 @@ import { writeTransaction } from '@/lib/operations/write-transaction'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
 import type { BlueprintGrant } from '../factory/blueprint-authority'
-import { verifyWorkerAssignment } from './thread-machine-assignment'
+import { stageWorkerBootstrap, verifyWorkerAssignment } from './thread-machine-assignment'
 import { captureTraceContext } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
@@ -394,23 +394,7 @@ export async function publishAndRegisterThreadWorker(
     // their existing representation for a run with no pre-claim hints.
     { path: `${handoff}.claude`, data: '' }, { path: `${handoff}.codex`, data: '' },
   ]
-  if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
-  await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
-  if (ctx.standalone && !ctx.refreshRuntime) {
-    // Upload can outlive the reservation. Check both publication paths
-    // before either one can wake a daemon that has already been replaced.
-    const publication = new PgDialect().sqlToQuery(sql`SELECT 1 FROM thread_machines m
-      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
-      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-        AND m."sandboxId"=${sandbox!.sandboxId} AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">clock_timestamp()
-        AND m.state<>'ended' AND m."deviceId"=${deviceId} AND m."repoId"=r."deviceRepoId" AND r."deviceId"=m."deviceId"
-        AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL`)
-    if (!(await client.query(publication.sql, publication.params)).rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
-  }
-  ctx.refreshPhase = ctx.timings.next('start_worker')
-  // Upload may have outlived the attempt. The broker and the legacy worker
-  // must both pass through this last check on the newly bound device.
-  await verifyWorkerAssignment(ctx, deviceId)
+  await stageWorkerBootstrap(ctx, deviceId, tokenSha256, uploads)
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
     const publication = ctx.workerBroker?.active

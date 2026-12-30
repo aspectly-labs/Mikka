@@ -1084,6 +1084,36 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const specification = (await rows()).find(row => row.thread_id === localPlan.threadId)
     assert.deepEqual([specification.kind, specification.worker.readOnly, specification.remoteKey], ['plan', true, null])
 
+    // A question on the just-finished repository run belongs to the conversation.
+    // Writing again must continue the exact same issue after a fresh Eve decision.
+    const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
+    const followRepo = async (text: string, kind: 'answer' | 'execution') => {
+      const active = async () => (await pool.query(`SELECT attempt_id,outcome,failure_code,worker_run_id FROM factory_thread_turns
+        WHERE thread_id=$1 AND owner_id=$2 ORDER BY created_at DESC,attempt_id DESC LIMIT 1`,[threadId,p.id])).rows[0]
+      const expectedTurnId = (await active()).attempt_id
+      const next = { expectedOwnerId: p.id, expectedWorkspaceId:p.workspaceId, threadId, text, expectedLatestRunId:run.id,
+        expectedTurnId, requestId:randomUUID() }
+      assert.deepEqual(await replyFactoryThread(owner,next), {threadId,duplicate:false})
+      assert.deepEqual(await replyFactoryThread(owner,next), {threadId,duplicate:true})
+      const target = { ...owner, botId:p.botId,threadId,attemptId:(await active()).attempt_id }
+      const session = randomUUID()
+      await bindForemanSession(target,session)
+      await finishForemanTurn(target,session,{kind,text})
+      const state = await active()
+      assert.deepEqual([state.outcome,state.failure_code],[kind,null])
+      return state.worker_run_id
+    }
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [run.id])
+    const beforeAnswer = (await rows()).filter(item => item.thread_id===threadId)
+    assert.equal(await followRepo('Explain the change without editing it.', 'answer'),null)
+    assert.deepEqual((await rows()).filter(item=>item.thread_id===threadId),beforeAnswer)
+    const resumed = await followRepo('Add a regression test.', 'execution')
+    assert.ok(resumed)
+    const resumedRun = (await rows()).find(item=>item.id===resumed)
+    assert.deepEqual([resumedRun.thread_id,resumedRun.issueId,resumedRun.deviceId], [threadId,run.issueId,p.deviceId])
+    assert.equal(resumedRun.payload.previousRunId,run.id)
+    assert.equal(resumedRun.payload.text,'Add a regression test.')
+
     // Merely selecting a repository never authorizes a publication.
     const requestId = randomUUID()
     const direct = await submit({ delivery: undefined, requestId })

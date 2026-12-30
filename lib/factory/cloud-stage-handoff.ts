@@ -8,10 +8,12 @@ import { afterRunEnded } from '../run-completion-effects'
 import { serverRunFailure } from '../run-failure-details'
 import type { Pool } from 'pg'
 import { withDatabaseClient } from '../db'
-import { agentRuns } from '../db/schema'
+import { agentRuns, issues } from '../db/schema'
+import { pgStatement } from '../tenant-data/pg-statement'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { lockApprovedHandoff, type PausedPlanner } from './approved-spec-handoff'
 import { authorizeBlueprintWorker } from './blueprint-authority'
+import { factoryEventId } from './event-id'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { withPoolTransaction } from '../db/pool-transaction'
@@ -22,20 +24,24 @@ type HandoffResult = boolean | { retryAt: number; planner?: PausedPlanner }
 /** Host-only durable work: never called inside the completed worker's request. */
 export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false, planner?: PausedPlanner): Promise<HandoffResult> {
   const retry = (retryAt: number) => planner ? { retryAt, planner } : { retryAt }
-  const { rows: [handoff] } = await pool.query(`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue
-    FROM agent_runs r
+  const { rows: [handoff] } = await pool.query(...pgStatement(sql`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue,
+    EXISTS(SELECT 1 FROM factory_attempts current_attempt JOIN factory_attempts prior
+      ON prior."taskId"=current_attempt."taskId" AND prior.position=current_attempt.position-1 AND prior.stage=current_attempt.stage
+      JOIN factory_events adoption ON adoption."taskId"=current_attempt."taskId" AND adoption."eventId"=${factoryEventId('adopt-retry', runId)}
+      WHERE current_attempt."runId"=r.id AND prior.output->>'recovery'='provider_failure') AS "providerRetry"
+    FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    JOIN issues i ON i.id=r."issueId"
-    LEFT JOIN agent_runs previous ON previous.id=$4
-    WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"
+    JOIN ${issues} i ON i.id=r."issueId"
+    LEFT JOIN ${agentRuns} previous ON previous.id=${previousRunId} AND previous."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND r."workspaceId"=b."workspaceId"
       AND r."stopRequestedAt" IS NULL
       AND ((r.status='queued' AND r."deletedAt" IS NULL) OR (r.status IN ('preparing','running','waiting_input') AND r."leaseExpiresAt">now()
         AND EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=r.id AND m."ownerId"=r."userId"
           AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=r."issueId"
           AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
-      AND ($4::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
-        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId])
-  if (!handoff || !await authorizeBlueprintWorker(pool, { ...actor, runId })) return false
+      AND (${previousRunId}::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
+        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`))
+  if (!handoff || handoff.providerRetry !== providerContinuation || !await authorizeBlueprintWorker(pool, { ...actor, runId })) return false
   if (providerContinuation) {
     const [{ providerContinuationLaunchMatches }, { mayCompleteIssue }] = await Promise.all([import('../run-provider-fallback'), import('../run-completion')])
     // A provider continuation needs both the current assignment and its host receipt.
@@ -57,11 +63,10 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             if (approval?.closed) return 'closed' as const
             if (approval && approval.previousRunId !== previousRunId) return false
             if (approval?.retryAt) return retry(approval.retryAt)
-            const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
+            const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(...pgStatement(sql`SELECT r.* FROM ${agentRuns} r
               JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-              WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
-                AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`,
-            [runId, actor.userId, actor.workspaceId, handoff.run.issueId])
+              WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND b."workspaceId"=r."workspaceId"
+                AND r."issueId"=${handoff.run.issueId} AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`))
             if (!current) return false
             await assertRunProjectResources(client, current)
             if (planner && !approval) return true // Replay after transfer. The allocator checks the destination VM.
@@ -133,7 +138,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
 
 export async function failFactoryCloudStage(pool: Pool, actor: Actor, runId: string, message: string) {
   const ended = await drizzle(pool).transaction(async tx => {
-    const { rows: [run] } = await tx.execute<Parameters<typeof runFinishedEvent>[0]>(sql`UPDATE agent_runs r
+    const { rows: [run] } = await tx.execute<Parameters<typeof runFinishedEvent>[0]>(sql`UPDATE ${agentRuns} r
       SET status='failed',"stopReason"='device_lost',error=${message},"failureDetails"=${JSON.stringify(serverRunFailure(runId, new Date()))}::jsonb,
         "finishedAt"=now(),"updatedAt"=now()
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL AND EXISTS (

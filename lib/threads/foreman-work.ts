@@ -24,7 +24,7 @@ export type WorkerRequest = {
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, brief: string, decision:Delegation) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { machine, repositoryKey, delivery } = foremanSettings.parse(row.settings)
+  const { machine, repositoryKey, delivery, workerModel } = foremanSettings.parse(row.settings)
   if (!machine) throw new ActionFailureError('executionPlaceInvalid')
   if (machine.kind === 'device') {
     const usable = await client.query(`SELECT 1 FROM devices WHERE id=$1 AND "ownerId"=$2
@@ -35,12 +35,14 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const message = row.message === brief ? row.message : row.message + '\n\n' + brief
   const target = { userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message }
   const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, threadId })
-  if (delivery) {
+  if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')
+  if (decision.continuation?.issueId || delivery) {
     if (decision.stage!=='spec' && decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
-    if (chain || !repositoryKey) throw new ActionFailureError('threadCannotContinue')
+    if (!repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
     const queued = await withDatabaseClient(client, () => queueRepositoryThread(client, {
-      ...target, repositoryKey, delegation:decision, key, fingerprint: row.request_hash,
+      ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,
+      previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message,
     }))
     return workerWake(queued.runId, true)
   }

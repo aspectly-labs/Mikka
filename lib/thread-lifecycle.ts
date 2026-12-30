@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, agents, deviceRepos, devices, runChunks, runMessages } from './db/schema'
+import { agentRuns, agents, coordinatorEvents, deviceRepos, devices, factoryAttempts, factoryTasks, runChunks, runMessages } from './db/schema'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool, withDatabaseClient } from '@/lib/db'
@@ -10,16 +10,14 @@ import { factoryEventId } from './factory/event-id'
 import { threadParentVisible } from './tenant-data/thread-bindings'
 import { hashToken, SHARE_PREFIX, threadSource, withThreadSource } from './thread-lifecycle-owner'
 import { rootMembersSql } from './threads/history-sql'
-import { admitWorkThread } from './threads/store'
 import type { RequestWorkspaceUser } from '@/lib/request-workspace'
 import { ComputerError } from './computer/store'
 import type { FactoryOutcome } from './factory/contract'
-import { buildFactoryExecutionEnvelope, readAgentDefinitionFactoryOutcome, type FactoryExecutionEnvelope } from './factory/execution-envelope'
+import { buildFactoryExecutionEnvelope, readAgentDefinitionFactoryOutcome } from './factory/execution-envelope'
 import {
   buildSpawnDispatchFingerprint,
   buildSpawnPrompt,
-  queueCloudThreadRun,
-  localSpawnDefinition,
+  queueThreadSibling,
   wakeSpawnedChild,
 } from './thread-lifecycle-helpers'
 
@@ -57,6 +55,11 @@ async function spawnSource(client: PoolClient, ownerId: string, selected: string
   const { rows: [source] } = await drizzle(client).execute<Run>(sql`SELECT s.id,s."userId",s."workspaceId",s."issueId",s."botId",
     s.prompt,s.title,s.kind,s.source,s."baseBranch",s."agentDefinition",
     p."deviceId",p."deviceRepoId",p."machineAuthority",
+    EXISTS (SELECT 1 FROM ${factoryAttempts} a JOIN ${factoryTasks} t ON t.id=a."taskId"
+      JOIN ${coordinatorEvents} e ON e.id=t."sourceEventId" AND e."userId"=t."userId" AND e."botId" IS NOT DISTINCT FROM t."botId"
+      WHERE a."runId"=p.id AND t."userId"=p."userId" AND t."workspaceId"=p."workspaceId" AND t."issueId"=p."issueId"
+        AND e.kind='user_message' AND e."deliveredAt" IS NOT NULL
+        AND e.payload->'taskDestination' @> jsonb_build_object('kind','device','deviceId',p."deviceId")) AS "devicePinned",
     (SELECT a.id FROM ${agents} a JOIN ${agents} sa ON sa.id=s."agentId" AND sa."userId"=s."userId"
       WHERE a.id=p."agentId" AND a."userId"=p."userId"
         AND a.harness=coalesce(s."agentDefinition"->>'harness',sa.harness) FOR SHARE) AS "localAgentId",
@@ -84,37 +87,6 @@ async function replaySpawn(client: PoolClient, ownerId: string, dispatchKey: str
      WHERE id=$1 AND "userId"=$2 AND "dispatchKey"=$3 AND "deletedAt" IS NOT NULL`,
     [existing.id, ownerId, dispatchKey])
   return null
-}
-
-type Child = {
-  root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>; fromMessageId?: string | null
-  dispatchKey: string | null; dispatchFingerprint: string | null; factoryExecution: FactoryExecutionEnvelope
-}
-
-async function queueCloudThreadChild(client: PoolClient, source: Run, input: Child) {
-  const runId = await withDatabaseClient(client, () => queueCloudThreadRun(client, source, input))
-  const { rows: [run] } = await client.query<Run>(`UPDATE agent_runs SET kind=$2,"parentRunId"=$3,"threadRelation"=$4,"sourceMessageId"=$5,
-    "dispatchKey"=$6,"dispatchFingerprint"=$7 WHERE id=$1 RETURNING *`,
-  [runId, source.kind, input.root, input.relation, input.fromMessageId ?? null, input.dispatchKey, input.dispatchFingerprint])
-  if (!run) throw new ComputerError(409, 'Cloud thread admission unavailable')
-  return run
-}
-
-async function insertLocalSpawnChild(client: PoolClient, source: Run, input: Child) {
-  const tx = drizzle(client)
-  const definition = localSpawnDefinition(source, input.factoryExecution)
-  if (!source.localAgentId) throw new ComputerError(409, 'Local thread runtime unavailable')
-  const threadId = await admitWorkThread(tx, {
-    ownerId: source.userId, workspaceId: source.workspaceId, issueId: source.issueId, botId: source.botId,
-    environmentId: definition.projectExecution?.environment?.id ?? null,
-  })
-  const { rows: [run] } = await tx.execute<Run>(sql`INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
-      "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"parentRunId","threadRelation","sourceMessageId",
-      "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-    VALUES (${randomUUID()},${threadId},${source.userId},${source.issueId},${source.localAgentId},${source.deviceId},${source.deviceRepoId},${source.workspaceId},${source.botId},
-      ${JSON.stringify(definition)}::jsonb,${source.kind},${source.baseBranch},${source.machineAuthority},${source.source},'queued',${input.prompt},${input.root},${input.relation},
-      ${input.fromMessageId ?? null},now(),now()+interval '60 seconds','web',${input.dispatchKey},${input.dispatchFingerprint}) RETURNING *`)
-  return run
 }
 
 async function copyForkTranscript(client: PoolClient, runIds: string[], childRunId: string, cutoff: string | null) {
@@ -149,14 +121,6 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
     const { root, runIds } = locked
     const source = await spawnSource(client, user.id, locked.source.id, locked.latest)
     if (!source) return null
-    const readOnly = Boolean(source.agentDefinition?.readOnly)
-    const hasRepository = source.remoteUrl !== null
-    const factoryExecution = relation === 'side'
-      ? buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', requestedOutcome: input.outcome, hasQuestion: Boolean(trimmedQuestion), readOnly, hasRepository })
-      : buildFactoryExecutionEnvelope({ entrypoint: 'fork', requestedOutcome: input.outcome, parentOutcome: readAgentDefinitionFactoryOutcome(source.agentDefinition), readOnly, hasRepository })
-    const dispatchFingerprint = dispatchKey
-      ? buildSpawnDispatchFingerprint({ root, sourceRunId: source.id, relation, mode: input.mode, fromMessageId: input.fromMessageId, outcome: factoryExecution.outcome, trimmedQuestion })
-      : null
     let cutoff: string | null = null
     if (input.fromMessageId) {
       const { rows: [message] } = await drizzle(client).execute<{ at: string }>(sql`SELECT "createdAt"::text AS at
@@ -164,20 +128,43 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
       if (!message) return null
       cutoff = message.at
     }
+    if (trimmedQuestion) {
+      const { rows: [thread] } = await client.query(`SELECT bot_id,environment_id FROM threads
+        WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 AND bot_id=$4 AND archived_at IS NULL`,
+      [locked.threadId, user.id, locked.workspaceId, source.botId])
+      if (!thread?.bot_id) throw new ComputerError(409, 'Select a Bot to start a conversation')
+      return { route: 'conversation' as const, owner: { ownerId: user.id, workspaceId: locked.workspaceId },
+        input: { expectedOwnerId: user.id, expectedWorkspaceId: locked.workspaceId, botId: thread.bot_id,
+          environmentId: thread.environment_id, message: trimmedQuestion,
+          requestId: dispatchKey ? factoryEventId('side-question', JSON.stringify([user.id, locked.threadId, source.id, input.fromMessageId, dispatchKey])) : randomUUID() } }
+    }
+    const readOnly = Boolean(source.agentDefinition?.readOnly || source.agentDefinition?.factoryExecution?.readOnly)
+    const hasRepository = Boolean(source.remoteUrl)
+    const factoryExecution = relation === 'side'
+      ? buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', readOnly: true, hasQuestion: false, hasRepository })
+      : buildFactoryExecutionEnvelope({ entrypoint: 'fork', requestedOutcome: input.outcome, parentOutcome: readAgentDefinitionFactoryOutcome(source.agentDefinition), readOnly, hasRepository })
+    const dispatchFingerprint = dispatchKey
+      ? buildSpawnDispatchFingerprint({ root, sourceRunId: source.id, relation, mode: input.mode, fromMessageId: input.fromMessageId, outcome: factoryExecution.outcome })
+      : null
     if (dispatchKey) {
       const run = await replaySpawn(client, user.id, dispatchKey, dispatchFingerprint)
       if (run) return { run, route: 'replay' as const }
     }
+    if (!source.issueId || (relation === 'side' && !input.fromMessageId))
+      throw new ComputerError(409, 'Start a new conversation with a specific request')
     const prompt = await buildSpawnPrompt(source, relation, input, limit => transcriptExcerpt(client, runIds, limit, cutoff))
     const child = { root, prompt, relation, fromMessageId: input.fromMessageId, dispatchKey, dispatchFingerprint, factoryExecution }
     const route = source.deviceKind === 'cloud' ? 'cloud' : 'local'
-    const run = route === 'cloud'
-      ? await queueCloudThreadChild(client, source, child)
-      : await insertLocalSpawnChild(client, source, child)
+    const run = await withDatabaseClient(client, () => queueThreadSibling(client, source, child))
     if (relation === 'fork' && input.mode !== 'summary') await copyForkTranscript(client, runIds, run.id, cutoff)
     return { run, route } as const
   }, { dispatchKey })
-  return result && wakeSpawnedChild(user.id, result.run, result.route)
+  if (!result) return null
+  if (result.route === 'conversation') {
+    const { startFactoryThread } = await import('./threads/foreman-intake')
+    return startFactoryThread(result.owner, result.input)
+  }
+  return wakeSpawnedChild(user.id, result.run, result.route)
 }
 
 /** The direct children of a thread (forks, side threads, subagents). */

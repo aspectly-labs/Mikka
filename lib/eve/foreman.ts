@@ -1,3 +1,4 @@
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { TurnOutcome } from 'eve/events'
@@ -76,11 +77,11 @@ export async function settleBotForeman(tx: Tx, scope: Home, eventId: string, out
       JOIN ${threads} work ON work.id=r.thread_id AND work.kind='work' AND work.archived_at IS NULL
         AND work.owner_id=r."userId" AND work.workspace_id=r."workspaceId" AND work.bot_id=r."botId" AND work.issue_id=r."issueId"
       WHERE child."userId"=t."userId" AND child."workspaceId"=t."workspaceId" AND child."botId"=t."botId"
-        AND child.id=(intake.output#>>'{botDelegation,taskId}')::uuid AND a.id=(intake.output#>>'{botDelegation,attemptId}')::uuid
-        AND r.id=(intake.output#>>'{botDelegation,runId}')::uuid AND a.stage=intake.output#>>'{delegation,stage}'
+        AND child.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`,'taskId')} AND a.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`,'attemptId')}
+        AND r.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`,'runId')} AND a.stage=intake.output#>>'{delegation,stage}'
     ) AS delegated, EXISTS (
       SELECT 1 FROM ${factoryTasks} child
-      WHERE child."sourceEventId"=COALESCE((e.payload->>'taskRequestSourceEventId')::uuid,e.id)
+      WHERE child."sourceEventId"=COALESCE(${jsonbSafeUuid(sql`e.payload`, 'taskRequestSourceEventId')},e.id)
         AND child."userId"=t."userId" AND child."workspaceId"=t."workspaceId"
         AND child."botId"=t."botId" AND ((child.stage='clarify' AND child.status='waiting') OR EXISTS (
           SELECT 1 FROM factory_questions q WHERE q."taskId"=child.id AND q."userId"=child."userId"

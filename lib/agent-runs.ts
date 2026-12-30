@@ -132,7 +132,7 @@ export async function queueRun(userId: string, input: LocalDispatchInput, botId:
 /** Only the Factory/Skill host calls this with an already-open transaction.
  * Repository ids identify prior scheduling metadata; they confer no authority. */
 export async function queueFactoryRun(tx: import('pg').PoolClient, userId: string, input: DispatchInput,
-  botId: string | null = null, context?: import('./factory/dispatch').FactoryQueueContext, sourceRunId?: string, selection: FactoryRunSelection = {}): Promise<DispatchResult> {
+  botId: string | null = null, context?: import('./factory/dispatch').FactoryQueueContext, sourceRunId?: string, selection: FactoryRunSelection & { sibling?: { parentRunId: string; prompt: string } } = {}): Promise<DispatchResult> {
   const parsed = dispatchInput.safeParse(input)
   if (!parsed.success || Boolean(context) === Boolean(sourceRunId)) throw new ActionFailureError('runInvalid')
   const { factoryDispatchDatabase } = await import('./factory/transaction')
@@ -169,12 +169,15 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
       // admission check; an unbound ordinary chat request remains valid intake.
       if (Object.hasOwn(event.payload ?? {}, 'taskDestination')) requestEventId = context.sourceEventId
     }
-    const { execution, origin: selectedOrigin, originRef: selectedOriginRef, ...chosen } = selection
+    const { execution, origin: selectedOrigin, originRef: selectedOriginRef, sibling, ...chosen } = selection
+    if (sibling && (context?.stage !== 'execute' || !selection.threadRunId || context.previousRunId))
+      throw new ActionFailureError('runInvalid')
     const runModel = await factoryRunModel(userId, botId, parsed.data.agentId, chosen, source?.definition,
       parsed.data.profileId, profileStage, parsed.data.issueId, tx)
-    const result = await queueAdmittedRun(userId, { ...parsed.data, ...runModel, threadRunId: selection.threadRunId ?? sourceRunId, ...(chosen.pinnedDeviceId ? { pinnedDeviceId: chosen.pinnedDeviceId } : {}), ...(profileStage === 'spec' || chosen.readOnly || context?.readOnly ? { readOnly: true } : {}), repo: repo.remoteUrl, requestKey: parsed.data.requestKey ?? (context ? `factory:${context.attemptId}` : undefined) }, botId, execution, requestEventId,
+    const result = await queueAdmittedRun(userId, { ...parsed.data, ...runModel,
+      ...(sibling ? { fork: { parentRunId: sibling.parentRunId } } : {}), threadRunId: selection.threadRunId ?? sourceRunId, ...(chosen.pinnedDeviceId ? { pinnedDeviceId: chosen.pinnedDeviceId } : {}), ...(profileStage === 'spec' || chosen.readOnly || context?.readOnly ? { readOnly: true } : {}), repo: repo.remoteUrl, requestKey: parsed.data.requestKey ?? (context ? `factory:${context.attemptId}` : undefined) }, botId, execution, requestEventId,
       { source: null, ...resolveRunOrigin({ explicit: selectedOrigin ? { origin: selectedOrigin, originRef: selectedOriginRef } : null, defaultOrigin: 'factory' }) },
-      { executor, repo, client: tx, sourceRunId, factoryContext: context })
+      { executor, repo, client: tx, sourceRunId, factoryContext: context, siblingPrompt: sibling?.prompt })
     const [run] = await executor.select({ status: agentRuns.status }).from(agentRuns).where(and(eq(agentRuns.id, result.runId), eq(agentRuns.userId, userId))).limit(1)
     if (!run) throw new ActionFailureError('runInvalid')
     // BE-13: the target device cannot take the run right now -> one reason-coded event, same transaction.
@@ -192,7 +195,7 @@ export async function queueProviderFallbackRun(tx: import('pg').PoolClient, user
 
 async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 'model'> & { model?: string }, botId: string | null, execution?: AgentExecution,
   requestEventId?: string, dispatch: { source: 'mcp' | null; origin: RunOrigin; originRef: RunOriginRef | null } = { source: null, origin: 'web', originRef: null },
-  internal?: { executor: Pick<typeof db, 'select' | 'transaction'>; repo: typeof deviceRepos.$inferSelect; client: import('pg').PoolClient; sourceRunId?: string; frozenSourceRunId?: string; workspaceHint?: string | null; factoryContext?: import('./factory/dispatch').FactoryQueueContext }) {
+  internal?: { executor: Pick<typeof db, 'select' | 'transaction'>; repo: typeof deviceRepos.$inferSelect; client: import('pg').PoolClient; sourceRunId?: string; frozenSourceRunId?: string; workspaceHint?: string | null; siblingPrompt?: string; factoryContext?: import('./factory/dispatch').FactoryQueueContext }) {
   const executor = internal?.executor ?? db
   // Every local run is frozen with its model, a Factory or Skill run included: a caller that left it out fails here, before anything is read or written.
   if (typeof input.model !== 'string' || !input.model.trim() || input.model.trim() === 'auto') {
@@ -216,7 +219,9 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
   const repo = internal?.repo ?? await ensureDeviceRepository(userId, agent.deviceId, parsed.data.repo)
   const runId = crypto.randomUUID()
   const instructions = [agent.instructions, input.agentProfile?.instructions].filter(Boolean).join('\n\n')
-  const { prompt, taskLength: promptTaskLength } = runPromptParts(issue.title, tiptapToText(issue.content), instructions, parsed.data.note)
+  const { prompt, taskLength: promptTaskLength } = internal?.siblingPrompt !== undefined
+    ? { prompt: internal.siblingPrompt, taskLength: internal.siblingPrompt.length }
+    : runPromptParts(issue.title, tiptapToText(issue.content), instructions, parsed.data.note)
   const query = internal?.client ?? pool
   if (botId) {
     const botWorkspaceId = (await query.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [botId, userId])).rows[0]?.workspaceId

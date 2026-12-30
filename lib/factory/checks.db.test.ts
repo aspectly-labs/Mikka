@@ -1254,7 +1254,12 @@ test(
           assert.equal((failed.attempts.find(a => a.runId === review.runId)!.output.completion as {trustedFailureProvenance:boolean}).trustedFailureProvenance, true);
         } finally { await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1',[repoId,command]); }
       });
-      for (const stage of ["review","conflict"] as const) await t.test(stage === "conflict" ? "a quota child with conflicting frozen routing is blocked" : `${stage} quota fallback restarts independently and preserves the exact candidate assignment`, async () => {
+      const quotaCases = {
+        review: "review quota fallback restarts independently and preserves the exact candidate assignment",
+        conflict: "a quota child with conflicting frozen routing is blocked",
+        sibling: "a quota child in another thread of the same issue is blocked",
+      };
+      for (const [stage, label] of Object.entries(quotaCases)) await t.test(label, async () => {
         const pending = await pendingReview();
         const original = await start(pending.task);
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
@@ -1265,6 +1270,11 @@ test(
         await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);
         await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",thread_id)
           SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
+        if (stage === "sibling") {
+          const siblingId = randomUUID();
+          await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [siblingId,prior.workspaceId,prior.issueId]);
+          await db.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1',[childId,siblingId]);
+        }
         if (stage === "conflict") {
           const source = prior.agentDefinition;
           source.modelDispatch = { mode: "preference", ...source.modelDispatch, routing: {
@@ -1275,7 +1285,7 @@ test(
         }
         await reconcile("owner");
         const snapshot = await state(pending.task.id);
-        if (stage === "conflict") {
+        if (stage !== "review") {
           assert.equal(snapshot.task.status, "blocked");
           assert.match(snapshot.task.reason ?? "", /factoryRunMismatch/);
           assert.equal(snapshot.attempts.at(-1)!.runId, prior.id);
@@ -1288,12 +1298,14 @@ test(
         try { const assignment = await factoryCheckAssignment(assignmentTx,'owner',childId);assert.equal(assignment.baseBranch,prior.baseBranch); } finally { assignmentTx.release(); }
         const { rows: [child] } = await db.query('SELECT "retryOf","sessionId",thread_id FROM agent_runs WHERE id=$1',[childId]);
         assert.equal(child.retryOf,null);assert.equal(child.sessionId,null);
-        assert.ok(child.thread_id);
-        assert.notEqual(child.thread_id,originalThreadId);
+        assert.equal(child.thread_id,originalThreadId);
         const { readOwnedThread } = await import('../thread-lifecycle-owner');
         const actor = { ownerId: 'owner', workspaceId: prior.workspaceId };
-        assert.equal((await readOwnedThread(db, { ...actor, runId: originalThreadId }))?.latestRunId, prior.id);
-        assert.equal((await readOwnedThread(db, { ...actor, runId: child.thread_id }))?.latestRunId, childId);
+        for (const runId of [prior.id, childId]) {
+          const chain = await readOwnedThread(db, { ...actor, runId });
+          assert.equal(chain?.latestRunId, childId);
+          assert.deepEqual(chain?.attempts.map(attempt => attempt.runId), [prior.id, childId]);
+        }
       });
       for (const race of ["cancel", "access-loss"] as const)
         await t.test(`dispatch blocked observation cannot overwrite ${race}`, async () => {

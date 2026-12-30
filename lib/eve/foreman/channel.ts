@@ -62,7 +62,10 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const session = current ?? (operation === 'start' ? (await args.from(address).create({ auth })).session : undefined)
     if (session && operation === 'start') {
       await host.bindForemanSession(input, session.id)
-      const delivery = await session.send(turn.message, {
+      const message = turn.previousWork
+        ? JSON.stringify({ previousWork: turn.previousWork, userMessage: turn.message })
+        : turn.message
+      const delivery = await session.send(message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
         outputSchema: z.toJSONSchema(foremanReply) as Parameters<Session['send']>[1]['outputSchema'],
       })

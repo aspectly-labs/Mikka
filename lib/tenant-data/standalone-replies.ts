@@ -3,6 +3,8 @@ import type { ThreadMessageControl } from '../thread-continue'
 import { jsonbSafeUuidSql, jsonbTextSql } from '../primitives/jsonb-predicates'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { firstWorkerAnchor } from './foreman-work'
+import { pgStatement } from './pg-statement'
 import { standaloneRunBinding } from './thread-bindings'
 import { agentRuns } from '../db/schema'
 
@@ -31,12 +33,42 @@ export const standaloneReplyDueSql = new PgDialect().sqlToQuery(sql`
 export const queueSupported = sql`(target."issueId" IS NOT NULL AND target."deviceRepoId" IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM factory_attempts f WHERE f."runId"=target.id AND f.stage IN ('review','verify','monitor')))`
 
+/** Derive the target from the bound thread and current worker. The caller
+ * never gets to substitute another thread, device or Foreman session. */
+export async function factoryReplyTarget(db: Pick<Pool, 'query'>, ownerId: string, threadId: string, runId: string) {
+  const { rows: [target] } = await db.query<{question: boolean; outcome: string | null}>(...pgStatement(sql`
+    SELECT f.outcome, r.status='waiting_input' OR EXISTS (
+        SELECT 1 FROM factory_questions q WHERE q."userId"=r."userId" AND q."originRunId"=r.id
+          AND q.status IN ('open','waiting_user','blocked','resuming')) AS question
+    FROM ${agentRuns} r JOIN factory_thread_turns f ON f.thread_id=r.thread_id AND f.owner_id=r."userId"
+      AND f.workspace_id=r."workspaceId" AND f.bot_id=r."botId"
+    WHERE r.id=${runId} AND r."userId"=${ownerId} AND r.thread_id=${threadId}
+    ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1`))
+  if (target) return {...target, started:true}
+  const first = await firstWorkerAnchor(db, ownerId, threadId, runId)
+  return first ? { question:first.question, outcome:null, started:false } : undefined
+}
+
+/** Stop the unclaimed tail together with the exact Eve continuation. A
+ * later manual request must not deliver abandoned messages as new work. */
+export function failRemainingReplies(client: Pick<Pool, 'query'>,
+  scope: { ownerId: string; workspaceId: string; threadId: string }) {
+  return client.query(...pgStatement(sql`
+    UPDATE thread_queued_messages q SET status='failed',"failureCode"='threadDeliveryUnavailable'
+    FROM ${agentRuns} r WHERE r.id=q."rootRunId" AND r.thread_id=${scope.threadId}
+      AND r."userId"=${scope.ownerId} AND r."workspaceId"=${scope.workspaceId}
+      AND q."userId"=r."userId" AND q."workspaceId"=r."workspaceId"
+      AND q."systemEvent" IS NULL AND q.status='queued'`))
+}
+
 export function replyCapabilities(ownerId: string, latestRunId: string) {
   return sql`SELECT target."workspaceId",target.status,target."stopRequestedAt",coalesce(target."agentDefinition"->>'harness',a.harness) AS harness,
        EXISTS (SELECT 1 FROM devices d WHERE d.id=target."deviceId" AND d."ownerId"=target."userId" AND d.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb) AS "canSteer",
        (${queueSupported} OR (target."issueId" IS NULL AND EXISTS (
          ${standaloneRunBinding(ownerId, { workspaceFrom: 'target' }, latestRunId)}))) AS continuable,
-       EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=target.id
+       NOT EXISTS (SELECT 1 FROM factory_thread_turns ft WHERE ft.owner_id=target."userId"
+         AND ft.workspace_id=target."workspaceId" AND ft.thread_id=target.thread_id)
+       AND EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=target.id
          AND t."userId"=target."userId" AND t."workspaceId"=target."workspaceId" AND t."issueId"=target."issueId"
          AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND t.stage<>'spec') AS interrupt
        FROM ${agentRuns} target JOIN agents a ON a.id=target."agentId" WHERE target.id=${latestRunId} AND target."userId"=${ownerId}`
@@ -95,6 +127,8 @@ export const pendingReplyRows = `SELECT id,text,status,"failureCode","requestId"
        FROM thread_queued_messages q
        LEFT JOIN coordinator_events ce ON ce."userId"=q."userId" AND ce."dedupeKey"=('thread-queue-control:' || q.id::text)
        WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed') AND q."systemEvent" IS NULL
+         AND NOT EXISTS (SELECT 1 FROM factory_thread_turns f WHERE f.owner_id=q."userId"
+           AND f.workspace_id=q."workspaceId" AND f.request_id=q.id)
        UNION ALL
        SELECT m.id,e.payload->>'text',CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'failed' ELSE 'delivering' END,
          CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'threadDeliveryUnavailable' END,

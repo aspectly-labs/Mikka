@@ -223,32 +223,30 @@ export async function dispatchRun(userId: string, input: { issueId: string; agen
   // has no chat message of the person's to show an explicit request for a new thread, so it never starts one.
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' }
   const issue = await issueForUser(userId, input.issueId)
-  if (!issue?.workspaceId || !taskReaderScope(userId).workspaceId) return { error: 'issueNotFound' }
+  const workspaceId = taskReaderScope(userId).workspaceId
+  if (!workspaceId || issue?.workspaceId !== workspaceId) return { error: 'issueNotFound' }
   const { dispatchToTask } = await import('@/lib/thread-dispatch')
   return attempt(async () => dispatchToTask(userId, input.issueId, {
     note: input.note,
-    start: async (previous, note) => ({ status: 'queued' as const, ...(await queueTaskRun(userId, { ...input, ...(previous ? { agentId: previous.agentId, repo: previous.remoteUrl ?? input.repo, threadRunId: previous.id } : {}), note, ...await mcpRunModel(userId, input, previous), ...(previous?.readOnly ? { readOnly: true } : {}), ...(previous && input.requestKey ? { requestKey: `thread:${previous.id}:${input.requestKey}`.slice(0, 200) } : {}) }, await chatBotId(userId, null, issue.workspaceId), undefined, undefined, { source: 'mcp', origin: 'api', originRef: { kind: 'api' } })) }),
+    start: async (previous, note) => {
+      const { mcpWorker } = await import('./dispatch-worker')
+      const { botId, pending, selection } = await mcpWorker(userId, workspaceId, input, previous)
+      const queue = (existing?: import('../factory/task-dispatch').FactoryTaskTransaction) =>
+        queueTaskRun(userId, { ...input, ...selection, note }, botId, undefined, pending?.sourceEventId ?? undefined,
+          { source: 'mcp', origin: 'api', originRef: { kind: 'api' } }, existing)
+      if (!pending?.active) return { status: 'queued' as const, ...await queue() }
+      // A concurrent stop, replacement or retry cannot inherit this selection.
+      const { withFactoryBackgroundWorkspace } = await import('../factory/background-workspace')
+      const { withFactoryTransaction } = await import('../factory/transaction')
+      const result = await withFactoryBackgroundWorkspace(pool, userId, { kind: 'issue', id: input.issueId, botId },
+        () => withFactoryTransaction(pool, client => queue({ client, prepareAttempt: async (_tx, task) => {
+          if (task.id !== pending.taskId || task.attemptId !== pending.attemptId || task.revision !== pending.revision ||
+            task.stage !== pending.stage || task.sourceEventId !== pending.sourceEventId) throw new FactoryError('factoryStale')
+        } })))
+      await (await import('../device-gateway-notify')).notifyQueuedLocalRun(pool, userId, result.runId)
+      return { status: 'queued' as const, ...result }
+    },
   }))
-}
-
-/** A thread's next run keeps its own model; a new one takes 优先使用的模型 on the named Agent's computer. */
-async function mcpRunModel(userId: string, input: { issueId: string; agentId: string }, previous: import('@/lib/thread-dispatch').TaskThreadRun | null) {
-  if (previous) {
-    if (!previous.runModel) throw new ActionFailureError('threadModelUnavailable')
-    return previous.runModel
-  }
-  const [agent] = await db.select({ id: agents.id, deviceId: agents.deviceId, harness: agents.harness }).from(agents).where(and(eq(agents.id, input.agentId), eq(agents.userId, userId))).limit(1)
-  if (!agent?.deviceId || (agent.harness !== 'codex' && agent.harness !== 'claude_code')) throw new ActionFailureError('agentNoDevice')
-  const { executionWorkspace } = await import('@/lib/execution-settings')
-  const botId = await chatBotId(userId, null, mcpWorkspace(userId))
-  const { target, agentProfile, selectionMode } = await (await import('@/lib/factory/agent-profile')).resolveAgentProfileDispatch(pool,
-    { ownerId: userId, workspaceId: await executionWorkspace(userId, botId), botId },
-    { issueId: input.issueId, stage: 'execute', location: 'local', agentId: agent.id, deviceId: agent.deviceId, asked: { harness: agent.harness } })
-  if (target.kind !== 'device' || target.agentId !== agent.id) throw new ActionFailureError('runModelMissing')
-  const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-  return { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: 'local' }),
-    ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
-    ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
 }
 
 export async function sendToRun(userId: string, input: { runId: string; text: string }) {

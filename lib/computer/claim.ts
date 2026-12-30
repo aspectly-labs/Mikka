@@ -1,5 +1,6 @@
 import { connectForCommitEffects } from '../db/commit-effects'
 import { syncDirectTurn } from '../factory/direct-turn-store'
+import { lockQueuedWorker } from '../tenant-data/blueprint-grants'
 import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import 'server-only'
 import { withRunWorkspace } from '@/lib/run-completion'
@@ -112,9 +113,9 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       if (!blueprint) { await client.query('ROLLBACK'); return null }
       await executionIdentityForRun(client, runId)
       if (beforeClaim && (await beforeClaim(client, blueprint)) === false) { await client.query('ROLLBACK'); return null }
-      const run = (await client.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', actor.workspaceId])).rows[0]
+      const run = await lockQueuedWorker(client, { ...actor, runId, deviceId })
       if (!run || await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return null }
-      await assertLockedRunProfileClaim(client, run)
+      await assertLockedRunProfileClaim(client, run, blueprint)
       let computer: Computer | undefined
       if (cloud) {
         const { desktop, creditsTokenHash } = cloud

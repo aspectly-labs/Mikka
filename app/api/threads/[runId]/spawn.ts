@@ -22,7 +22,7 @@ export async function spawnResponse(
     }
     const run = await spawnThread(user, runId, { ...input, idempotencyKey: headerKey ?? input.idempotencyKey ?? null })
     if (!run) return routeJson({ error: 'threadNotFound' }, 404)
-    return routeJson({ run }, 201)
+    return routeJson(run.threadId && !run.id ? run : { run }, 201)
   } catch (error) {
     if (error instanceof ThreadSpawnConflictError) return routeJson({ error: error.code }, 409)
     if (error instanceof ComputerError) return routeJson({ error: error.message }, error.status)

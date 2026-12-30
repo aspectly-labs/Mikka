@@ -1,0 +1,85 @@
+import 'server-only'
+import { and, eq, isNull, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { PoolClient } from 'pg'
+import { ActionFailureError } from '../action-error'
+import { agentRuns } from '../db/schema'
+import { AgentProfileError, assertFrozenModelTarget, assertProfileSelection, type AgentProfileDispatchResult } from '../factory/agent-profile'
+import type { Delegation } from '../factory/foreman-decision'
+import { registerFactoryProfile } from '../factory/transaction'
+import { pgStatement } from '../tenant-data/pg-statement'
+import { resolveContinuationRunModel } from '../thread-continue-runs'
+import { readTaskThreadRun } from '../thread-dispatch'
+import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
+import type { StandaloneAdmission } from './standalone-input'
+
+type Continuation = Pick<StandaloneAdmission, 'userId' | 'workspaceId' | 'botId' | 'machine' | 'threadId'> & {
+  foremanAttemptId: string
+  previousRunId?: string
+  workerModel?: ThreadModelChoice
+}
+
+/** Only an owner's completed execution can change its own next offer. Pin
+ * both the handoff and the previous worker to this request, before binding
+ * any account. A planner, repair or fresh stage uses ordinary Worker routing. */
+export async function repositoryWorkerChoice(client: PoolClient, input: Continuation, issueId: string, decision: Delegation) {
+  const { userId, workspaceId, botId, threadId, machine, previousRunId, foremanAttemptId, workerModel } = input
+  const prior = decision.continuation
+  if (!previousRunId || decision.stage !== 'execute' ||
+    !prior || prior.runId !== previousRunId || prior.issueId !== issueId || prior.stage !== 'execute' ||
+    prior.currentStage !== 'execute' || prior.currentAttemptId !== prior.attemptId) {
+    if (workerModel) throw new ActionFailureError('threadCannotContinue')
+    return
+  }
+
+  // existingIssue holds the task and run locks. Accept the exact pending
+  // owner choice, including absence, only after Eve committed to execution.
+  const { rows: [receipt] } = await client.query<{ requestId: string }>(...pgStatement(sql`
+    SELECT f.request_id AS "requestId"
+    FROM factory_thread_turns f JOIN factory_attempts h ON h.id=f.attempt_id AND h.status='passed'
+      AND h.output->>'foremanOutcome'='execution' AND h.output->'delegation'=${JSON.stringify(decision)}::jsonb
+    JOIN factory_tasks t ON t.id=${prior.taskId} AND t."userId"=f.owner_id AND t."workspaceId"=f.workspace_id
+      AND t."botId"=f.bot_id AND t."issueId"=${issueId} AND t.stage='execute' AND t.status=${prior.status}
+    JOIN factory_attempts a ON a."taskId"=t.id AND a.id=t."attemptId" AND a.id=${prior.attemptId}
+      AND a."runId"=${previousRunId} AND a.stage='execute'
+    WHERE f.attempt_id=${foremanAttemptId} AND f.thread_id=${threadId} AND f.owner_id=${userId}
+      AND f.workspace_id=${workspaceId} AND f.bot_id=${botId} AND f.outcome IS NULL
+      AND f.settings->'workerModel' IS NOT DISTINCT FROM ${workerModel ? JSON.stringify(workerModel) : null}::jsonb`))
+  if (!receipt) throw new ActionFailureError('threadCannotContinue')
+
+  const [run] = await drizzle(client).select().from(agentRuns).where(and(
+    eq(agentRuns.id, previousRunId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
+    eq(agentRuns.botId, botId), eq(agentRuns.issueId, issueId), eq(agentRuns.threadId, threadId), isNull(agentRuns.deletedAt)))
+  const previous = await readTaskThreadRun(client, userId, previousRunId)
+  if (!run?.finishedAt || !previous || previous.threadId !== threadId || previous.agentId !== run.agentId)
+    throw new ActionFailureError('threadCannotContinue')
+  if (!previous.runModel) throw new ActionFailureError('threadModelUnavailable')
+  const selection = await resolveContinuationRunModel(userId, run, previous, workerModel, true)
+  if (machine.kind === 'device' ? previous.cloud || run.deviceId !== machine.deviceId || (machine.agentId && machine.agentId !== run.agentId)
+    : previous.cloud?.botId !== botId || previous.cloud.workspaceId !== workspaceId)
+    throw new ActionFailureError('executionPlaceInvalid')
+  const { model, modelDispatch, agentProfile, subscriptionBindingId } = selection
+  const entry = modelDispatch?.entry
+  if (!entry || entry.model !== model || entry.harness !== previous.harness ||
+      (workerModel && (entry.source.kind === 'credits' || threadModelKey(workerModel) !== threadModelKey({ model, source: entry.source }) || modelDispatch.mode !== 'picked')))
+    throw new ActionFailureError('threadModelUnavailable')
+  const scope = { ownerId: userId, workspaceId }
+  try {
+    if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
+    else await assertFrozenModelTarget(client, scope, entry)
+  } catch (error) {
+    if (!(error instanceof AgentProfileError)) throw error
+    const unavailable = !workerModel && error.code === 'agentProfileModelUnavailable'
+    throw new ActionFailureError(unavailable ? 'executionAccountUnavailable' : 'threadModelUnavailable', undefined, undefined, { cause: error })
+  }
+  registerFactoryProfile(client, scope, agentProfile)
+  const target = machine.kind === 'device'
+    ? { kind: 'device' as const, model, entry, deviceId: machine.deviceId, agentId: run.agentId, subscriptionBindingId }
+    : { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
+  const dispatch: AgentProfileDispatchResult = { target, selectionMode: modelDispatch.mode, agentProfile }
+  return { dispatch, modelDispatch, agentId: run.agentId, subscriptionBindingId,
+    threadSubmission: workerModel && {
+      mode: 'continuation', requestedRunId: previousRunId, requestId: receipt.requestId,
+      modelKey: threadModelKey(workerModel), modelEffort: workerModel.effort, modelActor: 'human',
+    } }
+}

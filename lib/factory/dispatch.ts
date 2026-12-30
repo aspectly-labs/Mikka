@@ -27,8 +27,9 @@ export type FactoryQueueContext = {
   previousRunId?: string
   questionOriginRunId?: string
   questionHistoryRunId?: string
-  /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
-  repositoryThread?: { threadId: string; environmentId: string | null }
+  /** Preserve the work thread across fresh roles and repository changes.
+   * This binding alone cannot resume the predecessor's native session. */
+  repositoryThread?: { threadId: string; environmentId: string | null; threadRelation?: 'fork' | 'side' | null }
 }
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;
@@ -47,7 +48,8 @@ function taskExecutionAuthority(task: FactoryTask) {
 /** Installed by the owning consumer; no model may select a callback or gate. */
 export interface FactoryDispatchAdapters {
   previousRunId?: string;
-  lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;
+  lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput, questionOriginRunId?: string) =>
+    Promise<Pick<FactoryDispatchInput, 'agentId' | 'profileId'> | void>;
   configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { preservePrompt?: true; reviewConfig?: CodeReviewConfiguration }>>>;
   freeze: (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>;
 }
@@ -94,20 +96,23 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
     if (!parsed.success) fail('factoryInvalid');
     // The note is human text that reaches factory_events.request (the idempotency
     // receipt) and, through the queue, the run prompt: mask it once, before either.
-    const input = parsed.data.note === undefined ? parsed.data : { ...parsed.data, note: maskFactoryNote(parsed.data.note) };
-    const { binding } = input;
+    const request = parsed.data.note === undefined ? parsed.data : { ...parsed.data, note: maskFactoryNote(parsed.data.note) };
+    const { binding } = request;
     const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('./transaction');
     const tx = existing ?? await pool.connect();
     try {
       if (!existing) await beginFactoryTransaction(tx);
-      await adapters.lockAdmission?.(tx, userId, input);
+      // Keep the caller's exact request for replay. Only the host can
+      // select a different harness on this repository's registered device.
+      const admission = await adapters.lockAdmission?.(tx, userId, request, questionOriginRunId);
+      const input = admission ? { ...request, agentId: admission.agentId, profileId: admission.profileId } : request;
       const task = await store.lockTask(tx, userId, binding.taskId);
       if (task.issueId !== binding.issueId) fail('factoryNotFound');
       if (['cancelled','revoked'].includes(task.status)) fail('factoryStopped');
       const eventId = factoryEventId('dispatch-v2', binding.attemptId);
       const { rows: [receipt] } = await tx.query<{ same: boolean; result: FactoryDispatchResult }>(
         'SELECT request=$3::jsonb AS same,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
-        [task.id,eventId,JSON.stringify(input)]);
+        [task.id,eventId,JSON.stringify(request)]);
       if (receipt) {
         if (!receipt.same) fail('factoryReplayMismatch');
         if (task.revision !== receipt.result.binding.revision || task.attemptId !== binding.attemptId || task.candidateId !== binding.candidateId) fail('factoryStale');
@@ -163,7 +168,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       const state = await store.apply(userId,binding,binding.attemptId,{action:'bind_run',runId:run.id},tx);
       await bindBotWorkerDelegation(tx, task.id, task.attemptId, queued.runId);
       const result = {...state,runId:run.id as string,replayed:false,binding:factoryBinding(state.task)};
-      await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[task.id,eventId,JSON.stringify(input),JSON.stringify(result)]);
+      await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[task.id,eventId,JSON.stringify(request),JSON.stringify(result)]);
       if (!existing) {
         await commitFactoryTransaction(tx);
         // Workflow schemas import factoryBinding from this module. Load the

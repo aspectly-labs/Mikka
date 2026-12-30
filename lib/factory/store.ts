@@ -108,6 +108,16 @@ export type ThreadFactoryTask = FactoryTaskRecord & { threadId: string };
 /** Bind a host-created provider continuation before its queue transaction is committed. */
 export async function adoptProviderContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string,
   storeFor?: (botId: string | null) => ReturnType<typeof createFactoryStore>) {
+  return adoptWorkerContinuation(tx, userId, sourceRunId, retryRunId, 'provider', storeFor)
+}
+
+/** Device retries of direct turns are admitted separately by admitDirectTurn. */
+export function adoptDeviceContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string) {
+  return adoptWorkerContinuation(tx, userId, sourceRunId, retryRunId, 'device')
+}
+
+async function adoptWorkerContinuation(tx: PoolClient, userId: string, sourceRunId: string, retryRunId: string,
+  recovery: 'provider' | 'device', storeFor?: (botId: string | null) => ReturnType<typeof createFactoryStore>) {
   const { rows: bindings } = await tx.query<FactoryTaskRecord & { sourceAttemptId: string; requestEpoch: string | null }>(
     `SELECT t.*,a.id AS "sourceAttemptId",a.output->>'requestEpoch' AS "requestEpoch"
      FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY t.id FOR UPDATE OF t`, [sourceRunId, userId])
@@ -115,11 +125,12 @@ export async function adoptProviderContinuation(tx: PoolClient, userId: string, 
   const runtime = !storeFor && bindings.some(bound => Boolean(bound.issueId)) ? await import('./runtime') : null
   const stores = storeFor ?? ((botId: string | null) => runtime!.factoryRuntimeForBot(botId).store)
   for (const bound of bindings) {
-    if (!bound.issueId && bound.threadId) { await adoptThreadProviderContinuation(tx, { ...bound, threadId: bound.threadId }, sourceRunId, retryRunId); continue }
+    if (recovery === 'provider' && !bound.issueId && bound.threadId) { await adoptThreadProviderContinuation(tx, { ...bound, threadId: bound.threadId }, sourceRunId, retryRunId); continue }
     if (!bound.issueId || !bound.sourceEventId || bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId || bound.requestEpoch !== bound.sourceEventId)
       throw new FactoryError('factoryStale')
+    const reason = recovery === 'device' ? 'Resume the existing execution after device loss' : 'Continue with the next preferred model after the provider failed'
     await stores(bound.botId).apply(userId, factoryBinding({ ...bound, issueId: bound.issueId }),
-      factoryEventId('adopt-retry', retryRunId), { action: 'adopt_retry', runId: retryRunId, reason: 'Continue with the next preferred model after the provider failed' }, tx)
+      factoryEventId('adopt-retry', retryRunId), { action: 'adopt_retry', runId: retryRunId, reason }, tx)
   }
   return bindings.length
 }
@@ -403,21 +414,16 @@ async function applyAdoptRetryChange(
   await freshAttempt(tx, task, task.stage, change.reason);
   await tx.query('UPDATE factory_attempts SET status=\'running\',"runId"=$2,"sessionId"=$3 WHERE id=$1', [task.attemptId, retry.id, retry.sessionId]);
   if (task.stage === "review") {
-    // Checks restart independently on the same candidate; they never
-    // resume the failed/paused CLI session or acquire its observations.
-    if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
-    const { admitWorkThread } = await import('../threads/store');
+    // A review retry keeps the admitted thread and candidate. Its fresh
+    // worker cannot resume the failed CLI session or use its observations.
+    if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId ||
+        !prior.thread_id || retry.thread_id !== prior.thread_id || retry.continuesRunId || retry.questionContinuation)
+      fail("factoryRunMismatch");
     const database = drizzle(tx);
-    const threadId = retry.thread_id && retry.thread_id !== prior.thread_id
-      ? retry.thread_id
-      : await admitWorkThread(database, {
-        workspaceId: task.workspaceId, ownerId: task.userId, issueId: task.issueId,
-        botId: retry.botId, environmentId: retry.agentDefinition?.projectExecution?.environment?.id ?? null,
-      });
     const definition = (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt);
     if (!definition) fail("factoryRunMismatch");
     const updated = await database.update(agentRuns).set({
-      retryOf: null, sessionId: null, threadId, prompt: prior.prompt,
+      retryOf: null, sessionId: null, prompt: prior.prompt,
       agentDefinition: sql`jsonb_set(${agentRuns.agentDefinition}, '{promptDigest}', to_jsonb(${definition.promptDigest}::text))`,
       promptTaskStart: prior.promptTaskStart, promptTaskLength: prior.promptTaskLength,
     }).where(and(
@@ -573,11 +579,11 @@ async function requireCurrentRequest(tx:PoolClient, task:FactoryTask, attempt:Fa
   if (change.action==='finish' && change.status==='blocked' && task.status==='running' && attempt.status==='running' &&
       attempt.stage===task.stage && attempt.runId && attempt.runId===change.output.runId &&
       !attempt.output.requestEpoch && change.output.reasonCode==='device_recovery_unavailable') {
-    const {rowCount}=await tx.query(`SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2
-      AND r."workspaceId"=$3 AND r."issueId"=$4 AND r."finishedAt" IS NOT NULL
+    const {rowCount}=await drizzle(tx).execute(sql`SELECT 1 FROM ${agentRuns} r WHERE r.id=${attempt.runId} AND r."userId"=${task.userId}
+      AND r."workspaceId"=${task.workspaceId} AND r."issueId"=${task.issueId} AND r."finishedAt" IS NOT NULL
       AND r.status='failed' AND r."stopReason"='device_lost'
-      AND NOT EXISTS(SELECT 1 FROM agent_runs child WHERE child."retryOf"=r.id)
-      FOR UPDATE OF r`, [attempt.runId,task.userId,task.workspaceId,task.issueId])
+      AND NOT EXISTS(SELECT 1 FROM ${agentRuns} child WHERE child."retryOf"=r.id)
+      FOR UPDATE OF r`)
     if (rowCount===1) return
   }
   fail('factoryStale')

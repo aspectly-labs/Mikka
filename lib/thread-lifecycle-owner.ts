@@ -98,13 +98,14 @@ async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit, spawn?
   for (const id of tasks) await lock(JSON.stringify(['task-thread', ownerId, id]))
   if (spawn) {
     // Cloud claims take policy before run locks. Both queues share admission's key-before-issue order.
+    if (issueId) await (await import('./factory/task-dispatch')).lockFactoryHostDispatch(client, ownerId, issueId)
     if (issueId) await lock(`computer-policy:${workspaceId}`)
     if (spawn.dispatchKey) await lock(JSON.stringify(['dispatch-key', ownerId, spawn.dispatchKey]))
   }
   for (const id of tasks) await lock(JSON.stringify(['dispatch-issue', ownerId, id]))
   // A creator can always withdraw a public link, even after losing Task access.
   if (tasks.length && edit !== 'revoke') {
-    const action = taskId === undefined ? 'canReadContent' : 'canSteer'
+    const action = taskId === undefined && !spawn ? 'canReadContent' : 'canSteer'
     try {
       await lockResourcesAccess(tx, ownerId, tasks.map(id => ({ reference: { kind: 'task', workspaceId, id }, action })), false, false)
       const { rows } = await tx.execute(sql`SELECT id FROM ${issues} WHERE id=ANY(${sql.param(tasks)}::uuid[])
@@ -137,7 +138,8 @@ async function editThread<T>(user: User, id: string, edit: Edit, apply: (client:
   const anchor = await requestAnchor(user, id)
   if (!anchor) return null
   const withLease = spawn ? (await import('./project-resources/store')).withProjectResourceLease : withTaskWorkspace
-  const result = await withLease(user, anchor.workspaceId, () => writeTransaction(pool, async client => {
+  const transact = spawn ? (await import('./factory/transaction')).withFactoryTransaction : writeTransaction
+  const result = await withLease(user, anchor.workspaceId, () => transact(pool, async client => {
     const t = await lockTarget(client, anchor, edit, spawn)
     return t && { t, value: await apply(client, t) }
   }))

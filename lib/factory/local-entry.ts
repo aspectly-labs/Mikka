@@ -1,5 +1,8 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../db/schema'
+import { pgStatement } from '../tenant-data/pg-statement'
 import { ActionFailureError } from '../action-error'
 import { pool, withDatabaseClient } from '../db'
 import { acceptLocalRun } from '../run-admission-store'
@@ -19,10 +22,9 @@ async function checkParent(tx: PoolClient, input: Admission, workspaceId: string
     if (!grant || grant.stage !== 'execute') throw new ActionFailureError('runInvalid', { reason: 'delegationUnavailable' })
   }
   if (fork) {
-    const parent = await tx.query(`SELECT id FROM agent_runs
-      WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "issueId"=$4
-        AND "deletedAt" IS NULL AND "conversationArchivedAt" IS NULL FOR SHARE`,
-    [fork.parentRunId, userId, workspaceId, input.issueId])
+    const parent = await tx.query(...pgStatement(sql`SELECT id FROM ${agentRuns}
+      WHERE id=${fork.parentRunId} AND "userId"=${userId} AND "workspaceId"=${workspaceId} AND "issueId"=${input.issueId}
+        AND "deletedAt" IS NULL AND "conversationArchivedAt" IS NULL FOR SHARE`))
     if (!input.dispatch?.requestKey || !parent.rowCount) throw new ActionFailureError('runInvalid', { reason: 'parentRunMismatch' })
   }
 }
@@ -57,8 +59,8 @@ export async function queueLocalFactoryEntry(input: Admission, workspaceId: stri
   } catch (error) {
     if (error instanceof FactoryError && error.code === 'factoryReplayMismatch') throw new ActionFailureError('runDispatchKeyConflict')
     if (error instanceof FactoryError && error.code === 'factorySourceMismatch') {
-      if (input.dispatch && (await (existing ?? pool).query('SELECT id FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2',
-        [userId, input.dispatch.requestKey])).rowCount) throw new ActionFailureError('runDispatchKeyConflict')
+      if (input.dispatch && (await (existing ?? pool).query(...pgStatement(sql`SELECT id FROM ${agentRuns}
+        WHERE "userId"=${userId} AND "workspaceId"=${workspaceId} AND "dispatchKey"=${input.dispatch.requestKey}`))).rowCount) throw new ActionFailureError('runDispatchKeyConflict')
       throw new ActionFailureError('runInvalid')
     }
     throw error

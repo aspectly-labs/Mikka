@@ -148,7 +148,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
   gateway = new H3().all('/**', (await import('../apps/api/routes/builtin-gateway')).createGatewayHandler())
   t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())) })
 
-  const { queueCloudRun } = await import('../lib/computer/queue-run')
+  const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
   const { startThreadMachine } = await import('../lib/run-leases')
   const { applyDeviceSessionReport } = await import('../lib/device-session')
   const { verifyGatewayToken } = await import('../lib/model-gateway/token')
@@ -187,7 +187,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
       VALUES($1,$2,$3,$4,'user_message',$5,'{"taskDestination":{"kind":"cloud","provider":"cloudflare"}}',now()) ON CONFLICT (id) DO NOTHING`,
     [sourceEventId, ownerId, runtime.botId, issueId, 'fixture:' + sourceEventId])
-    return (await queueCloudRun(pool, actor, { botId: runtime.botId, issueId, agentId: runtime.agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
+    return (await queueFactoryCloudRun(pool, actor, { botId: runtime.botId, issueId, agentId: runtime.agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
       title: 'Portable checkout fixture', body: '', model: creditsModel, readOnly })).runId
   }
   const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider, { socketId = randomUUID(), expectRestore = true } = {}) => {
@@ -323,6 +323,9 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     variant('e2b')
     const first = await enqueue(issueId, undefined, false, bot)
     await ensureThreadMachine(pool, actor, first)
+    const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
+    const sourceAssignment = await authorizeBlueprintWorker(pool, { ...actor, runId: first })
+    assert.ok(sourceAssignment)
     const sourceMachine = await row(first)
     await daemon(sourceMachine, 'e2b', 'write', null)
     await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [first])
@@ -330,12 +333,6 @@ test('provider-selected task runs keep their pin and restore the same workspace 
 
     variant('cloudflare')
     const next = await enqueue(issueId, undefined, false, bot)
-    await pool.query(`WITH task AS (
-      INSERT INTO factory_tasks (id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-      VALUES ($1,$2,$3,$4,$5,$6,'{}','execute','running',$7,'Factory handoff fixture') RETURNING id
-    ) INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
-      SELECT $7, id, 'execute', 1, 1, 'running', $8, 'Factory handoff fixture' FROM task`,
-    [randomUUID(), ownerId, workspaceId, bot.botId, issueId, randomUUID(), randomUUID(), next])
     const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
     const review = randomUUID()
     const expiresAt = new Date(Date.now() + 60_000)
@@ -353,6 +350,10 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     const restored = await row(next)
     assert.equal(restored.state, 'running')
     assert.deepEqual(restored.lifecycle.portableWorkspaceRestore, { size: Number(pointer.size), sha256: pointer.sha256, headSha: pointer.headSha })
+    const { openOwnedCloudflareTaskMachine } = await import('../lib/eve/cloudflare-task-bridge')
+    const requests = services.cloudflare.length
+    await assert.rejects(openOwnedCloudflareTaskMachine(pool, actor, next, undefined, undefined, sourceAssignment), /lease changed/)
+    assert.equal(services.cloudflare.length, requests, 'an old stage cannot open the next assignment')
   })
   for (const [from, to] of [['e2b', 'cloudflare'], ['cloudflare', 'e2b']] as const) {
     await t.test(from + ' to ' + to, async () => {

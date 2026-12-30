@@ -12,6 +12,7 @@ import { botChatChanged } from '../live/chats'
 import { coordinatorSessionChanged } from '../live/coordinator-session'
 import { credentialMasker, maskDeep } from '../secrets/mask'
 import { cleanShortTitle, isCjk } from '../short-title'
+import { appendHomeReply, markHomeFailure } from '../tenant-data/work-thread-state'
 import type { TaskDestination } from '../task-destination'
 import { createThread, ensureBotHomeThread } from './store'
 
@@ -70,18 +71,13 @@ export async function admitChildThread(client:PoolClient,scope:ThreadForemanInpu
 
 export async function projectHomeResult(client:PoolClient, input:ThreadForemanInput,
   result: ThreadForemanResult, runId?:string, failure?:string) {
-  const {ownerId,botId,attemptId}=input
   await lockChat(client,input)
   if(result.kind==='failed'){
-    await client.query(`UPDATE coordinator_messages SET message=message||jsonb_build_object('mikkaFailure',$4::text)
-      WHERE "userId"=$1 AND "botId"=$2 AND message->>'role'='user'
-        AND message#>>'{mikkaUserEvent,id}'=$3`,[ownerId,botId,attemptId,failure??'coordinatorUnavailable'])
+    await client.query(...markHomeFailure(input, failure ?? 'coordinatorUnavailable'))
   } else {
     const reply = maskDeep({role:'assistant',content:result.kind==='execution' ? '' : result.text,
       ...(result.kind==='cancelled'?{mikkaStopped:true}:{}),...(runId?{mikkaFactoryRunId:runId}:{})},credentialMasker)
-    await client.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message)
-      SELECT $1,$2,$3,coalesce(max(position),0)+1,$4::jsonb FROM coordinator_messages
-      WHERE "userId"=$2 AND "botId"=$3`,[randomUUID(),ownerId,botId,reply])
+    await client.query(...appendHomeReply(input, randomUUID(), reply))
   }
   await changed(client,input)
 }

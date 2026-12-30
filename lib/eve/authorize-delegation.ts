@@ -1,4 +1,5 @@
 import 'server-only'
+import { jsonbSafeInt, jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { sql } from 'drizzle-orm'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
@@ -42,13 +43,13 @@ async function source(tx: Tx, scope: EveScope, call: SourceCall, recheck = false
     COALESCE(root.id,e.id) AS "requestId",COALESCE(root."issueId",e."issueId") AS "issueId",
     a.output->'delegation' AS delegation,a.output->'botDelegation' AS worker,
     EXISTS(SELECT 1 FROM schedule_occurrences o JOIN user_schedules s ON s.id=o.schedule_id
-      WHERE o.id=(e.payload#>>'{schedule,occurrenceId}')::uuid AND s.id=(e.payload#>>'{schedule,scheduleId}')::uuid
+      WHERE o.id=${jsonbSafeUuid(sql`e.payload->'schedule'`,'occurrenceId')} AND s.id=${jsonbSafeUuid(sql`e.payload->'schedule'`,'scheduleId')}
         AND o.status='succeeded' AND o.result->>'eventId'=e.id::text AND o.result->>'id'=e."issueId"::text
         AND o.result->>'requestedBy'=e."userId" AND s.workspace_id=b."workspaceId") AS "scheduleValid"
     FROM eve_turn_sources t JOIN eve_sessions es ON es.session_id=t.session_id
     JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=es.owner_id AND e."botId"=es.bot_id
     JOIN bots b ON b.id=es.bot_id AND b."ownerId"=es.owner_id AND b."workspaceId"=es.workspace_id AND b."archivedAt" IS NULL
-    LEFT JOIN coordinator_events root ON root.id=(e.payload->>'taskRequestSourceEventId')::uuid
+    LEFT JOIN coordinator_events root ON root.id=${jsonbSafeUuid(sql`e.payload`, 'taskRequestSourceEventId')}
       AND root."userId"=es.owner_id AND root."botId"=es.bot_id AND root.kind='user_message'
     LEFT JOIN threads h ON h.kind='bot_home' AND h.owner_id=es.owner_id AND h.workspace_id=es.workspace_id
       AND h.bot_id=es.bot_id AND h.environment_id=b."environmentId" AND h.archived_at IS NULL
@@ -88,7 +89,7 @@ async function dispatchPlan(tx: Tx, scope: EveScope, call: Call) {
       ${binding ? sql`AND id=${binding.taskId} AND "attemptId"=${binding.attemptId}
         AND "candidateId" IS NOT DISTINCT FROM ${binding.candidateId} AND (revision=${binding.revision}
         OR EXISTS (SELECT 1 FROM factory_events f WHERE f."taskId"=factory_tasks.id AND f.request->'binding'=${JSON.stringify(binding)}::jsonb
-          AND (f.result#>>'{binding,revision}')::int=factory_tasks.revision AND f.result ? 'runId'))` : sql``}
+          AND ${jsonbSafeInt(sql`f.result->'binding'`,'revision')}=factory_tasks.revision AND f.result ? 'runId'))` : sql``}
     ORDER BY "createdAt" DESC,id DESC LIMIT 1) child ON true
     WHERE i.id=${request.issueId} AND i."workspaceId"=${scope.workspaceId} AND i."ownershipState"='bound'`)
   if (!task) throw new FactoryError('factorySourceMismatch')

@@ -1,6 +1,6 @@
 import type { FactoryStage, FactoryStatus } from './factory/contract'
 import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage, type FlowStateEvidence } from './factory/public-flow'
-import { turnStatus, type ThreadTurnEvidence } from './factory/thread-turn'
+import { projectThreadTurn, type ThreadTurnEvidence } from './factory/thread-turn'
 import { publicForemanFlow, type ForemanSnapshot } from './factory/foreman'
 import type { CompactRunFailure } from './run-failure-view'
 import { attemptBlockReason, type TaskStateRun } from './task-state'
@@ -153,18 +153,17 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
     }
   }
   if (!row.fork && !factoryFlow && row.directTurn && row.runStatus) {
-    const status = turnStatus({
+    const turn = projectThreadTurn({
       status: row.runStatus, outcome: row.runOutcome,
       pauseReason: row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null,
       failureDetails: row.failureDetails, deviceOffline: Boolean(row.offline),
       finished: row.directTurn.finished, stopRequested: row.directTurn.stopRequested,
     }, row.directTurn)
-    if (status === 'cancelled') return { workStatus: 'done', attentionKind: null, factoryStage: 'cancelled' }
-    const fromRun = projectRunWorkStatus(row, 'triage')
-    if (fromRun) return fromRun
-    if (status === 'passed') return { workStatus: 'done', attentionKind: null, factoryStage: 'completed' }
-    if (status === 'waiting') return { workStatus: 'needs_you', attentionKind: 'question', factoryStage: 'triage' }
-    return { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: 'triage' }
+    if (turn.stage !== 'cancelled') {
+      const fromRun = projectRunWorkStatus(row, turn.stage)
+      if (fromRun) return fromRun
+    }
+    return { workStatus: turn.workStatus, attentionKind: turn.needsYou?.kind ?? null, factoryStage: turn.stage }
   }
   const fromRun = projectRunWorkStatus(row, factoryStage)
   if (fromRun) return fromRun

@@ -119,7 +119,11 @@ export function factoryDispatchForStore(store: typeof factoryStore, botId: strin
       ?? await queueLocalQuestionContinuation(...args) ?? queueFactoryRun(...args), {
       ...defaultFactoryDispatchAdapters,
       configure: { ...defaultFactoryDispatchAdapters.configure, ...configure },
-      lockAdmission: async (tx, userId, input) => { await lockCliAgentPolicy(tx, userId, input.agentId, botId); },
+      lockAdmission: async (tx, userId, input, questionOriginRunId) => {
+        const worker = questionOriginRunId ? undefined : await (await import('./device-worker')).deviceWorkerAdmission(tx, userId, botId, input)
+        await lockCliAgentPolicy(tx, userId, worker?.agentId ?? input.agentId, botId)
+        return worker
+      },
     });
 }
 

@@ -31,7 +31,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   observePoolCommits(pool)
   const steps = await import('../workflows/coordinator/steps')
   const { readRunChain } = await import('../lib/threads/read')
-  const { sendThreadMessage } = await import('../lib/thread-continue')
+  const { resumeNativeWorker, finishNativeDelegation, pairForeman } = await import('./support/native-thread')
+  const { sendThreadMessage, sendScheduledThreadMessage } = await import('../lib/thread-continue')
   const { db, pool: appPool } = await import('../lib/db')
   const { InboxStore } = await import('../lib/inbox/store')
   const inbox = new InboxStore(appPool, (_, __, work) => work({ personal: true }), async () => {}, async () => {})
@@ -138,7 +139,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.ok(chain)
       return threadReplyTarget(appPool, id, chain, key)
     }
-    const reply = async () => sendThreadMessage(id, await target(requestId), 'Continue', 'user', requestId)
+    const reply = async () => resumeNativeWorker(id, firstTurn.rootRunId, 'Continue', requestId)
     const next = await reply()
     assert.equal(next.continued, true)
     assert.deepEqual(await reply(), next)
@@ -236,7 +237,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     }), { code: 'runInvalid' })
     assert.equal(await standaloneRunBound(appPool, id, ws.id, explicitChain.rootRunId), explicit.threadId)
     await end(explicitChain.rootRunId, 'succeeded')
-    const explicitNext = await sendThreadMessage(id, explicitChain.rootRunId, 'Follow up on bound bot', 'user', randomUUID())
+    const explicitNext = await resumeNativeWorker(id, explicitChain.rootRunId, 'Follow up on bound bot')
     assert.equal(explicitNext.continued, true)
     assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [explicitNext.runId])).rows[0].botId, customBotId)
 
@@ -336,7 +337,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
       WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
     await start(run)
-    return { id, ws, botId, threadId, run, deviceId, start, finish, chain, enqueue, messages }
+    const delegate = (text: string) => finishNativeDelegation(id,threadId,deviceId,text.trim())
+    return { id, ws, botId, threadId, run, deviceId, start, finish, chain, enqueue, messages, delegate }
   }
 
   const filePatch = 'diff --git a/notes.txt b/notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1 @@\n+From this reply\n'
@@ -385,9 +387,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await getFlow(a.id)).status, 404)
     assert.notEqual(taskId, threadId)
     assert.deepEqual((await tasks()).rows, [{ id: taskId, userId: id, botId, issueId: null, sourceEventId: null,
-      candidateId: null, status: 'running', revision: 2, outcome: 'deliverable' }])
+      candidateId: null, status: 'running', revision: 4, outcome: 'deliverable' }])
     const blueprint = (bot = botId) => readWorkspaceBlueprints(appPool, { ownerId: id, workspaceId: ws.id, botId: bot })
-    const checkTurn = async (stage: 'triage' | 'implement', status: string, reason = 'blocked') => {
+    const checkTurn = async (stage: 'implement', status: string, reason = 'blocked') => {
       const snapshot = await getFlow(id)
       assert.equal(snapshot.status, 200)
       const inline = await flow()
@@ -401,13 +403,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       assert.equal(needsYouCount, 0)
       assert.deepEqual(recentRuns.map(r => [r.id, r.threadId, r.issueId, r.stage, r.workStatus, r.workerId]),
         [[taskId, threadId, null, stage, status, null]])
-      const entry = ['start', 'start:work']
-      const completedEdges = stage === 'implement' ? ['triage:2', 'implement:1', 'work:1'] : ['triage:0', 'work:2', 'handoff:1']
+      const entry = (await detail()).thread.latestRunId === run ? ['start', 'start:work','triage:2'] : []
+      const completedEdges = inline?.completion === 'answered' ? ['implement:0','work:0'] : ['implement:1', 'work:1']
       assert.deepEqual(recentRuns[0].transitionIds, status === 'done' ? [...entry, ...completedEdges] : entry)
       const directory = await conversationDirectory(appPool, id, ws.id, { botId })
       const current = directory.items.find(item => item.threadId === threadId)
       assert.equal(current?.workStatus, status)
-      assert.equal(current?.factoryStage, status === 'done' ? 'completed' : 'triage')
+      assert.equal(current?.factoryStage, status === 'done' ? 'completed' : 'implement')
       const expectedPending = status === 'blocked' ? 1 : 0
       assert.equal((await inbox.pendingCounts(id, ws.id, botId)).count, expectedPending)
       const pending = await inbox.list(id, ws.id, 'pending', 10, undefined, botId)
@@ -418,9 +420,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const session = await threadActionSession(id, ws.id)
     const detail = () => session.run(() => getIssueThread(null, threadId, { kind: 'history' }))
     const flow = async () => (await detail()).thread.factoryFlow
-    const answered = { stage: 'completed', stages: ['triage', 'completed'], workStatus: 'done', completion: 'answered' }
-    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
-    await checkTurn('triage', 'working')
+    const answered = { stage: 'completed', stages: ['triage', 'implement', 'completed'], workStatus: 'done', completion: 'answered' }
+    assert.deepEqual(await flow(), { stage: 'implement', stages: ['triage', 'implement'], workStatus: 'working' })
+    await checkTurn('implement', 'working')
     await persistRunEventBatch(run, 0, [
       { type: 'tool-input-start', toolCallId: 'read', toolName: 'read_file' },
       { type: 'tool-output-available', toolCallId: 'read', output: 'Read only' },
@@ -432,22 +434,22 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await tasks()).rows[0].outcome, 'answer')
     assert.deepEqual(first.thread.factoryFlow, answered)
     assert.equal(first.chunks.filter(event => event.chunk.type === 'text').length, 0, 'a streamed answer is never repeated')
-    await checkTurn('triage', 'done')
+    await checkTurn('implement', 'done')
     assert.equal((await readRunChain(pool, a.id, run)), null)
-    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
-    assert.deepEqual(await flow(), { stage: 'triage', stages: ['triage'], workStatus: 'waiting' })
-    await checkTurn('triage', 'waiting')
+    const next = await resumeNativeWorker(id, run, 'Continue')
+    assert.deepEqual(await flow(), { stage: 'implement', stages: ['triage', 'implement'], workStatus: 'waiting' })
+    await checkTurn('implement', 'waiting')
     const queued = (await tasks()).rows
     const disconnect = () => pool.query('UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1', [deviceId])
     const reconnect = () => pool.query('UPDATE devices SET "sessionOpenedAt"=now() WHERE id=$1', [deviceId])
     await disconnect()
-    await checkTurn('triage', 'blocked', 'offline')
+    await checkTurn('implement', 'blocked', 'offline')
     assert.deepEqual((await tasks()).rows, queued, 'device presence must not rewrite the queued turn')
     await reconnect()
-    await checkTurn('triage', 'waiting')
+    await checkTurn('implement', 'waiting')
     await start(next.runId)
     await disconnect()
-    await checkTurn('triage', 'working')
+    await checkTurn('implement', 'working')
     await reconnect()
     // A whitespace-only stream doesn't supply a visible reply. A valid
     // report is still the answer in both full and incremental history.
@@ -461,7 +463,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       after: { chain: beforeSummary.chain, count: beforeSummary.count, position: beforeSummary.latest! },
     }))
     assert.deepEqual(summary.chunks.map(event => event.chunk.text), ['Inspected'])
-    const change = await sendThreadMessage(id, next.runId, 'Write a file', 'user', randomUUID())
+    const change = await resumeNativeWorker(id, next.runId, 'Write a file')
     await start(change.runId)
     const queuedChange = await detail()
     const cursor = queuedChange.historyPage!
@@ -492,7 +494,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { afterRunEnded } = await import('../lib/run-completion-effects')
     await afterRunEnded(id, run)
     assert.deepEqual((await tasks()).rows, completed)
-    const silent = await sendThreadMessage(id, change.runId, 'Continue', 'user', randomUUID())
+    const silent = await resumeNativeWorker(id, change.runId, 'Continue')
     await start(silent.runId)
     await persistRunEventBatch(silent.runId, 0, [{ type: 'text-delta', id: 'blank', delta: ' ' }], identityMasker)
     const forged = { ...emptyRunReport(), factoryOutcome: 'answer' }
@@ -505,10 +507,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await session.run(() => getThreadTurnChanges(null, threadId, silent.runId)), { state: 'none' })
     assert.equal(history.chunks.filter(c => c.chunk.text === 'Saved').length, 1)
     assert.equal(missing?.workStatus, 'blocked')
-    await checkTurn('triage', 'blocked')
+    await checkTurn('implement', 'blocked')
     assert.deepEqual((await pool.query(`SELECT "runId",status,position FROM factory_attempts WHERE "taskId"=$1 ORDER BY position`, [taskId])).rows, [
-      { runId: run, status: 'passed', position: 1 }, { runId: next.runId, status: 'passed', position: 2 },
-      { runId: change.runId, status: 'passed', position: 3 }, { runId: silent.runId, status: 'blocked', position: 4 },
+      { runId: null, status: 'passed', position: 1 }, { runId: run, status: 'passed', position: 2 }, { runId: null, status: 'passed', position: 3 }, { runId: next.runId, status: 'passed', position: 4 },
+      { runId: null, status: 'passed', position: 5 }, { runId: change.runId, status: 'passed', position: 6 }, { runId: null, status: 'passed', position: 7 }, { runId: silent.runId, status: 'blocked', position: 8 },
     ])
     await pool.query('UPDATE agent_runs SET "conversationArchivedAt"=now() WHERE id=$1', [run])
     assert.equal((await getFlow(id)).status, 404)
@@ -534,7 +536,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const workspace = filePatch.replace('From this reply', 'Second reply')
     let previous = run
     const complete = async (prompt: string, text: string | null, stale = false) => {
-      const current = prompt ? (await sendThreadMessage(id, previous, prompt, 'user', randomUUID())).runId : run
+      const current = prompt ? (await resumeNativeWorker(id, previous, prompt)).runId : run
       await start(current)
       const point = await uploadCheckpoint(id, current, text, prompt ? workspace : filePatch)
       if (stale) point.checkpointTakenAt = new Date(Date.parse(point.checkpointTakenAt) - 1000).toISOString()
@@ -585,7 +587,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual([directory?.workStatus, directory?.attentionKind], ['blocked', 'blocked'])
     const pending = (await inbox.list(id, ws.id, 'pending', 10, undefined, botId)).items
     assert.deepEqual(pending.map(item => [item.threadId, item.reason, item.attentionKind]), [[threadId, 'api_key', 'blocked']])
-    const next = await sendThreadMessage(id, run, 'Try again', 'user', randomUUID())
+    const next = await resumeNativeWorker(id, run, 'Try again')
     assert.deepEqual((await chain()).attempts.map(item => [item.runId, item.status]), [[run, 'failed'], [next.runId, 'queued']])
     assert.deepEqual((await pool.query('SELECT status FROM factory_attempts WHERE "runId"=$1', [run])).rows, [{ status: 'failed' }])
     assert.deepEqual(await listNeedsYou({ id }), [])
@@ -595,7 +597,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { id, ws, botId, run, threadId, deviceId, start, finish } = await standaloneQueue()
     await finish(run)
-    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const next = await resumeNativeWorker(id, run, 'Continue')
     await start(next.runId)
     await persistRunCompletion(id, next.runId, { stopReason: 'asked_human' }, deviceId)
     const pending = async (filter?: string) => {
@@ -625,7 +627,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { id, ws, run, threadId, deviceId, start, finish } = await standaloneQueue()
     await finish(run)
-    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const next = await resumeNativeWorker(id, run, 'Continue')
     await start(next.runId)
     await persistRunCompletion(id, next.runId, { stopReason: 'asked_human' }, deviceId)
     const prompts = async (workspaceId?: string) =>
@@ -654,9 +656,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."threadId"=$1`, [key])).rows[0]
     await pool.query(`UPDATE agent_runs SET attempt=$2,"leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [run, MAX_RUN_ATTEMPTS])
     await reclaimLostRuns(id)
-    assert.deepEqual(await current(threadId), { status: 'blocked', revision: 3, attempt: 'failed' })
+    assert.deepEqual(await current(threadId), { status: 'blocked', revision: 5, attempt: 'failed' })
     await afterRunEnded(id, run)
-    assert.equal((await current(threadId)).revision, 3)
+    assert.equal((await current(threadId)).revision, 5)
     const next = await standaloneQueue()
     await next.finish(next.run)
     assert.equal((await current(next.threadId)).status, 'passed')
@@ -665,7 +667,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const beforeDecision = await history()
     assert.deepEqual(beforeDecision.chunks.map(event => event.chunk.text), ['Inspected'])
     await judgeRunOutcome(next.run, { decision: async () => ({ outcome: 'blocked', decidedBy: 'decision', reason: 'Needs credentials' }) })
-    assert.deepEqual(await current(next.threadId), { status: 'blocked', revision: 4, attempt: 'blocked' })
+    assert.deepEqual(await current(next.threadId), { status: 'blocked', revision: 6, attempt: 'blocked' })
     assert.deepEqual(await history(), beforeDecision, 'judging the outcome cannot erase the reply or invalidate the cursor')
   })
 
@@ -676,7 +678,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const report = { ...emptyRunReport(summary), verify: { status: 'not_run' as const, command: 'pnpm test' } }
     await persistRunCompletion(id, run, { stopReason: 'turn_ended', report }, deviceId)
     const flow = (await chain()).factoryFlow
-    assert.deepEqual(flow?.stages, summary ? ['triage', 'completed'] : ['triage'])
+    assert.deepEqual(flow?.stages, summary ? ['triage', 'implement', 'completed'] : ['triage', 'implement'])
     assert.equal(flow?.workStatus, summary ? 'done' : 'blocked')
     assert.equal(flow?.completion, summary ? 'answered' : undefined)
   })
@@ -690,7 +692,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       [run, { factoryExecution, workspaceReview }])
     await finish(run)
     assert.equal((await chain()).factoryFlow?.completion, 'answered')
-    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const next = await resumeNativeWorker(id, run, 'Continue')
     const { rows: [child] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])
     assert.equal(child.agentDefinition.readOnly, true)
     assert.deepEqual(child.agentDefinition.factoryExecution, factoryExecution)
@@ -714,7 +716,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual((await chain()).factoryFlow, { stage: 'completed', stages: ['triage', 'implement', 'completed'], completion: 'delivered', workStatus: 'done' })
     const first = { id: artifact.artifactId, version: 1, title: 'Notes' }
     assert.deepEqual(await documents(), [first])
-    const next = await sendThreadMessage(id, run, 'Revise notes', 'user', randomUUID())
+    const next = await resumeNativeWorker(id, run, 'Revise notes')
     await start(next.runId)
     for (const title of ['Draft', 'Revised notes']) {
       const edit = await submitArtifact({ userId: id, runId: next.runId, issueId: null, authorName: 'Worker' },
@@ -738,7 +740,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       if (reason === 'turn_ended') report.verify.status = 'failed'
       await persistRunCompletion(id, run, { stopReason: reason, report }, deviceId)
       const flow = (await chain()).factoryFlow
-      assert.deepEqual(flow?.stages, ['triage'])
+      assert.deepEqual(flow?.stages, ['triage', 'implement'])
       assert.equal(flow?.workStatus, expected)
       assert.equal(flow?.needsYou?.kind, kind)
       assert.equal(flow?.completion, undefined)
@@ -753,11 +755,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     }
   })
 
-  await t.test('an ordinary standalone reply drains queued input once without submitting a task', async () => {
-    const { run, finish, chain, enqueue, messages } = await standaloneQueue()
+  await t.test('a finished worker offers queued input once to the Foreman before execution', async () => {
+    const { run, finish, chain, enqueue, messages, delegate } = await standaloneQueue()
     await enqueue('Follow up')
     await finish(run, 'turn_ended')
     await finish(run, 'turn_ended')
+    assert.equal((await chain()).attempts.length,1)
+    await delegate('Follow up')
     const latest = await chain()
     assert.equal(latest.attempts.length, 2)
     assert.equal(latest.attempts[0].status, 'succeeded')
@@ -766,20 +770,21 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('a delayed success after stop cannot launch queued input, including after an explicit restart', async () => {
     const { requestRunStop } = await import('../lib/agent-runs')
-    const { id, run, start, finish, chain, enqueue, messages } = await standaloneQueue()
+    const { id, run, start, finish, chain, enqueue, messages, delegate } = await standaloneQueue()
     await enqueue('Old input')
     await requestRunStop(id, run, 'exact')
     await finish(run)
     const stopped = await chain()
     assert.equal(stopped.latestRunId, run)
     assert.equal(stopped.attempts.at(-1)?.status, 'cancelled')
-    assert.deepEqual(stopped.factoryFlow, { stage: 'cancelled', stages: ['triage', 'cancelled'], workStatus: 'done' })
+    assert.deepEqual(stopped.factoryFlow, { stage: 'cancelled', stages: ['triage', 'implement', 'cancelled'], workStatus: 'done' })
     assert.deepEqual(await messages(), [{ text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null }])
     await assert.rejects(enqueue('Late queue'), { code: 'threadDeliveryUnavailable' })
-    const restart = await sendThreadMessage(id, run, 'Restart explicitly', 'user', randomUUID())
+    const restart = await resumeNativeWorker(id, run, 'Restart explicitly')
     await start(restart.runId)
     await enqueue('New input')
     await finish(restart.runId)
+    await delegate('New input')
     const latest = await chain()
     assert.equal(latest.attempts.length, 3)
     assert.deepEqual(await messages(), [
@@ -804,7 +809,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   await t.test('quota retry delivers the original standalone queue once and preserves its acknowledgement', async () => {
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { retryQuotaPausedRun } = await import('../lib/run-quota')
-    const { id, run, threadId, deviceId, start, finish, chain, enqueue, messages } = await standaloneQueue()
+    const { id, run, threadId, deviceId, start, finish, chain, enqueue, messages, delegate } = await standaloneQueue()
     const key = randomUUID()
     const receipt = await enqueue('After quota', key)
     await persistRunCompletion(id, run, { stopReason: 'quota_exhausted' }, deviceId)
@@ -819,6 +824,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await start(retry.runId)
     await finish(retry.runId)
     await finish(retry.runId)
+    await delegate('After quota')
     assert.deepEqual(await enqueue('After quota', key), receipt)
     const latest = await chain()
     assert.equal(latest.attempts.length, 3)
@@ -826,25 +832,22 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   })
 
   async function interruptedStandaloneReply() {
-    const { submitThreadOnce } = await import('../lib/thread-submission')
     const thread = await standaloneQueue()
-    const { id, run, enqueue } = thread
+    const { run, enqueue } = thread
     const text = 'Resume the original claim'
     await enqueue(text)
     await end(run, 'succeeded')
     const { rows: [claim] } = await pool.query(`UPDATE thread_queued_messages SET status='delivering',
       "claimRunId"=$1,"claimMode"='afterRun' WHERE "rootRunId"=$1 RETURNING id`, [run])
-    await assert.rejects(submitThreadOnce(appPool, {
-      userId: id, requestId: claim.id, rootRunId: run, requestedRunId: run, previousRunId: run,
-      issueId: null, botId: thread.botId, text, delivery: 'afterRun', mode: 'continuation',
-    }, async () => { throw new Error('Interrupted before dispatch') }), /Interrupted before dispatch/)
+    assert.ok(claim?.id)
     return { ...thread, text }
   }
 
-  await t.test('recovery resumes a claimed standalone reply after intent commit but before dispatch', async () => {
+  await t.test('recovery resumes a durable queue claim before Foreman dispatch', async () => {
     const { recoverStandaloneReplies, deliverQueuedThreadReply } = await import('../lib/thread-delivery-queue')
-    const { id, run, chain, messages, text } = await interruptedStandaloneReply()
+    const { id, run, chain, messages, text, delegate } = await interruptedStandaloneReply()
     await recoverStandaloneReplies(appPool)
+    await delegate(text)
     const sent = await chain()
     assert.equal(sent.attempts.length, 2)
     assert.deepEqual(await messages(), [{ text, status: 'sent', claimRunId: run, sentRunId: sent.latestRunId }])
@@ -856,12 +859,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('a manual continuation supersedes an interrupted claim without blocking new input', async () => {
     const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
-    const { id, run, chain, enqueue, messages, start, finish, text } = await interruptedStandaloneReply()
-    const manual = await sendThreadMessage(id, run, 'Manual continuation', 'user', randomUUID())
+    const { id, run, chain, enqueue, messages, start, finish, text, delegate } = await interruptedStandaloneReply()
+    const manual = await resumeNativeWorker(id, run, 'Manual continuation')
     await start(manual.runId)
     await enqueue('Next')
     await recoverStandaloneReplies(appPool)
     await finish(manual.runId)
+    await delegate('Next')
     const latest = await chain()
     assert.equal(latest.attempts.length, 3)
     assert.deepEqual(await messages(), [
@@ -870,12 +874,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     ])
   })
 
-  await t.test('a missing legacy sent receipt can be repaired after the successor already finished locally', async () => {
+  await t.test('an interrupted Foreman receipt can be repaired after the successor already finished locally', async () => {
     const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
-    const { run, chain, enqueue, messages, finish } = await standaloneQueue()
+    const { run, chain, enqueue, messages, finish, delegate } = await standaloneQueue()
     await enqueue('First')
     await enqueue('Second')
     await finish(run)
+    await delegate('First')
     const child = (await chain()).latestRunId
     await pool.query(`UPDATE thread_queued_messages SET status='delivering',"sentRunId"=NULL
       WHERE "rootRunId"=$1 AND "sentRunId"=$2`, [run, child])
@@ -884,28 +889,30 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual((await messages())[0], { text: 'First', status: 'sent', claimRunId: run, sentRunId: child })
     await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"=now() WHERE "rootRunId"=$1`, [run])
     await recoverStandaloneReplies(appPool)
+    await delegate('Second')
     const latest = await chain()
     assert.equal(latest.attempts.length, 3)
     assert.deepEqual((await messages())[1], { text: 'Second', status: 'sent', claimRunId: child, sentRunId: latest.latestRunId })
   })
 
   await t.test('queue replay after completion follows the original continuation receipt while its child runs', async () => {
-    const { id, run, finish, chain, enqueue, messages } = await standaloneQueue()
+    const { id, run, finish, chain, enqueue, messages, delegate } = await standaloneQueue()
     await finish(run)
     const key = randomUUID()
     const next = await enqueue('At completion', key)
-    assert.equal(next.continued, true)
+    assert.deepEqual(next,{continued:false,runId:run})
+    const worker = await delegate('At completion')
     assert.deepEqual(await enqueue('At completion', key.toUpperCase()), next)
     await assert.rejects(enqueue('Different', key), { code: 'submissionConflict' })
     await assert.rejects(sendThreadMessage(id, run, 'At completion', 'user', key, 'queue', undefined, { kind: 'client_composed' }),
       { code: 'submissionConflict' })
-    assert.deepEqual((await chain()).attempts.map(row => row.runId), [run, next.runId])
-    assert.deepEqual(await messages(), [])
+    assert.deepEqual((await chain()).attempts.map(row => row.runId), [run, worker.runId])
+    assert.deepEqual(await messages(), [{text:'At completion',status:'sent',claimRunId:run,sentRunId:worker.runId}])
   })
 
   await t.test('editing a standalone draft changes delivery but preserves the original request receipt', async () => {
     const { editQueuedThreadReply, threadDeliveryView } = await import('../lib/thread-delivery-queue')
-    const { id, run, enqueue, messages, finish, chain } = await standaloneQueue()
+    const { id, run, enqueue, messages, finish, chain, delegate } = await standaloneQueue()
     const key = randomUUID()
     const receipt = await enqueue('Original', key)
     const [draft] = (await threadDeliveryView(appPool, id, run, run)).queued
@@ -916,6 +923,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       await assert.rejects(enqueue(text, key), { code: 'submissionConflict' })
     }
     await finish(run)
+    await delegate(final)
     const child = (await chain()).latestRunId
     assert.notEqual(child, run)
     assert.deepEqual(await enqueue('Original', key), receipt)
@@ -1007,7 +1015,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 2)
   })
 
-  await t.test('explicit interrupt fences exactly the selected live attempt and survives a lost owner acknowledgement', async () => {
+  await t.test('an authorized schedule fences its selected attempt and an interactive message cannot claim its receipt', async () => {
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     const run = initial.runId, requestId = randomUUID(), text = 'Stop this attempt and use the revised target.'
@@ -1024,7 +1032,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(sendThreadMessage(a.id, run, text, 'user', requestId, 'interrupt'), { code: 'runNotFound' })
     assert.deepEqual(await taskState(), previous)
     assert.equal((await pending()).status, 'queued', 'a refused interrupt cannot change pending input')
-    const accepted = await sendThreadMessage(owner.id, run, text, 'user', requestId, 'interrupt')
+    await assert.rejects(sendThreadMessage(owner.id, run, text, 'user', requestId, 'interrupt'), {code:'threadDeliveryUnavailable'})
+    const accepted = await sendScheduledThreadMessage(owner.id,run,text,requestId)
     assert.deepEqual(accepted, { runId: run, continued: false })
     const heldInput = { status: 'failed', failureCode: 'threadDeliveryUnavailable', sentRunId: null, text: 'Retain this pending input for the old request only.' }
     assert.deepEqual(await pending(), heldInput, 'an admitted replacement closes only the old waiting input before another worker starts')
@@ -1044,7 +1053,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(receipt.request.previousEpoch, previous.sourceEventId)
     assert.ok(!(await threadDeliveryView(appPool, owner.id, run, run)).modes.includes('interrupt'))
     await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}' WHERE id=$1`, [replacement.sourceEventId])
-    assert.deepEqual(await sendThreadMessage(owner.id, run, text, 'user', requestId, 'interrupt'), accepted)
+    assert.deepEqual(await sendScheduledThreadMessage(owner.id,run,text,requestId),accepted)
+    await assert.rejects(sendThreadMessage(owner.id,run,text,'user',requestId),{code:'submissionConflict'})
     assert.deepEqual(await pending(), heldInput)
     await assert.rejects(sendThreadMessage(owner.id, run, 'Late second window.', 'user', randomUUID(), 'interrupt'), { code: 'threadDeliveryUnavailable' })
     assert.deepEqual(await taskState(), replacement)
@@ -1061,6 +1071,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa',$5)`, [randomUUID(), b.id, b.ws.id, b.connection, second])
     await pool.query(`UPDATE devices SET harnesses=$2 WHERE id=$1`, [b.deviceId, JSON.stringify(mac.map(h => ({ ...h, modelSlots: [...h.modelSlots, { slot: second, model: second, name: second }] })))])
   }
+
+  await (await import('./support/worker-account-cases')).workerAccountCases(t, pool, person, end)
 
   await t.test('a supported continuation freezes the selected model, subscription and effort across a lost acknowledgement', async () => {
     const b = await person()
@@ -1085,7 +1097,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(await threadModelMenu(b.id, b.ws.id, a.issueId, initial.runId), null)
     await assert.rejects(threadModelMenu(b.id, a.ws.id, b.issueId, initial.runId), (error: {code?: string}) => error.code === 'workspaceAccessDenied')
     const send = (pick: import('../lib/thread-model-choice').ThreadModelChoice, requestId = id) =>
-      sendThreadMessage(b.id, initial.runId, 'Continue with this model.', 'user', requestId, undefined, pick)
+      resumeNativeWorker(b.id, initial.runId, 'Continue with this model.', requestId, pick)
     await assert.rejects(send({ ...choice, effort: 'max' }, randomUUID()), { code: 'threadModelUnavailable' })
     await assert.rejects(send({ ...choice, source: { ...choice.source, connectionId: a.connection } }, randomUUID()), { code: 'threadModelUnavailable' })
     const receipt = await send(choice)
@@ -1102,6 +1114,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await end(receipt.runId, 'succeeded')
     assert.equal((await threadModelMenu(b.id, b.ws.id, b.issueId, receipt.runId))?.current.effort, 'high')
     await assert.rejects(send(choice, randomUUID()), { code: 'threadReplaced' })
+    const inherited=await resumeNativeWorker(b.id,receipt.runId,'Use it again.')
+    const {rows:[last]}=await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1',[inherited.runId])
+    assert.partialDeepStrictEqual(last.agentDefinition,{
+      model:second,modelDispatch:{effort:'high',entry:{source:choice.source}},
+    })
   })
 
   await t.test('the owner menu and reply stay on the latest execution and cannot supersede approval', async () => {
@@ -1123,26 +1140,28 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { model, source } = menu!.options[0]!
     const message = {
       expectedOwnerId: owner.id, expectedWorkspaceId: owner.ws.id, expectedLatestRunId: root.runId, threadId,
-      requestId: randomUUID(), modelChoice: { model, source, effort: 'high' as const }, text: 'Use more reasoning for this turn.',
+      requestId: randomUUID(), expectedTurnId:null, workerModel: { model, source, effort: 'high' as const }, text: 'Use more reasoning for this turn.',
     }
     assert.equal((await session.run(() => replyToThread({ ...message, expectedLatestRunId: undefined }))).error, 'validationGeneric')
     assert.equal((await session.run(() => replyToThread({ ...message, expectedWorkspaceId: randomUUID() }))).error, 'workspaceAccessDenied')
+    await pairForeman(owner.id,owner.deviceId)
     const accepted = await session.run(() => replyToThread(message))
-    assert.ok(!accepted.error && accepted.continued, JSON.stringify(accepted))
-    const successor = accepted.runId
-    assert.deepEqual(await session.run(() => replyToThread(message)), accepted)
+    assert.ok(!accepted.error && 'threadId' in accepted && accepted.threadId===threadId, JSON.stringify(accepted))
+    const {runId:successor}=await finishNativeDelegation(owner.id,threadId,owner.deviceId,message.text)
+    assert.deepEqual(await session.run(() => replyToThread(message)), { ...accepted, duplicate:true })
     assert.equal(await selection(root.runId), null)
     assert.equal((await session.run(() => replyToThread({ ...message, requestId: randomUUID() }))).error, 'threadReplaced')
     await end(successor, 'succeeded')
-    assert.deepEqual((await selection(successor))?.current, message.modelChoice)
+    assert.deepEqual((await selection(successor))?.current, message.workerModel)
     const snapshot = async () => (await pool.query(`SELECT id,stage,status,revision,"attemptId","sourceEventId" FROM factory_tasks
       WHERE "userId"=$1 AND "issueId"=$2`, [owner.id, owner.issueId])).rows
     await pool.query(`UPDATE factory_tasks SET stage='approval',status='waiting' WHERE "userId"=$1 AND "issueId"=$2`,
       [owner.id, owner.issueId])
     const before = await snapshot()
     assert.equal(await selection(successor), null)
-    const refused = await session.run(() => replyToThread({ ...message, requestId: randomUUID(), expectedLatestRunId: successor }))
-    assert.equal(refused.error, 'threadCannotContinue')
+    const {rows:[known]}=await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE worker_run_id=$1',[successor])
+    const refused = await session.run(() => replyToThread({ ...message, requestId: randomUUID(), expectedTurnId:known.attempt_id, expectedLatestRunId: successor }))
+    assert.equal(refused.error, 'threadModelUnavailable')
     assert.deepEqual(await snapshot(), before)
     assert.equal((await readRunChain(appPool, owner.id, root.runId))?.latestRunId, successor)
   })
@@ -1166,7 +1185,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const choice = { model: `provider-${randomUUID()}`, source: { kind: 'subscription' as const, connectionId: owner.connection } }
     await offerSecondModel(owner, choice.model)
     await changeOrder(pool, { ownerId: owner.id, workspaceId: owner.ws.id }, { kind: 'add', entries: [{ harness: 'codex', ...choice }] })
-    const changed = await sendThreadMessage(owner.id, fork.runId, 'Switch only the fork.', 'user', randomUUID(), undefined, choice)
+    const changed = await resumeNativeWorker(owner.id, fork.runId, 'Switch only the fork.', randomUUID(), choice)
     await end(changed.runId, 'succeeded')
     const sibling = await frozen(changed.runId)
     assert.equal(sibling.threadId, fork.threadId)
@@ -1175,15 +1194,16 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(sibling.model, choice.model)
     assert.notEqual(sibling.subscription.bindingId, primary.subscription.bindingId)
 
-    const next = await dispatch()
-    assert.ok('runId' in next && next.runId, JSON.stringify(next))
-    assert.partialDeepStrictEqual(next, { thread: 'continued', threadId: primary.threadId, continuesRunId: first.runId })
+    const next = await resumeNativeWorker(owner.id,first.runId,'Continue the primary task.')
+    assert.equal(next.continued,true)
+    assert.equal((await readRunChain(appPool,owner.id,next.runId))?.threadId,primary.threadId)
+    assert.equal((await pool.query('SELECT "continuesRunId" FROM agent_runs WHERE id=$1',[next.runId])).rows[0].continuesRunId,first.runId)
     assert.deepEqual(await frozen(next.runId), primary)
 
     // A historical attempt without a model must not borrow one from any earlier attempt.
     await end(next.runId, 'succeeded')
     await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'model' WHERE id=$1`, [next.runId])
-    await assert.rejects(sendThreadMessage(owner.id, next.runId, 'Continue.'), { code: 'threadModelUnavailable' })
+    await assert.rejects(resumeNativeWorker(owner.id, next.runId, 'Continue.'), { code: 'threadModelUnavailable' })
     assert.deepEqual(await dispatch(), { error: 'threadModelUnavailable', issueId: owner.issueId, threadRunId: next.runId })
     assert.equal((await readRunChain(pool, owner.id, first.runId))?.latestRunId, next.runId)
   })
@@ -1197,7 +1217,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const [stored] = (await pool.query('SELECT origin,"originRef" FROM agent_runs WHERE id=$1', [initial.runId])).rows
     assert.deepEqual(stored, { origin: 'telegram', originRef })
     await end(initial.runId, 'succeeded')
-    const next = await sendThreadMessage(c.id, initial.runId, 'Continue the same task from the app.')
+    const next = await resumeNativeWorker(c.id, initial.runId, 'Continue the same task from the app.')
     assert.equal(next.continued, true)
     const [continued] = (await pool.query('SELECT origin,"originRef" FROM agent_runs WHERE id=$1', [next.runId])).rows
     assert.deepEqual(continued, { origin: 'web', originRef: null }, 'a person’s continuation is the app entry, not the old one')
@@ -1346,17 +1366,38 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       { ...newGoal, runId: next.runId, status: 'starting', usage: null })
   })
 
-  await t.test('a lost reply and concurrent retries reuse one owner submission, epoch, run and message', async () => {
+
+  await t.test('the same owner reply survives a lost acknowledgment and is never also written to the worker mailbox',async()=>{
+    const b=await person()
+    const task=await steps.dispatchRun(b.id,{model:{harness:'codex'},issueId:b.issueId,repo:'octo/repo',requestKey:randomUUID()},undefined,b.botId)
+    assert.ok('runId' in task && task.runId)
+    const runId=task.runId
+    await end(runId,'succeeded')
+    const requestId=randomUUID()
+    const submit=(text='Add the missing test.')=>resumeNativeWorker(b.id,runId,text,requestId)
+    const first=await submit()
+    const retries=await Promise.all([submit(),submit(),submit()])
+    assert.ok(retries.every(result=>result.runId===first.runId && result.continued))
+    await assert.rejects(submit('Changed text'),{code:'submissionConflict'})
+    const {rows:[counts]}=await pool.query(`SELECT
+      (SELECT count(*)::int FROM factory_thread_turns WHERE owner_id=$1 AND request_id=$2 AND worker_run_id=$3) AS turns,
+      (SELECT count(*)::int FROM coordinator_events WHERE "userId"=$1 AND payload->>'text'=$4) AS events,
+      (SELECT count(*)::int FROM run_messages WHERE "userId"=$1 AND text=$4) AS mailbox,
+      (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) AS runs`,[b.id,requestId,first.runId,'Add the missing test.'])
+    assert.deepEqual(counts,{turns:1,events:1,mailbox:0,runs:2})
+  })
+
+  await t.test('a lost scheduled reply and concurrent retries reuse one authorized occurrence, epoch, run and message', async () => {
     const b = await person()
     const initial = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: `submission:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
     await end(initial.runId, 'succeeded')
     const requestId = randomUUID(), text = 'Continue with exactly 74 bytes; this is one submitted request.'
-    const accepted = await sendThreadMessage(b.id, initial.runId, text, 'user', requestId)
+    const accepted = await sendScheduledThreadMessage(b.id, initial.runId, text, requestId)
     // The first response may have been lost during a deployment. Neither the
     // latest run nor a repeated click changes this original request identity.
-    const replay = await sendThreadMessage(b.id, initial.runId, text, 'user', requestId)
+    const replay = await sendScheduledThreadMessage(b.id, initial.runId, text, requestId)
     assert.deepEqual(replay, accepted)
-    const parallel = await Promise.all(Array.from({ length: 3 }, () => sendThreadMessage(b.id, initial.runId, text, 'user', requestId)))
+    const parallel = await Promise.all(Array.from({ length: 3 }, () => sendScheduledThreadMessage(b.id, initial.runId, text, requestId)))
     for (const result of parallel) assert.deepEqual(result, accepted)
     const { rows: [counts] } = await pool.query(`SELECT
       (SELECT count(*)::int FROM coordinator_events WHERE "userId"=$1 AND payload->>'text'=$2) AS events,
@@ -1368,25 +1409,25 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     // durable Factory epoch remains, but the outer acknowledgement/display do not.
     await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}' WHERE id=$1`, [eventId])
     await pool.query('DELETE FROM run_messages WHERE id=$1 AND "userId"=$2', [eventId, b.id])
-    assert.deepEqual(await sendThreadMessage(b.id, initial.runId, text, 'user', requestId), accepted)
+    assert.deepEqual(await sendScheduledThreadMessage(b.id, initial.runId, text, requestId), accepted)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE id=$1', [eventId])).rows[0].n, 1)
-    await assert.rejects(sendThreadMessage(b.id, initial.runId, 'Changed payload.', 'user', requestId), { code: 'submissionConflict' })
+    await assert.rejects(sendScheduledThreadMessage(b.id, initial.runId, 'Changed payload.', requestId), { code: 'submissionConflict' })
     const otherIssue = await seedIssue(pool, b.id, b.ws.id)
     await pool.query('UPDATE issues SET content=$2::jsonb WHERE id=$1', [otherIssue, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 9000 + users.length } } })])
     const other = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: otherIssue, repo: 'octo/repo', requestKey: `other:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
     assert.ok(other.runId, JSON.stringify(other))
-    await assert.rejects(sendThreadMessage(b.id, other.runId, text, 'user', requestId), { code: 'submissionConflict' })
+    await assert.rejects(sendScheduledThreadMessage(b.id, other.runId, text, requestId), { code: 'submissionConflict' })
     const nextId = randomUUID()
-    const concurrent = await Promise.allSettled(Array.from({ length: 3 }, () => sendThreadMessage(b.id, initial.runId, 'A later explicit owner request.', 'user', nextId)))
+    const concurrent = await Promise.allSettled(Array.from({ length: 3 }, () => sendScheduledThreadMessage(b.id, initial.runId, 'The next scheduled run.', nextId)))
     assert.ok(concurrent.some(result => result.status === 'fulfilled'))
     for (const result of concurrent) if (result.status === 'rejected') assert.equal(result.reason.message, 'threadSubmissionOutcomeUnconfirmed')
-    const next = await sendThreadMessage(b.id, initial.runId, 'A later explicit owner request.', 'user', nextId)
+    const next = await sendScheduledThreadMessage(b.id, initial.runId, 'The next scheduled run.', nextId)
     assert.ok(next.runId)
     for (const result of concurrent) if (result.status === 'fulfilled') assert.deepEqual(result.value, next)
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM coordinator_events WHERE "userId"=$1 AND payload->'threadSubmission'->>'requestId'=$2`, [b.id, nextId])).rows[0].n, 1)
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [b.id, 'A later explicit owner request.'])).rows[0].n, 1)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [b.id, 'The next scheduled run.'])).rows[0].n, 1)
     const beforeReplay = (await pool.query(`SELECT "sourceEventId","attemptId",revision FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2`, [b.id, b.issueId])).rows[0]
-    assert.deepEqual(await sendThreadMessage(b.id, initial.runId, text, 'user', requestId), accepted)
+    assert.deepEqual(await sendScheduledThreadMessage(b.id, initial.runId, text, requestId), accepted)
     const afterReplay = (await pool.query(`SELECT "sourceEventId","attemptId",revision FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2`, [b.id, b.issueId])).rows[0]
     assert.deepEqual(afterReplay, beforeReplay, 'an old accepted request never advances or stops the newer epoch')
   })
@@ -1740,6 +1781,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     const run = initial.runId
+    await pairForeman(owner.id,owner.deviceId)
     const push = (text: string, id = randomUUID()) => sendThreadMessage(owner.id, run, text, 'user', id, 'queue')
     const req = randomUUID()
     await Promise.all([push('Later, one.',req), push('Later, one.',req)])
@@ -1756,16 +1798,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM run_messages WHERE "runId"=$1 AND text=ANY($2::text[])', [run,['Later, one.','Later, two.']])).rows[0].n, 0)
     await end(run, 'succeeded')
     await deliverQueuedThreadReply(appPool, owner.id, run)
+    const thread = (await readRunChain(appPool,owner.id,run))!
+    await finishNativeDelegation(owner.id,thread.threadId,owner.deviceId,'Later, two.')
     assert.equal((await threadDeliveryView(appPool, owner.id, run, run)).queued.length, 0)
     assert.equal(await cancelQueuedThreadReply(appPool, owner.id, run, view.queued[1].id), 'tooLate')
     assert.equal(await deliverQueuedThreadReply(appPool, owner.id, run), false)
-    assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [owner.id, 'Later, two.'])).rows[0].n, 1)
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM factory_thread_turns WHERE owner_id=$1 AND message=$2', [owner.id, 'Later, two.'])).rows[0].n, 1)
     // Crash after ordinary admission but before acknowledging the same queue
     // entry. Replaying the old completion must recover its existing receipt.
     await pool.query("UPDATE thread_queued_messages SET status='delivering' WHERE id=$1",[view.queued[1].id])
     assert.equal(await deliverQueuedThreadReply(appPool, owner.id, run), true)
     assert.equal((await pool.query('SELECT status FROM thread_queued_messages WHERE id=$1',[view.queued[1].id])).rows[0].status, 'sent')
-    assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [owner.id, 'Later, two.'])).rows[0].n, 1)
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM factory_thread_turns WHERE owner_id=$1 AND message=$2', [owner.id, 'Later, two.'])).rows[0].n, 1)
   })
 
   await t.test('native steer requires current device support and exposes refused or acknowledged delivery on that same device', async () => {
@@ -1868,7 +1912,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(readReplyVersions(appPool,a.id,run))
   })
 
-  await t.test('concurrent immediate and queued requests with the same ID commit one intent', async () => {
+  await t.test('concurrent default and explicit queue requests share one receipt', async () => {
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     const requestId = randomUUID(), text = 'Same client request from two windows.'
@@ -1876,9 +1920,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       sendThreadMessage(owner.id, initial.runId, text, 'user', requestId, 'queue'),
       sendThreadMessage(owner.id, initial.runId, text, 'user', requestId),
     ])
-    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
-    const rejected = results.find(result => result.status === 'rejected')
-    assert.equal(rejected?.reason.code, 'submissionConflict')
+    for (const reply of results) assert.deepEqual(reply,{status:'fulfilled',value:{runId:initial.runId,continued:false}})
     const { rows: [counts] } = await pool.query(`SELECT
       (SELECT count(*) FROM coordinator_events WHERE "userId"=$1 AND payload#>>'{threadSubmission,requestId}'=$2::text)
       + (SELECT count(*) FROM thread_queued_messages WHERE "userId"=$1 AND "requestId"=$2::uuid) AS total`,
@@ -1902,37 +1944,35 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1', [runId])).rows[0].n, 1)
   })
 
-  await t.test('a working Factory thread records the new target and stops its stale executor', async () => {
-    const sent = await sendThreadMessage(a.id, first.runId, 'Also cover the empty input.')
-    assert.deepEqual(sent, { runId: first.runId, continued: false })
-    const { rows } = await pool.query('SELECT text,"deliveredAt" FROM run_messages WHERE "runId"=$1', [first.runId])
-    assert.equal(rows.length, 1)
-    assert.match(rows[0].text, /Also cover the empty input\./)
-    assert.ok(rows[0].deliveredAt, 'the raw target is recorded once; the new epoch executor receives it through dispatch')
-    assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].stopRequestedAt)
+  await t.test('additional owner input does not supersede an active worker and remains retractable',async () => {
+    const {threadDeliveryView,cancelQueuedThreadReply}=await import('../lib/thread-delivery-queue')
+    const text = 'Also cover the empty input.'
+    await assert.rejects(sendThreadMessage(a.id,first.runId,text),{code:'validationGeneric'})
+    const sent = await sendThreadMessage(a.id,first.runId,text,'user',randomUUID())
+    assert.deepEqual(sent,{runId:first.runId,continued:false})
+    const {queued}=await threadDeliveryView(appPool,a.id,first.runId,first.runId)
+    assert.deepEqual(queued.map(q=>q.text),[text])
+    assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1',[first.runId])).rows[0].stopRequestedAt,null)
+    assert.equal(await cancelQueuedThreadReply(appPool,a.id,first.runId,queued[0]!.id),'cancelled')
   })
 
   await t.test('repeated owner text is a fresh request after an intervening target', async () => {
-    await observeFixtureAllowance(a)
-    const epochs: string[] = [];
-    for (const text of ['Use exactly 74 bytes.', 'Use exactly 77 bytes.', 'Use exactly 74 bytes.']) {
-      await sendThreadMessage(a.id, first.runId, text);
-      const { rows: [task] } = await pool.query('SELECT "sourceEventId" FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2', [a.id, a.issueId]);
-      epochs.push(task.sourceEventId);
-    }
-    assert.equal(new Set(epochs).size, 3, 'message identity is independent of text');
-  });
+    const {threadDeliveryView,cancelQueuedThreadReply}=await import('../lib/thread-delivery-queue')
+    const texts=['Use exactly 74 bytes.', 'Use exactly 77 bytes.', 'Use exactly 74 bytes.']
+    for (const text of texts) await sendThreadMessage(a.id, first.runId, text,'user',randomUUID())
+    const {queued}=await threadDeliveryView(appPool,a.id,first.runId,first.runId)
+    assert.deepEqual(queued.map(q=>q.text),texts)
+    assert.equal(new Set(queued.map(q=>q.requestId)).size,3,'message identity is independent of text')
+    for(const item of queued)assert.equal(await cancelQueuedThreadReply(appPool,a.id,first.runId,item.id),'cancelled')
+  })
 
   await t.test('done, failed, stopped and cancelled threads each run again in the same thread', async () => {
-    // The preceding owner targets may already have replaced a queued stale
-    // executor. End the current run, while keeping the original thread URL.
     let last = (await readRunChain(pool, a.id, first.runId))!.latestRunId
     for (const status of ['succeeded', 'failed', 'stopped', 'cancelled']) {
       await observeFixtureAllowance(a)
       await end(last, status)
       const text = `Go on after ${status}.`
-      // Sent from the thread as it was opened: the first run's id, never the newest.
-      const sent = await sendThreadMessage(a.id, first.runId, text)
+      const sent = await resumeNativeWorker(a.id, last, text)
       assert.equal(sent.continued, true, status)
       assert.notEqual(sent.runId, last, `${status}: a new run`)
       const { rows: [run] } = await pool.query('SELECT status,"continuesRunId","issueId",prompt FROM agent_runs WHERE id=$1', [sent.runId])
@@ -1941,11 +1981,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const chain = await readRunChain(pool, a.id, first.runId)
       assert.equal(chain?.rootRunId, first.runId, `${status}: same thread`)
       assert.equal(chain?.latestRunId, sent.runId, `${status}: latestRunId moved to the new run`)
-      const { rows: shown } = await pool.query('SELECT text,"deliveredAt",origin FROM run_messages WHERE "runId"=$1', [sent.runId])
-      assert.equal(shown.length, 1, `${status}: the words show in the thread`)
-      assert.equal(shown[0].text, text)
-      assert.equal(shown[0].origin, 'owner')
-      assert.notEqual(shown[0].deliveredAt, null, `${status}: already in the note, never delivered again`)
+      const { rows: shown } = await pool.query('SELECT message,outcome FROM factory_thread_turns WHERE worker_run_id=$1', [sent.runId])
+      assert.deepEqual(shown,[{message:text,outcome:'execution'}])
+      assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',[sent.runId,text])).rowCount,0)
       last = sent.runId
     }
   })
@@ -2241,11 +2279,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messagesBefore = await botMessages()
     const request = 'Current owner request: append resume-1146-589b807d only on the first line; the new exact 74-byte file is ' + JSON.stringify(newText)
     const { latestTaskRun } = await import('../lib/thread-dispatch')
-    const { continuationNote } = await import('../lib/thread-continuation')
     const previous = await latestTaskRun(pool, b.id, b.issueId)
     assert.ok(previous?.runModel)
     const priorModel = previous.runModel
-    const sent = await sendThreadMessage(b.id, initial.runId, request)
+    const submission=randomUUID()
+    const sent = await resumeNativeWorker(b.id, initial.runId, request,submission)
     assert.equal(sent.continued, true)
     const task = (await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1', [sent.runId])).rows[0]
     assert.equal(task.id, oldTask.id)
@@ -2262,18 +2300,23 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const prompt = (await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [sent.runId])).rows[0].prompt
     assert.match(prompt, /Current owner request for this Factory task/)
     assert.ok(prompt.indexOf(request) < prompt.indexOf('Initial exact 53-byte file'))
-    const counts = (await pool.query(`SELECT (SELECT count(*)::int FROM factory_tasks WHERE "userId"=$1) tasks,(SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) runs`, [b.id])).rows[0]
-    assert.deepEqual(counts, { tasks: 1, runs: 2 }, 'one owner turn creates one additional execute on the existing Task')
+    const counts = (await pool.query(`SELECT
+        count(*) FILTER (WHERE "issueId" IS NOT NULL)::int AS tasks,
+        count(*) FILTER (WHERE reason='foreman' AND "issueId" IS NULL)::int AS intake,
+        (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) AS runs
+      FROM factory_tasks WHERE "userId"=$1`,[b.id])).rows[0]
+    assert.deepEqual(counts,{tasks:1,intake:1,runs:2},'Eve admitted the turn without duplicating the work item')
+    const {readWorkspaceBlueprints}=await import('../lib/factory/blueprint-http')
+    const view=await readWorkspaceBlueprints(pool,{ownerId:b.id,workspaceId:b.ws.id,botId:b.botId})
+    assert.equal(view.recentRuns.filter(item=>item.threadId===previous.threadId).length,1)
     const { queueTaskRun } = await import('../lib/factory/queue-local')
-    const replay = await queueTaskRun(b.id, { issueId: b.issueId, agentId: previous.agentId, repo: previous.remoteUrl!,
-      note: continuationNote(request, previous), ...priorModel, threadRunId: initial.runId,
-      requestKey: `thread:${initial.runId}:${event.id}` }, b.botId, undefined, event.id)
+    const replay = await resumeNativeWorker(b.id,initial.runId,request,submission)
     assert.equal(replay.runId, sent.runId, 'same source/key replay returns the one existing execute')
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [b.id])).rows[0].n, 2)
     const execution = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [sent.runId])).rows[0]
     const repo = (await pool.query('SELECT * FROM device_repos WHERE id=$1', [execution.deviceRepoId])).rows[0]
     const candidateId = randomUUID(), sha = 'a'.repeat(40), reviewId = randomUUID(), reviewAttempt = randomUUID()
-    await pool.query(`UPDATE agent_runs SET status='succeeded',report=$2 WHERE id=$1`, [sent.runId, JSON.stringify({ sourceCommit: 'b'.repeat(40), deliverableCommit: sha, summary: newText })])
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`, [sent.runId, JSON.stringify({ sourceCommit: 'b'.repeat(40), deliverableCommit: sha, summary: newText })])
     await pool.query(`INSERT INTO factory_candidates (id,"taskId",kind,sha,repository,environment,scope,"runId") VALUES ($1,$2,'deliverable',NULL,$3,$4,'fixture',$5)`, [candidateId, task.id, repo.remoteUrl, `device:${execution.deviceId}`, sent.runId])
     await pool.query(`INSERT INTO agent_runs (id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,$4,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [reviewId, 'Historical issue context: Initial exact 53-byte file: ' + JSON.stringify(oldText), sent.runId, await admitWorkThread(db, { workspaceId: b.ws.id, ownerId: b.id, issueId: b.issueId, botId: b.botId, environmentId: null })])
     await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId","candidateId",reason,output) SELECT $1,$2,'review',1,COALESCE(max(position),0)+1,'pending',$3,$4,'synthetic review',jsonb_build_object('requestEpoch',$5::text) FROM factory_attempts WHERE "taskId"=$2`, [reviewAttempt, task.id, reviewId, candidateId, task.sourceEventId])
@@ -2287,16 +2330,19 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.match(checkPrompt, /supersedes that older target/)
     // The next automatic repair keeps this task/source instead of replacing
     // its target with a previous issue contract or the producer's summary.
-    const repairAttempt = randomUUID(), repairId = randomUUID()
+    const repairId = randomUUID()
     await pool.query(`UPDATE factory_attempts SET status='failed' WHERE id=$1`, [reviewAttempt])
     await end(reviewId, 'failed')
-    await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason,output) SELECT $1,$2,'execute',COALESCE(max(ordinal) FILTER(WHERE stage='execute'),0)+1,COALESCE(max(position),0)+1,'pending','synthetic automatic repair',$3 FROM factory_attempts WHERE "taskId"=$2`, [repairAttempt, task.id, JSON.stringify({ recovery: { choice: 'repair_code', failedAttemptId: reviewAttempt, failedRunId: reviewId, candidateId, rationale: 'Keep the new owner target.' } })])
-    await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending',"attemptId"=$2 WHERE id=$1`, [task.id, repairAttempt])
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
     const { createFactoryDispatch, factoryBinding } = await import('../lib/factory/dispatch')
-    const repairingTask = (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [task.id])).rows[0]
+    const store = factoryRuntimeForBot(b.botId).store
+    const { task: repairingTask } = await store.apply(b.id, factoryBinding(checkingTask), randomUUID(), {
+      action: 'repair', reason: 'Keep the new owner target.',
+    })
+    assert.equal(repairingTask.stage, 'execute')
+    assert.notEqual(repairingTask.attemptId, reviewAttempt)
     let repairQueues = 0
-    const dispatch = createFactoryDispatch(pool, factoryRuntimeForBot(b.botId).store, async tx => {
+    const dispatch = createFactoryDispatch(pool, store, async tx => {
       repairQueues++
       await tx.query(`INSERT INTO agent_runs (id,"continuesRunId",thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"botId","agentDefinition") SELECT $1,id,thread_id,"workspaceId","userId","issueId","agentId","deviceId","deviceRepoId",'queued',$2,"botId","agentDefinition" FROM agent_runs WHERE id=$3`, [repairId, 'Historical issue: ' + JSON.stringify(oldText), sent.runId])
       return { runId: repairId }
@@ -2318,7 +2364,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.ok(repaired.prompt.indexOf(request) < repaired.prompt.indexOf('Historical issue:'))
     await end(repairId, 'failed')
     const nextRequest = 'A fresh owner follow-up after this failure: keep the exact 74-byte target ' + JSON.stringify(newText)
-    const next = await sendThreadMessage(b.id, initial.runId, nextRequest)
+    const next = await resumeNativeWorker(b.id, repairId, nextRequest)
     const nextTask = (await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1', [next.runId])).rows[0]
     assert.equal(nextTask.id, task.id, 'explicit owner work after failed repair is another epoch in the same Task')
     assert.notEqual(nextTask.sourceEventId, event.id)
@@ -2362,13 +2408,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const b = await person()
     const old = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
     await end(old.runId, 'succeeded')
-    // The owner starts a replacement while an unkeyed reply waits for the same task lock.
+    // Hold the real request lock while a newer thread replaces its target.
+    await pairForeman(b.id,b.deviceId)
+    const requestId = randomUUID()
     const lock = await pool.connect()
     const newer = randomUUID()
     try {
       await lock.query('BEGIN')
-      await lock.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', b.id, b.issueId])])
-      const reply = sendThreadMessage(b.id, old.runId, 'Never forward this.')
+      await lock.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [b.id+':foreman:'+requestId])
+      const reply = resumeNativeWorker(b.id, old.runId, 'Never forward this.',requestId)
       const deadline = Date.now() + 10_000
       while (!(await lock.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='advisory'
           AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rowCount) {
@@ -2457,7 +2505,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { rows: afterReplay } = await pool.query('SELECT text,origin FROM run_messages WHERE "runId"=$1', [fork.runId])
     assert.equal(afterReplay.length, 1, 'requestId replay must not duplicate the fork instruction message')
     // Source thread stays alive: sending to it or forking again with a new requestId succeeds.
-    const sentToSource = await sendThreadMessage(owner.id, source.runId, 'Keep going on the original thread.')
+    const sentToSource = await sendThreadMessage(owner.id, source.runId, 'Keep going on the original thread.','user',randomUUID())
     assert.equal(sentToSource.runId, source.runId)
     const secondFork = await forkThread(owner.id, owner.ws.id, { ...input, requestId: randomUUID(), text: 'Try a second branch.' })
     assert.notEqual(secondFork.runId, fork.runId)
@@ -2467,9 +2515,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const request = randomUUID(), sessionId = randomUUID()
     const follow = (userId: string) => sendThreadMessage(userId, fork.runId, 'Keep the fork independent.', { source: 'human', sessionId }, request)
     await assert.rejects(follow(teammate), { code: 'runNotFound' })
-    const continued = await follow(owner.id)
+    await assert.rejects(follow(owner.id),{code:'threadReplaced'})
+    const continueFork = () => resumeNativeWorker(owner.id,fork.runId,'Keep the fork independent.',request)
+    const continued = await continueFork()
     assert.equal(continued.continued, true)
-    assert.deepEqual(await follow(owner.id), continued)
+    assert.deepEqual(await continueFork(), continued)
     const { rows: next } = await pool.query('SELECT id,thread_id,"threadRelation" FROM agent_runs WHERE "continuesRunId"=$1', [fork.runId])
     assert.deepEqual(next, [{ id: continued.runId, thread_id: fork.threadId, threadRelation: 'fork' }])
     assert.equal((await readRunChain(pool, owner.id, source.runId))?.latestRunId, source.runId)
@@ -2521,23 +2571,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     for (const bindingId of [foreign.id, randomUUID()]) {
       const { rows: [frozen] } = await pool.query<{ bindingId: string }>(`UPDATE agent_runs SET "agentDefinition"=jsonb_set(jsonb_set("agentDefinition",'{subscription,bindingId}',to_jsonb($2::text)),'{apiKey}','null'::jsonb) WHERE id=$1 RETURNING "agentDefinition"->'subscription'->>'bindingId' AS "bindingId"`, [initial.runId, bindingId])
       assert.equal(frozen.bindingId, bindingId)
-      await assert.rejects(sendThreadMessage(member.id, initial.runId, 'Send it again.'), { code: 'executionAccountUnavailable' })
+      await assert.rejects(resumeNativeWorker(member.id, initial.runId, 'Send it again.'), { code: 'executionAccountUnavailable' })
     }
     const { rows: [{ count }] } = await pool.query<{ count: string }>('SELECT count(*)::text AS count FROM agent_runs WHERE "userId"=$1', [member.id])
     assert.equal(count, '1', 'the refusal happens before any continuation run is created')
     await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [initial.runId, JSON.stringify(seeded.def)])
-    // Still on the cloud path: the pre-flight must let an own-account continuation
-    // through. With no bot computer seeded the dispatch itself answers one of these
-    // refusals — any of them proves the send reached it past the guard. runInvalid
-    // is thrown only on or after the dispatch result (thread-continue.ts:256,351).
-    const recovery = await sendThreadMessage(member.id, initial.runId, 'Now on my own subscription.')
-      .then(result => ({ ok: result.continued }), (error: unknown) => ({ code: (error as { code?: string })?.code }))
-    assert.ok((recovery as { ok?: boolean }).ok === true
-      || (recovery as { code?: string }).code === 'cloudComputerUnavailable'
-      || (recovery as { code?: string }).code === 'factoryLifecycleUnavailable'
-      || (recovery as { code?: string }).code === 'runInvalid',
-      `the pre-flight let the own-account send reach the cloud dispatch: ${JSON.stringify(recovery)}`)
-    await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1', [initial.runId])
+    // A cloud binding on a locally enrolled worker is inconsistent. Even
+    // an otherwise valid subscription must not hide that mismatch.
+    await assert.rejects(resumeNativeWorker(member.id,initial.runId,'Check the machine.'),{code:'executionPlaceInvalid'})
+    await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1',[initial.runId])
+    const recovery=await resumeNativeWorker(member.id,initial.runId,'Now on my own subscription.')
+    assert.equal(recovery.continued,true)
   })
 
   await t.test('a deleted thread takes no more messages until it is restored', async () => {
@@ -2552,6 +2596,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.ok(deleted && deleted !== 'working')
     await assert.rejects(sendThreadMessage(owner.id, run.runId, 'Go on.'), { code: 'runNotFound' })
     assert.ok(await undoRemoveThread(reader, run.runId))
-    assert.equal((await sendThreadMessage(owner.id, run.runId, 'Go on.')).continued, true)
+    assert.equal((await resumeNativeWorker(owner.id, run.runId, 'Go on.')).continued, true)
   })
 })

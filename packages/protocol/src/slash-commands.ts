@@ -92,7 +92,7 @@ export const systemEventDataSchema = z.discriminatedUnion('kind', [
     kind: z.literal('side_note'),
     question: z.string().max(10_000),
     answer: z.string().max(50_000).optional(),
-    sideRunId: z.string().max(64).optional(),
+    sideRunId: z.string().max(64).optional(), sideThreadId: z.uuid().optional(),
     status: z.enum(['pending', 'answered', 'failed']),
     error: z.string().max(2_000).optional(),
   }),

@@ -1,3 +1,4 @@
+import { boundWorkerContext, firstWorkerAnchor } from '../tenant-data/foreman-work'
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -20,6 +21,7 @@ import { readOwnedBotEnvironment } from '../tenant-data/bot-ownership'
 import { readOwnedThread } from '../thread-lifecycle-owner'
 import { factoryThreadStart, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
 import { createThread } from './store'
+import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { deviceModelForTurn } from './device-models'
 
 type Owner = { ownerId: string; workspaceId: string }
@@ -30,7 +32,7 @@ type Request = {
   hash: string
 }
 type Target = ForemanScope & { environmentId: string }
-type Previous = Target & { attemptId: string; settings: ForemanSettings; outcome: string | null }
+type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null }
 type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; device?:boolean }
 
 function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string }, message: string): Request {
@@ -53,15 +55,18 @@ async function replay(client: Pick<PoolClient,'query'>, req: Request): Promise<R
   return { input: { ...req.owner, botId: row.bot_id, threadId: row.thread_id, attemptId: row.attempt_id }, duplicate: true, settled: row.settled, device:row.device }
 }
 
-async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string): Promise<Previous> {
+async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string, runId?: string, revalidate=false): Promise<Previous> {
   const { rows: [row] } = await client.query<Previous>(`SELECT f.attempt_id AS "attemptId",f.bot_id AS "botId",f.thread_id AS "threadId",
       f.environment_id AS "environmentId",f.settings,f.outcome
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id
       AND t.workspace_id=f.workspace_id AND t.bot_id=f.bot_id AND t.environment_id=f.environment_id
     WHERE f.thread_id=$1 AND f.owner_id=$2 AND f.workspace_id=$3 AND t.archived_at IS NULL AND t.kind='work'
     ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT 1`, [threadId,owner.ownerId,owner.workspaceId])
-  if (!row) throw new ActionFailureError('runNotFound')
-  return { ...row, ...owner }
+  if (row) return { ...row, ...owner }
+  const first = runId && await firstWorkerAnchor(client, owner.ownerId, threadId, runId)
+  if (!first || first.workspaceId !== owner.workspaceId) throw new ActionFailureError(revalidate ? 'threadReplaced' : 'runNotFound')
+  if (first.question) throw new ActionFailureError('factoryQuestionNeedsAnswerTool')
+  return { ...first, attemptId:null, outcome:null }
 }
 
 async function prepare(req: Request, botId: string, settings: ForemanSettings) {
@@ -79,7 +84,7 @@ async function prepare(req: Request, botId: string, settings: ForemanSettings) {
 }
 
 async function admit(req: Request, settings: ForemanSettings, selection:{runtime:HostedRuntimeSnapshot;deviceId?:string},
-  target: { botId: string; surface?:'bot'; environmentId?: string | null; threadId?: string; expectedTurnId?: string; expectedLatestRunId?: string }): Promise<Receipt> {
+  target: { botId: string; surface?:'bot'; environmentId?: string | null; threadId?: string; expectedTurnId?: string | null; expectedLatestRunId?: string }): Promise<Receipt> {
   const { ownerId, workspaceId } = req.owner
   return withProjectResourceLease(ownerId, workspaceId, () => writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [ownerId + ':foreman:' + req.requestId])
@@ -104,21 +109,21 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     const threadId = home?.threadId ?? target.threadId ?? (await createThread(drizzle(client), {
       ...binding, title: threadTitle(req.message),
     })).id
+    let continuation: Awaited<ReturnType<typeof boundWorkerContext>> | undefined
     if (target.threadId) {
       await client.query('SELECT id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 FOR UPDATE', [threadId,ownerId,workspaceId])
-      const current = await latest(client, req.owner, threadId)
+      const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, true)
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
-      if (!current.outcome) throw new ActionFailureError('threadCannotContinue')
+      if (current.attemptId && !current.outcome) throw new ActionFailureError('threadCannotContinue')
       const chain = await readOwnedThread(client, { ownerId, workspaceId, threadId })
       if (chain?.latestRunId !== target.expectedLatestRunId) throw new ActionFailureError('threadReplaced')
       if (chain) {
-        const active = await client.query('SELECT 1 FROM agent_runs WHERE id=$1 AND ("issueId" IS NOT NULL OR "finishedAt" IS NULL)', [chain.latestRunId])
-        if (active.rowCount) throw new ActionFailureError('threadCannotContinue')
+        continuation = await boundWorkerContext(client,{...binding,threadId},chain.latestRunId)
       }
     }
     const scope = { ...binding, threadId }
-    const { attemptId } = await admitForemanTurn(client, scope, home?.eventId ?? randomUUID())
+    const { attemptId } = await admitForemanTurn(client, scope, home?.eventId ?? randomUUID(), continuation)
     await client.query(`INSERT INTO factory_thread_turns (
       attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,request_id,request_hash,message,settings,runtime,execution_device_id,home_event_id,created_at
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,clock_timestamp())`,
@@ -152,6 +157,40 @@ export async function startFactoryThread(owner: Owner, input: unknown) {
   return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface }))
 }
 
+/** A queued owner message waits for the current worker to finish. The queue
+ * item owns the idempotency key. Reclaims recover the original turn even
+ * when the host stopped after the database commit and before the wake. */
+export async function deliverQueuedForemanMessage(owner: Owner, threadId:string, runId:string, requestId:string, text:string) {
+  const input = {expectedOwnerId:owner.ownerId, expectedWorkspaceId:owner.workspaceId,
+    requestId,threadId,runId,text,source:'queue'}
+  const req = request(owner, input, text)
+  const existing = await replay(pool, req)
+  if (existing) return deliver(existing)
+  const prior = await latest(pool,owner,threadId,runId)
+  if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
+  const settings = foremanSettings.parse(prior.settings)
+  if (settings.delivery === 'plan') settings.delivery = 'pull_request'
+  delete settings.workerModel
+  const runtime = await prepare(req,prior.botId,settings)
+  return deliver(await admit(req, settings, runtime, {
+    threadId, expectedTurnId:prior.attemptId, expectedLatestRunId:runId, botId:prior.botId, environmentId:prior.environmentId,
+  }))
+}
+
+async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, choice:ThreadModelChoice) {
+  const chain = await readOwnedThread(pool, {...owner,threadId})
+  if (chain?.latestRunId !== runId) throw new ActionFailureError('threadReplaced')
+  const { threadModelMenu } = await import('../thread-model-menu')
+  const { rows:[source] } = await pool.query<{issue_id:string}>(
+    'SELECT issue_id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 AND archived_at IS NULL',
+    [threadId,owner.ownerId,owner.workspaceId])
+  if (!source?.issue_id) throw new ActionFailureError('threadCannotContinue')
+  const menu = await threadModelMenu(owner.ownerId,owner.workspaceId,source.issue_id,runId)
+  const offered = menu?.options.find(option => threadModelKey(option) === threadModelKey(choice))
+  if (!offered || (choice.effort && !offered.efforts.includes(choice.effort)))
+    throw new ActionFailureError('threadModelUnavailable')
+}
+
 export async function replyFactoryThread(owner: Owner, input: unknown) {
   const parsed = foremanReply.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -159,13 +198,20 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   const req = request(owner, parsed.data, text)
   const existing = await replay(pool, req)
   if (existing) return deliver(existing)
-  const previous = await latest(pool, owner, threadId)
+  const previous = await latest(pool, owner, threadId, expectedLatestRunId)
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
+  // A follow-up cannot approve a pending plan or apply its gate twice.
+  if (expectedLatestRunId && settings.delivery === 'plan') settings.delivery = 'pull_request'
   if (parsed.data.machine) {
     if (expectedLatestRunId) throw new ActionFailureError('threadCannotContinue')
     settings.machine = parsed.data.machine
   }
+  // The worker choice is private to this submission. No funding source is
+  // handed to Eve, or copied to an unrelated answer or a later stage.
+  settings.workerModel = parsed.data.workerModel
+  if (settings.workerModel && expectedLatestRunId)
+    await assertWorkerOffer(owner,threadId,expectedLatestRunId,settings.workerModel)
   if (foremanModel !== undefined) settings.foremanModel = foremanModel ?? undefined
   const runtime = await prepare(req, previous.botId, settings)
   return deliver(await admit(req, settings, runtime, {

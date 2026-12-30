@@ -219,7 +219,7 @@ const handler = createMcpHandler(instance => {
 
   server.registerTool('dispatch_run', {
     title: 'Dispatch a run',
-    description: 'Queue a thread for an issue on the selected computer. Its daemon clones the repository into its own cache and runs the selected coding harness. Returns the run id at once; follow it with get_run or list_runs.',
+    description: 'Queue issue work through Factory. For a new thread, agentId identifies the computer. The stage Worker uses its configured harness on that computer, or the named Agent when it inherits settings. Follow the returned run id with get_run or list_runs.',
     inputSchema: z.object({
       workspaceId: id.optional(), issueId: id, agentId: id,
       repo: z.string().trim().min(1).max(4_000).describe('GitHub owner/repo or an HTTPS/SSH git URL. The daemon clones it; no repository registration is needed.'),

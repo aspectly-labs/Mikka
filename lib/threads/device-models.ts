@@ -1,32 +1,16 @@
 import 'server-only'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
+import { readDeviceModels, saveDeviceModel, type DeviceRow, type DeviceModelOwner as Owner } from '../tenant-data/device-turns'
 import { ActionFailureError } from '../action-error'
 import type { BotModelMenu } from '../bot-model-menu-view'
 import { pool } from '../db'
 import type { ForemanSettings } from './foreman-input'
-
-type Owner = { ownerId: string; workspaceId: string }
-type DeviceRow = {
-  id: string; name: string; model: string; models: string[]; available: boolean
-  picked: string | null; preferred: string | null
-}
 
 export async function registeredForemanModel(client: Pick<Pool,'query'>, ownerId:string, deviceId:string) {
   const result = await client.query<{model:string}>(`SELECT f.model FROM device_foremen f JOIN devices d
     ON d.id=f.device_id AND d."ownerId"=f.owner_id AND d.kind='local' AND d."removedAt" IS NULL
     WHERE f.device_id=$1 AND f.owner_id=$2`, [deviceId,ownerId])
   return result.rows[0]?.model ?? null
-}
-
-async function profiles(client: Pick<PoolClient,'query'>, scope:Owner, botId:string) {
-  const result = await client.query<DeviceRow>(`SELECT f.device_id AS id,d.name,f.model,f.models,
-      d.enabled AND d."removedAt" IS NULL AND f.seen_at>clock_timestamp()-interval '60 seconds' AS available,
-      p.device_id AS picked,p.model AS preferred
-    FROM device_foremen f JOIN devices d ON d.id=f.device_id AND d."ownerId"=f.owner_id AND d.kind='local'
-    JOIN bots b ON b.id=$3 AND b."workspaceId"=$2 AND b."ownerId"=f.owner_id AND b."archivedAt" IS NULL
-    LEFT JOIN bot_device_models p ON p.bot_id=b.id AND p.owner_id=f.owner_id AND p.workspace_id=b."workspaceId"
-    WHERE f.owner_id=$1 ORDER BY f.configured_at,f.device_id`, [scope.ownerId,scope.workspaceId,botId])
-  return result.rows
 }
 
 export async function hasDeviceForeman(ownerId:string) {
@@ -49,7 +33,7 @@ function selected(rows:DeviceRow[], id?: string) {
 /** Local execution is explicit. Never silently replace an unavailable device
  * with a subscription or a hosted provider. */
 export async function deviceModelMenu(scope:Owner, botId:string, save?:string): Promise<BotModelMenu|null> {
-  const rows=await profiles(pool,scope,botId)
+  const rows=await readDeviceModels(pool,scope,botId)
   if(!rows.length){
     if(save?.startsWith('device:')) throw new ActionFailureError('threadModelUnavailable')
     return null
@@ -57,13 +41,7 @@ export async function deviceModelMenu(scope:Owner, botId:string, save?:string): 
   const pick=selected(rows,save)
   if(save) {
     if(!pick?.device.available)throw new ActionFailureError('threadModelUnavailable')
-    const result=await pool.query(`INSERT INTO bot_device_models(bot_id,owner_id,workspace_id,device_id,model)
-      SELECT b.id,f.owner_id,b."workspaceId",f.device_id,$5 FROM bots b
-      JOIN device_foremen f ON f.owner_id=b."ownerId" AND f.device_id=$4 AND $5=ANY(f.models)
-      WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND b."archivedAt" IS NULL
-      ON CONFLICT(bot_id) DO UPDATE SET device_id=EXCLUDED.device_id,model=EXCLUDED.model
-      WHERE bot_device_models.owner_id=EXCLUDED.owner_id AND bot_device_models.workspace_id=EXCLUDED.workspace_id`,
-    [botId,scope.ownerId,scope.workspaceId,pick.device.id,pick.model])
+    const result=await saveDeviceModel(pool,scope,botId,pick.device.id,pick.model)
     if(result.rowCount!==1)throw new ActionFailureError('threadModelUnavailable')
   }
   const option=(row:DeviceRow,model:string)=>({
@@ -78,7 +56,7 @@ export async function deviceModelMenu(scope:Owner, botId:string, save?:string): 
 }
 
 export async function deviceModelForTurn(scope: Owner, botId:string, settings:ForemanSettings) {
-  const rows=await profiles(pool,scope,botId)
+  const rows=await readDeviceModels(pool,scope,botId)
   if(!rows.length && !settings.foremanModel?.id.startsWith('device:'))return null
   const pick=selected(rows,settings.foremanModel?.id)
   if(!pick?.device.available || settings.foremanModel?.effort)

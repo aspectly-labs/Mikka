@@ -30,11 +30,14 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
         AND a.status='passed' AND ft.status='passed' AND a."runId" IS NULL AND ft.reason='foreman')
         OR ($5 IS NULL AND a."runId"=$6 AND a.stage='execute' AND ft.reason='direct_turn'))
     FOR UPDATE OF ft,a`, [input.threadId,input.workspaceId,input.userId,input.botId,foremanAttemptId??null,input.sourceRun?.id??null])
-  if(!proof || verifiedDelegation(proof.delegation).stage!=='execute') throw new ActionFailureError('threadCannotContinue')
+  const decision = proof && verifiedDelegation(proof.delegation)
+  if (decision?.stage !== 'execute') throw new ActionFailureError('threadCannotContinue')
   const queue = input.machine.kind === 'cloud'
     ? (await import('./queue-cloud')).queueStandaloneCloud
     : (await import('./queue-device')).queueStandaloneDevice
-  const selection = foremanAttemptId ? await (await import('./worker-selection')).selectThreadWorker(client,input) : undefined
+  const selection = foremanAttemptId && !decision.resumedVia
+    ? await (await import('./worker-selection')).selectThreadWorker(client, input, decision.stage)
+    : undefined
   const { runId } = await queue(client, { ...input, foremanAttemptId,selection })
   const [saved] = await drizzle(client).update(agentRuns).set({
     dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,

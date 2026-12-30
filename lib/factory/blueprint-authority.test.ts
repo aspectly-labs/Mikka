@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { load } from 'js-yaml'
+import { foremanResultPath } from './blueprint-engine'
+import { executableBlueprint, type FactoryBlueprint } from './blueprint-spec'
+import { foremanInstructions, triageInstructions } from '../eve/foreman/session'
 import { blueprintWorker, completedPath, resumeWorker } from './blueprint-authority'
 import { CORE_FACTORY_BLUEPRINT as core, blueprintReceipt, blueprintToYaml, factoryBlueprintSchema } from './blueprint-spec'
 import { foremanDelegation, verifiedDelegation } from './foreman-decision'
@@ -34,4 +37,41 @@ test('neither a forged handoff nor a retry can skip or repeat a stage',()=>{
   assert.throws(()=>completedPath(blueprintReceipt([]),'approval','pull_request',false),{code:'factoryTransition'})
   assert.deepEqual(completedPath(blueprintReceipt([]),'publish','pull_request',false).transitionIds,['handoff:1'])
   assert.deepEqual(completedPath(blueprintReceipt([]),'approval','deliverable',true).transitionIds,['handoff:1'])
+})
+
+test('the deployed graph must bind Eve intake, every worker and both human decisions', () => {
+  const bad = (edit:(draft:FactoryBlueprint)=>void) => {
+    const draft = structuredClone(core)
+    edit(draft)
+    assert.throws(() => executableBlueprint(draft))
+  }
+  bad(d => {delete d.stages[0].workerId})
+  bad(d => {delete d.stages[0].intake})
+  bad(d => {d.entry = 'implement'})
+  bad(d => {d.stages.push({id:'router',name:'Unbound',to:[{to:'review',when:'always'}]})})
+  bad(d => {delete d.stages[3].workerId})
+  for (const index of [0,1]) bad(d => {
+    const [removed] = d.gates.splice(index,1)
+    delete d.stages.find(node => node.id === removed.stageId)!.gate
+  })
+})
+
+test('Eve receives the declared intake conditions, waiting and completion use the graph', () => {
+  const triage = core.stages[0]
+  for (const prompt of [foremanInstructions,triageInstructions]) {
+    assert.ok(prompt.includes(triage.intake!.question))
+    assert.ok(prompt.includes(triage.intake!.execution))
+    for(const edge of triage.to) assert.ok(prompt.includes(edge.when))
+  }
+  assert.equal(foremanResultPath(core,'question').status,'waiting')
+  const direct = structuredClone(core)
+  direct.stages[0].to[0].to = 'completed'
+  direct.scopes[0].to[0].rule = {outcomeIn:['answer']}
+  assert.deepEqual(foremanResultPath(executableBlueprint(direct),'answer'),{
+    intake:['start','start:work','triage:0','work:0'], status:'passed',
+  })
+  const blocked = structuredClone(core)
+  blocked.stages[0].to[0].to = 'implement'
+  assert.throws(()=>foremanResultPath(blocked,'answer'), {code:'factoryTransition'})
+  assert.equal(foremanResultPath(core,'answer').handoff?.stage, 'approval')
 })

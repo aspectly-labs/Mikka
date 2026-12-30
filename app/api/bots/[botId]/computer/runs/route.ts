@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { AGENT_NAMES, agentHasNoModel, MODEL_SETTINGS_HREF } from '@/lib/agent-no-model'
 import { pool } from '@/lib/db'
+import { pendingComputerDispatch } from '@/lib/tenant-data/computer-task'
 import { readBotRuntimeAgent } from '@/lib/tenant-data/bot-ownership'
 import { issueForUser } from '@/lib/issue-access'
 import { tiptapToText } from '@/lib/tiptap-text'
@@ -15,20 +16,17 @@ import { WorkspaceError } from '@/lib/workspace-error'
 import { sameOriginMutationAllowed, workspaceErrorStatus } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { FactoryError } from '@/lib/factory/contract'
-import { admitEveFactoryProvider } from '@/lib/eve/factory/providers'
+import { taskDestinationSchema } from '@/lib/task-destination'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { TaskProviderAdmissionUnavailable } from '@/lib/cloud-computer/task-provider-admission'
 import { queueFactoryCloudRun } from '@/lib/factory/queue-cloud'
 import type { TaskThreadRun } from '@/lib/thread-dispatch'
 
-const inputSchema = z.object({ issueId: z.uuid(), harness: z.enum(['codex', 'claude_code']).optional(), profileId: agentProfileReferenceSchema.optional(), note: z.string().trim().max(10_000).optional(), needsSpec: z.boolean().optional(),
-  // #3082: an explicit third-party provider selects the `cloud.eve_factory`
-  // route; harness/profile are the native selection and stay mutually exclusive
-  // with a provider choice.
-  provider: z.string().trim().min(1).max(128).regex(/^[a-z0-9][a-z0-9_.:/-]*$/i).optional(),
-  model: z.string().trim().min(1).max(500).optional(), effort: z.string().trim().min(1).max(64).optional() }).strict()
-  .refine(value => value.provider ? !value.harness && !value.profileId : !value.model && !value.effort,
-    { message: 'Choose a provider with a model or a native harness/profile' })
+const inputSchema = z.strictObject({
+  issueId: z.uuid(), harness: z.enum(['codex', 'claude_code']).optional(), profileId: agentProfileReferenceSchema.optional(),
+  note: z.string().trim().max(10_000).optional(), needsSpec: z.boolean().optional(),
+})
+type Scope = { ownerId: string; workspaceId: string; botId: string }
 const headers = { 'Cache-Control': 'private, no-store' }
 class AgentNoModelError extends Error { constructor(public harness: 'claude_code' | 'codex') { super('agentNoModel') } }
 
@@ -53,17 +51,15 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
     const body = parsed.data
   try {
-    // An active thread delivers the note without ever calling start.
-    const selection = body.provider ? admitEveFactoryProvider({ provider: body.provider, model: body.model, effort: body.effort }) : null
+    if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) throw new FactoryError('factoryLifecycleUnavailable')
     const [issue, context] = await Promise.all([issueForUser(session.user, body.issueId), loadWorkspaceContext(undefined, session.user)])
     if (!issue || issue.workspaceId !== context.workspace.id) return Response.json({ error: 'Task unavailable' }, { status: 404, headers })
     const scope = { ownerId: session.user.id, workspaceId: context.workspace.id, botId }
     // One task, one thread (lib/thread-dispatch.ts): a task with a thread gets this as that thread's work.
     const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
     const previousThread = await latestTaskRun(pool, session.user.id, body.issueId)
-    if (previousThread) await checkComputerThread(previousThread, scope, selection, body)
+    if (previousThread) checkComputerThread(previousThread, scope, body)
     const sourceEventId = previousThread && body.note ? await (await import('@/lib/factory/request-epoch')).recordOwnerFactoryContinuation(pool, session.user.id, previousThread.id, body.note) : undefined
-    let eveDrive: (() => Promise<unknown>) | undefined
     const result = await dispatchToTask(session.user.id, body.issueId, {
       note: body.note, sourceEventId,
       checkModel: async previous => {
@@ -71,27 +67,8 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
         return undefined
       },
       start: async (previous, note) => {
-        const worker = previous ? undefined : await (await import('@/lib/coordinator/task-worker')).initialTaskWorker(pool, scope, body)
+        const worker = previous ? undefined : await initialComputerWorker(scope, body)
         const needsSpec = worker?.needsSpec ?? false
-        if (selection) {
-          if (worker?.asked) throw new ComputerError(409, 'agentProfilePinConflict')
-          const { queueFactoryEveRun } = await import('@/lib/eve/factory/adapter')
-          const { rows: [runtime] } = await pool.query(`SELECT r."agentId",r."repoId",a."deviceId"
-            FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."ownerId"
-            WHERE r."botId"=$1 AND r."ownerId"=$2 AND r."workspaceId"=$3 AND ($4::uuid IS NULL OR r."agentId"=$4)
-            ORDER BY r."createdAt" LIMIT 1`, [botId, session.user.id, context.workspace.id, previous?.agentId ?? null])
-          if (!runtime) throw new ComputerError(409, 'Bot computer task is unavailable')
-          const deviceRepoId = previous?.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(session.user.id, runtime.deviceId, previous.remoteUrl)).id : runtime.repoId
-          const eve = await queueFactoryEveRun(pool, session.user.id, {
-            ownerRequested: session.user.id === issue.userId, issueId: body.issueId, note, botId, sourceEventId,
-            needsSpec,
-            agentId: runtime.agentId, deviceRepoId,
-            ...(previous ? { key: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}`, previousRunId: previous.id } : {}),
-            selection,
-          })
-          eveDrive = eve.drive
-          return { runId: eve.runId }
-        }
         const actor = { userId: session.user.id, workspaceId: context.workspace.id }
         let agentId: string
         let runModel: import('@/lib/computer/run-model').RunModel
@@ -104,13 +81,15 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
           if (!existing || existing !== previous.agentId) throw new ComputerError(409, 'Bot computer task is unavailable')
           agentId = existing
         } else {
-          const asked = worker?.asked ?? (body.harness && { harness: body.harness })
+          if (!worker) throw new FactoryError('factoryTransition')
+          const fallback = body.harness ?? worker.defaultAgent
+          const asked = worker.asked ?? (fallback && { harness: fallback })
           if (!asked) throw new ComputerError(409, 'agentRequired')
           if (body.harness && body.harness !== asked.harness) throw new ComputerError(409, 'agentProfilePinConflict')
           const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
-          const picked = await resolveAgentProfileDispatch(pool, scope, { issueId: issue.id, stage: needsSpec ? 'spec' : 'execute', note,
-            profileId: body.profileId, location: 'cloud', cloudPurpose: 'desktop',
-            asked, requestedModel: worker?.model })
+          const picked = await resolveAgentProfileDispatch(pool, scope, { issueId: issue.id, stage: worker.stage, note,
+            profileId: worker.profileId, location: 'cloud', cloudPurpose: 'desktop',
+            asked, requestedModel: worker.model })
           const target = picked.target
           if (target.kind === 'none' && agentHasNoModel(target.reason)) throw new AgentNoModelError(asked.harness)
           if (target.kind !== 'cloud') throw new ComputerError(409, 'agentProfileUnavailable')
@@ -131,10 +110,7 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
         return queueFactoryCloudRun(pool, actor, { ownerRequested: session.user.id === issue.userId, issueId: body.issueId, note, botId, sourceEventId, needsSpec, agentId: runtime.agentId, deviceRepoId, ...(previous?.botId === null ? {withoutBot:true} : {}), title: issue.title, body: tiptapToText(issue.content), ...(previous?.readOnly ? { readOnly: true } : {}), ...(previous ? { idempotencyKey: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}` } : {}), ...runModel, ...(previous ? { threadRunId: previous.id } : {}) })
       },
     })
-    // #3082: the Eve route's machine opens lazily with its first role turn;
-    // only the native thread machine needs an explicit start here.
-    if (eveDrive) await eveDrive()
-    else if ('runId' in result && result.thread !== 'message') {
+    if ('runId' in result && result.thread !== 'message') {
       const started = await (await import('@/lib/run-leases')).startThreadMachine({ userId: session.user.id, workspaceId: context.workspace.id }, result.runId)
       if (started?.state === 'unavailable' && started.reason === 'billing_refused') {
         return Response.json({ error: started.code, runId: result.runId },
@@ -160,21 +136,29 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
 })
 
 /** Validate the existing thread before even recording a continuation event. */
-async function checkComputerThread(previous: TaskThreadRun, scope: { ownerId: string; workspaceId: string; botId: string },
-  selection: ReturnType<typeof admitEveFactoryProvider> | null, body: z.infer<typeof inputSchema>) {
-  if (selection) {
-    const { descriptor, model, effort } = selection
-    const { rows } = await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id
-      WHERE a."runId"=$1 AND t."userId"=$2 AND t."workspaceId"=$3 AND t."botId"=$4 AND t."issueId"=$5
-      AND t.route->'eveFactory'=$6::jsonb`, [previous.id, scope.ownerId, scope.workspaceId, scope.botId, body.issueId,
-      JSON.stringify({ provider: descriptor.id, model, effort })])
-    if (previous.harness !== 'eve_factory' || !rows.length) throw new ComputerError(409, 'threadProfileMismatch')
-    return
-  }
+function checkComputerThread(previous: TaskThreadRun, scope: Scope, body: z.infer<typeof inputSchema>) {
   if (previous.cloud?.botId !== scope.botId || previous.cloud.workspaceId !== scope.workspaceId ||
     (body.harness && body.harness !== previous.harness) ||
     (body.profileId && body.profileId !== previous.runModel?.agentProfile?.profileId))
     throw new ComputerError(409, 'threadProfileMismatch')
+}
+
+/** A fresh computer request cannot take over a pending Bot dispatch, a
+ * schedule, or a gated Factory attempt by omitting its source event. */
+async function initialComputerWorker(scope: Scope, body: z.infer<typeof inputSchema>) {
+  const pending = await pendingComputerDispatch(pool, scope, body.issueId)
+  if (!pending || pending.active) throw new FactoryError('factoryTransition')
+  const source = pending.payload
+  const destination = taskDestinationSchema.safeParse(source?.taskDestination).data
+  if (source && (pending.botId !== scope.botId || (Object.hasOwn(source, 'taskDestination')
+    && (destination?.kind !== 'cloud' || destination.provider)))) throw new ComputerError(409, 'taskDestinationMismatch')
+  if (source && (!pending.ready || Object.hasOwn(source, 'taskCommand') || Object.hasOwn(source, 'schedule'))) throw new FactoryError('factorySourceMismatch')
+  const profileId = agentProfileReferenceSchema.safeParse(source?.profileId).data
+  if (source && Object.hasOwn(source, 'profileId') && !profileId) throw new ComputerError(409, 'agentProfilePinConflict')
+  const { initialTaskWorker } = await import('@/lib/coordinator/task-worker')
+  const worker = await initialTaskWorker(pool, scope, { ...body, profileId })
+  if (body.profileId && worker.profileId !== body.profileId) throw new ComputerError(409, 'agentProfilePinConflict')
+  return worker
 }
 
 async function computerRunErrorResponse(error: unknown): Promise<Response> {

@@ -171,8 +171,10 @@ test('real Factory admission preserves host scope, policy and transaction owners
       if (options.policyCeiling) {
         // A frozen ceiling (provider fallback / Factory check) is the one
         // stricter-than-live policy that survives the workspace-only model.
-        await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{policyCeiling}',$2::jsonb) WHERE id=$1`,
-          [admitted.runId, JSON.stringify(options.policyCeiling)])
+        const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
+        const frozen = { ...before.agentDefinition, policyCeiling: options.policyCeiling }
+        await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2::jsonb WHERE id=$1`,
+          [admitted.runId, JSON.stringify({ ...frozen, definitionDigest: workerDefinitionDigest(frozen) })])
       }
       return { f, admitted, deviceB, agentB, now, before }
     }

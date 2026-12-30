@@ -275,9 +275,11 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     const github = !githubWriteBlocked && target.repoPath.startsWith('v2/github.com/')
     const push = !github ? null : await (await import('./cloud-push')).admitCloudPush(client, { userId: actor.userId, issueId: input.issueId, agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, baseBranch: effectiveBaseBranch, workspaceId: actor.workspaceId, now: new Date() })
     const agentDefinition = push ? { ...frozen, repositoryAdmission: push.admission } : frozen
+    const threadSource = input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior
+    const relation = threadSource?.threadRelation
     const threadId = await admitWorkThread(tx, {
       workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
-      environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior,
+      environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
       threadIntake: !input.spawnThread && factoryContext?.factoryExecution?.entrypoint === 'thread',
     })
     const traceContext = captureTraceContext({ runId, threadId, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
@@ -289,7 +291,8 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
       agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, botId: runBotId,
       continuesRunId: factoryContext?.previousRunId, parentRunId: input.forkParentRunId,
       ...(input.retry && prior ? { ...retryFields(prior, input.retry.attempt), updatedAt: input.retry.updatedAt }
-        : { threadRelation: input.forkParentRunId || (factoryContext?.previousRunId && prior?.threadRelation === 'fork') ? 'fork' : null }),
+        : { threadRelation: input.forkParentRunId ? 'fork'
+          : relation === 'side' || relation === 'fork' ? relation : null }),
       status: 'queued', kind: 'implement', baseBranch: effectiveBaseBranch, prompt, promptTaskStart: 0, promptTaskLength,
       agentDefinition, dispatchFingerprint: digest ? selectionFingerprint : null, origin: entry.origin, originRef: entry.originRef ?? null,
     })

@@ -70,10 +70,11 @@ async function selectedRunModel(pool: Pool, scope: RunModelScope, agentId: strin
  * this harness. A subscription entry is bound to the Agent so the run uses that account.
  */
 export async function chooseCloudRunModel(pool: Pool, scope: RunModelScope, agentId: string, harness: OrderHarness,
-  asked?: string, purpose: import('../cloud-template-models').CloudModelPurpose = 'desktop', exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort, effort?: ModelRoutingEffort): Promise<RunModelChoice> {
+  asked?: string, purpose: import('../cloud-template-models').CloudModelPurpose = 'desktop', exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort, effort?: ModelRoutingEffort,
+  skipCatalogueRefresh = false): Promise<RunModelChoice> {
   const { resolveModelDispatch } = await import('@/lib/model-dispatch')
   const target = await resolveModelDispatch(pool, scope, asked ? { harness, model: asked } : null, 'cloud', undefined, {
-    cloudPurpose: purpose, harness, exactEntry, frozenEffort, requestedModel: asked && effort ? { id: asked, effort } : undefined,
+    cloudPurpose: purpose, harness, exactEntry, frozenEffort, skipCatalogueRefresh, requestedModel: asked && effort ? { id: asked, effort } : undefined,
   })
   if (target.kind !== 'cloud') return { error: 'machineUnavailable', ...(target.kind === 'none' ? { reason: target.reason } : {}) }
   return selectedRunModel(pool, scope, agentId, target, Boolean(asked), frozenEffort, effort)
@@ -84,10 +85,11 @@ export async function chooseCloudRunModel(pool: Pool, scope: RunModelScope, agen
  * A local run is frozen with its model like a cloud one; it is no longer left to the CLI to choose.
  */
 export async function chooseLocalRunModel(pool: Pool, scope: RunModelScope, agent: { id: string; deviceId: string; harness: OrderHarness },
-  asked?: string, exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort, effort?: ModelRoutingEffort): Promise<RunModelChoice> {
+  asked?: string, exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort, effort?: ModelRoutingEffort,
+  skipCatalogueRefresh = false): Promise<RunModelChoice> {
   const { resolveModelDispatch } = await import('@/lib/model-dispatch')
   const target = await resolveModelDispatch(pool, scope, asked ? { harness: agent.harness, model: asked } : null, 'local', agent.deviceId, {
-    harness: agent.harness, agentId: agent.id, exactEntry, frozenEffort, bindSubscription: false,
+    harness: agent.harness, agentId: agent.id, exactEntry, frozenEffort, skipCatalogueRefresh, bindSubscription: false,
     requestedModel: asked && effort ? { id: asked, effort } : undefined,
   })
   if (target.kind !== 'device' || target.agentId !== agent.id) return { error: 'machineUnavailable', ...(target.kind === 'none' ? { reason: target.reason } : {}) }

@@ -80,8 +80,12 @@ export function turnStatus(run: TurnSignals, { stopReason, question, outcome }: 
 /** A native worker started by the Foreman visits implementation even
  * while waiting for input or when it returns a text answer. */
 export function publicThreadTurn(run: CurrentTurn, evidence: ThreadTurnEvidence): ThreadFactoryFlow {
+  return projectThreadTurn({ ...run, finished: Boolean(run.finishedAt), stopRequested: Boolean(run.stopRequestedAt) }, evidence)
+}
+
+export function projectThreadTurn(run: TurnSignals & Partial<Pick<CurrentTurn,'createdAt'|'finishedAt'>>, evidence: ThreadTurnEvidence): ThreadFactoryFlow {
   const outcome = evidence.outcome === 'answer' || evidence.outcome === 'deliverable' ? evidence.outcome : undefined
-  const status = turnStatus({ ...run, finished: Boolean(run.finishedAt), stopRequested: Boolean(run.stopRequestedAt) }, evidence)
+  const status = turnStatus(run, evidence)
   const stage = evidence.delegated || status === 'passed' ? 'execute' : 'clarify'
   const flow = publicFactoryState(
     { stage, status, issueId: null, route: { factoryExecution: { entrypoint: 'thread' } } },

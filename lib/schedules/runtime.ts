@@ -80,11 +80,9 @@ export const automationSeams:AutomationSeams={
     const [{db},{recordPersonalSubmission},{createIssueFromRequest}]=await Promise.all([import('@/lib/db'),import('@/lib/coordinator-submission'),import('@/lib/coordinator/issue-create')])
     // An event-started run carries the event after the creator's request, marked as GitHub's data or the webhook's.
     const text=event?`${task.prompt}\n\n${event}`:task.prompt
-    // An existing thread: every run is a follow-up there, as the creator would type it. The occurrence is the request ID.
+    // A scheduled follow-up keeps its own origin and uses the occurrence as the request ID.
     if(thread)return continueThread(ownerId,workspaceId,thread,text,occurrenceId)
-    // 追加到同一个任务: after the first run made the task, a run is a follow-up in that task's thread, as the creator
-    // would type it there. The occurrence ID is the request ID, so a retried run sends it once. The task is the one the
-    // current creator's first run made: after 接手 the new creator's next run makes theirs.
+    // 追加到同一个任务 follows the current creator's first task. After 接手 the next run creates one for the new creator.
     if(single){
       const standing=(await pool.query<{id:string}>(`SELECT result->>'id' id FROM schedule_occurrences WHERE schedule_id=$1 AND id<>$2 AND status='succeeded' AND result ? 'eventId' AND result->>'requestedBy'=$3 ORDER BY created_at LIMIT 1`,[scheduleId,occurrenceId,ownerId])).rows[0]
       if(standing){
@@ -180,13 +178,13 @@ function runSettings(run:DispatchRun|undefined):TaskRunSettings|undefined{
 }
 /** One run sent to an existing thread: its latest run continues it. A thread that is gone stops the automation. */
 async function continueThread(ownerId:string,workspaceId:string,threadId:string,text:string,occurrenceId:string){
-  const [{sendThreadMessage},{ActionFailureError}]=await Promise.all([import('@/lib/thread-continue'),import('@/lib/action-error')])
+  const [{sendScheduledThreadMessage},{ActionFailureError}]=await Promise.all([import('@/lib/thread-continue'),import('@/lib/action-error')])
   const {rows:[row]}=await pool.query<{issueId:string;title:string;status:string;identifier:string|null}>(`SELECT i.id "issueId",i.title,i.status,r.identifier FROM agent_runs a
     JOIN issues i ON i.id=a."issueId" LEFT JOIN task_creation_receipts r ON r."taskId"=i.id AND r."userId"=$2
     WHERE a.id=$1 AND a."userId"=$2 AND a."workspaceId"=$3`,[threadId,ownerId,workspaceId])
   if(!row)throw new ScheduleError('scheduleThreadUnavailable',403)
   try{
-    const sent=await sendThreadMessage(ownerId,threadId,text,'user',occurrenceId)
+    const sent=await sendScheduledThreadMessage(ownerId,threadId,text,occurrenceId)
     return {id:row.issueId,title:row.title,status:row.status,identifier:row.identifier,runId:sent.runId,continued:true as const}
   }catch(error){
     if(error instanceof ActionFailureError&&['workspaceAccessDenied','issueNotFound','runNotFound'].includes(error.code))throw new ScheduleError('scheduleThreadUnavailable',403,{cause:error})

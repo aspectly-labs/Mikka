@@ -1,19 +1,65 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { blueprintDigest, CORE_FACTORY_BLUEPRINT, type FactoryBlueprint } from './blueprint-spec'
-import { resolveBlueprintIntake } from './blueprint-engine'
+import { evaluateBlueprintNextStage, resolveBlueprintIntake } from './blueprint-engine'
 import { blueprintWorker } from './blueprint-authority'
 import { FactoryError, FACTORY_OUTCOMES } from './contract'
 
-const facts = z.object({outcome:z.enum(FACTORY_OUTCOMES),needsSpec:z.boolean()})
+// Server-only predecessor binding. An owner reply is evaluated in the context
+// of the work it addresses. No client or model can supply one of these fields.
+const continuation = z.object({
+  taskId:z.uuid(), attemptId:z.uuid(), runId:z.uuid(), stage:z.enum(['spec','execute','review']),
+  outcome:z.enum(FACTORY_OUTCOMES).optional(), revision:z.number().int(), candidateId:z.uuid().nullable(),
+  accepted:z.boolean(), currentStage:z.string(), currentAttemptId:z.uuid(), issueId:z.uuid().nullable(), status:z.string(),
+  path:z.object({digest:z.string(),transitionIds:z.array(z.string()),resumedVia:z.string().optional()}),
+})
+const facts = z.object({outcome:z.enum(FACTORY_OUTCOMES),needsSpec:z.boolean(), continuation:continuation.optional()})
 export type DelegationFacts=z.infer<typeof facts>
 
 export function foremanDelegation(input:DelegationFacts,definition:FactoryBlueprint=CORE_FACTORY_BLUEPRINT) {
-  const request=facts.parse(input)
-  const decision=resolveBlueprintIntake(definition,request)
-  const path={digest:blueprintDigest(definition),transitionIds:decision.transitionIds}
+  const parsed = facts.safeParse(input)
+  if (!parsed.success) throw new FactoryError('factoryTransition')
+  const request = parsed.data
+  // Preserve the issue's authorized result kind, including detect, answer
+  // or a deliverable. A follow-up cannot turn one of those into a PR.
+  if (request.continuation?.issueId) {
+    if (!request.continuation.outcome) throw new FactoryError('factoryTransition')
+    request.outcome = request.continuation.outcome
+  }
+  const decision = request.continuation
+    ? followUpDecision(request.continuation, request.outcome, definition)
+    : resolveBlueprintIntake(definition, request)
+  const path = {digest:blueprintDigest(definition), transitionIds:decision.transitionIds,
+    ...('resumedVia' in decision && typeof decision.resumedVia === 'string' ? {resumedVia:decision.resumedVia} : {})}
   const {stage,workerId}=blueprintWorker(decision.stage,path,definition)
   return {...path,stage,workerId,...request}
+}
+
+function followUpDecision(prior: z.infer<typeof continuation>, outcome: DelegationFacts['outcome'], definition: FactoryBlueprint) {
+  if (prior.status === 'revoked') throw new FactoryError('factoryTransition')
+  // Stop ends the current worker. Only a newly admitted owner request can
+  // enter the blueprint again. No queue or retry inherits that grant.
+  if (prior.status === 'cancelled') {
+    if (prior.issueId) throw new FactoryError('factoryTransition')
+    return resolveBlueprintIntake(definition,{outcome,needsSpec:false})
+  }
+  const source = blueprintWorker(prior.stage, prior.path, definition)
+  if (!prior.issueId || (prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId)) {
+    if (source.stage !== 'execute') throw new FactoryError('factoryTransition')
+    return { stage:source.stage, transitionIds:[] as string[], resumedVia:source.via }
+  }
+  if (prior.currentStage === 'approval' && prior.status === 'passed' && prior.accepted && prior.candidateId) {
+    // A new owner instruction after an accepted delivery opens a fresh
+    // request on the same task. The previous candidate remains immutable.
+    return resolveBlueprintIntake(definition,{outcome,needsSpec:false})
+  }
+  if ((prior.currentStage === 'approval' || prior.currentStage === 'review') &&
+      prior.status !== 'passed') {
+    const path = evaluateBlueprintNextStage(definition,{ currentInternalStage:prior.currentStage, outcome, repair:true })
+    if (path.nextInternalStage === 'execute') return {stage:path.nextInternalStage,transitionIds:path.transitionIds}
+  }
+  // A plan, publication or obsolete worker cannot be implicitly approved.
+  throw new FactoryError('factoryTransition')
 }
 
 export type Delegation=ReturnType<typeof foremanDelegation>

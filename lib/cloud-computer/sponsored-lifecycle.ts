@@ -2,7 +2,7 @@ import 'server-only'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
-import { authorizeBlueprintWorker } from '../factory/blueprint-authority'
+import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
@@ -39,6 +39,7 @@ const drainStream = (stream: ReadableStream<Uint8Array>) =>
   void stream.pipeTo(new WritableStream({ write() {} })).catch(() => {})
 
 type Handoff = {
+  blueprint: BlueprintGrant
   /** The size the machine is billed at (decision 2026-11-15-1900): the run's own, else Mikka's default. */
   size: MachineSize
   deviceId: string
@@ -81,7 +82,8 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
     ])
   ).rows[0]
   if (!parent?.issueId) throw unavailable()
-  if (!await authorizeBlueprintWorker(tx, { ...actor, runId })) throw unavailable()
+  const blueprint = await authorizeBlueprintWorker(tx, { ...actor, runId })
+  if (!blueprint) throw unavailable()
   // The established answer/recovery receipt locks the Factory task before the
   // Run or machine. A Run's claimed native session ID alone cannot authorize a wake.
   const wakingQuestion = Boolean(parent.questionContinuation?.requireSessionResume && parent.status === 'queued' && !parent.startedAt)
@@ -141,7 +143,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
   )
   await tx.query(`UPDATE device_tokens SET "expiresAt"=clock_timestamp()+interval '15 minutes' WHERE id=$1`, [tokenId])
   return {
-    size, deviceId, operationId, leaseId, registrationAt: issued.now, tokenHash, portableSource,
+    blueprint, size, deviceId, operationId, leaseId, registrationAt: issued.now, tokenHash, portableSource,
     bootstrap: JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: origin.toString() }),
   }
 }
@@ -200,7 +202,7 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     if (handoff.portableSource?.required && !archive)
       throw new TaskWorkspaceArchiveUnavailable()
     try {
-      const { connection, instanceId, portableWorkspace } = await openOwnedCloudflareTaskMachine(pool, actor, runId, archive ?? undefined, archiveSignal)
+      const { connection, instanceId, portableWorkspace } = await openOwnedCloudflareTaskMachine(pool, actor, runId, archive ?? undefined, archiveSignal, handoff.blueprint)
       await recordSponsoredTaskAllocation(pool, actor, runId, handoff, instanceId, portableWorkspace)
       const signal = AbortSignal.timeout(60_000)
       const proc = await connection.spawn({ command: fixedWorker, workingDirectory: '/workspace', env: {}, stdin: true })

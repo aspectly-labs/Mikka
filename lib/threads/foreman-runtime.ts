@@ -1,4 +1,5 @@
 import 'server-only'
+import { FactoryError } from '../factory/contract'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { pool } from '../db'
@@ -10,6 +11,11 @@ import { threadReadChanged } from '../live/lists'
 import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
 import { requireTaskWorkspace } from '../task-workspace'
+import { copyThreadOrganization } from '../tenant-data/work-thread-state'
+import { failRemainingReplies } from '../tenant-data/standalone-replies'
+import { previousWorkerReport } from '../tenant-data/foreman-work'
+import { maskFactoryNote } from '../factory/note-mask'
+import { runSecretMasker } from '../secrets/runtime'
 import { foremanSettings } from './foreman-input'
 import { admitChildThread, projectHomeResult } from './foreman-home'
 import { enqueueForemanWork, type WorkerRequest } from './foreman-work'
@@ -21,6 +27,7 @@ type Turn = WorkerRequest & {
   execution_device_id: string | null
   lease_token_id: string | null
   lease_valid: boolean
+  previous_run_id: string | null
   outcome: string | null
   active: boolean
   stop_requested_at: Date | null
@@ -28,7 +35,7 @@ type Turn = WorkerRequest & {
 
 async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput, lock = false): Promise<Turn> {
   const { ownerId, workspaceId, botId, threadId, attemptId } = input
-  const { rows: [row] } = await client.query<Turn>(`SELECT f.*,f.lease_until > clock_timestamp() AS lease_valid,
+  const { rows: [row] } = await client.query<Turn>(`SELECT f.*,a.output#>>'{continuation,runId}' AS previous_run_id,f.lease_until > clock_timestamp() AS lease_valid,
       ft."attemptId"=a.id AND a."runId" IS NULL AND a.stage='clarify' AS active
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
       AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
@@ -45,11 +52,19 @@ async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput
   return row
 }
 
+export async function previousWorkForEve(client: Pick<PoolClient,'query'>, input:ThreadForemanInput) {
+  const report = await previousWorkerReport(client,input)
+  if (!report) return {}
+  const {runId,stage,status,summary}=report
+  const masked = maskFactoryNote(summary,await runSecretMasker(runId))
+  return {previousWork:{stage,status,summary:masked.slice(0,6_000)}}
+}
+
 export async function readForemanTurn(input: ThreadForemanInput) {
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   const row = await turn(pool, input)
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
-  return { message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
+  return { ...await previousWorkForEve(pool,input), message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
 }
 
 export async function bindForemanSession(input: ThreadForemanInput, sessionId: string) {
@@ -96,15 +111,18 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   const work = decision && row.home_event_id
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input
   const worker = decision ? await enqueueForemanWork(client, work, row, result.text,decision) : null
-  if (worker) {
-    await client.query(`UPDATE agent_runs r SET "conversationPinnedAt"=t.pinned_at,
-        "conversationArchivedAt"=t.hidden_at,"conversationRestoredAt"=t.restored_at
-      FROM threads t WHERE t.id=$1 AND r.thread_id=t.id AND r.id=$2
-        AND r."continuesRunId" IS NULL AND r."retryOf" IS NULL`, [work.threadId, worker.runId])
-  }
+  if (worker) await client.query(...copyThreadOrganization(work, worker.runId))
   const response = kind === 'answer' || kind === 'question' ? result.text : null
   await client.query(`UPDATE factory_thread_turns SET outcome=$2,response=$3,worker_run_id=$4,failure_code=$5,finished_at=clock_timestamp()
     WHERE attempt_id=$1`, [input.attemptId,kind,response,worker?.runId ?? null,kind === 'failed' ? failureCode ?? 'coordinatorUnavailable' : null])
+  // The queue may have acknowledged receipt before asynchronous device
+  // dispatch. Record the worker once it actually exists, on this claim only.
+  await client.query(`UPDATE thread_queued_messages q SET status='sent',"sentRunId"=$4
+    WHERE q.id=$1 AND q."userId"=$2 AND q."workspaceId"=$3 AND q."claimMode"='afterRun'
+      AND q.status IN ('delivering','sent') AND q."sentRunId" IS NULL AND q."systemEvent" IS NULL
+      AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a.id=$5
+        AND a.output#>>'{continuation,runId}'=q."claimRunId"::text)`,
+    [row.request_id,input.ownerId,input.workspaceId,worker?.runId ?? null,input.attemptId])
   if (row.home_event_id && worker) {
     await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
         request_id,request_hash,message,settings,runtime,execution_device_id,outcome,worker_run_id,created_at,finished_at)
@@ -116,24 +134,33 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     kind==='cancelled'?{kind,text:''}:result, worker?.runId, failureCode)
   await client.query('UPDATE threads SET updated_at=clock_timestamp() WHERE id=$1', [input.threadId])
   await threadReadChanged(client, input.ownerId, input.workspaceId)
+  if (row.previous_run_id) {
+    const runId = row.previous_run_id
+    if (kind === 'failed' || kind === 'cancelled') await failRemainingReplies(client, input)
+    // Answers have no new worker whose completion would drain the queue.
+    // A question, on the other hand, must wait for the owner's own reply.
+    if (kind === 'answer') return {
+      wake: async () => (await import('../run-completion-effects')).wakeThreadDelivery(input.ownerId, runId),
+    }
+  }
   return worker
 }
 
 export async function finishForemanTurn(input: ThreadForemanInput, sessionId: string, result: ThreadForemanResult,
   device?: Exclude<Authority, 'stop'>) {
   if (!sessionId) throw new ActionFailureError('validationGeneric')
-  const worker = await withProjectResourceLease(input.ownerId, input.workspaceId, async () => {
+  const committed = await withProjectResourceLease(input.ownerId, input.workspaceId, async () => {
     if (result.kind !== 'execution') return writeTransaction(pool, client => settle(client, input, sessionId, result, device))
     try {
       return await withFactoryTransaction(pool, client => settle(client, input, sessionId, result, device))
     } catch (error) {
       // Dispatch, including the issue and its repository claim, rolled back.
       // Persist the failure only against this exact still-current attempt.
-      if (!(error instanceof ActionFailureError)) throw error
-      return writeTransaction(pool, client => settle(client, input, sessionId, { kind: 'failed', text: '' },device,error.code))
+      if (!(error instanceof ActionFailureError) && !(error instanceof FactoryError)) throw error
+      return writeTransaction(pool, client => settle(client, input, sessionId, { kind: 'failed', text: '' },device,error instanceof FactoryError ? 'threadCannotContinue' : error.code))
     }
   })
-  if (worker) await worker.wake()
+  if (committed) await committed.wake()
 }
 
 export async function failUnopenedForeman(input: ThreadForemanInput) {

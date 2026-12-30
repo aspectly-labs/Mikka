@@ -1,6 +1,8 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import type { BlueprintGrant } from '../factory/blueprint-authority'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { portableTaskWorkspaceReceiptSchema } from '@mikka/protocol/device'
 import { openVerifiedWorkspaceArchive, type loadTaskWorkspaceArchive } from '../cloud-computer/task-workspace-archive-store'
@@ -98,12 +100,14 @@ const binding: TaskWorkspaceBinding = {
 type Archive = NonNullable<Awaited<ReturnType<typeof loadTaskWorkspaceArchive>>>
 
 export async function openOwnedCloudflareTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string,
-  archive?: Archive, signal = AbortSignal.timeout(120_000),
+  archive?: Archive, signal = AbortSignal.timeout(120_000), reserved?: BlueprintGrant,
 ) {
-  return withSponsoredTaskGrant(pool, actor, runId, async initial => {
+  return withSponsoredTaskGrant(pool, actor, runId, async (initial, assignment) => {
+    if (reserved && !isDeepStrictEqual(reserved, assignment)) throw Error('Task machine lease changed')
     const authorized = <T>(operation: (grant: TaskMachineGrant) => Promise<T>) =>
-      withSponsoredTaskGrant(pool, actor, runId, grant => {
-        if (grant.operationId !== initial.operationId) throw Error('Task machine lease changed')
+      withSponsoredTaskGrant(pool, actor, runId, (grant, current) => {
+        if (grant.operationId !== initial.operationId || !isDeepStrictEqual(assignment, current))
+          throw Error('Task machine lease changed')
         return operation(grant)
       })
     const portable = archive ? portableTaskWorkspaceReceiptSchema.parse({ size: archive.manifest.size, sha256: archive.manifest.sha256, headSha: archive.manifest.headSha }) : undefined

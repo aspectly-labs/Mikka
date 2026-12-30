@@ -24,6 +24,7 @@ import { recordCoordinatorEvent } from './coordinator-event-store'
 import { runFinishedEvent } from './coordinator-events'
 import { defaultAgentCopy } from './agent-copy'
 import { profileFixedModel, profileHarness } from './factory/agent-profile-definition'
+import { authorizeBlueprintWorker, authorizeProviderRecovery } from './factory/blueprint-authority'
 import { ActionFailureError } from './action-error'
 import { ComputerError } from './computer/store'
 import { runChanged } from './live/panels'
@@ -236,8 +237,11 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
       if (!retired) {
         const { rows: tasks } = await client.query(`SELECT t.status,t."sourceEventId" AS "requestEpoch",a.output->>'requestEpoch' AS epoch,t."attemptId",a.id FROM factory_attempts a
           JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [source.id, source.userId])
-        retired = tasks.some(task => task.status !== 'running' || (task.epoch && task.requestEpoch !== task.epoch) || task.attemptId !== task.id)
+        retired = tasks.length !== 1 || tasks.some(task => task.status !== 'running' || task.requestEpoch !== task.epoch || task.attemptId !== task.id)
       }
+      if (!retired && target) retired = !await authorizeProviderRecovery(client, {
+        userId: source.userId, workspaceId: target.workspaceId, runId: source.id,
+      })
       // Settle cancelled or replaced attempts silently. They need no setup card.
       if (retired) receipt = { ...prior, state: 'stopped' }
       return withDatabaseClient(client, async () => {
@@ -251,8 +255,11 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
         await runListChanged(client, source.id)
         await runChanged(client, source.id)
         if (retired) return null
-        if (receipt.state === 'switched' && receipt.retryRunId)
-          await (await import('./factory/store')).adoptProviderContinuation(client, source.userId, source.id, receipt.retryRunId)
+        if (continuation) {
+          const adopted = await (await import('./factory/store')).adoptProviderContinuation(client, source.userId, source.id, continuation.runId)
+          if (adopted !== 1 || !await authorizeBlueprintWorker(client, { userId: source.userId, workspaceId: continuation.workspaceId,
+            runId: continuation.runId, deviceId: continuation.deviceId })) throw new ActionFailureError('runInvalid')
+        }
         const event = receipt.state === 'switched' ? {
           userId: source.userId, botId: source.botId, issueId: source.issueId, runId: source.id, kind: 'run_report' as const,
           dedupeKey: `model_fallback:${source.id}`, payload: { source: 'model_fallback', fallback: receipt.fallback,
@@ -273,7 +280,8 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
 async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbackRecord): Promise<Continuation | null> {
   const [next] = receipt.retryRunId ? await ownedRun(pool, source.userId, receipt.retryRunId) : []
   if (!source.workspaceId || !next?.deviceId || next.workspaceId !== source.workspaceId || next.stopRequestedAt ||
-    next.status !== 'queued' || !await providerContinuationLaunchMatches(pool, source, next)) return null
+    next.status !== 'queued' || !await providerContinuationLaunchMatches(pool, source, next) ||
+    !await authorizeBlueprintWorker(pool, { userId: source.userId, workspaceId: source.workspaceId, runId: next.id, deviceId: next.deviceId })) return null
   await assertRunProjectResources(pool, next)
   return { runId: next.id, previousRunId: source.id, deviceId: next.deviceId, workspaceId: source.workspaceId }
 }
@@ -365,13 +373,11 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     return settle(pool, source, unavailableRecord({ ...initial, attempted: [...attempted] }, 'blocked', reasons))
   }
   if (source.questionContinuation || profileFixedModel(source.agentDefinition.agentProfile) !== undefined) return blocked()
+  if (!await authorizeProviderRecovery(pool, { userId, workspaceId: scope.workspaceId, runId: source.id })) return blocked()
   const { rows: [origin] } = await pool.query<{ kind: string; repoPath: string | null; remoteUrl: string | null }>(`SELECT d.kind,repo."repoPath",repo."remoteUrl" FROM devices d
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
   if (!origin) return blocked()
   const location = origin.kind === 'cloud' && !source.agentDefinition.allowLocalRecovery ? 'cloud' : source.agentDefinition.modelDispatch.location
-  const unsupportedStage = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
-    WHERE t."userId"=$1 AND a."runId"=$2 AND (t.stage NOT IN ('spec','execute','review') OR a.stage<>t.stage)`, [userId, source.id])).rowCount !== 0
-  if (unsupportedStage) return blocked()
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
@@ -414,7 +420,8 @@ export async function launchProviderContinuation(userId: string, continuation: C
   const [source] = await ownedRun(pool, userId, continuation.previousRunId)
   const [next] = await ownedRun(pool, userId, continuation.runId)
   if (!source || !next || next.workspaceId !== continuation.workspaceId || next.status !== 'queued' || next.stopRequestedAt ||
-    next.deviceId !== continuation.deviceId || !await providerContinuationLaunchMatches(pool, source, next)) return
+    next.deviceId !== continuation.deviceId || !await providerContinuationLaunchMatches(pool, source, next) ||
+    !await authorizeBlueprintWorker(pool, { userId, workspaceId: continuation.workspaceId, runId: next.id, deviceId: continuation.deviceId })) return
   try {
     await withRunProjectResources(pool, next, async () => {
       const runtime = next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind

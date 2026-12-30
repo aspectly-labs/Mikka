@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+import { deviceForemanResponses } from '@mikka/protocol/device'
 import { createHash } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -115,8 +117,65 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
       eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.threadId, thread.id),
     ))
     await admitDirectTurn(client, runId, userId, workspaceId, attemptId)
+    const modelName = 'test-foreman'
+    await client.query(`INSERT INTO device_foremen (device_id,owner_id,model,models)
+      VALUES ($1,$2,$3,ARRAY[$3::text]) ON CONFLICT (device_id) DO UPDATE SET seen_at=clock_timestamp()`,
+    [machine.deviceId,userId,modelName])
+    const settings = {machine:{kind:'device',deviceId:machine.deviceId}, repositoryKey,
+      foremanModel:{id:'device:'+machine.deviceId+':'+modelName}}
+    await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
+      request_id,request_hash,message,settings,runtime,execution_device_id,outcome,worker_run_id,created_at,finished_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'execution',$13,clock_timestamp(),clock_timestamp())`,
+    [attemptId,thread.id,userId,workspaceId,params.botId,params.environmentId,requestId,fingerprint,message,settings,
+      {harness:'ai_sdk',model:modelName},machine.deviceId,runId])
     return { threadId: thread.id, runId, duplicate: false as const }
   }))
   if (!result.duplicate) await wakeThreadExecution(userId, workspaceId, result.runId, machine.deviceId)
   return { threadId: result.threadId, duplicate: result.duplicate }
+}
+
+/** Exercise the same reply, admission, claim and dispatch paths as a paired
+ * daemon. The only simulated step is the local model's structured response. */
+export async function pairForeman(ownerId:string,deviceId:string) {
+  const {relayForeman}=await import('../../lib/threads/device-relay')
+  const configured=await relayForeman({ownerId,deviceId,tokenId:crypto.randomUUID()},{action:'configure',model:'test-foreman'})
+  assert.deepEqual(configured,{configured:true})
+}
+
+export async function resumeNativeWorker(ownerId:string, runId:string, text:string, requestId:string=crypto.randomUUID(),
+  workerModel?:import('../../lib/thread-model-choice').ThreadModelChoice) {
+  const {replyFactoryThread}=await import('../../lib/threads/foreman-intake')
+  const {rows:[source]}=await drizzle(pool).execute<{thread_id:string;workspaceId:string;deviceId:string;attempt_id:string|null}>(sql`SELECT r.thread_id,r."workspaceId",r."deviceId",f.attempt_id
+    FROM ${agentRuns} r LEFT JOIN factory_thread_turns f ON f.thread_id=r.thread_id AND f.owner_id=r."userId"
+      AND f.workspace_id=r."workspaceId" AND f.bot_id=r."botId"
+      AND f.created_at<COALESCE((SELECT submitted.created_at FROM factory_thread_turns submitted
+        WHERE submitted.owner_id=f.owner_id AND submitted.request_id=${requestId}), 'infinity')
+    WHERE r.id=${runId} AND r."userId"=${ownerId} ORDER BY f.created_at DESC LIMIT 1`)
+  assert.ok(source)
+  const {workspaceId,thread_id:threadId,deviceId,attempt_id:expectedTurnId}=source
+  await pairForeman(ownerId,deviceId)
+  const receipt = await replyFactoryThread({ownerId,workspaceId},{expectedOwnerId:ownerId,expectedWorkspaceId:workspaceId,
+    threadId,expectedTurnId,expectedLatestRunId:runId,requestId,text,workerModel})
+  if (receipt.duplicate) {
+    const {rows:[known]}=await pool.query('SELECT worker_run_id FROM factory_thread_turns WHERE request_id=$1 AND owner_id=$2',[requestId,ownerId])
+    assert.ok(known?.worker_run_id)
+    return {runId:known.worker_run_id as string, continued:true}
+  }
+  return finishNativeDelegation(ownerId,threadId,deviceId,text)
+}
+
+export async function finishNativeDelegation(ownerId:string,threadId:string,deviceId:string,text:string) {
+  const {relayForeman}=await import('../../lib/threads/device-relay')
+  const actor={ownerId,deviceId,tokenId:crypto.randomUUID()}
+  const {job}=deviceForemanResponses.next.parse(await relayForeman(actor,{action:'next'}))
+  assert.ok(job)
+  assert.equal(job.threadId,threadId)
+  assert.equal(job.message,text)
+  const {attemptId,leaseId}=job
+  assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind:'execution',text}}),{accepted:true})
+  const {rows:[turn]}=await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',[attemptId])
+  if(turn.outcome==='failed') throw new ActionFailureError(turn.failure_code)
+  assert.equal(turn.outcome,'execution')
+  assert.ok(turn.worker_run_id)
+  return {runId:turn.worker_run_id as string,continued:true}
 }

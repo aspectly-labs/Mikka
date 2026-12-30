@@ -1,4 +1,5 @@
 import 'server-only'
+import type { BlueprintGrant } from './blueprint-authority'
 import { isDeepStrictEqual } from 'node:util'
 import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import { and, eq, sql } from 'drizzle-orm'
@@ -73,13 +74,12 @@ export async function refreshProfileQuota(pool: Pool, input: {
   await credentialStates(pool, scope, [entry], await profileQuotaCandidates(pool, scope, selection))
 }
 
-/** A host-supplied source is an exception only for the exact frozen role of an
- * already-started, owned native session. A JSON flag can never grant it. */
-export async function admitProfileSelection(query: Pool | PoolClient, input: {
-  ownerId: string; workspaceId: string; issueId: string; harness: string
-  selection?: AgentProfileSelection; sourceRunId?: string; model?: string; apiKeyId?: string; subscriptionBindingId?: string
-  factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
-}): Promise<string | undefined> {
+type ProfileBinding = {
+  ownerId: string; workspaceId: string; harness: string
+  selection?: AgentProfileSelection; model?: string; apiKeyId?: string; subscriptionBindingId?: string
+}
+
+async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBinding) {
   if (input.selection) {
     if ((input.selection.profileId === BUILTIN_AGENT_PROFILE_ID || input.selection.source === 'default') && (!isBuiltinAgentProfileSelection(input.selection) || input.selection.scope.ownerId !== input.ownerId || input.selection.scope.workspaceId !== input.workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
     const entry = input.selection.targetEntry
@@ -96,6 +96,16 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: {
       if (!bound.rowCount) throw new AgentProfileAdmissionError({ detail: 'binding_unavailable' })
     }
   }
+}
+
+/** A host-supplied source is an exception only for the exact frozen role of an
+ * already-started, owned native session. A JSON flag can never grant it. */
+export async function admitProfileSelection(query: Pool | PoolClient, input: {
+  ownerId: string; workspaceId: string; issueId: string; harness: string
+  selection?: AgentProfileSelection; sourceRunId?: string; model?: string; apiKeyId?: string; subscriptionBindingId?: string
+  factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
+}): Promise<string | undefined> {
+  await assertProfileBinding(query,input)
   if (input.selection && input.sourceRunId && input.factoryContext) {
     const watchdog = await watchdogProfileAdmission(query, { ...input, sourceRunId: input.sourceRunId }, input.factoryContext)
     if (watchdog === 'invalid' || (watchdog === 'none' && input.factoryContext.runId)) throw new AgentProfileAdmissionError({ detail: 'watchdog_receipt' })
@@ -154,11 +164,25 @@ export async function admitProfileSelection(query: Pool | PoolClient, input: {
  * native session keeps its admitted role; resource revocation is independently
  * checked by the existing execution-identity and credential gates. Reuse only
  * the run locked in this transaction. Other admission reads stay fresh. */
-export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof agentRuns.$inferSelect) {
+export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof agentRuns.$inferSelect, grant?:BlueprintGrant) {
   const definition = run.agentDefinition
   if (!definition?.agentProfile) return
   const workspaceId = definition.executionIdentity?.workspaceId
-  if (!workspaceId || !run.issueId) throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
+  if (!workspaceId || run.workspaceId !== workspaceId) throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
+  if (!run.issueId) {
+    // A thread's admitted execution is independently scoped to its active
+    // Factory attempt. It need not own a repository issue.
+    const selection = definition.agentProfile
+    if (!run.threadId || !run.botId || definition.executionIdentity?.botId !== run.botId ||
+        definition.factoryExecution?.entrypoint !== 'thread' || grant?.stage !== 'execute' ||
+        (selection.profileId !== BUILTIN_AGENT_PROFILE_ID && grant.workerId !== selection.profileId))
+      throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
+    const owner = {ownerId:run.userId,workspaceId}
+    await assertProfileBinding(query,{...owner,selection,harness:definition.harness,model:definition.model,
+      apiKeyId:definition.apiKey?.keyId,subscriptionBindingId:definition.subscription?.bindingId})
+    await assertThreadSelection(query, run, owner, selection)
+    return
+  }
   if ((definition.agentProfile.profileId === BUILTIN_AGENT_PROFILE_ID || definition.agentProfile.source === 'default') && (!isBuiltinAgentProfileSelection(definition.agentProfile) || definition.agentProfile.scope.ownerId !== run.userId || definition.agentProfile.scope.workspaceId !== workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
   const profile = {
     ownerId: run.userId, workspaceId, issueId: run.issueId, harness: definition.harness, model: definition.model,
@@ -197,4 +221,20 @@ export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof
     if (await providerContinuationLaunchMatches(query, providerSource, run)) return
   }
   await admitProfileSelection(query, { ...profile, sourceRunId: definition.profileOriginRunId })
+}
+
+// A native follow-up retains its admitted role only if the immediate source
+// really ran on this thread. The credential must still be available.
+async function assertThreadSelection(query:PoolClient,run:typeof agentRuns.$inferSelect,owner:{ownerId:string; workspaceId:string},selection:AgentProfileSelection) {
+  const previous = run.continuesRunId ?? run.retryOf
+  let resumed=false
+  if (previous && run.threadId && run.botId) {
+    const [prior]=await drizzle(query).select({definition:agentRuns.agentDefinition,started:agentRuns.startedAt,session:agentRuns.sessionId})
+      .from(agentRuns).where(and(eq(agentRuns.id,previous),eq(agentRuns.userId,owner.ownerId),
+        eq(agentRuns.workspaceId,owner.workspaceId),eq(agentRuns.threadId,run.threadId),eq(agentRuns.botId,run.botId),
+        sql`${agentRuns.issueId} IS NULL AND ${agentRuns.deletedAt} IS NULL`)).for('share')
+    resumed=!!prior?.started && !!prior.session && isDeepStrictEqual(prior.definition?.agentProfile,selection)
+  }
+  try { await (resumed ? assertProfileTarget : assertProfileSelection)(query,owner,selection) }
+  catch (cause) { throw new AgentProfileAdmissionError({detail:'current_profile',cause}) }
 }

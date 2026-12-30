@@ -1,6 +1,5 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../../db/schema'
@@ -11,7 +10,6 @@ import { FactoryError, type FactoryStage } from '../../factory/contract'
 import { authorizeBlueprintWorker, requirePendingBlueprintWorker } from '../../factory/blueprint-authority'
 import { resolveWorkerExecutionRoute, resolveWorkerForStage } from '../../factory/worker-contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
-import { queueFactoryTask } from '../../factory/task-dispatch'
 import { cloudTaskIdentity, cloudTaskTarget } from '../../computer/cloud-task-target'
 import { runPromptParts } from '../../run-prompt'
 import { tiptapToText } from '../../tiptap-text'
@@ -199,44 +197,6 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
 export const eveFactoryDispatchAdapters: FactoryDispatchAdapters = {
   configure: { ...defaultFactoryDispatchAdapters.configure },
   freeze: eveFactoryFreeze,
-}
-
-/**
- * Explicit provider intake: a task that selected a third-party provider is
- * routed `cloud.eve_factory`. Provider+model is the caller's only choice;
- * placement is fixed cloud, harness is fixed null, and `selection` records
- * the admitted identity on the task route for every later stage.
- */
-export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
-  issueId: string; botId: string; agentId: string; deviceRepoId: string; note?: string
-  key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
-  selection: ReturnType<typeof admitEveFactoryProvider>
-}) {
-  const { selection: { descriptor, model, effort }, ...taskInput } = input
-  if (!descriptor.workspaceWrite) eveFactoryRefusal('eveFactoryComputeUnavailable')
-  const eveFactory = { provider: descriptor.id, model, effort }
-  const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../../factory/transaction')
-  const tx = await pool.connect()
-  try {
-    await beginFactoryTransaction(tx)
-    const result = await queueFactoryTask(pool, userId, {
-      ...taskInput, selection: { ...eveFactory, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
-    }, {
-      client: tx,
-      prepareAttempt: async (client, task) => {
-        await client.query(`UPDATE factory_tasks SET route = COALESCE(route,'{}'::jsonb) || $2::jsonb WHERE id=$1`,
-          [task.id, JSON.stringify({ eveFactory })])
-      },
-    })
-    await commitFactoryTransaction(tx)
-    return { ...result, drive: () => driveEveFactoryStage(result.runId) }
-  } catch (error) {
-    await rollbackFactoryTransaction(tx)
-    throw error
-  } finally {
-    forgetFactoryTransaction(tx)
-    tx.release()
-  }
 }
 
 /** An unopened role session leaves the queued run stranded; mark it failed so

@@ -114,7 +114,7 @@ export const desktopActionSchemas = {
   'agents.clearThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.createThreadReplyVersion': s.createThreadReplyVersionInput,
   'agents.getThreadReplyVersions': threadTarget,
-  'agents.changeQueuedThreadReply': s.tuple(s.object({issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
+  'agents.changeQueuedThreadReply': s.tuple(s.object({expectedOwnerId:s.text(256),expectedWorkspaceId:s.uuid,issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
   'agents.getThreadModelMenu': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
   'agents.getThreadName': s.oneId,
   'agents.stopRun': s.oneId,

@@ -1,7 +1,7 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '../db/pool-transaction'
-import { authorizeBlueprintWorker } from '../factory/blueprint-authority'
+import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import type { TaskMachineGrant } from '@/lib/eve/cloudflare-task-connection'
@@ -186,7 +186,7 @@ export async function withSponsoredTaskGrant<T>(
   pool: Pool,
   actor: TaskMachineActor,
   runId: string,
-  work: (g: TaskMachineGrant) => Promise<T>,
+  work: (g: TaskMachineGrant, blueprint: BlueprintGrant) => Promise<T>,
 ) {
   const first = await readSponsoredTaskGrant(pool, actor, runId)
   const { withRunProjectResources } = await import('@/lib/project-resources/run-lease')
@@ -194,10 +194,11 @@ export async function withSponsoredTaskGrant<T>(
   return withRunProjectResources(pool, first.run, () => withPoolTransaction(pool, async tx => {
     // Every open and process command, including resumed Eve sessions, obtains
     // a fresh grant. releaseGrant intentionally remains available after stop.
-    if (!await authorizeBlueprintWorker(tx, { ...actor, runId })) throw denied()
+    const blueprint = await authorizeBlueprintWorker(tx, { ...actor, runId })
+    if (!blueprint) throw denied()
     const current = await readSponsoredTaskGrant(tx, actor, runId, true)
     if (current.grant.operationId !== first.grant.operationId) throw denied()
     await revalidateExecutionIdentity(tx, current.run)
-    return work(current.grant)
+    return work(current.grant, blueprint)
   }))
 }

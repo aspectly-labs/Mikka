@@ -18,7 +18,7 @@ import { FactoryError } from './contract'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import { assertRecoveredCheck } from './check-start-recovery'
 import { withDatabaseClient } from '@/lib/db'
-import { agentRuns, deviceRepos, devices, factoryAttempts } from '../db/schema'
+import { agentRuns, deviceRepos, devices, factoryAttempts, factoryCandidates, threads } from '../db/schema'
 import { pgStatement } from '../tenant-data/pg-statement'
 import { runOriginEntrySchema } from '../run-origin'
 import { executionRouteForRun } from './execution-route'
@@ -43,6 +43,19 @@ export const factoryAutomaticRuntime = {
 }
 
 /** The host, rather than a model tool call, queues every independent stage. */
+async function assignedImplementer(tx: PoolClient, scope: {
+  ownerId: string; workspaceId: string; botId: string; issueId: string | null
+},sourceEventId: string | null) {
+  const { readBotTaskRequest } = await import('../tenant-data/bot-ownership')
+  const { agentProfileReferenceSchema } = await import('./agent-profile-reference')
+  const prefs = await (await import('../bot-settings-store')).readOwnedBotSettings(tx,scope,scope.botId)
+  const event = sourceEventId ? await readBotTaskRequest(tx,scope,sourceEventId) : undefined
+  const explicit = event?.activeBot && !event.system && (!event.issueId || event.issueId===scope.issueId)
+    ? event.payload.profileId : undefined
+  const profileId = explicit == null ? prefs?.defaultProfileId ?? undefined : agentProfileReferenceSchema.parse(explicit)
+  return { profileId, defaultAgent:prefs?.defaultAgent }
+}
+
 export function automaticFactoryDispatch(pool: Pool) {
   return observeFactoryProfileDispatch(async (tx, store, task, _run, checkStart) => {
     if (task.status === 'failed' && task.stage === 'review') {
@@ -65,8 +78,14 @@ export function automaticFactoryDispatch(pool: Pool) {
       if (!queued) throw new FactoryError('factoryCheckBindingMismatch')
       assertRecoveredCheck(checkStart, queued, queued.checkAssignment)
     }
-    const { rows: [source] } = await tx.query(...pgStatement(sql`SELECT r.*,repo."remoteUrl",d.kind AS "deviceKind",b."botId" AS "runtimeBotId",b."workspaceId" AS "runtimeWorkspaceId"
+    const predecessorThread = checkStart ? sql`${checkStart.run.thread_id ?? null}::uuid` : sql`r.thread_id`
+    const { rows: [source] } = await tx.query(...pgStatement(sql`SELECT r.*,repo."remoteUrl",d.kind AS "deviceKind",b."botId" AS "runtimeBotId",b."workspaceId" AS "runtimeWorkspaceId",
+        th.id AS "sourceThreadId",th.environment_id AS "sourceEnvironmentId",
+        EXISTS (SELECT 1 FROM ${factoryCandidates} c WHERE c.id=${task.candidateId}
+          AND c."taskId"=f."taskId" AND c."runId"=r.id) AS "producedCandidate"
       FROM ${factoryAttempts} f JOIN ${agentRuns} r ON r.id=f."runId"
+      LEFT JOIN ${threads} th ON th.id=${predecessorThread} AND th.owner_id=r."userId" AND th.workspace_id=r."workspaceId"
+        AND th.issue_id=r."issueId" AND th.kind='work' AND th.archived_at IS NULL
       JOIN ${devices} d ON d.id=r."deviceId"
       JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId"
       LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
@@ -86,29 +105,20 @@ export function automaticFactoryDispatch(pool: Pool) {
     const firstImplementation = !check && source.kind === 'plan'
     const selectStageProfile = check || firstImplementation
     const previousRunId = selectStageProfile ? undefined : source.id
+    // This task's producer owns the thread, including a fork of the same
+    // issue. A fresh Worker inherits its binding without inheriting its SID.
+    const relation = (checkStart?.run ?? source).threadRelation
+    const repositoryThread = selectStageProfile ? {
+      threadId: source.sourceThreadId, environmentId: source.sourceEnvironmentId,
+      threadRelation: relation === 'fork' || relation === 'side' ? relation : null,
+    } : undefined
     if (checkStart && (!check || checkStart.taskId !== task.id || checkStart.candidateId !== task.candidateId ||
         checkStart.sourceEventId !== task.sourceEventId || checkStart.attemptId === task.attemptId ||
         checkStart.run.deviceKind !== source.deviceKind || checkStart.run.agentDefinition.executionIdentity.workspaceId !== workspaceId))
       throw new FactoryError('factoryCheckBindingMismatch')
-    // #3082: a task explicitly routed `cloud.eve_factory` dispatches every
-    // later stage through the Eve adapter instead of a native harness. Its
-    // provider/model was admitted and frozen on the task at intake; the
-    // ordinary profile/model preference selection never applies to it, and a
-    // native fallback is never substituted for a missing provider.
-    if (task.route && typeof task.route === 'object' && (task.route as Record<string, unknown>).eveFactory) {
-      if (source.deviceKind !== 'cloud') throw new FactoryError('eveFactoryRouteMismatch')
-      const { queueEveFactoryStageRun, eveFactoryDispatchAdapters, driveEveFactoryStage, failEveFactoryStage } = await import('../eve/factory/adapter')
-      const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, previousRunId, configure: {
-        ...eveFactoryDispatchAdapters.configure,
-        review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
-      } })
-      const result = await dispatch(task.userId, { binding: factoryBinding(task), agentId: checkStart?.run.agentId ?? source.agentId, deviceRepoId: checkStart?.run.deviceRepoId ?? source.deviceRepoId }, tx)
-      await assertFrozenDispatch(result.runId)
-      return async () => {
-        try { await driveEveFactoryStage(result.runId) }
-        catch (error) { await failEveFactoryStage(result.runId, error instanceof FactoryError ? error.code : 'eveFactorySessionUnavailable') }
-      }
-    }
+    // Task-wide provider overrides cannot grant execution for a later role.
+    if (task.route && typeof task.route === 'object' && 'eveFactory' in task.route)
+      throw new FactoryError('eveFactoryRouteMismatch')
     const harness = source.agentDefinition?.harness
     executionRouteForRun({ deviceKind: source.deviceKind, harness })
     const sourceEntry = runOriginEntrySchema.safeParse({ origin: source.origin, originRef: source.originRef })
@@ -123,22 +133,17 @@ export function automaticFactoryDispatch(pool: Pool) {
     const inheritedPolicy = checkStart ? { policyCeiling: checkStart.selection.policyCeiling }
       : source.agentDefinition?.policyCeiling ? { policyCeiling: source.agentDefinition.policyCeiling } : {}
     let selection: Partial<RunModel> = checkStart?.selection ?? (selectStageProfile ? inheritedPolicy : threadRunModel(source.agentDefinition) ?? inheritedPolicy)
-    if (check && !checkStart) {
-      // The check's candidate must still belong to this task's producer.
-      const { rows: [candidate] } = await tx.query(
-        `SELECT c.id FROM factory_candidates c JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=$3 AND producer."issueId"=$4
-         WHERE c.id=$1 AND c."taskId"=$2`, [task.candidateId, task.id, task.userId, task.issueId])
-      if (!candidate) throw new FactoryError('factoryCheckBindingMismatch')
-    }
+    if (check && !source.producedCandidate) throw new FactoryError('factoryCheckBindingMismatch')
     // Planning never lends its identity to the implementer. A newly
     // approved stage uses the assigned Worker's current execution settings.
-    const implementer=firstImplementation && task.botId
-      ? await (await import('../bot-settings-store')).readOwnedBotSettings(tx,{ownerId:task.userId,workspaceId},task.botId) : null
+    const implementer = firstImplementation && task.botId ? await assignedImplementer(tx, {
+      ownerId: task.userId, workspaceId, botId: task.botId, issueId:task.issueId,
+    },task.sourceEventId) : null
     const reviewConfig = check && !checkStart ? await withDatabaseClient(tx, () => codeReviewConfiguration(workspaceId)) : null
     const profileChoice = selectStageProfile && !checkStart ? await (await import('./agent-profile')).resolveAgentProfileDispatch(pool, {
       ownerId: task.userId, workspaceId, botId: task.botId,
     }, { issueId: task.issueId, stage: task.stage, location: source.deviceKind === 'cloud' ? 'cloud' : 'local',
-      profileId:implementer?.defaultProfileId??undefined,
+      profileId:implementer?.profileId,
       defaultHarness:implementer?.defaultAgent??harness, withoutCloud:source.deviceKind!=='cloud', cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
       ...(reviewConfig?.model ? { asked: { harness, model: reviewConfig.model } } : {}),
       ...(source.deviceKind!=='cloud' ? {deviceId:source.agentDefinition?.pinnedDeviceId??source.deviceId} : {}),
@@ -194,7 +199,7 @@ export function automaticFactoryDispatch(pool: Pool) {
           ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
           ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
       }
-      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, context, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
+      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, { ...context, repositoryThread }, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: (checkStart?.run ?? source).agentDefinition?.pinnedDeviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
         checkStart ? { ...defaultFactoryDispatchAdapters, configure: { ...defaultFactoryDispatchAdapters.configure,
           review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
         } } : { ...defaultFactoryDispatchAdapters, previousRunId })
@@ -228,7 +233,7 @@ export function automaticFactoryDispatch(pool: Pool) {
       withoutBot: task.botId === null, threadRunId: previousRunId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
       allowLocalRecovery: source.agentDefinition?.allowLocalRecovery, sourceEventId: context.sourceEventId,
       origin, originRef,
-    }, client, context), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
+    }, client, { ...context, repositoryThread }), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
       ...defaultFactoryDispatchAdapters.configure,
       review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
     } })

@@ -29,7 +29,7 @@ export interface AgentProfileDispatchRequest {
   agentId?: string
   withoutCloud?: boolean
   cloudPurpose?: import('../cloud-template-models').CloudModelPurpose
-  /** Only the legacy path uses this; real profile candidates can cross harnesses. */
+  /** Bot-level fallback. An explicit Worker or selected Agent wins. */
   defaultHarness?: OrderHarness
   /** Host-only continuation of a default/legacy thread; never reselect its role. */
   defaultOnly?: boolean
@@ -56,6 +56,14 @@ const requestConstraints = async (pool: Pool, scope: AgentProfileScope, request:
     harness = agent.harness; deviceId = agent.deviceId
   }
   harness ??= request.defaultHarness
+  // The account's general preference may be for a harness unavailable on
+  // this device. Only an inherited Worker may use its sole installed option.
+  if (!harness && request.stage && deviceId && !request.defaultOnly) {
+    const device = (await poolDevices(pool, scope.ownerId)).find(row => row.id === deviceId && row.enabled)
+    const available = new Set(device?.harnesses.flatMap(({installed,harness}) =>
+      installed && (harness === 'claude_code' || harness === 'codex') ? [harness] : []))
+    if (available.size === 1) harness = available.values().next().value
+  }
   const model = request.requestedModel?.id ?? request.asked?.model
   return { harness, deviceId, asked: harness && model ? { harness, model } : undefined }
 }
@@ -249,6 +257,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
   let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, { requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness, agentId: request.agentId, bindSubscription: false })
+  if (worker && target.kind==='none' && target.reason==='namedDevice') throw new AgentProfileError('agentHarnessMissing')
   if (worker && (target.kind==='none' || target.entry.harness!==worker.harness ||
       (target.matchedCatalogId??target.model)!==worker.model.id ||
       (worker.model.effort && worker.model.effort!==target.effort)))

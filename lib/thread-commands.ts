@@ -241,11 +241,12 @@ const TERMINAL_FAILED_SIDE_STATUSES = new Set(['failed', 'stopped', 'cancelled',
  * chunk fallback when `lastReply`/`report.summary` is absent). Scoped strictly
  * to the thread owner's runs (`"userId"=$ownerId`).
  */
-export async function enrichSideNoteEvents<T extends { systemEvent?: SystemEventData }>(
+export async function enrichSideNoteEvents<T extends { sourceRunId?: string | null; systemEvent?: SystemEventData }>(
   database: ThreadDatabase,
   ownerUserId: string,
   items: T[],
 ): Promise<T[]> {
+  items = await (await import('./thread-side-answers')).readSideAnswers(database, ownerUserId, items)
   const sideRunIds = [...new Set(
     items.flatMap(item => item.systemEvent?.kind === 'side_note' && typeof item.systemEvent.sideRunId === 'string' && UUID_RE.test(item.systemEvent.sideRunId)
       ? [item.systemEvent.sideRunId]

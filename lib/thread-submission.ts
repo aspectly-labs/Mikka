@@ -27,6 +27,7 @@ type Input = {
   mode: 'message' | 'continuation'
   systemEvent?: GitHubThreadEvent
   orchestrated?: boolean
+  scheduled?: boolean
 }
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
 const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'])
@@ -66,6 +67,7 @@ async function pendingStandaloneClaim(pool: Pool, input: Input, requestId: strin
 function submissionBinding(input: Input, requestId: string) {
   return {
     requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan,
+    ...(input.scheduled ? { scheduled: true as const } : {}),
     ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice), modelEffort: input.modelChoice.effort, modelActor: input.modelActor } : {}),
     ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
@@ -109,6 +111,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || event.kind !== kind || event.payload?.source !== 'thread_continuation'
     || event.payload?.threadSystemEvent?.id !== input.systemEvent?.id
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
+    || recorded?.scheduled !== binding.scheduled
     || recorded?.delivery !== binding.delivery
     // Older continuation receipts predate the native/literal distinction.
     || (recorded?.queueControl !== undefined && !sameQueuedControl(recorded.queueControl ?? undefined, input.queueControl))

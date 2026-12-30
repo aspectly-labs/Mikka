@@ -81,7 +81,7 @@ export async function admitDirectTurn(tx: Transaction, runId: string, userId: st
   const delegation=verifiedDelegation(current.delegation)
   const {stage,digest,transitionIds}=delegation
   if(stage!=='execute')throw new ActionFailureError('threadCannotContinue')
-  const path={digest,transitionIds}
+  const path={digest,transitionIds,...(delegation.resumedVia?{resumedVia:delegation.resumedVia}:{})}
   const output = { foremanEventId: source, delegation, blueprint:current.runId ? resumeWorker(stage,path) : path }
   const id = current.id
   const attemptId = randomUUID()

@@ -1,6 +1,7 @@
 // Real isolated PostgreSQL (#2936): a thread's owner deletes and restores it, tags it, seeds an automation from it and
 // reads where a fork's context ends; nobody else does, and a deleted thread leaves the thread directory.
 import assert from 'node:assert/strict'
+import { threadBranchPlacement } from './support/thread-branch-fixture'
 import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { tokenWorkspace } from '../lib/tokens/principal'
@@ -164,6 +165,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       const { POST: fork } = await import('../app/api/threads/[runId]/fork/route')
       const { POST: side } = await import('../app/api/threads/[runId]/side-threads/route')
       const { root, next } = await thread()
+      await threadBranchPlacement(pool, owner, [root, next])
       const messageId = randomUUID()
       await pool.query(`INSERT INTO run_messages(id,"runId","userId",text) VALUES ($1,$2,$3,'Anchor')`, [messageId, next, owner])
       const spawn = (runId: string, path: 'fork' | 'side-threads', body: object) => {

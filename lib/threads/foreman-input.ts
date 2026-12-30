@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
 import { projectRepositoryKey } from '../project-resources/contracts'
 
@@ -14,6 +15,7 @@ const executionPlace = z.discriminatedUnion('kind', [
 ])
 export const foremanSettings = z.strictObject({
   foremanModel: foremanModel.optional(),
+  workerModel: threadModelChoice.optional(),
   machine: executionPlace.optional(),
   repositoryKey: projectRepositoryKey.optional(),
   delivery: z.enum(['pull_request', 'plan']).optional(),
@@ -23,16 +25,18 @@ export const factoryThreadStart = z.strictObject({
   surface: z.literal('bot').optional(),
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
-  ...foremanSettings.shape,
+  ...foremanSettings.omit({workerModel:true}).shape,
 }).refine(input => !input.surface || (!input.delivery && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')))
   .refine(input => !input.delivery || Boolean(input.repositoryKey && input.environmentId))
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
 export type ForemanSettings = z.infer<typeof foremanSettings>
 export const foremanReply = z.strictObject({
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
-  requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid(),
+  requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid().nullable(),
   expectedLatestRunId: z.uuid().optional(), foremanModel: foremanModel.nullish(),
+  workerModel: threadModelChoice.optional(),
   machine: executionPlace.optional(),
   text: z.string().trim().min(1).max(10_000),
-})
+}).refine(input => input.expectedTurnId !== null || Boolean(input.expectedLatestRunId && !input.machine))
+  .refine(input => !input.workerModel || Boolean(input.expectedLatestRunId))
 export type ForemanReply = z.infer<typeof foremanReply>

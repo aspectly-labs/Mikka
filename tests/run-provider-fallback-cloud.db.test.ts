@@ -3,6 +3,7 @@
 // external lifecycle launch are fixtures. No paid provider or cloud is called;
 // worker snapshots are created by the ordinary queue and never edited here.
 import assert from 'node:assert/strict'
+import { threadBranchMessage } from './support/thread-branch-fixture'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { emptyRunReport } from '@mikka/protocol/run'
@@ -20,8 +21,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
   process.env.MIKKA_BYOS_ENABLED = '1'
   process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
-  process.env.MIKKA_FACTORY_ROUTING_ENABLED = '0'
-  process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
+  process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
+  process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
   delete process.env.MIKKA_PUBLIC_POSTHOG_KEY
   delete process.env.NEXT_PUBLIC_POSTHOG_KEY
   let networkAttempts = 0
@@ -37,6 +38,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
+  const { observePoolCommits } = await import('../lib/db/commit-effects')
+  observePoolCommits(pool)
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const workers = ['claude_code', 'codex'].map(harness => ({ harness, installed: true, subscriptionBroker: true, toolApproval: true }))
@@ -44,7 +47,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const { threadMachineProvider, ensureThreadMachine, threadMachineAction } = await import('../lib/cloud-computer/thread-machines')
   const { ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
   const { chooseCloudRunModel } = await import('../lib/computer/run-model')
-  const { queueCloudRun } = await import('../lib/computer/queue-run')
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
+  const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
   const { ensureDeviceRepository } = await import('../lib/device-repositories')
   const { persistRunCompletion } = await import('../lib/run-publications')
   const { providerContinuationMatches, recoverProviderFailure, launchProviderContinuation } = await import('../lib/run-provider-fallback')
@@ -146,7 +150,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     }
     const selected = await chooseCloudRunModel(pool, scope, parent.agentId, 'claude_code', undefined, 'task')
     assert.ok(!('error' in selected), JSON.stringify(selected))
-    const { runId } = await queueCloudRun(pool, actor, { botId, issueId, agentId: parent.agentId, deviceRepoId: repository.id,
+    const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId: parent.agentId, deviceRepoId: repository.id,
       title: 'Inspect the existing repository', body: 'Read-only provider recovery fixture.', readOnly: true, ...selected })
     await machines.start(actor, runId)
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"worktreePath"=$3,
@@ -327,7 +331,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
     await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1', [latest])
     assert.equal((await spawnThread(user, f.runId, input))?.id, fork.id)
-    await assert.rejects(spawnThread(user, f.runId, { relation: 'side' }), { status: 409, message: 'Cloud thread authority unavailable' })
+    await assert.rejects(spawnThread(user, f.runId, { relation: 'side', fromMessageId: await threadBranchMessage(pool, user.id, f.runId) }), { status: 409, message: 'Cloud thread authority unavailable' })
   })
 
   await t.test('owner cloud Fork never replaces a busy Factory task and admits an idle sibling through the same Factory', async nested => {
@@ -335,112 +339,105 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     const { forkThread } = await import('../lib/thread-continue')
     const f = await fixture('owner-factory-cloud-fork', true)
     await threadMachineAction(pool, f.actor, f.runId, 'end')
-    process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
-    process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
-    try {
-      assert.ok(f.remote, 'the cloud fixture owns a repository')
-      const source = await dispatchComputerTask(f.actor.userId, {
-        botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
-        apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Inspect the fixture.',
-      }, 'owner-start:' + randomUUID())
-      const sourceRunId = 'runId' in source ? source.runId : undefined
-      const sourceError = 'error' in source ? source.error : undefined
-      assert.ok(!sourceError && typeof sourceRunId === 'string', JSON.stringify(source))
-      const factory = async (runId: string) => (await pool.query(
-        'SELECT t.id,t.status,t.revision,t."attemptId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
-        [runId, f.actor.userId],
-      )).rows[0]
-      const original = await factory(sourceRunId)
-      assert.equal(original?.status, 'running')
-      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
-        randomUUID(), sourceRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Existing cloud task.' }),
-      ])
-      const request = { runId: sourceRunId, itemId: 'text:source', mode: 'full' as const, text: 'Explore a parallel idea.', requestId: randomUUID() }
-      const snapshot = async () => (await pool.query(
-        `SELECT (SELECT count(*) FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2) AS runs,
-          (SELECT count(*) FROM threads WHERE owner_id=$1 AND issue_id=$2) AS threads,
-          (SELECT count(*) FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2) AS tasks,
-          (SELECT count(*) FROM coordinator_events WHERE "userId"=$1 AND "issueId"=$2) AS events`,
-        [f.actor.userId, f.issueId],
-      )).rows[0]
-      const machine = async (runId: string) => (await pool.query(
-        'SELECT state,"sandboxId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
-        [runId, f.actor.userId, f.actor.workspaceId],
-      )).rows[0]
+    assert.ok(f.remote, 'the cloud fixture owns a repository')
+    const source = await dispatchComputerTask(f.actor.userId, {
+      botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
+      apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Inspect the fixture.',
+    }, 'owner-start:' + randomUUID())
+    const sourceRunId = 'runId' in source ? source.runId : undefined
+    const sourceError = 'error' in source ? source.error : undefined
+    assert.ok(!sourceError && typeof sourceRunId === 'string', JSON.stringify(source))
+    const factory = async (runId: string) => (await pool.query(
+      'SELECT t.id,t.status,t.revision,t."attemptId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
+      [runId, f.actor.userId],
+    )).rows[0]
+    const original = await factory(sourceRunId)
+    assert.equal(original?.status, 'running')
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
+      randomUUID(), sourceRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Existing cloud task.' }),
+    ])
+    const request = { runId: sourceRunId, itemId: 'text:source', mode: 'full' as const, text: 'Explore a parallel idea.', requestId: randomUUID() }
+    const snapshot = async () => (await pool.query(
+      `SELECT (SELECT count(*) FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2) AS runs,
+        (SELECT count(*) FROM threads WHERE owner_id=$1 AND issue_id=$2) AS threads,
+        (SELECT count(*) FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2) AS tasks,
+        (SELECT count(*) FROM coordinator_events WHERE "userId"=$1 AND "issueId"=$2) AS events`,
+      [f.actor.userId, f.issueId],
+    )).rows[0]
+    const machine = async (runId: string) => (await pool.query(
+      'SELECT state,"sandboxId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+      [runId, f.actor.userId, f.actor.workspaceId],
+    )).rows[0]
 
-      await nested.test('busy refusal is read-only for the original run, machine and Factory, without queueing a branch', async () => {
-        const counts = await snapshot()
-        const before = await row(sourceRunId)
-        const sourceMachine = await machine(sourceRunId)
-        assert.ok(sourceMachine.sandboxId)
-        const lifecycleCount = lifecycleStarts.length
-        await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, request), { code: 'threadWorking' })
-        assert.deepEqual(await snapshot(), counts)
-        assert.deepEqual(await row(sourceRunId), before)
-        assert.deepEqual(await machine(sourceRunId), sourceMachine)
-        assert.deepEqual(await factory(sourceRunId), original)
-        assert.equal(lifecycleStarts.length, lifecycleCount)
-      })
+    await nested.test('busy refusal is read-only for the original run, machine and Factory, without queueing a branch', async () => {
+      const counts = await snapshot()
+      const before = await row(sourceRunId)
+      const sourceMachine = await machine(sourceRunId)
+      assert.ok(sourceMachine.sandboxId)
+      const lifecycleCount = lifecycleStarts.length
+      await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, request), { code: 'threadWorking' })
+      assert.deepEqual(await snapshot(), counts)
+      assert.deepEqual(await row(sourceRunId), before)
+      assert.deepEqual(await machine(sourceRunId), sourceMachine)
+      assert.deepEqual(await factory(sourceRunId), original)
+      assert.equal(lifecycleStarts.length, lifecycleCount)
+    })
 
-      // End the old compute explicitly in this fixture, then retry the same
-      // request. The earlier busy response did not reserve or consume it.
-      await threadMachineAction(pool, f.actor, sourceRunId, 'end')
-      const idle = await factory(sourceRunId)
-      const sourceBefore = await row(sourceRunId)
-      await nested.test('same requested Fork gets one independent durable Thread, Factory receipt and machine', async () => {
-        const receipt = await forkThread(f.actor.userId, f.actor.workspaceId, request)
-        const child = await row(receipt.runId)
-        assert.equal(receipt.replacedThreadId, null)
-        assert.equal(child.thread_id, receipt.threadId)
-        assert.equal(child.botId, f.botId)
-        assert.equal(child.parentRunId, sourceRunId)
-        assert.equal(child.threadRelation, 'fork')
-        assert.notEqual(child.thread_id, sourceBefore.thread_id)
-        const own = await factory(receipt.runId)
-        assert.ok(own && own.id !== idle.id)
-        assert.equal(own.status, 'running')
-        assert.ok((await machine(receipt.runId)).sandboxId)
-        assert.deepEqual(await factory(sourceRunId), idle)
-        assert.deepEqual(await row(sourceRunId), sourceBefore)
-        // Release only the new machine before the next independent attempt.
-        await threadMachineAction(pool, f.actor, receipt.runId, 'end')
-      })
+    // End the old compute explicitly in this fixture, then retry the same
+    // request. The earlier busy response did not reserve or consume it.
+    await threadMachineAction(pool, f.actor, sourceRunId, 'end')
+    const idle = await factory(sourceRunId)
+    const sourceBefore = await row(sourceRunId)
+    await nested.test('same requested Fork gets one independent durable Thread, Factory receipt and machine', async () => {
+      const receipt = await forkThread(f.actor.userId, f.actor.workspaceId, request)
+      const child = await row(receipt.runId)
+      assert.equal(receipt.replacedThreadId, null)
+      assert.equal(child.thread_id, receipt.threadId)
+      assert.equal(child.botId, f.botId)
+      assert.equal(child.parentRunId, sourceRunId)
+      assert.equal(child.threadRelation, 'fork')
+      assert.notEqual(child.thread_id, sourceBefore.thread_id)
+      const own = await factory(receipt.runId)
+      assert.ok(own && own.id !== idle.id)
+      assert.equal(own.status, 'running')
+      assert.ok((await machine(receipt.runId)).sandboxId)
+      assert.deepEqual(await factory(sourceRunId), idle)
+      assert.deepEqual(await row(sourceRunId), sourceBefore)
+      // Release only the new machine before the next independent attempt.
+      await threadMachineAction(pool, f.actor, receipt.runId, 'end')
+    })
 
-      await nested.test('a genuine provider startup failure retires only the still-unclaimed Fork', async () => {
-        const create = threadMachineProvider.create
-        const { conversationDirectory } = await import('../lib/conversation-directory')
-        const page = () => conversationDirectory(pool, f.actor.userId, f.actor.workspaceId, { botId: f.botId })
-        const existing = await page()
-        assert.ok(existing.items.some(thread => thread.issueId === f.issueId && thread.id === sourceRunId))
-        const rejected = { ...request, requestId: randomUUID() }
-        let childRunId: string | undefined
-        threadMachineProvider.create = async (_template, _operationId, metadata) => {
-          childRunId = metadata.runId
-          throw new Error('Fixture cloud startup refused')
-        }
-        try {
-          await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
-        } finally {
-          threadMachineProvider.create = create
-        }
-        assert.ok(childRunId && childRunId !== sourceRunId)
-        const child = await row(childRunId)
-        assert.equal(child.parentRunId, sourceRunId)
-        assert.equal(child.status, 'failed')
-        assert.ok(child.deletedAt)
-        assert.equal((await machine(childRunId)).state, 'ended')
-        assert.notEqual((await factory(childRunId)).status, 'running')
-        assert.deepEqual(await page(), existing, 'the visible Bot task still opens its prior execution')
-        const counts = await snapshot()
+    await nested.test('a genuine provider startup failure retires only the still-unclaimed Fork', async () => {
+      const create = threadMachineProvider.create
+      const { conversationDirectory } = await import('../lib/conversation-directory')
+      const page = () => conversationDirectory(pool, f.actor.userId, f.actor.workspaceId, { botId: f.botId })
+      const existing = await page()
+      assert.ok(existing.items.some(thread => thread.issueId === f.issueId && thread.id === sourceRunId))
+      const rejected = { ...request, requestId: randomUUID() }
+      let childRunId: string | undefined
+      threadMachineProvider.create = async (_template, _operationId, metadata) => {
+        childRunId = metadata.runId
+        throw new Error('Fixture cloud startup refused')
+      }
+      try {
         await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
-        assert.deepEqual(await snapshot(), counts, 'retry cannot publish or queue a second rejected Fork')
-        assert.deepEqual(await row(sourceRunId), sourceBefore)
-        assert.deepEqual(await factory(sourceRunId), idle)
-      })
-    } finally {
-      process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
-      process.env.MIKKA_FACTORY_ROUTING_ENABLED = '0'
-    }
+      } finally {
+        threadMachineProvider.create = create
+      }
+      assert.ok(childRunId && childRunId !== sourceRunId)
+      const child = await row(childRunId)
+      assert.equal(child.parentRunId, sourceRunId)
+      assert.equal(child.status, 'failed')
+      assert.ok(child.deletedAt)
+      assert.equal((await machine(childRunId)).state, 'ended')
+      assert.notEqual((await factory(childRunId)).status, 'running')
+      assert.deepEqual(await page(), existing, 'the visible Bot task still opens its prior execution')
+      const counts = await snapshot()
+      await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
+      assert.deepEqual(await snapshot(), counts, 'retry cannot publish or queue a second rejected Fork')
+      assert.deepEqual(await row(sourceRunId), sourceBefore)
+      assert.deepEqual(await factory(sourceRunId), idle)
+    })
     assert.equal(networkAttempts, 0)
   })
 
@@ -450,60 +447,53 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     const f = await fixture('owner-fork-machine-lineage', true)
     assert.ok(f.remote)
     await threadMachineAction(pool, f.actor, f.runId, 'end')
-    process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
-    process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
-    try {
-      const admitted = await dispatchComputerTask(f.actor.userId, {
-        botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
-        apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Original work.',
-      }, 'original:' + randomUUID())
-      const original = 'error' in admitted && admitted.error ? undefined : 'runId' in admitted ? admitted.runId : undefined
-      assert.ok(original, JSON.stringify(admitted))
-      const machine = async (runId: string) => (await pool.query(
-        'SELECT state,"sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
-        [runId, f.actor.userId, f.actor.workspaceId],
-      )).rows[0]
-      const factory = async (runId: string) => (await pool.query(
-        'SELECT t.id,t.status,t.revision FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
-        [runId, f.actor.userId],
-      )).rows[0]
-      const parkAfterExit = async (runId: string) => {
-        await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
-          "leaseExpiresAt"=NULL,"finishedAt"=now() WHERE id=$1 AND "userId"=$2`, [runId, f.actor.userId])
-        await machines.park(f.actor, runId)
-        const parked = await machine(runId)
-        assert.equal(parked.state, 'paused')
-        assert.ok(parked.sandboxId)
-        return parked
-      }
-      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
-        randomUUID(), original, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Finish the original work.' }),
-      ])
-      const originalMachine = await parkAfterExit(original)
-      const branched = await forkThread(f.actor.userId, f.actor.workspaceId, {
-        runId: original, itemId: 'text:source', mode: 'full', text: 'Explore a different idea.', requestId: randomUUID(),
-      })
-      const siblingMachine = await parkAfterExit(branched.runId)
-      assert.notEqual(branched.threadId, (await row(original)).thread_id)
-      assert.notEqual(siblingMachine.sandboxId, originalMachine.sandboxId)
-      const siblingFactory = await factory(branched.runId)
-      assert.notEqual(siblingFactory.id, (await factory(original)).id)
-      const continuation = await sendThreadMessage(f.actor.userId, original, 'Continue the original work.', 'user', randomUUID())
-      assert.equal(continuation.continued, true)
-      const next = await row(continuation.runId)
-      assert.equal(next.thread_id, (await row(original)).thread_id)
-      assert.equal(next.continuesRunId, original)
-      assert.equal((await factory(next.id)).id, (await factory(original)).id)
-      const continuedMachine = await machine(next.id)
-      assert.notEqual(continuedMachine.sandboxId, siblingMachine.sandboxId, 'no newer sibling sandbox can be adopted')
-      assert.equal(continuedMachine.sandboxId, originalMachine.sandboxId)
-      assert.equal(continuedMachine.deviceId, originalMachine.deviceId)
-      assert.deepEqual(await machine(branched.runId), siblingMachine)
-      assert.deepEqual(await factory(branched.runId), siblingFactory)
-    } finally {
-      process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
-      process.env.MIKKA_FACTORY_ROUTING_ENABLED = '0'
+    const admitted = await dispatchComputerTask(f.actor.userId, {
+      botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
+      apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Original work.',
+    }, 'original:' + randomUUID())
+    const original = 'error' in admitted && admitted.error ? undefined : 'runId' in admitted ? admitted.runId : undefined
+    assert.ok(original, JSON.stringify(admitted))
+    const machine = async (runId: string) => (await pool.query(
+      'SELECT state,"sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+      [runId, f.actor.userId, f.actor.workspaceId],
+    )).rows[0]
+    const factory = async (runId: string) => (await pool.query(
+      'SELECT t.id,t.status,t.revision FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
+      [runId, f.actor.userId],
+    )).rows[0]
+    const parkAfterExit = async (runId: string) => {
+      await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
+        "leaseExpiresAt"=NULL,"finishedAt"=now() WHERE id=$1 AND "userId"=$2`, [runId, f.actor.userId])
+      await machines.park(f.actor, runId)
+      const parked = await machine(runId)
+      assert.equal(parked.state, 'paused')
+      assert.ok(parked.sandboxId)
+      return parked
     }
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
+      randomUUID(), original, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Finish the original work.' }),
+    ])
+    const originalMachine = await parkAfterExit(original)
+    const branched = await forkThread(f.actor.userId, f.actor.workspaceId, {
+      runId: original, itemId: 'text:source', mode: 'full', text: 'Explore a different idea.', requestId: randomUUID(),
+    })
+    const siblingMachine = await parkAfterExit(branched.runId)
+    assert.notEqual(branched.threadId, (await row(original)).thread_id)
+    assert.notEqual(siblingMachine.sandboxId, originalMachine.sandboxId)
+    const siblingFactory = await factory(branched.runId)
+    assert.notEqual(siblingFactory.id, (await factory(original)).id)
+    const continuation = await sendThreadMessage(f.actor.userId, original, 'Continue the original work.', 'user', randomUUID())
+    assert.equal(continuation.continued, true)
+    const next = await row(continuation.runId)
+    assert.equal(next.thread_id, (await row(original)).thread_id)
+    assert.equal(next.continuesRunId, original)
+    assert.equal((await factory(next.id)).id, (await factory(original)).id)
+    const continuedMachine = await machine(next.id)
+    assert.notEqual(continuedMachine.sandboxId, siblingMachine.sandboxId, 'no newer sibling sandbox can be adopted')
+    assert.equal(continuedMachine.sandboxId, originalMachine.sandboxId)
+    assert.equal(continuedMachine.deviceId, originalMachine.deviceId)
+    assert.deepEqual(await machine(branched.runId), siblingMachine)
+    assert.deepEqual(await factory(branched.runId), siblingFactory)
   })
 
   await t.test('new cloud task SKUs honor the effective plan on both providers', async () => {
@@ -515,7 +505,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       MIKKA_TASK_MACHINE_PLAN_LIMITS: JSON.stringify({ free: { vcpu: 1, ramGib: 4 }, enterprise: { vcpu: 2, ramGib: 8 } }) })
     const queueFor = async (provider: 'e2b' | 'cloudflare') => {
       process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-task-provider': provider })
-      const { runId } = await queueCloudRun(pool, f.actor, { botId: f.botId, issueId: f.issueId,
+      const { runId } = await queueFactoryCloudRun(pool, f.actor, { botId: f.botId, issueId: f.issueId,
         agentId: target.agentId, deviceRepoId: repository.id, title: 'Plan admission', body: '', readOnly: true,
         model: 'fixture-claude-a', apiKeyId: f.first.id })
       return (await row(runId)).agentDefinition.taskCompute
@@ -902,7 +892,13 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       assert.equal(await handoffFactoryCloudStage(pool, { ...f.actor, userId: 'foreign' }, f.runId, child.id, true), false)
       assert.equal(await handoffFactoryCloudStage(pool, { ...f.actor, workspaceId: randomUUID() }, f.runId, child.id, true), false)
       assert.equal(await handoffFactoryCloudStage(pool, f.actor, null, child.id, true), false)
-      assert.equal(await handoffFactoryCloudStage(pool, f.actor, f.runId, child.id), false, 'non-Factory runs require provider authorization')
+      assert.equal(await handoffFactoryCloudStage(pool, f.actor, f.runId, child.id), false, 'an admitted provider retry must still pass provider authorization')
+      assert.equal(await handoffFactoryCloudStage(pool, f.actor, null, child.id), false, 'omitting the source cannot bypass provider authorization')
+      const { rows: [attempt] } = await pool.query('SELECT id,output FROM factory_attempts WHERE "runId"=$1', [child.id])
+      await pool.query(`UPDATE factory_attempts SET output=output-'blueprint' WHERE id=$1`, [attempt.id])
+      assert.equal(await handoff(), false, 'the provider receipt cannot replace the current worker grant')
+      assert.equal(await recoverProviderFailure(pool, f.actor.userId, f.runId), null)
+      await pool.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [attempt.id, attempt.output])
       for (const runId of [f.runId, child.id]) {
         await pool.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [runId])
         assert.equal(await handoff(), false)
@@ -922,6 +918,33 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       assert.equal(park.mock.callCount(), 0)
       assert.equal(start.mock.callCount(), 0)
     } finally { park.mock.restore(); start.mock.restore() }
+  })
+
+  await t.test('a lost local checkout cannot switch to the Bot’s existing cloud runtime', async () => {
+    const f = await fixture('local-device-stays-local')
+    const { queueRun } = await import('../lib/agent-runs')
+    const { reclaimLostRuns } = await import('../lib/run-leases')
+    const { chooseLocalRunModel } = await import('../lib/computer/run-model')
+    const issueId = await seedIssue(pool, f.actor.userId, f.actor.workspaceId)
+    const { rows: [agent] } = await pool.query('SELECT id,harness,"deviceId" FROM agents WHERE "userId"=$1 AND "deviceId"=$2',
+      [f.actor.userId, f.localDeviceId])
+    const selection = await chooseLocalRunModel(pool, f.scope, agent, f.secondModel)
+    assert.ok(!('error' in selection))
+    const { runId } = await queueRun(f.actor.userId, { issueId, agentId: agent.id, repo: f.remote!, ...selection,
+      readOnly: true, pinnedDeviceId: f.localDeviceId }, f.botId)
+    const source = await row(runId)
+    assert.equal(source.agentDefinition.modelDispatch.location, 'local')
+    assert.equal(source.agentDefinition.repositoryAdmission, undefined)
+    assert.equal(source.deviceId, f.localDeviceId)
+    const parent = await parentSnapshot(f.actor), before = launchPlacements.size
+    await pool.query(`UPDATE devices SET "sessionClosedAt"=now() WHERE id=$1`, [f.localDeviceId])
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [runId])
+    await reclaimLostRuns(f.actor.userId)
+    assert.equal((await row(runId)).status, 'failed')
+    assert.deepEqual(await children(runId), [])
+    assert.equal(launchPlacements.size, before)
+    assert.deepEqual(await parentSnapshot(f.actor), parent)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId])).rows[0].n, 1)
   })
 
   await t.test('disabled cloud execution identity cannot move a frozen cloud task onto its available local device', async () => {
@@ -960,7 +983,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(selected.modelDispatch?.mode, 'preference')
     assert.equal(selected.modelDispatch?.location, 'cloud')
     const issueId = await seedIssue(pool, f.actor.userId, f.actor.workspaceId)
-    const queued = await queueCloudRun(pool, f.actor, { botId: f.botId, issueId, agentId: current.agentId,
+    const queued = await queueFactoryCloudRun(pool, f.actor, { botId: f.botId, issueId, agentId: current.agentId,
       deviceRepoId: current.repoId, title: 'Read a small fixture file', body: 'Read-only follow-up task.', readOnly: true, ...selected })
     const frozen = await row(queued.runId)
     assert.equal(frozen.agentDefinition.harness, 'claude_code')

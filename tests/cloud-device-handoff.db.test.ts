@@ -1,5 +1,6 @@
 import { seedBoundBot, seedWorkRun } from './support/workspace-admin-db'
 import assert from 'node:assert/strict'
+import { threadBranchMessage } from './support/thread-branch-fixture'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
@@ -280,7 +281,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [f.runId])
       const { spawnThread } = await import('../lib/thread-lifecycle')
       const { tokenWorkspace } = await import('../lib/tokens/principal')
-      const side = await spawnThread({ id: f.userId, [tokenWorkspace]: f.workspaceId }, f.runId, { relation: 'side', question: 'Check this caller' })
+      const side = await spawnThread({ id: f.userId, [tokenWorkspace]: f.workspaceId }, f.runId, { relation: 'side', fromMessageId: await threadBranchMessage(pool, f.userId, f.runId) })
       assert.ok(side)
       await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [side.id])
       const anchorKey = randomUUID()

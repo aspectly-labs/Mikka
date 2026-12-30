@@ -1,4 +1,4 @@
-import { lockedWorkerRuns, type WorkerBinding } from '../tenant-data/blueprint-grants'
+import { lockedWorkerRuns, type GrantUse, type WorkerBinding } from '../tenant-data/blueprint-grants'
 import 'server-only'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
@@ -64,17 +64,23 @@ export async function requirePendingBlueprintWorker(tx:PoolClient, task:{id:stri
 
 // Revalidate against the same worker binding at queue, claim and machine startup.
 export function authorizeBlueprintWorker(tx: Pick<PoolClient,'query'>, input: WorkerBinding) {
-  return currentGrant(tx, input, false)
+  return currentGrant(tx, input, 'launch')
+}
+
+// A quota pause cannot launch work. Only the retry transaction may transfer
+// its existing grant to an admitted successor on the original machine.
+export function authorizeQuotaRecovery(tx: Pick<PoolClient,'query'>, input: WorkerBinding) {
+  return currentGrant(tx, input, 'quota')
 }
 
 // This validates the failed source only. A recovery worker needs its own
 // normal launch grant after the transaction adopts the replacement run.
 export function authorizeProviderRecovery(tx: Pick<PoolClient,'query'>, input: WorkerBinding) {
-  return currentGrant(tx, input, true)
+  return currentGrant(tx, input, 'provider')
 }
 
-async function currentGrant(tx: Pick<PoolClient,'query'>, input: WorkerBinding, recovery: boolean): Promise<BlueprintGrant | null> {
-  const rows = await lockedWorkerRuns(tx, input, recovery)
+async function currentGrant(tx: Pick<PoolClient,'query'>, input: WorkerBinding, use: GrantUse): Promise<BlueprintGrant | null> {
+  const rows = await lockedWorkerRuns(tx, input, use)
   const current=rows[0]
   if(rows.length!==1 || !current)return null
   try {

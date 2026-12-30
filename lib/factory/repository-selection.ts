@@ -66,6 +66,7 @@ export async function switchFactoryRepository(pool: Pool, tx: PoolClient, store:
   const repositoryThread = {
     threadId: run.thread_id,
     environmentId: run.agentDefinition?.projectExecution?.environment?.id ?? null,
+    threadRelation: run.threadRelation === 'side' || run.threadRelation === 'fork' ? run.threadRelation : null,
   }
   // GitHub access is necessary but cannot enlarge tenant/project policy.
   try {
