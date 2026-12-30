@@ -30,6 +30,7 @@ export async function setOwnedDeviceEnabled(userId: string, id: string, enabled:
   const changed = await pool.query(`UPDATE devices SET enabled=$3,"updatedAt"=now()
     WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL`, [id, userId, enabled])
   if (!changed.rowCount) throw new ActionFailureError('deviceNotFound')
+  notifyDeviceWork(id)
   await ownerListChanged(pool, userId, ['thread_list', 'device_list'])
   return { success: true }
 }

@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
-import { deviceForemanResponses } from '@mikka/protocol/device'
+import { deviceForemanCommand } from '@mikka/protocol/device'
 import { requestRunStop } from '../../lib/agent-runs'
 import { readClaimContinuation } from '../../lib/computer/claim-continuation'
 import { agentRuns, coordinatorEvents, factoryAttempts } from '../../lib/db/schema'
@@ -16,7 +16,7 @@ import { writeTransaction } from '../../lib/operations/write-transaction'
 import { persistRunCompletion } from '../../lib/run-publications'
 import { threadModelKey, type ThreadModelChoice } from '../../lib/thread-model-choice'
 import { threadModelMenu } from '../../lib/thread-model-menu'
-import { relayForeman } from '../../lib/threads/device-relay'
+import { readDeviceForemanCommand, relayForeman } from '../../lib/threads/device-relay'
 import { replyFactoryThread, startFactoryThread } from '../../lib/threads/foreman-intake'
 import { dispatchRun } from '../../workflows/coordinator/steps'
 import { gatewayCatalog } from './gateway-catalog'
@@ -54,16 +54,15 @@ async function prefer(pool: Pool, owner: Owner, source: Source) {
 
 async function answerWithoutWorker(pool: Pool, owner: Owner, runId: string, threadId: string) {
   const { id: ownerId, deviceId, ws: { id: workspaceId } } = owner
-  await pairForeman(ownerId, deviceId)
+  const actor = await pairForeman(ownerId, deviceId)
   await replyFactoryThread({ ownerId, workspaceId }, {
     expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, expectedTurnId: null, expectedLatestRunId: runId,
     threadId, requestId: randomUUID(), text: 'What was the last result?',
   })
-  const actor = { ownerId, deviceId, tokenId: randomUUID() }
-  const { job } = deviceForemanResponses.next.parse(await relayForeman(actor, { action: 'next' }))
-  assert.ok(job && job.threadId === threadId)
-  await relayForeman(actor, { action: 'finish', attemptId: job.attemptId, leaseId: job.leaseId,
-    result: { kind: 'answer', text: 'The previous attempt failed.' } })
+  const job = deviceForemanCommand.parse(await readDeviceForemanCommand(actor))
+  assert.equal(job.threadId, threadId)
+  assert.deepEqual(await relayForeman(actor, { action: 'finish', attemptId: job.attemptId,
+    result: { kind: 'answer', text: 'The previous attempt failed.' } }), { accepted: true })
   const { rows } = await pool.query(`SELECT outcome,worker_run_id FROM factory_thread_turns
     WHERE attempt_id=$1 AND owner_id=$2 AND thread_id=$3`, [job.attemptId, ownerId, threadId])
   assert.deepEqual(rows, [{ outcome: 'answer', worker_run_id: null }])

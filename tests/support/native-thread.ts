@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { deviceForemanResponses } from '@mikka/protocol/device'
+import { deviceForemanCommand } from '@mikka/protocol/device'
 import { createHash } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -13,6 +13,7 @@ import { pool } from '../../lib/db'
 import { agentRuns, agents } from '../../lib/db/schema'
 import { readOrder } from '../../lib/model-order-candidates'
 import { unavailableReferences } from '../../lib/message-references'
+import { factoryEventId } from '../../lib/factory/event-id'
 import { withFactoryTransaction } from '../../lib/factory/transaction'
 import { withProjectResourceLease } from '../../lib/project-resources/store'
 import { readOwnedBotEnvironment, readOwnedBotForEnvironment } from '../../lib/tenant-data/bot-ownership'
@@ -96,6 +97,7 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
     userId, workspaceId, botId: binding.botId, message, machine,
     environmentId: binding.environmentId, repositoryKey,
   }
+  const modelName = 'test-foreman'
   const result = await withProjectResourceLease(reader, workspaceId, () => withFactoryTransaction(pool, async client => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
@@ -135,10 +137,6 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
       model: entry.model, source: entry.source, effort: model?.effort,
     })
     const runId = await enqueueThreadWorker(client, { ...params, threadId: thread.id }, key, fingerprint, attemptId)
-    const modelName = 'test-foreman'
-    await client.query(`INSERT INTO device_foremen (device_id,owner_id,model,models)
-      VALUES ($1,$2,$3,ARRAY[$3::text]) ON CONFLICT (device_id) DO UPDATE SET seen_at=clock_timestamp()`,
-    [machine.deviceId,userId,modelName])
     const settings = { repositoryKey,
       foremanModel:{id:'device:'+machine.deviceId+':'+modelName}}
     await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
@@ -148,16 +146,24 @@ export async function seedNativeThread(reader: { id: string }, workspaceId: stri
       {harness:'ai_sdk',model:modelName},machine.deviceId,runId])
     return { threadId: thread.id, runId, duplicate: false as const }
   }))
-  if (!result.duplicate) await wakeThreadExecution(userId, workspaceId, result.runId, machine.deviceId)
+  if (!result.duplicate) {
+    await pairForeman(userId, machine.deviceId, modelName)
+    await wakeThreadExecution(userId, workspaceId, result.runId, machine.deviceId)
+  }
   return { threadId: result.threadId, duplicate: result.duplicate }
 }
 
-/** Exercise the same reply, admission, claim and dispatch paths as a paired
- * daemon. The only simulated step is the local model's structured response. */
-export async function pairForeman(ownerId:string,deviceId:string) {
-  const {relayForeman}=await import('../../lib/threads/device-relay')
-  const configured=await relayForeman({ownerId,deviceId,tokenId:crypto.randomUUID()},{action:'configure',model:'test-foreman'})
-  assert.deepEqual(configured,{configured:true})
+// Queued replies can be delivered long after setup. Keep the same credential
+// for configuration, reading the command and submitting its result.
+function foremanActor(ownerId: string, deviceId: string) {
+  return { ownerId, deviceId, tokenId: factoryEventId('test-foreman-token', deviceId) }
+}
+
+export async function pairForeman(ownerId: string, deviceId: string, model = 'test-foreman') {
+  const { relayForeman } = await import('../../lib/threads/device-relay')
+  const actor = foremanActor(ownerId, deviceId)
+  assert.deepEqual(await relayForeman(actor, { action: 'configure', model }), { configured: true })
+  return actor
 }
 
 export async function resumeNativeWorker(ownerId:string, runId:string, text:string, requestId:string=crypto.randomUUID(),
@@ -183,14 +189,14 @@ export async function resumeNativeWorker(ownerId:string, runId:string, text:stri
 }
 
 export async function finishNativeDelegation(ownerId:string,threadId:string,deviceId:string,text:string,brief = text,kind:'execution'|'research'='execution') {
-  const {relayForeman}=await import('../../lib/threads/device-relay')
-  const actor={ownerId,deviceId,tokenId:crypto.randomUUID()}
-  const {job}=deviceForemanResponses.next.parse(await relayForeman(actor,{action:'next'}))
-  assert.ok(job)
-  assert.equal(job.threadId,threadId)
-  assert.equal(job.message,text)
-  const {attemptId,leaseId}=job
-  assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind,text:brief}}),{accepted:true})
+  const { readDeviceForemanCommand, relayForeman } = await import('../../lib/threads/device-relay')
+  const actor = foremanActor(ownerId, deviceId)
+  const job = deviceForemanCommand.parse(await readDeviceForemanCommand(actor))
+  assert.equal(job.ownerId, ownerId)
+  assert.equal(job.threadId, threadId)
+  assert.equal(job.message, text)
+  const { attemptId } = job
+  assert.deepEqual(await relayForeman(actor, { action: 'finish', attemptId, result: { kind, text: brief } }), { accepted: true })
   const {rows:[turn]}=await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',[attemptId])
   if(turn.outcome==='failed') throw new ActionFailureError(turn.failure_code)
   assert.equal(turn.outcome,'execution')

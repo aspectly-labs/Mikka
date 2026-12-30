@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
-import { daemonRpc, type DeviceForemanRequest, type DeviceForemanResponse } from '@mikka/protocol'
+import { mock } from 'node:test'
+import { daemonRpc, type DeviceForemanCommand, type DeviceForemanRequest } from '@mikka/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli'
 import { runDeviceForeman } from '../src/device-foreman-runner'
+import { ServerUnreachableError } from '../src/errors'
 import { disconnectDeviceProfile, runLocalCli, type LocalCliProfile } from '../src/local-cli'
 import { localModelPort, localModelURL } from '../src/local-model'
 import { foremanDirectory } from '../src/local-service'
@@ -46,6 +49,13 @@ async function local(profile: LocalCliProfile, ...args: string[]) {
   return { ...JSON.parse(lines[0]!), code }
 }
 
+async function withClock(test: () => Promise<void>) {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  syncBuiltinESMExports() // Include named imports from node:timers/promises.
+  try { await test() }
+  finally { mock.timers.reset(); syncBuiltinESMExports() }
+}
+
 async function fixture(options: { signedOut?: boolean; offline?: boolean; registeredOwner?: string; long?: boolean; directory?: string } = {}) {
   let models = [model, other], probes = 0
   const listener = createServer((request, response) => {
@@ -67,11 +77,10 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
   mkdirSync(join(resources, 'eve/server'), { recursive: true })
   writeFileSync(join(resources, 'eve/server/index.mjs'), 'export {}')
   writeFileSync(join(resources, 'eve/mikka-eve-build.json'), '{}')
-  type Job = NonNullable<DeviceForemanResponse<'next'>['job']>
-  const job: Job = { ownerId, workspaceId: randomUUID(), botId: randomUUID(), threadId: randomUUID(), attemptId: randomUUID(),
-    model: other, leaseId: randomUUID(), message: 'Can you help?' }
-  const requests: DeviceForemanRequest[] = [], jobs: Job[] = []
-  const server = { model: null as string | null, active: true, reject: false, retryFinish: false, auth: [] as string[] }
+  const job: DeviceForemanCommand = { ownerId, workspaceId: randomUUID(), botId: randomUUID(), threadId: randomUUID(), attemptId: randomUUID(),
+    model: other, message: 'Can you help?' }
+  const requests: DeviceForemanRequest[] = []
+  const server = { model: null as string | null, configured: Promise.resolve(), reject: false, retryFinish: false, auth: [] as string[] }
   const fetcher = vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
     const url = String(raw)
     expect(init?.redirect).toBe('manual')
@@ -85,17 +94,30 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
     requests.push(request)
     if (server.reject) return Response.json({ error: 'Unauthorized' }, { status: 401 })
     switch (request.action) {
-      case 'configure': server.model = request.model; return Response.json({ configured: Boolean(request.model) })
-      case 'next': return Response.json({ job: jobs.shift() ?? null })
-      case 'check': return Response.json({ active: server.active })
-      case 'finish':
+      case 'configure':
+        server.model = request.model
+        if (!request.model) memory.foreman = null
+        memory.pushWork(memory.deviceId)
+        await server.configured
+        return Response.json({ configured: Boolean(request.model) })
+      case 'finish': {
         if (server.retryFinish) { server.retryFinish = false; return new Response('', { status: 503 }) }
-        return Response.json({ accepted: server.active })
+        const accepted = memory.foreman?.attemptId === request.attemptId
+        if (accepted) memory.foreman = null
+        return Response.json({ accepted })
+      }
     }
   })
   const http = new HttpServerLink(serverUrl + '/', fetcher as typeof fetch)
   const link = { ...memory.link(), serverUrl: http.serverUrl, registerDevice: http.registerDevice.bind(http),
     foreman: http.foreman.bind(http), clearCredential: http.clearCredential.bind(http) }
+  const fetchCommands = vi.spyOn(link, 'fetchCommands')
+  const push = async (command: DeviceForemanCommand | null | undefined) => {
+    const before = fetchCommands.mock.calls.length
+    memory.foreman = command
+    memory.pushWork(memory.deviceId)
+    await waitFor(() => fetchCommands.mock.calls.length > before, 2_000)
+  }
   const install = vi.fn(async () => {}), latest = vi.fn(async () => '9.9.9')
   const start = async (session?: string) => {
     const daemon = new Daemon({ dataDir, expectedOwnerId: ownerId, localResources: resources, flavor: 'prod', link,
@@ -106,7 +128,7 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
     return daemon
   }
   const daemon = await start(options.signedOut ? undefined : credential)
-  return { profile, modelUrl, directory, resources, start, daemon, fetcher, server, requests, jobs, job, memory, http, latest, install,
+  return { profile, modelUrl, directory, resources, start, daemon, fetcher, server, requests, job, memory, http, latest, install, fetchCommands, push,
     probes: () => probes, setModels: (available: string[]) => { models = available } }
 }
 
@@ -202,22 +224,23 @@ it('rejects stale account, server and device bindings before model selection, an
   expect(f.server.auth).toEqual(['Bearer ' + credential])
 })
 
-it('runs a leased model switch locally and retries only the same finish on the registered link', async () => {
+it('runs the assigned model locally and retries only the same finish on the registered link', async () => {
   const f = await fixture()
   run.mockResolvedValue({ kind: 'answer', text: 'local answer' })
   f.server.retryFinish = true
-  f.jobs.push(f.job)
+  f.memory.foreman = f.job
   expect(await local(f.profile, 'status')).toMatchObject({ code: 0, state: 'stopped', model: null })
   expect(await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)).toMatchObject({ code: 0, state: 'running', serverUrl, ownerId, model })
   await waitFor(() => f.requests.filter(r => r.action === 'finish').length === 2)
+  await f.push(f.job) // A read that raced delivery must not restart the turn.
   expect(f.requests[0]).toEqual({ action: 'configure', model, models: [model, other] })
-  const { leaseId, model: selected, ...input } = f.job
+  const { model: selected, ...input } = f.job
   expect(run).toHaveBeenCalledTimes(1)
   expect(run).toHaveBeenCalledWith(input, { model: selected, baseURL: f.modelUrl }, {
     resources: f.resources, dataDir: f.directory, signal: expect.any(AbortSignal),
   })
   expect(f.requests.filter(r => r.action === 'finish')).toEqual(Array(2).fill({
-    action: 'finish', attemptId: input.attemptId, leaseId, result: { kind: 'answer', text: 'local answer' },
+    action: 'finish', attemptId: input.attemptId, result: { kind: 'answer', text: 'local answer' },
   }))
   expect(f.server.auth.every(value => value === 'Bearer ' + credential)).toBe(true)
   expect(f.probes()).toBe(2)
@@ -227,6 +250,46 @@ it('runs a leased model switch locally and retries only the same finish on the r
   expect(await local(f.profile, 'stop')).toMatchObject({ code: 0, model: null, state: 'stopped' })
   expect(f.server.model).toBeNull()
   expect(await local(f.profile, 'start')).toMatchObject({ code: 0, model, state: 'running' })
+})
+
+it('uses only the latest commands snapshot when configuration is still in flight', async () => {
+  const f = await fixture()
+  run.mockResolvedValue({ kind: 'answer', text: 'done' })
+  let release!: () => void
+  f.server.configured = new Promise<void>(resolve => { release = resolve })
+  const starting = local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+  const latest = { ...f.job, attemptId: randomUUID() }
+  try {
+    await waitFor(() => f.requests.length === 1)
+    await f.push(f.job)
+    await f.push(latest)
+    expect(run).not.toHaveBeenCalled()
+  } finally { release() }
+  expect(await starting).toMatchObject({ state: 'running' })
+  await waitFor(() => f.requests.length === 2)
+  expect(run.mock.calls.map(([input]) => input.attemptId)).toEqual([latest.attemptId])
+  expect(f.requests[1]).toMatchObject({ action: 'finish', attemptId: latest.attemptId })
+})
+
+it('cancels a replaced turn and waits for it to exit before starting the latest assignment', async () => {
+  const f = await fixture()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  run.mockImplementationOnce(async () => { await gate; return { kind: 'answer', text: 'stale' } })
+    .mockResolvedValue({ kind: 'answer', text: 'current' })
+  const latest = { ...f.job, attemptId: randomUUID() }
+  try {
+    await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+    await f.push(f.job)
+    await waitFor(() => run.mock.calls.length === 1)
+    await f.push({ ...f.job, attemptId: randomUUID() })
+    expect(run.mock.calls[0]![2].signal.aborted).toBe(true)
+    await f.push(latest)
+    expect(run).toHaveBeenCalledOnce()
+  } finally { release() }
+  await waitFor(() => f.requests.length === 2)
+  expect(run.mock.calls.map(([input]) => input.attemptId)).toEqual([f.job.attemptId, latest.attemptId])
+  expect(f.requests[1]).toEqual({ action: 'finish', attemptId: latest.attemptId, result: { kind: 'answer', text: 'current' } })
 })
 
 it('refreshes the catalogue on reconnect only when the server still enables this profile', async () => {
@@ -247,13 +310,85 @@ it('refreshes the catalogue on reconnect only when the server still enables this
   expect(f.probes()).toBe(before)
 })
 
-it('cancels the active worker on sign-out and forgets its registration before a stale reply', async () => {
+it('tries a failed restore once per socket and resumes on reconnect', async () => {
   const f = await fixture()
-  f.jobs.push(f.job)
+  await local(f.profile, 'start', '--model', other, '--model-url', f.modelUrl)
+  f.setModels([model])
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    f.memory.closeSessions()
+    await vi.advanceTimersByTimeAsync(500)
+    await vi.waitFor(() => expect(f.probes()).toBe(2), { timeout: 2_000 })
+    expect(await local(f.profile, 'status')).toMatchObject({ state: 'unavailable', error: 'localModelNotListed' })
+    f.setModels([other])
+    f.memory.pushWork(f.profile.deviceId)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(await local(f.profile, 'status')).toMatchObject({ state: 'unavailable', error: 'localModelNotListed' })
+    expect(f.probes()).toBe(2)
+    expect(f.requests.map(r => r.action)).toEqual(['configure'])
+  } finally { vi.useRealTimers() }
+  f.memory.closeSessions()
+  await waitFor(() => f.requests.length >= 2)
+  expect(f.requests.map(r => r.action)).toEqual(['configure', 'configure'])
+})
+
+function runUntilAborted() {
   run.mockImplementation(async (_job, _model, { signal }) => {
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
     return { kind: 'answer', text: 'stale reply' }
   })
+}
+
+it('stays quiet while idle and running, ignores duplicates and stops on an explicit withdrawal', async () => {
+  const f = await fixture()
+  runUntilAborted()
+  await withClock(async () => {
+    await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+    const reads = f.fetchCommands.mock.calls.length
+    mock.timers.tick(60_000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.fetchCommands).toHaveBeenCalledTimes(reads)
+    expect(f.probes()).toBe(1)
+    f.memory.foreman = f.job
+    f.memory.pushWork(f.profile.deviceId)
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    mock.timers.tick(60_000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.fetchCommands).toHaveBeenCalledTimes(reads + 1)
+    expect(f.requests.map(r => r.action)).toEqual(['configure'])
+  })
+  const { signal } = run.mock.calls[0]![2]
+  await f.push(undefined)
+  await f.push(f.job)
+  expect(signal.aborted).toBe(false)
+  await f.push(null)
+  expect(signal.aborted).toBe(true)
+  await f.push(f.job)
+  expect(run).toHaveBeenCalledOnce()
+  expect(f.requests.some(r => r.action === 'finish')).toBe(false)
+})
+
+it('redials after an unavailable commands read and signs out on a rejected device credential', async () => {
+  const f = await fixture()
+  f.memory.foreman = f.job
+  runUntilAborted()
+  await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+  await waitFor(() => run.mock.calls.length === 1)
+  f.fetchCommands.mockRejectedValueOnce(new ServerUnreachableError())
+  await f.push(null)
+  await waitFor(() => f.requests.length === 2, 3_000)
+  expect(run.mock.calls[0]![2].signal.aborted).toBe(true)
+  expect(f.requests.map(r => r.action)).toEqual(['configure', 'configure'])
+  f.server.reject = true
+  await local(f.profile, 'start')
+  await waitFor(() => f.daemon.status().session === 'signed_out', 2_000)
+  expect(await local(f.profile, 'status')).toMatchObject({ error: 'localSignInRequired' })
+})
+
+it('cancels the active worker on sign-out and forgets its registration before a stale reply', async () => {
+  const f = await fixture()
+  f.memory.foreman = f.job
+  runUntilAborted()
   await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
   await waitFor(() => run.mock.calls.length > 0)
   const client = await connectDaemonInDataDir(f.profile.dataDir, { name: 'test', version: '1' })
@@ -261,21 +396,21 @@ it('cancels the active worker on sign-out and forgets its registration before a 
   expect(run.mock.calls[0]![2].signal.aborted).toBe(true)
   expect(f.daemon.status().ownerId).toBeUndefined()
   expect(await local(f.profile, 'status')).toMatchObject({ error: 'localSignInRequired' })
-  await expect(f.http.foreman(f.profile.deviceId, { action: 'next' }, new AbortController().signal)).rejects.toThrow()
+  await expect(f.http.foreman(f.profile.deviceId, { action: 'configure', model: null }, new AbortController().signal)).rejects.toThrow()
   expect(f.requests.some(r => r.action === 'finish')).toBe(false)
 })
 
-it('never starts a job from another account or after its lease is revoked', async () => {
+it('rejects other owners and stops local work before disabling the device', async () => {
   const f = await fixture()
-  f.jobs.push({ ...f.job, ownerId: 'someone-else' })
+  runUntilAborted()
   await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
-  await waitFor(() => f.requests.some(r => r.action === 'next'))
-  await local(f.profile, 'stop')
-  f.server.active = false
-  f.jobs.push(f.job)
-  await local(f.profile, 'start')
-  await waitFor(() => f.requests.some(r => r.action === 'check'))
+  await f.push({ ...f.job, ownerId: 'someone-else' })
   expect(run).not.toHaveBeenCalled()
+  expect(f.probes()).toBe(1)
+  await f.push(f.job)
+  await waitFor(() => run.mock.calls.length === 1)
+  expect(await local(f.profile, 'stop')).toMatchObject({ state: 'stopped' })
+  expect(run.mock.calls[0]![2].signal.aborted).toBe(true)
   expect(f.requests.some(r => r.action === 'finish')).toBe(false)
 })
 
@@ -348,7 +483,7 @@ it('revokes a stopped profile without touching another server or leaving a resta
 
 it('switching the default on the same endpoint preserves the running turn and its selected model', async () => {
   const f = await fixture()
-  f.jobs.push(f.job)
+  f.memory.foreman = f.job
   type Reply = { kind: 'answer'; text: string }
   let finish!: (reply: Reply) => void
   const result = new Promise<Reply>(resolve => { finish = resolve })

@@ -151,8 +151,8 @@ test('slack binding attaches a Slack thread to this thread only for its owner', 
 test('a side question uses the selected device Foreman and returns a private answer without starting a worker', async () => {
   const { rootId, botId, workspace, threadId } = await fixture('side-foreman')
   const deviceId = randomUUID()
-  await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled) VALUES ($1,$2,'Foreman','local',true)`, [deviceId, owner.id])
-  const { relayForeman } = await import('../lib/threads/device-relay')
+  await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Foreman','local',true,now())`, [deviceId, owner.id])
+  const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
   const device = { ownerId: owner.id, deviceId, tokenId: randomUUID() }
   assert.deepEqual(await relayForeman(device, { action: 'configure', model: 'local' }), { configured: true })
   const question = 'Which port?'
@@ -166,18 +166,16 @@ test('a side question uses the selected device Foreman and returns a private ans
   const receipt = await askSideQuestion(owner, rootId, request)
   assert.ok(receipt?.threadId && !receipt.duplicate && receipt.threadId !== threadId)
   assert.deepEqual(await askSideQuestion(owner, rootId, request), { ...receipt, duplicate: true })
-  const claimed = await relayForeman(device, { action: 'next' })
-  assert.ok('job' in claimed && claimed.job)
-  const { job } = claimed
+  const { deviceForemanCommand } = await import('@mikka/protocol/device')
+  const job = deviceForemanCommand.parse(await readDeviceForemanCommand(device))
   assert.deepEqual([job.threadId, job.workspaceId, job.botId, job.message], [receipt.threadId, workspace.id, botId, question])
   const { enrichSideNoteEvents } = await import('../lib/thread-commands')
   const pending = [{ sourceRunId: rootId, systemEvent: { kind: 'side_note' as const, sideThreadId: job.threadId, question, status: 'pending' as const } }]
   assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), pending)
-  const { deviceForemanResponses } = await import('@mikka/protocol/device')
-  const { quote } = deviceForemanResponses.next.parse(claimed).job!
+  const { quote } = job
   assert.equal(quote, original)
   const answer = 'Port ' + quote.match(/\d+/)?.[0] + '.'
-  assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId, leaseId: job.leaseId,
+  assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId,
     result: { kind: 'answer', text: answer } }), { accepted: true })
   assert.deepEqual(await enrichSideNoteEvents(pool, outsider.id, pending), pending)
   assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), [{ sourceRunId: rootId,
@@ -186,14 +184,14 @@ test('a side question uses the selected device Foreman and returns a private ans
   const latest = await askSideQuestion(owner, rootId, recent)
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'Changed after acceptance')`, [randomUUID(), rootId, owner.id])
   assert.deepEqual(await askSideQuestion(owner, rootId, recent), { ...latest, duplicate: true })
-  const next = await relayForeman(device, {action:'next'})
-  assert.ok('job' in next && next.job)
-  assert.equal(next.job.threadId, latest?.threadId)
-  assert.equal(next.job.quote, 'Changed to port 4200')
-  assert.doesNotMatch(next.job.quote!, /Changed after acceptance/)
-  await relayForeman(device, {action:'finish',attemptId:next.job.attemptId,leaseId:next.job.leaseId,
-    result:{kind:'execution',text:'Change the port'}})
-  const {rows:[blocked]} = await pool.query('SELECT outcome,worker_run_id FROM factory_thread_turns WHERE thread_id=$1',[next.job.threadId])
+  const next = await readDeviceForemanCommand(device)
+  assert.ok(next)
+  assert.equal(next.threadId, latest?.threadId)
+  assert.equal(next.quote, 'Changed to port 4200')
+  assert.doesNotMatch(next.quote, /Changed after acceptance/)
+  assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: next.attemptId,
+    result: { kind: 'execution', text: 'Change the port' } }), { accepted: true })
+  const {rows:[blocked]} = await pool.query('SELECT outcome,worker_run_id FROM factory_thread_turns WHERE thread_id=$1',[next.threadId])
   assert.deepEqual(blocked,{outcome:'failed',worker_run_id:null})
   assert.deepEqual(await listThreadChildren(owner, rootId), [])
   assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1 AND id<>$2', [owner.id, rootId])).rowCount, 0)

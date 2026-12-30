@@ -56,10 +56,10 @@ test('dispatch_task automations run as their creator through their Factory', { s
   const chat = await seedBoundBot(fixture, workspace.id, owner, { name: 'Reports' })
   const builder = await seedBoundBot(fixture, workspace.id, owner, { name: 'Builder' })
   const memberChat = await seedBoundBot(fixture, workspace.id, member, { name: 'Member reports' })
-  const { relayForeman } = await import('../threads/device-relay')
+  const { readDeviceForemanCommand, relayForeman } = await import('../threads/device-relay')
   const register = async (ownerId: string) => {
     const deviceId = randomUUID()
-    await fixture.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled) VALUES($1,$2,'Test device','local',true)`, [deviceId, ownerId])
+    await fixture.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES($1,$2,'Test device','local',true,now())`, [deviceId, ownerId])
     return { ownerId, deviceId, tokenId: randomUUID() }
   }
   const device = await register(owner)
@@ -825,11 +825,11 @@ test('dispatch_task automations run as their creator through their Factory', { s
 
   const localFactory = async (name: string) => {
     const { localRunFixture } = await import('../../tests/support/local-run-fixture')
-    const { deviceForemanResponses } = await import('@mikka/protocol/device')
+    const { pairForeman } = await import('../../tests/support/native-thread')
+    const { deviceForemanCommand } = await import('@mikka/protocol/device')
     const p = await (await localRunFixture(fixture, [], 'scheduled-thread')).person(name)
     const { id: ownerId, workspaceId, botId, deviceId } = p
-    const actor = { ownerId, deviceId, tokenId: randomUUID() }
-    await configure(actor)
+    const actor = await pairForeman(ownerId, deviceId)
     const def = definition(botId)
     assert.equal(def.task.kind, 'dispatch_task')
     const task = def.task
@@ -841,12 +841,10 @@ test('dispatch_task automations run as their creator through their Factory', { s
       return occurrence(pending.id)
     }
     const settle = async (threadId: string, kind: 'answer' | 'question') => {
-      const { job } = deviceForemanResponses.next.parse(await relayForeman(actor, { action: 'next' }))
-      assert.ok(job)
+      const job = deviceForemanCommand.parse(await readDeviceForemanCommand(actor))
       assert.equal(job.threadId, threadId)
       assert.equal(job.message, task.prompt)
-      const { attemptId, leaseId } = job
-      assert.deepEqual(await relayForeman(actor, { action: 'finish', attemptId, leaseId, result: { kind, text: 'Reply' } }), {accepted:true})
+      assert.deepEqual(await relayForeman(actor, { action: 'finish', attemptId: job.attemptId, result: { kind, text: 'Reply' } }), {accepted:true})
     }
     return { p, ownerId, workspaceId, botId, deviceId, actor, task, scheduleFor, fire, settle }
   }

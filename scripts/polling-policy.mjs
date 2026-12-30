@@ -56,6 +56,16 @@ export const pollingAllowlist = {
       reason: "Workspace WebSocket reconnect backoff and ping scheduling keep push delivery alive.",
       hits: 3,
     },
+    [rendererRoot + "/packages/patterns/src/Directory.tsx"]: {
+      kind: "ui-timer",
+      reason: "Advance relative timestamps using the local clock without reading data.",
+      hits: 1,
+    },
+    [rendererRoot + "/packages/patterns/src/ToolCallCard.tsx"]: {
+      kind: "ui-timer",
+      reason: "Show elapsed time while a tool runs using only the local clock.",
+      hits: 1,
+    },
     [rendererRoot + "/packages/patterns/src/settings/ModelsPanel.tsx"]: external(
       "Device authorization polls the provider at its specified interval until expiry or completion.",
       1,

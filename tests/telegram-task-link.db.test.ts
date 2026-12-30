@@ -88,9 +88,11 @@ test('Telegram /link resolves stable and historical task identity inside the cur
     [viewer, botId, `telegram:${threadId}:80`])
     assert.deepEqual(intake.rows, [{ stage: 'clarify', status: 'running', runId: null }])
     const deviceId = randomUUID()
-    await connection.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Local Eve','local')`, [deviceId, viewer])
+    await connection.query(`INSERT INTO devices (id,"ownerId",name,kind,"sessionOpenedAt") VALUES ($1,$2,'Local Eve','local',now())`, [deviceId, viewer])
     try {
-      await connection.query(`INSERT INTO device_foremen(device_id,owner_id,model,models) VALUES($1,$2,'local',ARRAY['local'])`, [deviceId, viewer])
+      const { relayForeman } = await import('../lib/threads/device-relay')
+      const device = { ownerId: viewer, deviceId, tokenId: randomUUID() }
+      assert.deepEqual(await relayForeman(device, { action: 'configure', model: 'local' }), { configured: true })
       await send(telegramUserId)
       assert.equal(messages.at(-1), 'coordinatorUnavailable')
       assert.deepEqual(committed, [viewer, viewer])

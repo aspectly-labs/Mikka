@@ -604,7 +604,10 @@ export class Daemon {
       this.foreman = new DeviceForeman({
         binding: { deviceId, ownerId: registration.ownerId, serverUrl: link.serverUrl },
         model: registration.foremanModel, dataDir: this.paths.dataDir, resources: localResources, link,
-        rejected: () => { this.rejectDeviceSession(credential); this.session?.redial() },
+        redial: error => {
+          if (error instanceof SessionRejectedError) this.rejectDeviceSession(credential)
+          this.session?.redial()
+        },
       })
     }
     this.log.info({ device_id: this.device.deviceId }, "device session open")
@@ -894,6 +897,7 @@ export class Daemon {
       updates: { daemonLatest: this.knownLatest ?? DAEMON_VERSION },
     })
     if (this.stopped || signal.aborted) return
+    if (response.foreman !== undefined) this.foreman?.sync(response.foreman)
     const { workspaceRequests, mcpChecks, daemonVersions, deviceCommands, commands, queuedRuns } = response
     if (workspaceRequests?.length) this.answerWorkspaceRequests(deviceId, workspaceRequests)
     if (mcpChecks?.length) this.answerMcpChecks(deviceId, mcpChecks)

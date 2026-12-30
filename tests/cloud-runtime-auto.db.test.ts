@@ -372,18 +372,18 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       ($1,$2,$3,'First deployment'),($4,$2,$3,'Unrelated deployment')`, [messageId,runId,a.id,randomUUID()])
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const { askSideQuestion } = await import('../lib/thread-lifecycle')
-    const { relayForeman } = await import('../lib/threads/device-relay')
+    const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
     const device = { ownerId: a.id, deviceId: randomUUID(), tokenId: randomUUID() }
-    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled) VALUES ($1,$2,'Foreman','local',true)`, [device.deviceId, a.id])
+    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Foreman','local',true,now())`, [device.deviceId, a.id])
     await relayForeman(device, { action: 'configure', model: 'local' })
     const before = threadMachines.publications
     const question = 'What happened with this deployment?'
     const turn = await askSideQuestion({ id: a.id, [tokenWorkspace]: a.workspaceId }, runId, { messageId, question })
-    const result = await relayForeman(device, { action: 'next' })
-    assert.ok('job' in result && result.job)
-    const { job } = result
+    const job = await readDeviceForemanCommand(device)
+    assert.ok(job)
     assert.deepEqual([job.threadId, job.message, job.quote], [turn?.threadId, question, 'First deployment'])
-    await relayForeman(device, { action: 'finish', attemptId: job.attemptId, leaseId: job.leaseId, result: { kind: 'answer', text: 'It succeeded.' } })
+    assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId,
+      result: { kind: 'answer', text: 'It succeeded.' } }), { accepted: true })
     assert.equal(threadMachines.publications, before)
     assert.deepEqual(await machinePlacement(runId), placement)
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [a.id]), 1)
@@ -563,7 +563,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         const { deviceModelMenu } = await import('../lib/threads/device-models')
         const { relayForeman } = await import('../lib/threads/device-relay')
         const actor = {ownerId:a.id,workspaceId:a.workspaceId,deviceId:randomUUID(),tokenId:randomUUID()}
-        await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,$2,'Local','local')`,[actor.deviceId,a.id])
+        await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,"sessionOpenedAt") VALUES($1,$2,'Local','local',now())`,[actor.deviceId,a.id])
         await relayForeman(actor,{action:'configure',model:'device-eve'})
         step.after(async()=>{await relayForeman(actor,{action:'configure',model:null})})
         const host = await threadForemanHost(actor,a.botId,done.thread_id)

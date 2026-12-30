@@ -19,7 +19,7 @@ test('accepted work stays immutable when its owner sends a new instruction', {sk
   const {workspacePool}=await import('../lib/workspace-db')
   const {startFactoryThread,replyFactoryThread,deliverQueuedForemanMessage}=await import('../lib/threads/foreman-intake')
   const {sendThreadMessage}=await import('../lib/thread-continue')
-  const {relayForeman}=await import('../lib/threads/device-relay')
+  const {readDeviceForemanCommand,relayForeman}=await import('../lib/threads/device-relay')
   const {threadActionSession}=await import('./support/thread-action-request')
   const {getIssueThread,getOlderIssueThread}=await import('../app/actions/agents')
   const pool=new Pool({connectionString:dbUrl,max:3})
@@ -54,11 +54,11 @@ test('accepted work stays immutable when its owner sends a new instruction', {sk
   await changeOrder(pool,owner,{kind:'add',at:0,entries:[{harness:first.harness,model:first.model,source:first.source}]})
   await seedWorkerAssignments(pool,owner,first)
   async function finish(threadId:string,kind:'execution'|'answer',text:string) {
-    const result=await relayForeman(device,{action:'next'})
-    assert.ok('job' in result && result.job)
-    const {attemptId,leaseId}=result.job
-    assert.equal(result.job.threadId,threadId)
-    const completion={action:'finish',attemptId,leaseId,result:{kind,text}} as const
+    const job=await readDeviceForemanCommand(device)
+    assert.ok(job)
+    assert.equal(job.threadId,threadId)
+    const {attemptId}=job
+    const completion={action:'finish',attemptId,result:{kind,text}} as const
     assert.deepEqual(await relayForeman(device,completion),{accepted:true})
     assert.deepEqual(await relayForeman(device,completion),{accepted:true})
     const {rows:[turn]}=await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',[attemptId])

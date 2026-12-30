@@ -336,7 +336,7 @@ test('a local Factory question preserves the original Profile, worker definition
       const text = 'Why did you make this change?'
       await pool.query(`UPDATE agent_runs SET status='succeeded',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`, [child.id, sid])
       await questions.settle(owner, child.id)
-      const { relayForeman } = await import('../lib/threads/device-relay')
+      const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
       const actor = {ownerId:owner,deviceId,tokenId:randomUUID()}
       await relayForeman(actor,{action:'configure',model:'device-eve'})
       const threadId = source.thread_id
@@ -346,11 +346,11 @@ test('a local Factory question preserves the original Profile, worker definition
       assert.equal(reply.error, undefined)
       assert.partialDeepStrictEqual(reply, { sent:true, threadId, duplicate:false })
       assert.partialDeepStrictEqual(await session.run(() => replyToThread(request)), { sent:true, threadId, duplicate:true })
-      const claim = await relayForeman(actor,{action:'next'})
-      assert.ok('job' in claim && claim.job)
-      const {attemptId, leaseId, message} = claim.job
-      assert.equal(message, text)
-      assert.deepEqual(await relayForeman(actor, {action:'finish',attemptId,leaseId,
+      const command = await readDeviceForemanCommand(actor)
+      assert.ok(command)
+      assert.equal(command.threadId, threadId)
+      assert.equal(command.message, text)
+      assert.deepEqual(await relayForeman(actor, {action:'finish',attemptId:command.attemptId,
         result:{kind:'answer', text:'To preserve the public API.'}}), {accepted:true})
       assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount, 2)
     })

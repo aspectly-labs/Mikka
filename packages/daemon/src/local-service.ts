@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   DAEMON_RPC_ERRORS, type DaemonRpcParams, type DaemonRpcResult, type DeviceForemanBinding,
-  type DeviceForemanRequest, type DeviceForemanResponse,
+  type DeviceForemanCommand, type DeviceForemanRequest,
 } from '@mikka/protocol'
 import { foremanResultSchema, type ThreadForemanResult } from '@mikka/protocol/eve-foreman'
 import { DaemonError, ServerUnreachableError } from './errors'
@@ -15,17 +15,14 @@ import { SessionRejectedError } from './server-link-http'
 
 type Control = DaemonRpcParams<'device.foreman'>
 type Status = DaemonRpcResult<'device.foreman'>
-type Lease = NonNullable<DeviceForemanResponse<'next'>['job']>
 type Options = {
   binding: DeviceForemanBinding
   model: string | null
   resources: string
   dataDir: string
   link: ServerLink
-  rejected: () => void
+  redial: (error: SessionRejectedError | ServerUnreachableError) => void
 }
-const pollMs = 5_000
-const renewMs = 10_000
 
 export function foremanDirectory(root: string, binding: DeviceForemanBinding) {
   const { serverUrl, deviceId, ownerId } = binding
@@ -47,14 +44,18 @@ export class DeviceForeman {
   private model: string | null
   private error?: string
   private commands: Promise<unknown> = Promise.resolve()
-  private worker?: { controller: AbortController; done: Promise<void>; settings: LocalSettings }
-  private retry?: NodeJS.Timeout
+  private settings?: LocalSettings
+  private pending?: DeviceForemanCommand
+  private readonly started = new Set<string>()
+  private worker?: { controller: AbortController; done: Promise<void> }
 
   constructor(private readonly options: Options) {
     this.directory = foremanDirectory(options.dataDir, options.binding)
     this.file = join(this.directory, 'settings.json')
     this.model = options.model
-    if (this.model) this.restore()
+    if (this.model) this.commands = this.enable(this.model, undefined, true).catch(error => {
+      if (!this.lifetime.signal.aborted) this.error = controlFailure(error)
+    })
   }
 
   private call<A extends DeviceForemanRequest['action']>(request: DeviceForemanRequest & { action: A }, signal: AbortSignal) {
@@ -62,7 +63,7 @@ export class DeviceForeman {
     const { link, binding } = this.options
     if (!link.foreman || link.serverUrl !== binding.serverUrl) throw new Error('localDeviceMismatch')
     return link.foreman<A>(binding.deviceId, request, signal).catch(error => {
-      if (error instanceof SessionRejectedError && !signal.aborted) this.options.rejected()
+      if (error instanceof SessionRejectedError && !signal.aborted) this.options.redial(error)
       throw error
     })
   }
@@ -77,12 +78,12 @@ export class DeviceForeman {
       signal.throwIfAborted()
       try {
         if (input.action === 'start') await this.enable(input.model, input.modelUrl)
-        if (input.action === 'status' && this.worker) {
-          const { model, port } = this.worker.settings
+        if (input.action === 'status' && this.settings) {
+          const { model, port } = this.settings
           await verifyLocalModel(model, port, signal)
         }
         if (input.action === 'stop') {
-          clearTimeout(this.retry)
+          this.pending = undefined
           await this.stopWorker()
           if ((await this.call({ action: 'configure', model: null }, signal)).configured) throw new Error('localServiceUnavailable')
           this.model = null
@@ -102,18 +103,6 @@ export class DeviceForeman {
     return response
   }
 
-  private restore() {
-    this.commands = this.commands.then(async () => {
-      if (!this.model || this.lifetime.signal.aborted) return
-      try { await this.enable(this.model, undefined, true) }
-      catch (error) {
-        if (this.lifetime.signal.aborted) return
-        this.error = controlFailure(error)
-        if (this.error !== 'localModelRequired') this.retry = setTimeout(() => this.restore(), pollMs).unref()
-      }
-    })
-  }
-
   private async enable(requested?: string, address?: string, restore = false) {
     const signal = this.lifetime.signal
     const saved = localSettings.safeParse(readJson(this.file)).data
@@ -125,84 +114,64 @@ export class DeviceForeman {
     const settings = await verifyLocalModel(model, port, signal)
     const response = await this.call({ action: 'configure', model, models: settings.models }, signal)
     if (!response.configured) throw new Error('localServiceUnavailable')
-    clearTimeout(this.retry)
-    if (this.worker?.settings.port !== port) await this.stopWorker()
+    if (this.settings && this.settings.port !== port) await this.stopWorker()
     signal.throwIfAborted()
     mkdirSync(this.directory, { recursive: true, mode: 0o700 })
     writeJsonAtomic(this.file, settings)
     this.model = model
     this.error = undefined
-    // Re-selecting a model on this endpoint must not cancel an admitted turn.
-    if (this.worker) {
-      Object.assign(this.worker.settings, settings)
-      return
-    }
-    const controller = new AbortController()
-    this.worker = { controller, settings, done: this.poll(settings, AbortSignal.any([signal, controller.signal])) }
+    this.settings = settings
+    this.startPending()
   }
 
-  private async poll(settings: LocalSettings, signal: AbortSignal) {
-    while (!signal.aborted) {
-      let wait = pollMs
-      try {
-        const { job } = await this.call({ action: 'next' }, signal)
-        if (signal.aborted) break
-        this.error = undefined
-        if (job && job.ownerId === this.options.binding.ownerId) {
-          await this.execute(job, settings, signal)
-          wait = 1_000
-        }
-      } catch {
-        if (!signal.aborted) this.error = 'localServiceUnavailable'
-      }
-      try { await delay(wait, undefined, { signal, ref: false }) }
-      catch (error) {
-        if (signal.aborted) break
-        throw error
-      }
-    }
+  /** A commands read may race configuration or repeat a turn after delivery. */
+  sync(command: DeviceForemanCommand | null) {
+    const job = command?.ownerId === this.options.binding.ownerId ? command : undefined
+    if (job && this.started.has(job.attemptId)) return
+    this.pending = job
+    this.worker?.controller.abort()
+    this.startPending()
   }
 
-  private async execute(job: Lease, settings: LocalSettings, signal: AbortSignal) {
-    const { model, leaseId, ...input } = job
-    const lease = { attemptId: input.attemptId, leaseId }
-    const check = async (current: AbortSignal) => (await this.call({ action: 'check', ...lease }, current)).active
-    if (!await check(signal)) return
+  /** Keep only the latest assignment while the previous Eve process exits. */
+  private startPending() {
+    const { settings, pending } = this
+    if (!settings || !pending || this.worker) return
+    this.pending = undefined
+    this.started.add(pending.attemptId)
+    this.error = undefined
     const controller = new AbortController()
-    const active = AbortSignal.any([signal, controller.signal])
+    const done = this.execute(pending, settings, controller.signal).catch(error => {
+      if (controller.signal.aborted) return
+      this.error = controlFailure(error)
+      if (error instanceof ServerUnreachableError) this.options.redial(error)
+    }).finally(() => {
+      this.worker = undefined
+      this.startPending()
+    })
+    this.worker = { controller, done }
+  }
+
+  private async execute(job: DeviceForemanCommand, settings: LocalSettings, signal: AbortSignal) {
+    const { model, ...input } = job
     let result: ThreadForemanResult
-    // Loss of authority (including an unreachable relay) stops local inference.
-    const watch = (async () => {
-      try {
-        while (!active.aborted) {
-          await delay(renewMs, undefined, { signal: active, ref: false })
-          if (!await check(active)) break
-        }
-      } catch {
-        if (!active.aborted) this.error = 'localServiceUnavailable'
-      }
-      controller.abort()
-    })()
     try {
       if (!settings.models.includes(model)) throw new Error('localModelNotListed')
-      await verifyLocalModel(model, settings.port, active)
+      await verifyLocalModel(model, settings.port, signal)
       const { runDeviceForeman } = await import('./device-foreman-runner')
-      active.throwIfAborted()
+      signal.throwIfAborted()
       result = foremanResultSchema.parse(await runDeviceForeman(input, { model, baseURL: localModelURL(settings.port) },
-        { signal: active, resources: this.options.resources, dataDir: this.directory }))
+        { signal, resources: this.options.resources, dataDir: this.directory }))
     } catch (error) {
       // Never send an exception, credential or model response as an error.
-      if (!active.aborted) this.error = controlFailure(error)
+      if (signal.aborted) return
+      this.error = controlFailure(error)
       result = { kind: 'failed', text: '' }
     }
-    const lost = active.aborted
-    controller.abort()
-    await watch
-    if (lost) return
-    // Retry only this result under this lease, never inference or another issuer.
+    // Retry only this result for this attempt on the registered server.
     for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
       try {
-        if (await check(signal)) await this.call({ action: 'finish', ...lease, result }, signal)
+        await this.call({ action: 'finish', attemptId: input.attemptId, result }, signal)
         return
       } catch (error) {
         if (!(error instanceof ServerUnreachableError) || attempt === 2) throw error
@@ -211,16 +180,14 @@ export class DeviceForeman {
     }
   }
 
-  private async stopWorker() {
-    const worker = this.worker
-    this.worker = undefined
-    worker?.controller.abort()
-    await worker?.done
+  private stopWorker() {
+    this.settings = undefined
+    this.worker?.controller.abort()
+    return this.worker?.done
   }
 
   async close() {
     this.lifetime.abort()
-    clearTimeout(this.retry)
     this.model = null
     await Promise.all([this.commands, this.stopWorker()])
   }

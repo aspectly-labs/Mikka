@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
 import type { ThreadForemanInput } from '@mikka/protocol/eve-foreman'
 import { bots, devices, factoryTasks, threads } from '../db/schema'
+import { deviceSessionOpenSql } from '../device-presence'
 import { pgStatement } from './pg-statement'
 
 type Query = Pick<PoolClient, 'query'>
@@ -11,11 +12,14 @@ export type DeviceRow = {
   id: string; name: string; model: string; models: string[]; available: boolean
   picked: string | null; preferred: string | null
 }
-type Job = ThreadForemanInput & { quote: string | null; leaseId: string; message: string; model: string }
+type Job = ThreadForemanInput & { quote: string | null; message: string; model: string }
+
+// Both the picker and admission use the model list reported on this connection.
+export const foremanAvailable = `d.enabled AND ${deviceSessionOpenSql()} AND f.token_id IS NOT NULL AND f.configured_at>=d."sessionOpenedAt"`
 
 export async function readDeviceModels(client: Query, scope: DeviceModelOwner, botId: string) {
   const result = await client.query<DeviceRow>(...pgStatement(sql`SELECT f.device_id AS id,d.name,f.model,f.models,
-      d.enabled AND f.seen_at>clock_timestamp()-interval '60 seconds' AS available,
+      ${sql.raw(foremanAvailable)} AS available,
       p.device_id AS picked,p.model AS preferred
     FROM device_foremen f JOIN ${devices} d ON d.id=f.device_id AND d."ownerId"=f.owner_id AND d.kind='local' AND d."removedAt" IS NULL
     JOIN ${bots} b ON b.id=${botId} AND b."workspaceId"=${scope.workspaceId} AND b."ownerId"=f.owner_id AND b."archivedAt" IS NULL
@@ -51,7 +55,7 @@ export function saveDeviceModel(client: Query, scope: DeviceModelOwner, botId: s
 
 type DeviceActor = { ownerId: string; deviceId: string; tokenId: string }
 
-function claimableTurns(actor: DeviceActor) {
+function pendingTurns(actor: DeviceActor) {
   return sql`FROM factory_thread_turns f
       JOIN device_foremen p ON p.device_id=f.execution_device_id AND p.owner_id=f.owner_id AND f.runtime->>'model'=ANY(p.models)
       JOIN ${devices} d ON d.id=p.device_id AND d."ownerId"=p.owner_id AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
@@ -62,25 +66,24 @@ function claimableTurns(actor: DeviceActor) {
       JOIN ${factoryTasks} ft ON ft."attemptId"=f.attempt_id AND ft."userId"=f.owner_id AND ft."botId"=f.bot_id
         AND ft."workspaceId"=f.workspace_id AND ft."threadId"=f.thread_id AND ft.reason='foreman' AND ft.status='running'
       WHERE f.execution_device_id=${actor.deviceId} AND f.owner_id=${actor.ownerId} AND f.outcome IS NULL AND f.stop_requested_at IS NULL
-        AND (f.lease_until IS NULL OR f.lease_until<=clock_timestamp())`
+        AND ${sql.raw(deviceSessionOpenSql())} AND p.configured_at>=d."sessionOpenedAt"
+        AND f.execution_token_id=p.token_id AND p.token_id=${actor.tokenId}`
 }
 
 // Only scope IDs cross the workspace boundary before authorization. Recheck
-// eligibility under the selected workspace's membership lock when leasing.
+// eligibility under the selected workspace before returning any content.
 export async function pendingDeviceWorkspaces(client: Query, actor: DeviceActor) {
   const { rows } = await client.query<{ workspaceId: string }>(...pgStatement(sql`
-    SELECT f.workspace_id AS "workspaceId" ${claimableTurns(actor)}
+    SELECT f.workspace_id AS "workspaceId" ${pendingTurns(actor)}
     GROUP BY f.workspace_id ORDER BY MIN(f.created_at), f.workspace_id`))
   return rows
 }
 
-export async function claimDeviceTurn(client: PoolClient, actor: DeviceActor, workspaceId: string, leaseId: string) {
-  const { rows: [job] } = await client.query<Job>(...pgStatement(sql`WITH candidate AS (
-      SELECT f.attempt_id ${claimableTurns(actor)} AND f.workspace_id=${workspaceId}
-      ORDER BY f.created_at,f.attempt_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED)
-      UPDATE factory_thread_turns f SET session_id=${leaseId},lease_token_id=${actor.tokenId},lease_until=clock_timestamp()+interval '45 seconds'
-        FROM candidate c WHERE c.attempt_id=f.attempt_id
-      RETURNING f.attempt_id AS "attemptId", f.thread_id AS "threadId", f.workspace_id AS "workspaceId",
-        f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings#>>'{reference,quote}' AS quote, f.runtime->>'model' AS model,f.session_id AS "leaseId"`))
+export async function readDeviceTurn(client: Query, actor: DeviceActor, workspaceId: string) {
+  const { rows: [job] } = await client.query<Job>(...pgStatement(sql`
+    SELECT f.attempt_id AS "attemptId", f.thread_id AS "threadId", f.workspace_id AS "workspaceId",
+      f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings#>>'{reference,quote}' AS quote, f.runtime->>'model' AS model
+    ${pendingTurns(actor)} AND f.workspace_id=${workspaceId}
+    ORDER BY f.created_at,f.attempt_id LIMIT 1`))
   return job
 }

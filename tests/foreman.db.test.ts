@@ -588,11 +588,10 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     const foremanModel = { id: 'device:' + deviceId + ':device-eve' }
     await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async t => {
       const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
-      const { relayForeman } = await import('../lib/threads/device-relay')
+      const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
       const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
       const { persistRunCompletion } = await import('../lib/run-publications')
-      const { finishNativeDelegation } = await import('./support/native-thread')
-      const actor = { ownerId,deviceId,tokenId:randomUUID() }
+      const { finishNativeDelegation, pairForeman } = await import('./support/native-thread')
       const { rows: [{threadId}] } = await pool.query('SELECT thread_id AS "threadId" FROM agent_runs WHERE id=$1',[runId])
       const anchor = await firstWorkerAnchor(pool,ownerId,threadId,runId)
       assert.equal(anchor?.botId,botId)
@@ -601,7 +600,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         threadId,requestId:randomUUID(),expectedTurnId:null,foremanModel,text:'Why did you make that change?'}
       const prior = async () => (await pool.query(`SELECT t.id,t.route,t."sourceEventId",t."attemptId",t."candidateId"
         FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1`,[runId])).rows[0]
-      await relayForeman(actor,{action:'configure',model:'device-eve'})
+      const actor = await pairForeman(ownerId, deviceId, 'device-eve')
       try {
         await assert.rejects(admit(), { code: 'threadModelUnavailable' })
         await assert.rejects(replyFactoryThread(scope, { ...request, foremanModel: undefined }), { code: 'threadModelUnavailable' })
@@ -614,8 +613,8 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         await runtime.reconcile.run(ownerId,runId)
         const initial=await prior()
         const other = { ownerId, deviceId:randomUUID(), tokenId:randomUUID() }
-        await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled)
-          SELECT $2,"ownerId",name,'local',true FROM devices WHERE id=$1`,[deviceId,other.deviceId])
+        await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"sessionOpenedAt")
+          SELECT $2,"ownerId",name,'local',true,now() FROM devices WHERE id=$1`,[deviceId,other.deviceId])
         await relayForeman(other,{action:'configure',model:'device-eve'})
         t.after(async () => { await relayForeman(other,{action:'configure',model:null}) })
         const { getBotModelMenu } = await import('../app/actions/execution-settings')
@@ -627,13 +626,15 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         assert.equal(admitted.filter(receipt=>!receipt.duplicate).length,1)
         assert.ok(admitted.every(receipt=>receipt.threadId===threadId))
         await assert.rejects(replyFactoryThread(scope,{...request,text:'Different request'}),{code:'submissionConflict'})
-        const claimed=await relayForeman(actor,{action:'next'})
-        assert.ok('job' in claimed && claimed.job)
-        const {attemptId,leaseId,previousWork}=claimed.job
+        assert.equal(await readDeviceForemanCommand(other),null)
+        const command=await readDeviceForemanCommand(actor)
+        assert.ok(command)
+        assert.equal(command.threadId,threadId)
+        const {attemptId,previousWork}=command
         assert.equal(previousWork?.summary,'Implemented the glossary.')
         assert.equal(await firstWorkerAnchor(pool,ownerId,threadId,runId),undefined)
         await assert.rejects(replyFactoryThread(scope,{...request,requestId:randomUUID()}),{code:'threadReplaced'})
-        assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,leaseId,result:{kind:'answer',text:'To clarify the terms.'}}),{accepted:true})
+        assert.deepEqual(await relayForeman(actor,{action:'finish',attemptId,result:{kind:'answer',text:'To clarify the terms.'}}),{accepted:true})
         assert.deepEqual(await prior(),initial)
         assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount,1)
         assert.equal((await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE thread_id=$1',[threadId])).rowCount,1)
@@ -650,7 +651,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     await t.test('requested changes return to Claude on the same thread before the owner approves a handoff to Codex', async t => {
       const { assertApprovedThread } = await import('./helpers/factory-stage-thread')
       const { startFactoryThread } = await import('../lib/threads/foreman-intake')
-      const { relayForeman } = await import('../lib/threads/device-relay')
+      const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
       const { persistRunCompletion } = await import('../lib/run-publications')
       const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
       const { automaticFactoryDispatch } = await import('../lib/factory/automatic-dispatch')
@@ -665,11 +666,12 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId,
           delivery: 'pull_request', needsSpec: true, repositoryKey: 'v2/github.com/' + repo, environmentId, foremanModel, message: 'Plan this change before implementation.',
         })
-        const next = await relayForeman(device, { action: 'next' })
-        assert.ok('job' in next && next.job)
-        const { leaseId, attemptId } = next.job
-        assert.equal(next.job.threadId, threadId)
-        await relayForeman(device, { action: 'finish', leaseId, attemptId, result: { kind: 'execution', text: 'Write the plan first.' } })
+        const command = await readDeviceForemanCommand(device)
+        assert.ok(command)
+        const { attemptId } = command
+        assert.equal(command.threadId, threadId)
+        assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId,
+          result: { kind: 'execution', text: 'Write the plan first.' } }), { accepted: true })
         const { rows: [turn] } = await pool.query('SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns WHERE attempt_id=$1', [attemptId])
         assert.equal(turn.outcome, 'execution', JSON.stringify(turn))
         const { rows: [plan] } = await pool.query(`SELECT r.*,a."taskId" FROM agent_runs r
@@ -697,9 +699,9 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           await replyFactoryThread(scope, { threadId, expectedLatestRunId: plan.id, expectedTurnId: attemptId,
             expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), foremanModel,
             text: 'What does this plan change?' })
-          const answer = await relayForeman(device, { action: 'next' })
-          assert.ok('job' in answer && answer.job)
-          assert.deepEqual(await relayForeman(device, { action: 'finish', leaseId: answer.job.leaseId, attemptId: answer.job.attemptId,
+          const answer = await readDeviceForemanCommand(device)
+          assert.ok(answer && answer.threadId === threadId)
+          assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: answer.attemptId,
             result: { kind: 'answer', text: 'The plan adds a regression test.' } }), { accepted: true })
           const after = await directory()
           assert.deepEqual(after.map(row => [row.id, row.issueId, row.state, row.workStatus, row.attentionKind]),

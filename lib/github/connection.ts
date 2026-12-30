@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import type { AuthContext } from 'better-auth'
 import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2'
 import { db } from '@/lib/db'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 import { githubConnections } from '@/lib/db/schema'
 import { auth } from '@/lib/auth'
 import { resolveAppOrigin } from '@/lib/auth-config'
@@ -134,6 +135,7 @@ export type SealedGitHubTokens = Awaited<ReturnType<typeof sealedTokens>>
 export async function saveSealedGitHubConnection(userId: string, identity: GitHubConnection, sealed: SealedGitHubTokens) {
   const values = { ...identity, ...sealed, updatedAt: new Date() }
   await db.insert(githubConnections).values({ userId, ...values }).onConflictDoUpdate({ target: githubConnections.userId, set: values })
+  await ownerIntegrationSettingsChanged(db, userId)
 }
 
 /** A desktop link's code: exchanged with its PKCE verifier; the answer comes back sealed, not stored. */
@@ -161,6 +163,7 @@ export async function disconnectGitHub(userId: string, expectedGithubAccountId?:
     eq(githubConnections.userId, userId),
     expectedGithubAccountId === undefined ? undefined : eq(githubConnections.githubAccountId, expectedGithubAccountId),
   )).returning({ userId: githubConnections.userId })
+  if (deleted.length) await ownerIntegrationSettingsChanged(db, userId)
   return deleted.length > 0
 }
 

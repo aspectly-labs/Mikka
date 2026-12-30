@@ -23,8 +23,6 @@ async function handlePOST(request:Request,{params}:{params:Promise<{deviceId:str
   if(!parsed.success) return json({error:'Invalid request.'},400)
   const action=parsed.data
   if(!device.enabled) {
-    if(action.action==='next') return json({job:null})
-    if(action.action==='check') return json({active:false})
     if(action.action==='finish') return json({accepted:false})
     if(action.model!==null) return json({error:'Device disabled.'},409)
   }

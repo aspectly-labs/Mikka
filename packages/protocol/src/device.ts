@@ -42,7 +42,7 @@ import { mailboxCatalogueSchema } from './mailbox'
 import { taskSecretAccessSchema } from './task-secrets'
 import { taskBranchSchema } from './orchestrator'
 import { blueprintWorkerGrantSchema, runInputContextSchema } from './worker-input'
-import { deviceForemanModel, deviceForemanOwner } from './device-foreman'
+import { deviceForemanCommand, deviceForemanModel, deviceForemanOwner } from './device-foreman'
 
 export * from './worker-input'
 export * from './device-foreman'
@@ -844,6 +844,8 @@ export type RunCommand = z.infer<typeof runCommandSchema>
 /** `GET /v1/devices/:deviceId/commands?wait=0` returns pending work immediately. */
 export const runCommandsResponse = z.object({
   commands: z.array(runCommandSchema).max(500),
+  /** A local Bot uses the same open/work signal as a Worker. Null withdraws its assignment. */
+  foreman: deviceForemanCommand.nullable().optional(),
   /** Owner-scoped reads, delivered only to a daemon advertising protocol v1. */
   workspaceRequests: z.array(workspaceReadCommand).max(4).optional(),
   /**

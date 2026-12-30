@@ -6,6 +6,9 @@ import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { pool, withDatabaseClient } from '../db'
+import { afterDatabaseCommit } from '../db/commit-effects'
+import { notifyDeviceWork } from '../device-gateway-notify'
+import { foremanAvailable } from '../tenant-data/device-turns'
 import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import { authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
 import { withFactoryTransaction } from '../factory/transaction'
@@ -29,8 +32,7 @@ type Turn = WorkerRequest & {
   home_event_id: string | null
   session_id: string | null
   execution_device_id: string | null
-  lease_token_id: string | null
-  lease_valid: boolean
+  execution_token_id: string | null
   continuation: Awaited<ReturnType<typeof boundWorkerContext>> | null
   outcome: string | null
   active: boolean
@@ -39,7 +41,7 @@ type Turn = WorkerRequest & {
 
 async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput, lock = false): Promise<Turn> {
   const { ownerId, workspaceId, botId, threadId, attemptId } = input
-  const { rows: [row] } = await client.query<Turn>(`SELECT f.*,a.output->'continuation' AS continuation,f.lease_until > clock_timestamp() AS lease_valid,
+  const { rows: [row] } = await client.query<Turn>(`SELECT f.*,a.output->'continuation' AS continuation,
       ft."attemptId"=a.id AND a."runId" IS NULL AND a.stage='clarify' AS active
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
       AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
@@ -87,20 +89,21 @@ type Authority = { deviceId: string; tokenId: string } | 'stop'
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
   result: ThreadForemanResult, authority?: Authority, failureCode?: string) {
   if (authority && authority !== 'stop') {
-    // Configuration and lease completion take the device lock first.
+    // Configuration and completion take the device lock first.
     await client.query('SELECT id FROM devices WHERE id=$1 AND "ownerId"=$2 FOR SHARE', [authority.deviceId,input.ownerId])
   }
   const row = await turn(client, input, true)
   if (row.session_id !== sessionId) throw new ActionFailureError('threadReplaced')
   if (authority !== 'stop') {
     if ((authority?.deviceId ?? null) !== row.execution_device_id ||
-        (authority && (authority.tokenId !== row.lease_token_id || (!row.outcome && !row.lease_valid))))
+        (authority && authority.tokenId !== row.execution_token_id))
       throw new ActionFailureError('threadReplaced')
     if (authority && !row.outcome) {
       const { rowCount } = await client.query(`SELECT 1 FROM devices d
-        JOIN device_foremen p ON p.device_id=d.id AND p.owner_id=d."ownerId"
-        WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
-          AND $3=ANY(p.models) FOR SHARE OF d,p`, [authority.deviceId,input.ownerId,row.runtime.model])
+        JOIN device_foremen f ON f.device_id=d.id AND f.owner_id=d."ownerId"
+        WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d."removedAt" IS NULL
+          AND $3=ANY(f.models) AND f.token_id=$4 AND ${foremanAvailable}
+          FOR SHARE OF d,f`, [authority.deviceId,input.ownerId,row.runtime.model,authority.tokenId])
       if (!rowCount) throw new ActionFailureError('threadReplaced')
     }
   }
@@ -148,6 +151,10 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   const response = kind === 'answer' || kind === 'question' ? result.text : null
   await client.query(`UPDATE factory_thread_turns SET outcome=$2,response=$3,worker_run_id=$4,failure_code=$5,finished_at=clock_timestamp()
     WHERE attempt_id=$1`, [input.attemptId,kind,response,worker?.runId ?? null,kind === 'failed' ? failureCode ?? 'coordinatorUnavailable' : null])
+  // Publish the new device snapshot after commit. A cancelled turn disappears
+  // and the next queued conversation, if any, becomes visible.
+  if (row.execution_device_id) afterDatabaseCommit(client, 'foreman:' + row.execution_device_id,
+    () => notifyDeviceWork(row.execution_device_id))
   // The queue may have acknowledged receipt before asynchronous device
   // dispatch. Record the worker once it actually exists, on this claim only.
   await client.query(`UPDATE thread_queued_messages q SET status='sent',"sentRunId"=$4
@@ -196,9 +203,9 @@ function threadFailureCode(error: unknown) {
   throw error
 }
 
-export async function finishForemanTurn(input: ThreadForemanInput, sessionId: string, result: ThreadForemanResult,
+export async function finishForemanTurn(input: ThreadForemanInput, sessionId: string | null, result: ThreadForemanResult,
   device?: Exclude<Authority, 'stop'>) {
-  if (!sessionId) throw new ActionFailureError('validationGeneric')
+  if (!sessionId && !device) throw new ActionFailureError('validationGeneric')
   const committed = await withProjectResourceLease(input.ownerId, input.workspaceId, async () => {
     if (result.kind !== 'execution' && result.kind !== 'research') return writeTransaction(pool, client => settle(client, input, sessionId, result, device))
     try {

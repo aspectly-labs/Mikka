@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws'
 
 // A complete packaged CLI startup plus the production Eve cold start can take
 // over a minute on a shared builder. All HTTP and WebSocket traffic is local.
-test('installed CLI runs a leased Eve job using only the selected server and local model', { timeout: 90_000 }, async t => {
+test('installed CLI runs an Eve command using only the selected server and local model', { timeout: 90_000 }, async t => {
   const root = process.env.MIKKA_DAEMON_DIST_DIR
   assert.ok(root && isAbsolute(root), 'Set MIKKA_DAEMON_DIST_DIR to the absolute build:local directory')
   const entry = join(root, 'mikka.js')
@@ -24,7 +24,7 @@ test('installed CLI runs a leased Eve job using only the selected server and loc
   const token = () => 'orv_' + randomBytes(32).toString('base64url')
   const grant = token(), credential = token(), ownerId = 'owner', deviceId = randomUUID()
   const job = { ownerId, workspaceId: randomUUID(), botId: randomUUID(), threadId: randomUUID(), attemptId: randomUUID(),
-    leaseId: randomUUID(), message: 'Which model answered?', model: 'device:second' }
+    message: 'Which model answered?', model: 'device:second' }
   const models = ['device:default', job.model]
   const answer = { kind: 'answer', text: 'Device two' }
   const finished = Promise.withResolvers()
@@ -62,7 +62,7 @@ test('installed CLI runs a leased Eve job using only the selected server and loc
     switch (path.slice(base.length)) {
       case '/gateway': return send({ url: 'ws://127.0.0.1:' + server.address().port + '/device', protocol: 'mikka-ticket-1-' + 'a'.repeat(64) })
       case '/report': return send({})
-      case '/commands': return send({ commands: [] })
+      case '/commands': return send({ commands: [], foreman: configured && !delivered ? job : null })
       case '/repos': return send({ repos: [] })
       case '/runs': return send({ runIds: [] })
       case '/foreman': {
@@ -72,17 +72,12 @@ test('installed CLI runs a leased Eve job using only the selected server and loc
         if (body.action === 'configure') {
           configured = body.model !== null
           if (configured) assert.deepEqual(body.models, models)
+          for (const client of sockets.clients) client.send('work')
           return send({ configured })
         }
-        if (body.action === 'next') {
-          if (!configured || delivered) return send({ job: null })
-          delivered = true
-          return send({ job })
-        }
-        assert.equal(body.leaseId, job.leaseId)
-        assert.equal(body.attemptId, job.attemptId)
-        if (body.action === 'check') return send({ active: configured })
-        assert.equal(body.action, 'finish')
+        assert.deepEqual(body, { action: 'finish', attemptId: job.attemptId, result: answer })
+        assert.equal(delivered, false)
+        delivered = true
         finished.resolve(body.result)
         return send({ accepted: true })
       }

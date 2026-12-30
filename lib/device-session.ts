@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg'
 import { SESSION_LEASE_MS, type DeviceSessionReport } from '@mikka/protocol/device'
 import { db, pool } from './db'
 import { afterJob } from './background'
+import { notifyDeviceWork } from './device-gateway-notify'
 import { armDueTimerSoon } from './due-timer'
 import { ownerListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
@@ -30,14 +31,18 @@ const PRESENCE_LISTS = ['device_list', 'task_run_list', 'thread_list'] as const
 async function sessionConnected(deviceId: string, report: DeviceSessionReport): Promise<{ applied: boolean }> {
   // A newer socket wins; the same socket again is a retry and changes nothing
   // once its close is recorded (a retried `connected` must not reopen it).
-  const { rows: [device] } = await pool.query<{ ownerId: string; enabled: boolean; wasOnline: boolean }>(`
+  const { rows: [device] } = await pool.query<{ ownerId: string; enabled: boolean; wasOnline: boolean; pending: boolean }>(`
     WITH prior AS (SELECT id, ${deviceSessionOpenSql('devices')} AS "wasOnline" FROM devices WHERE id=$1 AND "removedAt" IS NULL FOR UPDATE)
     UPDATE devices d SET "sessionOpenedAt"=$2::timestamptz, "sessionSocketId"=$3, "sessionClosedAt"=NULL,
       "lastSeenAt"=GREATEST(coalesce(d."lastSeenAt",$2::timestamptz),$2::timestamptz), "updatedAt"=now()
     FROM prior WHERE d.id=prior.id AND (d."sessionOpenedAt" IS NULL OR d."sessionOpenedAt" < $2::timestamptz
       OR (d."sessionOpenedAt"=$2::timestamptz AND d."sessionClosedAt" IS NULL))
-    RETURNING d."ownerId", d.enabled, prior."wasOnline"`, [deviceId, report.at, report.socketId])
+    RETURNING d."ownerId", d.enabled, prior."wasOnline", EXISTS (
+      SELECT 1 FROM factory_thread_turns f WHERE f.execution_device_id=d.id AND f.outcome IS NULL
+    ) AS pending`, [deviceId, report.at, report.socketId])
   if (!device) return { applied: false }
+  // The gateway's open report can arrive after the first commands read.
+  if (device.enabled && device.pending) notifyDeviceWork(deviceId)
   // Live leases last as long as the session. Revocation, stop and policy
   // changes end a lease when they happen (lib/run-policy-stop.ts and friends).
   // Carry each active subscription token's expiry forward with its run lease.

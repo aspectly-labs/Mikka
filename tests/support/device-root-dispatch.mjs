@@ -59,10 +59,14 @@ export async function dispatchDeviceRoot(t, { owner, rpc, pool, deviceId, link, 
     foremanModel: { id: 'device:' + deviceId + ':' + localModel }, message,
   }])
   assert.ok(threadId && !duplicate)
-  const { job } = await foreman({ action: 'next' })
-  assert.equal(job?.threadId, threadId)
+  const { foreman: job } = await link.fetchCommands(deviceId, { signal: AbortSignal.timeout(10_000) })
+  assert.equal(job?.ownerId, owner.id)
+  assert.equal(job.workspaceId, owner.workspace)
+  assert.equal(job.botId, bot.id)
+  assert.equal(job.model, localModel)
+  assert.equal(job.threadId, threadId)
   assert.equal(job.message, message)
-  const finished = await foreman({ action: 'finish', attemptId: job.attemptId, leaseId: job.leaseId,
+  const finished = await foreman({ action: 'finish', attemptId: job.attemptId,
     result: { kind: 'execution', text: message } })
   assert.equal(finished.accepted, true)
   const { rows: [turn] } = await pool.query(`SELECT outcome,failure_code,worker_run_id FROM factory_thread_turns

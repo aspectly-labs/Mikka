@@ -87,7 +87,8 @@ dbTest('removing a device waits for its Foreman and lets the owner replace the s
   const { seedBoundBot } = await import('./support/workspace-admin-db')
   const { gatewayCatalog } = await import('./support/gateway-catalog')
   const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
-  const { relayForeman } = await import('../lib/threads/device-relay')
+  const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
+  const { applyDeviceSessionReport } = await import('../lib/device-session')
   const { startFactoryThread } = await import('../lib/threads/foreman-intake')
   const { chooseBotModel, getBotModelMenu } = await import('../app/actions/execution-settings')
   gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID])
@@ -100,9 +101,14 @@ dbTest('removing a device waits for its Foreman and lets the owner replace the s
     await pool.query('DELETE FROM factory_tasks WHERE "botId"=$1', [botId])
     await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1 AND "botKey"=$2', [A, botId])
   })
+  const session = async (id: string, state: 'connected' | 'disconnected') => {
+    assert.deepEqual(await applyDeviceSessionReport(id, { state, socketId: 'socket-' + id, at: new Date().toISOString() }), { applied: true })
+  }
+  await session(deviceId, 'connected')
+  await session(sibling, 'connected')
   const device = { ownerId: A, deviceId, tokenId: randomUUID() }
   await relayForeman(device, { action: 'configure', model: 'local' })
-  await relayForeman({ ...device, deviceId: sibling }, { action: 'configure', model: 'alternate' })
+  await relayForeman({ ownerId: A, deviceId: sibling, tokenId: randomUUID() }, { action: 'configure', model: 'alternate' })
   const id = (await getBotModelMenu(botId)).current.id
   const { threadId } = await startFactoryThread({ ownerId: A, workspaceId }, {
     botId, expectedOwnerId: A, expectedWorkspaceId: workspaceId, requestId: randomUUID(),
@@ -125,14 +131,15 @@ dbTest('removing a device waits for its Foreman and lets the owner replace the s
       admission.release()
     }
   }
+  await session(sibling, 'disconnected')
   assert.deepEqual(await deviceActions.removeDevice(sibling), { id: sibling, revokedTokens: 0, uninstall: 'not_possible' })
   assert.deepEqual((await getBotModelMenu(botId)).groups.map(group => group.kind), ['device'])
-  const claimed = await relayForeman(device, { action: 'next' })
-  assert.ok('job' in claimed && claimed.job)
-  const { attemptId } = claimed.job
-  await pool.query("UPDATE factory_thread_turns SET lease_until=now()-interval '1 minute' WHERE attempt_id=$1", [attemptId])
+  const command = await readDeviceForemanCommand(device)
+  assert.ok(command && command.threadId === threadId)
+  await session(deviceId, 'disconnected')
+  assert.equal(await readDeviceForemanCommand(device), null)
   assert.deepEqual(await deviceActions.removeDevice(deviceId), busy)
-  await deviceActions.stopThread({ threadId, expectedTurnId: attemptId })
+  await deviceActions.stopThread({ threadId, expectedTurnId: command.attemptId })
   assert.deepEqual(await deviceActions.removeDevice(deviceId), { id: deviceId, revokedTokens: 0, uninstall: 'not_possible' })
 
   const menu = await getBotModelMenu(botId)

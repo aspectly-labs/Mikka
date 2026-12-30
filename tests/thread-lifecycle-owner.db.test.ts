@@ -175,7 +175,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, side questions',
       const { POST: side } = await import('../app/api/threads/[runId]/side-threads/route')
       const { relayForeman } = await import('../lib/threads/device-relay')
       const device = { ownerId: owner, deviceId: randomUUID(), tokenId: randomUUID() }
-      await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled) VALUES ($1,$2,'Question','local',true)`, [device.deviceId, owner])
+      await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Question','local',true,now())`, [device.deviceId, owner])
       await relayForeman(device, { action: 'configure', model: 'local' })
       const botId = await seedBoundBot(pool, workspace.id, owner)
       const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, botId }
