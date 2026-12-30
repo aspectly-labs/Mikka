@@ -391,7 +391,7 @@ export class HttpServerLink implements ServerLink {
       { timeoutMs: options.timeoutMs, signal: options.signal, initialRepository: options.initialRepository }
     )
     if (response.status === 503 && options.gatewayRequired) {
-      const body: unknown = await response.clone().json().catch(() => null)
+      const body: unknown = await response.json().catch(() => null)
       if (refusalCode(body) === 'deviceGatewayRequired') throw new DeviceGatewayRequiredError()
     }
     if (response.status >= 500 || response.status === 429)
