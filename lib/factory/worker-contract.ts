@@ -6,7 +6,7 @@ import { blueprintIdentifierSchema, CORE_FACTORY_BLUEPRINT } from './blueprint-s
 import { resolveBlueprintStageId } from './blueprint-engine'
 import type { FactoryStage } from './contract'
 
-const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex'] as const
+const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex', 'cursor'] as const
 const WORKER_PLACES = ['inherit', 'cloud', 'device'] as const
 const WORKER_CONVERSATION_MODES = ['isolated', 'persistent'] as const
 type WorkerConversationMode = (typeof WORKER_CONVERSATION_MODES)[number]
@@ -50,7 +50,8 @@ function validateWorkerInvariants(
 export function validWorkerRouting(routing: WorkerRouting): boolean {
   if (routing.place === 'inherit') return routing.harness === 'inherit' && !routing.deviceId &&
     !routing.agentId && !routing.model && !routing.effort && !routing.source
-  if (!routing.model || !routing.source || (routing.harness !== 'codex' && routing.harness !== 'claude_code')) return false
+  if (!routing.model || !routing.source || (routing.harness !== 'codex' && routing.harness !== 'claude_code' && routing.harness !== 'cursor')) return false
+  if (routing.harness === 'cursor' && (routing.place !== 'device' || routing.source.kind !== 'local_cli')) return false
   if (routing.source.kind === 'local_cli' && (routing.place !== 'device' || routing.model === 'auto' || routing.model.length > 128)) return false
   return routing.place === 'cloud' ? !routing.deviceId && !routing.agentId : !!routing.deviceId && !!routing.agentId
 }
@@ -110,7 +111,7 @@ export type FactoryWorker = z.infer<typeof factoryWorkerSchema>
 const workerMutationFields = {
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(600).default(''),
-  conversationMode: z.literal('isolated').default('isolated'),
+  conversationMode: z.enum(WORKER_CONVERSATION_MODES).default('isolated'),
   capabilityRole: z.enum(['analyst', 'implementer']).default('implementer'),
   stageIds: z.array(blueprintIdentifierSchema).max(1).default([]),
   routing: workerRoutingSchema.default(DEFAULT_WORKER_ROUTING),
@@ -127,13 +128,14 @@ export type WorkerCreateInput = z.infer<typeof workerCreateInputSchema>
 const customWorkerUpdate = z.strictObject({
   ...workerMutationFields,
   version: z.number().int().positive().optional(),
+  conversationMode: workerMutationFields.conversationMode.removeDefault().optional(),
   capabilityRole: workerMutationFields.capabilityRole.removeDefault().optional(),
   routing: workerRoutingSchema.optional(),
   description: workerMutationFields.description.removeDefault().optional(),
   instructions: workerMutationFields.instructions.removeDefault().optional(),
   enabled: workerMutationFields.enabled.removeDefault().optional(),
   skills: workerMutationFields.skills.removeDefault().optional(),
-}).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, routing: input.routing ?? DEFAULT_WORKER_ROUTING, skills: input.skills ?? [] }, ctx))
+}).superRefine((input, ctx) => validateCustomWorkerMutation({ ...input, conversationMode: input.conversationMode ?? 'isolated', routing: input.routing ?? DEFAULT_WORKER_ROUTING, skills: input.skills ?? [] }, ctx))
 
 const stageWorkerUpdate = z.strictObject({version:z.number().int().positive(), routing:savedWorkerRouting.refine(route => route.place !== 'inherit')})
 export const workerUpdateInputSchema = z.union([customWorkerUpdate,stageWorkerUpdate])

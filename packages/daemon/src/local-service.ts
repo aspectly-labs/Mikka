@@ -180,10 +180,12 @@ export class DeviceForeman {
     }
   }
 
-  private stopWorker() {
+  private async stopWorker() {
     this.settings = undefined
     this.worker?.controller.abort()
-    return this.worker?.done
+    await this.worker?.done
+    const runner = await import('./device-foreman-runner')
+    await runner.closeDeviceForemanPeers?.(this.directory)
   }
 
   async close() {

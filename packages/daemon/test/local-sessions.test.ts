@@ -127,3 +127,37 @@ it('resumes the same Codex conversation only when the original process is gone',
     expect(pids()).toHaveLength(2)
   } finally { await sessions.stop() }
 }, 15_000)
+
+it('reuses one Codex process across credentialed/subscription turns and respawns when credentials change', async () => {
+  const { adapter, options, stateDir, pids } = await fixture('codex')
+  const sessions = new LocalSessions()
+  const binding = { bindingId: 'bind-1', ownerId: 'owner-1', workspaceId: 'ws-1', consumerId: 'c-1', route: 'codex_cli' as const }
+  const credA = { kind: 'provider' as const, protocol: 'openai' as const, baseUrl: 'https://api.openai.com/v1', key: 'sk-a' }
+  const credB = { ...credA, key: 'sk-b' }
+  try {
+    const first = { ...options('cred-1'), modelCredential: credA, subscriptionBinding: binding }
+    const s1 = await sessions.start(adapter, first, stateDir)
+    await finish(s1)
+    expect(pids()).toHaveLength(1)
+    const second = {
+      ...options('cred-2'),
+      modelCredential: credA,
+      subscriptionBinding: binding,
+      requireSessionResume: true,
+      continueSession: { runId: first.runId, sessionId: s1.sessionId, message: 'SUBMIT same cred' },
+    }
+    const s2 = await sessions.start(adapter, second, stateDir)
+    expect(s2.sessionId).toBe(s1.sessionId)
+    await finish(s2)
+    expect(pids()).toHaveLength(1)
+    const third = {
+      ...options('cred-3'),
+      modelCredential: credB,
+      subscriptionBinding: binding,
+      continueSession: { runId: second.runId, sessionId: s2.sessionId, message: 'SUBMIT rotated cred' },
+    }
+    const s3 = await sessions.start(adapter, third, stateDir)
+    await finish(s3)
+    expect(pids()).toHaveLength(2)
+  } finally { await sessions.stop() }
+}, 20_000)

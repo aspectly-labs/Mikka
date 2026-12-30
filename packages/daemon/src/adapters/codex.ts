@@ -583,8 +583,9 @@ export class CodexAdapter implements AgentAdapter {
       if (method === 'item/tool/call') {
         if (pendingTurnStart) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; namespace?: unknown; tool?: unknown; arguments?: unknown }
-        const valid = options.mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
-        const result = valid ? mailboxToolResult(await options.mailbox!.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
+        const mailbox = options.localTurns ? options.localTurns.mailbox : options.mailbox
+        const valid = mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
+        const result = valid ? mailboxToolResult(await mailbox.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
       }
       if (method === "account/chatgptAuthTokens/refresh") {

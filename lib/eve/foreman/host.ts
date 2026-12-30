@@ -2,8 +2,9 @@ import { deviceForeman, deviceForemanCall } from './device'
 import type { ThreadForemanInput, ThreadForemanOperation } from './contract'
 
 type Host = typeof import('../../threads/foreman-runtime')
-type ForemanHost = Pick<Host, 'bindForemanSession' | 'finishForemanTurn'> & {
+type ForemanHost = Pick<Host, 'bindForemanSession'> & {
   readForemanTurn(input: ThreadForemanInput, sessionId: string | null): ReturnType<Host['readForemanTurn']>
+  finishForemanTurn(input: ThreadForemanInput, sessionId: string, result: Parameters<Host['finishForemanTurn']>[2]): ReturnType<Host['finishForemanTurn']>
 }
 
 // Worker wake-ups belong to the application's Workflow world, including

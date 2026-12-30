@@ -22,7 +22,7 @@ import { CLOUD_SERVER } from '../src/device-server'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 import { MemoryServer } from './memory-server'
 
-vi.mock('../src/device-foreman-runner', () => ({ runDeviceForeman: vi.fn() }))
+vi.mock('../src/device-foreman-runner', () => ({ runDeviceForeman: vi.fn(), closeDeviceForemanPeers: vi.fn(async () => {}) }))
 const run = vi.mocked(runDeviceForeman)
 const credential = 'orv_' + 't'.repeat(43)
 const serverUrl = 'https://own.test/customer/mikka'

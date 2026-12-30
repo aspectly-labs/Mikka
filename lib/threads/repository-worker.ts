@@ -92,7 +92,10 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
   registerFactoryProfile(client, scope, agentProfile)
   const target = machine.kind === 'device'
     ? { kind: 'device' as const, model, entry, deviceId: machine.deviceId, agentId: run.agentId, subscriptionBindingId }
-    : { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
+    : (() => {
+      if (entry.harness === 'cursor') throw new ActionFailureError('threadModelUnavailable')
+      return { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
+    })()
   const dispatch: AgentProfileDispatchResult = { target, selectionMode: modelDispatch.mode, agentProfile }
   return { previousRunId, dispatch, modelDispatch, agentId: run.agentId, deviceRepoId: run.deviceRepoId, readOnly: previous.readOnly, subscriptionBindingId,
     threadSubmission: workerModel && {

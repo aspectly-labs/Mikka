@@ -12,7 +12,9 @@ import type { TaskRunSettings } from '../task-run-settings-schema'
 type Db = Pick<PoolClient, 'query'>
 type Row = {id:string;version:number;routing:unknown}
 export type WorkerPreference = {version:number;routing:WorkerRouting}
-export type WorkerChoice = { workerId:string; machine: TaskDestination; harness:OrderHarness; source:NonNullable<WorkerRouting['source']>; model:NonNullable<TaskRunSettings['model']> }
+export type WorkerChoice =
+  | { workerId: string; machine: TaskDestination; harness: OrderHarness; source: NonNullable<WorkerRouting['source']>; model: NonNullable<TaskRunSettings['model']> }
+  | { workerId: string; machine: Extract<TaskDestination, { kind: 'device' }>; harness: 'cursor'; source: { kind: 'local_cli' }; model: NonNullable<TaskRunSettings['model']> }
 
 export async function workerPreferences(db:Db, scope:AgentProfileScope, id?:string) {
   const result=await db.query<Row>(`SELECT worker_id AS id,version,routing FROM factory_worker_routes
@@ -86,7 +88,12 @@ export async function workerChoice(db:Db, scope:AgentProfileScope, stage:string,
   const routing=(await workerPreferences(db,scope,id)).get(id)?.routing
   if (!routing || routing.harness==='inherit') throw new AgentProfileError('workerSetupRequired')
   if (!routing.model || !routing.source) throw new AgentProfileError('agentProfileModelUnavailable')
-  const machine:TaskDestination = routing.place==='device'
-    ? {kind:'device',deviceId:routing.deviceId!,agentId:routing.agentId!} : {kind:'cloud'}
-  return {workerId:id,machine,harness:routing.harness,source:routing.source,model:{id:routing.model,...(routing.effort?{effort:routing.effort}:{})}}
+  const model = { id: routing.model, ...(routing.effort ? { effort: routing.effort } : {}) }
+  if (routing.harness === 'cursor') {
+    if (routing.place !== 'device' || routing.source.kind !== 'local_cli') throw new AgentProfileError('agentProfileModelUnavailable')
+    return { workerId: id, machine: { kind: 'device', deviceId: routing.deviceId!, agentId: routing.agentId! }, harness: 'cursor', source: routing.source, model }
+  }
+  const machine: TaskDestination = routing.place === 'device'
+    ? { kind: 'device', deviceId: routing.deviceId!, agentId: routing.agentId! } : { kind: 'cloud' }
+  return { workerId: id, machine, harness: routing.harness, source: routing.source, model }
 }

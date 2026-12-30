@@ -88,7 +88,11 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
       const parsed = input as Record<string, unknown>
       assert.equal('capabilityRole' in parsed, false)
       assert.equal('routing' in parsed, false)
-      return makeStoredProfile({ id: requestId ?? randomUUID(), name: String(parsed.name) })
+      return makeStoredProfile({
+        id: requestId ?? randomUUID(),
+        name: String(parsed.name),
+        ...(parsed.conversationMode === 'persistent' ? { conversationMode: 'persistent' } : {}),
+      })
     },
     update: async (_scope, id, version, input) => {
       if (version !== custom.version) throw new AgentProfileError('agentProfileVersionConflict', 409)
@@ -194,6 +198,10 @@ test('workers HTTP handlers unify builtins + custom AgentProfiles, scope-hash Id
   )
   assert.equal(malformedDelete.status, 400)
   assert.equal(((await malformedDelete.json()) as { error: { code: string } }).error.code, 'VALIDATION_ERROR')
+
+  const persistentRes = await handleFactoryWorkersCreate(store, scopeA, { name: 'Persistent Custom', conversationMode: 'persistent' }, 'req_persistent_custom')
+  assert.equal(persistentRes.status, 201)
+  assert.equal(((await persistentRes.json()) as { worker: { conversationMode: string } }).worker.conversationMode, 'persistent')
 })
 
 test('worker PATCH preserves omitted content and distinguishes explicit clears from a rename or mark change', async () => {
@@ -258,12 +266,12 @@ test('workers HTTP handlers fail closed with canonical Stripe errors on unsuppor
 
   // Reviewer + persistent and unsupported custom overrides fail closed with 400 VALIDATION_ERROR & exact param.
   const badCases: Array<[Record<string, unknown>, string]> = [
-    [{ name: 'Broken Reviewer', capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'conversationMode'],
+    [{ name: 'Broken Reviewer', capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'capabilityRole'],
     [{ name: 'Custom Routing', routing: { harness: 'codex', place: 'cloud' } }, 'routing'],
     [{ name: 'Custom Role', capabilityRole: 'classifier' }, 'capabilityRole'],
     [{ name: 'Wrong Stage', capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds'],
     [{ name: 'Custom Stage', stageIds: ['review'] }, 'stageIds'],
-    [{ name: 'Persistent Custom', conversationMode: 'persistent' }, 'conversationMode'],
+    [{ name: 'Cloud Cursor', routing: { harness: 'cursor', place: 'cloud', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing'],
     [{ name: 'Local Eve', routing: { harness: 'eve_factory', place: 'device' } }, 'routing.harness'],
     [{ name: 'Hosted Eve', routing: { harness: 'eve_factory', place: 'cloud' } }, 'routing.harness'],
     [{ name: 'Provider', routing: { harness: 'codex', place: 'cloud', provider: 'openrouter' } }, 'routing.provider'],

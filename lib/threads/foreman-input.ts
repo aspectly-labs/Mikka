@@ -25,7 +25,7 @@ export const factoryThreadStart = z.strictObject({
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
   ...foremanSettings.omit({workerModel:true,reference:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && input.foremanModel?.id.startsWith('device:')) : input.expectedQuestionId === undefined)
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey) : input.expectedQuestionId === undefined)
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)
   .refine(input => !input.expectedUnavailableDeviceId ||

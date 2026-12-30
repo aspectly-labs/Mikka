@@ -35,7 +35,7 @@ function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
     kind: 'custom',
     capabilityRole,
     stageIds: [WORKER_STAGE[capabilityRole]],
-    conversationMode: 'isolated',
+    conversationMode: profile.conversationMode ?? 'isolated',
     routing: DEFAULT_WORKER_ROUTING,
     instructions: profile.instructions,
     skills: profile.skills,
@@ -51,13 +51,14 @@ function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
 }
 
 /** Convert validated worker input into a content-only `AgentProfileStore` payload. */
-function toAgentProfileInput(input: Pick<WorkerCreateInput, 'name' | 'description' | 'instructions' | 'skills' | 'enabled'>) {
+function toAgentProfileInput(input: Pick<WorkerCreateInput, 'name' | 'description' | 'instructions' | 'skills' | 'enabled' | 'conversationMode'>) {
   return {
     name: input.name,
     description: input.description,
     instructions: input.instructions,
     skills: input.skills,
     enabled: input.enabled,
+    ...(input.conversationMode === 'persistent' ? { conversationMode: input.conversationMode } : {}),
   }
 }
 
@@ -146,12 +147,14 @@ export async function updateWorkspaceWorker(
   if ((input.capabilityRole && input.capabilityRole !== role) || (input.stageIds.length && input.stageIds[0] !== WORKER_STAGE[role])) {
     throw new AgentProfileError('agentProfilePinConflict')
   }
+  const nextMode = input.conversationMode ?? current.conversationMode
   const updated = await store.update(scope, id, input.version ?? current.version, {
     name: input.name,
     description: input.description ?? current.description,
     instructions: input.instructions ?? current.instructions,
     skills: input.skills ?? current.skills,
     enabled: input.enabled ?? current.enabled,
+    ...(nextMode === 'persistent' ? { conversationMode: nextMode } : {}),
   }, input.mark,input.routing)
   const routing=input.routing??(await store.routes?.(scope,id))?.get(id)?.routing??DEFAULT_WORKER_ROUTING
   return {...agentProfileToWorker(updated),routing}

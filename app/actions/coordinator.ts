@@ -136,7 +136,7 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.kind='bot_home' AND t.archived_at IS NULL
       AND t.bot_id=f.bot_id AND t.workspace_id=f.workspace_id AND t.owner_id=f.owner_id
     WHERE f.owner_id=$1 AND f.bot_id=$2 AND f.workspace_id=$3 AND f.home_event_id=f.attempt_id
-      AND f.execution_device_id IS NOT NULL AND f.outcome IS NULL`,[user.id,bot.id,bot.workspaceId])
+      AND f.outcome IS NULL`,[user.id,bot.id,bot.workspaceId])
   return deviceTurn ? { ...refreshed, deviceTurn } : refreshed
 }
 

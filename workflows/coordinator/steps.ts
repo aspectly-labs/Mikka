@@ -412,6 +412,7 @@ async function dispatchRunBody(userId: string, input: RepositoryRequest, scope: 
       if (!entry) return unavailable
       if (previous.cloud) {
         if (previous.harness !== 'codex' && previous.harness !== 'claude_code') return unavailable
+        if (entry.harness === 'cursor') return unavailable
         let runModel = threadModel
         if (replacement) {
           const named = await chooseCloudRunModel(pool, { ownerId: userId, workspaceId: previous.cloud.workspaceId, botId: previous.cloud.botId }, previous.agentId, previous.harness, replacement, previous.remoteUrl ? 'repository_admission' : 'desktop', entry, undefined, selection.model?.effort)
@@ -447,7 +448,7 @@ async function dispatchByRules(userId: string, { sponsoredDefault, requestedMode
   command?: TaskDispatchCommand; requestedModel?: TaskRunSettings['model']
   issueId: string; profileId?: string; agentId?: string; repo: string; note?: string; requestKey?: string
   readOnly?: boolean; needsSpec?: boolean; origin?: RunOrigin; originRef?: RunOriginRef | null
-  model?: { harness: 'claude_code' | 'codex'; model?: string }; sponsoredDefault: boolean
+  model?: { harness: 'claude_code' | 'codex' | 'cursor'; model?: string }; sponsoredDefault: boolean
 }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string, place?: import('@/lib/dispatch-target').DispatchTarget) {
   const stage = (await import('@/lib/coordinator/task-worker')).taskEntryStage(input.needsSpec)
   const deviceId = place && place !== 'cloud' ? place.deviceId : undefined
@@ -589,7 +590,7 @@ export async function dispatchComputerThread(userId: string, input: WorkRequest 
         const { chooseCloudRunModel, sameAccountEntry } = await import('@/lib/computer/run-model')
         const replacement = selection.model?.id !== kept.model ? selection.model?.id : undefined
         const entry = sameAccountEntry(kept, replacement)
-        if (!entry) return unavailable
+        if (!entry || entry.harness === 'cursor') return unavailable
         if (replacement) {
           const runtime = (await pool.query<{ agentId: string }>(`SELECT "agentId" FROM bot_cloud_runtimes
             WHERE "botId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND harness=$4`, [request.botId, userId, bot.workspaceId, harness])).rows[0]

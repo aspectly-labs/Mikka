@@ -387,7 +387,7 @@ export class Daemon {
       outbox: this.outbox,
       worktrees: this.worktrees,
       adapters, computerProvider,
-      startSubscription: hosted?.start ?? local?.startSubscription,
+      startSubscription: hosted ? (assignment, options) => hosted.start(assignment, options) : local?.startSubscription,
       startCredential: hosted?.start,
       prepareSubscription: hosted?.prepare,
       prepareRunMailbox: this.options.link.prepareRunMailbox?.bind(this.options.link),

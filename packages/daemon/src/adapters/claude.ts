@@ -636,7 +636,17 @@ export class ClaudeAdapter implements AgentAdapter {
           ...(options.serviceTier === "fast" ? { fastMode: true } : {}),
         },
         mcpServers: plan ? {} : {
-          ...(options.mailbox ? { mikka_mailbox: claudeMailboxServer(options.mailbox) } : {}),
+          ...(options.mailbox ? {
+            mikka_mailbox: claudeMailboxServer(options.localTurns ? {
+              tools: options.mailbox.tools,
+              request: input => {
+                const live = options.localTurns!.mailbox
+                if (!live) return Promise.resolve({ ok: false as const, error: 'Run mailbox scope unavailable' })
+                return live.request(input)
+              },
+              close: async () => {},
+            } : options.mailbox),
+          } : {}),
           [MCP_SERVER_NAME]: preparedMikka?.server ?? { type: "stdio", ...(localMcp ?? context.mcpServer()) },
           ...(computerMcp ? { [COMPUTER_MCP_SERVER_NAME]: { type: "stdio" as const, ...computerMcp } } : {}),
           ...claudeAppServers(options.apps),

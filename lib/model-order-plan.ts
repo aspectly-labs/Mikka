@@ -22,6 +22,7 @@ import type { ModelRoutingEffort } from './model-routing'
 import { isCatalogId, presetCatalogId } from './model-catalog'
 
 export type OrderHarness = 'claude_code' | 'codex'
+export type WorkerHarness = OrderHarness | 'cursor'
 export type RunLocation = 'cloud' | 'local'
 
 /** `credits`: a catalogue model (`vendor/model`) run on Mikka 额度 through the model
@@ -44,6 +45,7 @@ export interface OrderEntry {
   model: string
   source: EntrySource
 }
+export type DispatchEntry = OrderEntry | { id: string; harness: 'cursor'; model: string; source: { kind: 'local_cli' } }
 /** An entry of 优先使用的模型 as stored: always a connected credential, never Mikka 额度. */
 export type StoredEntry = OrderEntry & { source: CredentialSource }
 
@@ -96,7 +98,7 @@ type LocalModel = { model: string; efforts: ModelRoutingEffort[]; defaultEffort:
  * installed binary alone says nothing about support for using a local login. */
 export function localCliModels(harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'localCli' | 'models' | 'modelSlots'>[], harness: string): LocalModel[] {
   const info = harnesses.find(item => item.harness === harness)
-  if (!info?.installed || !info.localCli || (harness !== 'codex' && harness !== 'claude_code')) return []
+  if (!info?.installed || !info.localCli || (harness !== 'codex' && harness !== 'claude_code' && harness !== 'cursor')) return []
   const models = new Map<string, LocalModel>()
   for (const { model, efforts = [], defaultEffort } of info.modelSlots ?? []) {
     if (model && model !== 'auto') models.set(model, {
@@ -340,7 +342,7 @@ export function onPreferredAgent<T extends Pick<OrderCandidate, 'harness' | 'mod
 }
 
 /** The same Agent, model and credential: one entry. */
-export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>) =>
+export const entryKey = (entry: { harness: WorkerHarness; model: string; source: EntrySource }) =>
   `${entry.harness}\u0000${offerKey(entry)}`
 
 /**

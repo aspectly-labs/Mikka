@@ -254,7 +254,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     })
     assert.equal(selected.agentProfile?.source, 'default')
     assert.ok(selected.agentProfile)
-    if (selected.target.kind !== 'device') assert.fail('the delayed default still selects its authorized local device')
+    if (selected.target.kind !== 'device' || selected.target.entry.harness === 'cursor') assert.fail('the delayed default still selects its authorized local device')
     assert.equal(selected.target.agentId, agents[selected.target.entry.harness])
     assert.deepEqual(selected.target, await resolveModelDispatch(pool, scope, undefined, 'local'))
     assert.deepEqual(selected.agentProfile.targetEntry, selected.target.entry)

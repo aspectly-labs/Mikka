@@ -141,7 +141,6 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       }
     }
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
-    if (target.surface && !deviceId) throw new ActionFailureError('threadModelUnavailable')
     const home = target.surface
       ? await admitDeviceHome(client,binding,req.requestId,req.message,target.expectedQuestionId) : null
     const threadId = home?.threadId ?? target.threadId ?? (await createThread(drizzle(client), {

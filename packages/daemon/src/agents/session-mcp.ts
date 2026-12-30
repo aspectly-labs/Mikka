@@ -44,6 +44,10 @@ export class SessionMcp {
     const dir = env?.GH_CONFIG_DIR
     if (!dir) return env
     const link = join(this.dir, "github")
+    if (this.github) {
+      try { unlinkSync(this.github) } catch { /* boundary-fallback: prior turn symlink may already be removed */ }
+      this.github = undefined
+    }
     symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir")
     this.github = link
     return Object.fromEntries(Object.entries(env!).map(([key, value]) => [key, value.replaceAll(dir, link)]))

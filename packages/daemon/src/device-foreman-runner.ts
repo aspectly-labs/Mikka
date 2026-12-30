@@ -110,27 +110,75 @@ async function command(input: ThreadForemanInput, origin: string, secret: string
   if (response.status !== 202) throw new Error('threadDeliveryUnavailable')
 }
 
+interface WarmPeer {
+  directory: string
+  configHash: string
+  dataDir: string
+  origin: string
+  secret: string
+  child: ReturnType<typeof startPeer>
+  timer?: NodeJS.Timeout
+  onUnexpectedExit: () => void
+  onUnexpectedError: () => void
+}
+
+const WARM_PEER_IDLE_MS = 5 * 60_000
+const MAX_WARM_PEERS = 8
+const warmPeers = new Map<string, WarmPeer>()
+
+function evictWarmPeer(directory: string) {
+  const entry = warmPeers.get(directory)
+  if (!entry) return undefined
+  warmPeers.delete(directory)
+  clearTimeout(entry.timer)
+  entry.child.off('exit', entry.onUnexpectedExit)
+  entry.child.off('error', entry.onUnexpectedError)
+  return entry
+}
+
+export async function closeDeviceForemanPeers(dataDir?: string): Promise<void> {
+  const targets = [...warmPeers.values()].filter(entry => !dataDir || entry.dataDir === dataDir)
+  for (const entry of targets) evictWarmPeer(entry.directory)
+  await Promise.all(targets.map(entry => closePeer(entry.child)))
+}
+
 async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt>, model: Model, options: Options) {
-  const origin = await reserveOrigin()
-  const secret = randomBytes(32).toString('hex')
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(120_000)])
   signal.throwIfAborted()
-  const child = startPeer(options.resources, directory, model, origin, secret)
+  const configHash = hash([options.resources, model.model, model.baseURL])
+  const existing = evictWarmPeer(directory)
+  const reusable = existing && existing.configHash === configHash &&
+      existing.child.connected && existing.child.exitCode === null && existing.child.signalCode === null
+    ? existing : undefined
+  if (existing && !reusable) await closePeer(existing.child)
+  const origin = reusable?.origin ?? await reserveOrigin()
+  const secret = reusable?.secret ?? randomBytes(32).toString('hex')
+  const child = reusable?.child ?? startPeer(options.resources, directory, model, origin, secret)
   let started = false
-  const ready = new Promise<void>(resolve => {
+  let succeeded = false
+  let onStdout: ((chunk: Buffer | string) => void) | undefined
+  const ready = reusable ? Promise.resolve() : new Promise<void>(resolve => {
     let tail = ''
-    child.stdout?.on('data', chunk => {
+    onStdout = (chunk: Buffer | string) => {
       tail = (tail + String(chunk)).slice(-2048)
       if (tail.includes('Listening on') && tail.includes(origin)) resolve()
-    })
+    }
+    child.stdout?.on('data', onStdout)
   })
+  let onError!: (error: Error) => void
+  let onExit!: () => void
+  let onAbort!: () => void
   const exited = new Promise<never>((_, reject) => {
-    child.once('error', reject)
-    child.once('exit', () => reject(new Error('threadDeliveryUnavailable')))
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    onError = error => reject(error)
+    onExit = () => reject(new Error('threadDeliveryUnavailable'))
+    onAbort = () => reject(signal.reason)
+    child.once('error', onError)
+    child.once('exit', onExit)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
+  let onMessage!: (raw: unknown) => void
   const finished = new Promise<ThreadForemanResult>((resolve, reject) => {
-    child.on('message', raw => {
+    onMessage = raw => {
       try {
         const response = attempt.exchange(raw, options.signal.aborted ? cancelled : signal.aborted ? failed : null)
         child.send(response, error => {
@@ -138,7 +186,8 @@ async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt
           else if (attempt.state.result) resolve(attempt.state.result)
         })
       } catch (error) { reject(error) }
-    })
+    }
+    child.on('message', onMessage)
   })
   try {
     const accepted = ready.then(async () => {
@@ -147,6 +196,7 @@ async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt
       await command(attempt.input, origin, secret, 'start', signal)
     })
     const [, result] = await Promise.race([Promise.all([accepted, finished]), exited])
+    succeeded = true
     return result
   } catch {
     if (started && signal.aborted) {
@@ -154,7 +204,37 @@ async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt
       await Promise.race([Promise.all([stop, finished]), delay(3000, undefined, { ref: false })])
     }
     return options.signal.aborted ? cancelled : attempt.state.result ?? failed
-  } finally { await closePeer(child) }
+  } finally {
+    if (onStdout) child.stdout?.off('data', onStdout)
+    child.off('message', onMessage)
+    child.off('error', onError)
+    child.off('exit', onExit)
+    signal.removeEventListener('abort', onAbort)
+    if (succeeded && child.connected && child.exitCode === null && child.signalCode === null) {
+      while (warmPeers.size >= MAX_WARM_PEERS) {
+        const oldestKey = warmPeers.keys().next().value
+        if (!oldestKey) break
+        const evicted = evictWarmPeer(oldestKey)
+        if (evicted) void closePeer(evicted.child)
+      }
+      const onUnexpectedExit = () => { evictWarmPeer(directory) }
+      const onUnexpectedError = () => {
+        if (evictWarmPeer(directory)) void closePeer(child)
+      }
+      const entry: WarmPeer = {
+        directory, configHash, dataDir: options.dataDir, origin, secret, child, onUnexpectedExit, onUnexpectedError,
+      }
+      entry.timer = setTimeout(() => {
+        if (evictWarmPeer(directory)) void closePeer(child)
+      }, WARM_PEER_IDLE_MS)
+      entry.timer.unref?.()
+      child.once('exit', onUnexpectedExit)
+      child.once('error', onUnexpectedError)
+      warmPeers.set(directory, entry)
+    } else {
+      await closePeer(child)
+    }
+  }
 }
 
 /** One pre-admitted turn from the authenticated server. dataDir already

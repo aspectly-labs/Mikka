@@ -80,18 +80,25 @@ test('fail-closed worker contract invariants reject persistent reviewers, unsupp
     assert.equal(field?.path.join('.'),expectedPath)
   }
   checkCustomRejection({ routing: { harness: 'codex', place: 'cloud' } }, 'routing')
-  checkCustomRejection({ conversationMode: 'persistent' }, 'conversationMode')
+  checkCustomRejection({ routing: { harness: 'cursor', place: 'cloud', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing')
+  checkCustomRejection({ routing: { harness: 'cursor', place: 'device', deviceId: '11111111-1111-4111-8111-111111111111', agentId: '22222222-2222-4222-8222-222222222222', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing')
   for (const capabilityRole of ['reviewer', 'classifier', 'planner']) checkCustomRejection({ capabilityRole }, 'capabilityRole')
   checkCustomRejection({ capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds')
   checkCustomRejection({ capabilityRole: 'implementer', stageIds: ['spec'] }, 'stageIds')
   checkCustomRejection({ stageIds: ['review'] }, 'stageIds')
 
-  // Creation defaults to implementation. A partial edit must not change a planner's role.
+  // Creation defaults to implementation. Custom workers may opt into persistent conversations and device local_cli Cursor.
   assert.equal(workerCreateInputSchema.parse({ name: 'New' }).capabilityRole, 'implementer')
+  assert.equal(workerCreateInputSchema.parse({ name: 'Persistent', conversationMode: 'persistent' }).conversationMode, 'persistent')
+  assert.equal(workerCreateInputSchema.safeParse({
+    name: 'Cursor Local',
+    routing: { harness: 'cursor', place: 'device', deviceId: '11111111-1111-4111-8111-111111111111', agentId: '22222222-2222-4222-8222-222222222222', model: 'sonnet', source: { kind: 'local_cli' } },
+  }).success, true)
   assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst' }).success)
   assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
   assert.ok(workerUpdateInputSchema.safeParse({ name: 'Revised', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
   assert.ok(!('capabilityRole' in workerUpdateInputSchema.parse({ name: 'Revised' })))
+  assert.ok(!('conversationMode' in workerUpdateInputSchema.parse({ name: 'Revised' })))
   assert.equal(workerCreateInputSchema.safeParse({ name: 'Content Only', instructions: 'Be strict.' }).success, true)
   assert.equal(workerUpdateInputSchema.safeParse({ version: 1, name: 'Content Only', stageIds: ['implement'] }).success, true)
 

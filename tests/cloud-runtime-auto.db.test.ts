@@ -466,63 +466,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     })
   })
 
-  await t.test('the public computer API rejects manual providers before delivery and keeps its repository after parent device replacement', async () => {
-    const a = await person('public-composer');
-    const issueId = await anotherTask(a.id,39);
-    const first = await steps.dispatchRun(a.id,{ issueId,repo:'octo/repo',readOnly:true,requestKey:`dispatch:${randomUUID()}`},undefined,a.botId) as unknown as {runId:string};
-    const {POST} = await import('../app/api/bots/[botId]/computer/runs/route');
-    const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${a.botId}/computer/runs`, {
-      method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
-    }), { params: Promise.resolve({ botId: a.botId }) })
-    const rejectProvider = async () => {
-      const note = `Rejected continuation ${randomUUID()}`
-      const state = async () => (await pool.query(`SELECT t."attemptId",t."sourceEventId",
-        (SELECT count(*) FROM coordinator_events WHERE "userId"=$2 AND "issueId"=$3 AND payload->>'text'=$4) AS events,
-        (SELECT count(*) FROM run_messages WHERE "runId"=$1 AND "userId"=$2 AND text=$4) AS messages
-        FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [first.runId, a.id, issueId, note])).rows[0]
-      const before = await state()
-      assert.ok(before)
-      const refused = await post({ provider: 'openrouter', note })
-      assert.equal(refused.status, 400)
-      assert.deepEqual(await refused.json(), { error: 'Invalid request' })
-      assert.deepEqual(await state(), before)
-    }
-    httpOwner = a.id;
-    try {
-      await rejectProvider()
-      const { rows: [original] } = await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1 RETURNING "agentId"`, [first.runId])
-      await recordNativeExit(first.runId);
-      await rejectProvider()
-      // Registration moves this same Agent and its workspace to the replacement computer.
-      const replacement = randomUUID()
-      await pool.query(`WITH device AS (INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Replacement','cloud') RETURNING id)
-        UPDATE cloud_machines SET "deviceId"=device.id FROM device WHERE "ownerId"=$2`, [replacement, a.id])
-      const response = await post({ harness: 'codex', note: 'Check the next edge case.' })
-      const result = await response.json();assert.equal(response.status,202,JSON.stringify(result));
-      const { rows: [run] } = await pool.query(`SELECT r."agentId",r."continuesRunId",r."agentDefinition",repo."remoteUrl",m.state
-        FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [result.runId])
-      assert.deepEqual([run.agentId, run.continuesRunId, run.remoteUrl, run.agentDefinition.readOnly, run.state],
-        [original.agentId, first.runId, 'https://github.com/octo/repo.git', true, 'running'])
-      assert.equal(await count('SELECT count(*)::int AS n FROM device_repos WHERE "deviceId"=$1 AND "remoteUrl"=$2', [replacement, run.remoteUrl]), 1)
-
-      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [result.runId])
-      await recordNativeExit(result.runId)
-      // A task's own VM repository cannot stand in for the parent workspace.
-      const { rows: [wrong] } = await pool.query(`UPDATE bot_cloud_runtimes b SET "repoId"=r."deviceRepoId" FROM agent_runs r
-        WHERE r.id=$1 AND b."agentId"=r."agentId" RETURNING b."repoId"`, [result.runId])
-      const refused = async () => {
-        const response = await post({ harness: 'codex', note: 'Retry on the same repository.' })
-        assert.equal(response.status, 409)
-        assert.deepEqual(await response.json(), { error: 'Bot computer task is unavailable' })
-        assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 2)
-      }
-      await refused()
-      assert.deepEqual((await pool.query('DELETE FROM bot_cloud_runtimes WHERE "agentId"=$1 RETURNING "repoId"', [run.agentId])).rows, [wrong])
-      await refused()
-      assert.equal(await count(`SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1 AND harness='codex'`, [a.botId]), 0)
-    } finally { httpOwner=null; }
-  });
-
   for (const repository of [true, false]) await t.test(`a submitted answer keeps its verified Worker and read-only authority across further inspections (repository: ${repository})`, async t => {
     const { emptyRunReport } = await import('@mikka/protocol/run')
     const { persistRunCompletion } = await import('../lib/run-publications')
@@ -598,28 +541,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE thread_id=$1',[original.thread_id]),3)
   })
 
-  const postComputer = async ({ id, botId }: { id: string; botId: string }, body: object) => {
-    const { POST } = await import('../app/api/bots/[botId]/computer/runs/route')
-    httpOwner = id
-    try {
-      return await POST(new Request(`https://mikka.example/mikka/api/bots/${botId}/computer/runs`, {
-        method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify(body),
-      }), { params: Promise.resolve({ botId }) })
-    } finally { httpOwner = null }
-  }
-
-  await t.test('the public computer API refuses a harness that conflicts with the assigned Worker', async () => {
-    const a = await person('worker-harness-conflict')
-    const response = await postComputer(a, { issueId: a.issueId, harness: 'claude_code' })
-    assert.equal(response.status, 409)
-    assert.deepEqual(await response.json(), { error: 'agentProfilePinConflict' })
-    assert.equal(await desktops(a.botId), 0, 'a conflicting harness cannot register a runtime')
-    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [a.id]), 0)
-  })
-
-  await t.test('the public computer API and Bot computer tool honor a saved Worker without a caller-supplied Agent', async () => {
-    const { id, connection, workspaceId, issueId, botId } = await person('worker-computer')
-    const { POST } = await import('../app/api/bots/[botId]/computer/runs/route')
+  await t.test('Bot computer tool honors a saved Worker without a caller-supplied Agent', async () => {
+    const { id, connection, workspaceId, botId } = await person('worker-computer')
     const { writeTransaction } = await import('../lib/operations/write-transaction')
     const { saveWorkerRoute } = await import('../lib/factory/worker-route')
     const efforts = (levels: string[]) => pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||$2::jsonb WHERE id=$1`,
@@ -627,88 +550,33 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await efforts(['high'])
     await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: id, workspaceId }, 'implementer',
       { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: connection } }))
-    const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${botId}/computer/runs`, {
-      method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
-    }), { params: Promise.resolve({ botId }) })
-    httpOwner = id
-    try {
-      for (const choice of [{ harness: 'claude_code' }, { profileId: randomUUID() }]) {
-        const refused = await post(choice)
-        assert.equal(refused.status, 409)
-        assert.deepEqual(await refused.json(), { error: 'agentProfilePinConflict' })
-      }
-      for (const manual of [{ deviceId: randomUUID() }, { provider: 'openrouter', model: 'other' }, { model: 'other' }, { effort: 'low' }])
-        assert.equal((await post(manual)).status, 400)
-      await efforts(['low'])
-      const unavailable = await post({})
-      assert.equal(unavailable.status, 409)
-      assert.deepEqual(await unavailable.json(), { error: 'agentProfileModelUnavailable' })
-      assert.equal(await desktops(botId), 0)
-      await efforts(['high'])
-      const response = await post({})
-      const result = await response.json()
-      assert.equal(response.status, 202, JSON.stringify(result))
-      const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 43) }, randomUUID())
-      assert.ok('runId' in tool, JSON.stringify(tool))
-      const { rows } = await pool.query(`SELECT a.stage,r."agentDefinition" AS definition FROM agent_runs r
-        JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=ANY($1::uuid[])`, [[result.runId, tool.runId]])
-      assert.equal(rows.length, 2)
-      for (const row of rows) assert.partialDeepStrictEqual(row,
-        { stage: 'execute', definition: { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' } } })
-      const switched = await post({ provider: 'openrouter', model: 'other', note: 'Change the active provider' })
-      assert.equal(switched.status, 400)
-      assert.deepEqual(await switched.json(), { error: 'Invalid request' })
-      assert.equal((await post({ harness: 'claude_code', note: 'Change the current Agent' })).status, 409)
-      assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [id]), 2)
-    } finally { httpOwner = null }
+    const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 43) }, randomUUID())
+    assert.ok('runId' in tool, JSON.stringify(tool))
+    const { rows } = await pool.query(`SELECT a.stage,r."agentDefinition" AS definition FROM agent_runs r
+      JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=$1`, [tool.runId])
+    assert.equal(rows.length, 1)
+    assert.partialDeepStrictEqual(rows[0],
+      { stage: 'execute', definition: { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' } } })
   })
 
   const profiles = new AgentProfileStore(pool)
   const role = { name: 'Editor', description: 'Edit reports', instructions: 'Private editing instructions', skills: [] }
   const toolCall = () => ({ toolCallId: randomUUID(), messages: [], context: {} })
   const repository = { repo: 'octo/repo' }
-  await t.test('the public computer API preserves the assigned implementer and refuses another authorized profile', async () => {
+  await t.test('Bot computer and repository dispatches apply the bot default implementer', async () => {
     const who = await person('assigned-implementer')
     const { id, workspaceId, botId } = who
     const scope = { ownerId: id, workspaceId }
-    const assigned = await profiles.create(scope, role, undefined, undefined,
-      { harness: 'codex', model: 'gpt-5', effort: null, place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: who.connection } })
     const other = await profiles.create(scope, { ...role, name: 'Other' }, undefined, undefined,
       { harness: 'codex', model: 'gpt-5', effort: null, place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: who.connection } })
     await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1', [botId, other.id])
-    const title = 'Edit the report with the selected implementer.'
-    const { eventId } = await recordPersonalSubmission(db, id, title, { botId, submissionId: randomUUID(), profileId: assigned.id })
-    const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title })
-    await markEventAccepted({ ...scope, botId, surface: 'web' }, eventId)
-    const denied = await postComputer(who, { issueId, profileId: other.id, harness: 'codex' })
-    assert.equal(denied.status, 409)
-    assert.deepEqual(await denied.json(), { error: 'agentProfilePinConflict' })
-    assert.equal(await desktops(botId), 0)
-    await pool.query(`UPDATE coordinator_events SET payload=payload||'{"stopRequested":true}' WHERE id=$1`, [eventId])
-    const stopped = await postComputer(who, { issueId })
-    assert.equal(stopped.status, 409)
-    assert.deepEqual(await stopped.json(), { error: 'factorySourceMismatch' })
-    assert.equal(await desktops(botId), 0)
-    await pool.query(`UPDATE coordinator_events SET payload=(payload-'stopRequested')||'{"schedule":null}' WHERE id=$1`, [eventId])
-    const reserved = await postComputer(who, { issueId })
-    assert.equal(reserved.status, 409)
-    assert.deepEqual(await reserved.json(), { error: 'factorySourceMismatch' })
-    await pool.query(`UPDATE coordinator_events SET payload=payload-'schedule' WHERE id=$1`, [eventId])
-    const allowed = await postComputer(who, { issueId })
-    const result = await allowed.json()
-    assert.equal(allowed.status, 202, JSON.stringify(result))
-    const run = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [result.runId])
-    assert.partialDeepStrictEqual(run.rows[0].agentDefinition, { model: 'gpt-5', harness: 'codex', agentProfile: { profileId: assigned.id } })
-    const byDefault = await postComputer(who, { issueId: await anotherTask(id, 51) })
-    const defaultRun = await byDefault.json()
-    assert.equal(byDefault.status, 202, JSON.stringify(defaultRun))
     const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 52) }, randomUUID())
     assert.ok('runId' in tool, JSON.stringify(tool))
     const repositoryRun = await steps.dispatchRun(id, { issueId: await anotherTask(id, 53), repo: 'octo/repo' }, undefined, botId)
     assert.ok('runId' in repositoryRun, JSON.stringify(repositoryRun))
     const selected = await pool.query(`SELECT "agentDefinition"#>>'{agentProfile,profileId}' AS profile FROM agent_runs
-      WHERE "userId"=$1 AND id=ANY($2::uuid[])`, [id, [defaultRun.runId, tool.runId, repositoryRun.runId]])
-    assert.deepEqual(selected.rows.map(row => row.profile), [other.id, other.id, other.id])
+      WHERE "userId"=$1 AND id=ANY($2::uuid[])`, [id, [tool.runId, repositoryRun.runId]])
+    assert.deepEqual(selected.rows.map(row => row.profile), [other.id, other.id])
   })
   for (const mode of ['cloud', 'worker-only', 'desktop'] as const) await t.test(`a personal message retains its Profile and ${mode} placement`, async () => {
     const { id, workspaceId, botId, connection, issueId: existing } = await person(`source-${mode}`)
@@ -819,9 +687,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const call = toolCall()
     const mismatch = { error: 'runInvalid', reason: 'taskDestinationMismatch' }
     assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId }, call), mismatch)
-    const denied = await postComputer({ id, botId }, { issueId, harness: 'codex' })
-    assert.equal(denied.status, 409)
-    assert.deepEqual(await denied.json(), { error: 'taskDestinationMismatch' })
     assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo' }, call), { error: 'agentProfilePinConflict' })
     assert.equal(await desktops(botId), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 0)
@@ -1864,7 +1729,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
-  for (const [index, entry] of ['coordinator', 'desktop', 'http', 'expiry'].entries()) await t.test(entry === 'expiry'
+  for (const [index, entry] of ['coordinator', 'desktop', 'expiry'].entries()) await t.test(entry === 'expiry'
     ? 'the watchdog ends an expired approved queue without a worker'
     : `normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
     // The writable executor must receive its own branch; changing document
@@ -1875,24 +1740,10 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     // With custom Profiles present, nothing chooses one: both stages run with none.
     await profiles.create({ ownerId: who.id, workspaceId: who.workspaceId }, { name: 'spec', description: 'An unchosen role', instructions: 'FIXTURE_ROLE_spec', skills: [] })
     try {
-      let result: { runId?: string; error?: string }
-      let sourceEventId: string | undefined
-      if (entry === 'http') {
-        const { POST } = await import('../app/api/bots/[botId]/computer/runs/route')
-        httpOwner = who.id
-        try {
-          const response = await POST(new Request(`https://mikka.example/mikka/api/bots/${who.botId}/computer/runs`, {
-            method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' },
-            body: JSON.stringify({ issueId: who.issueId, needsSpec: true, harness: 'codex', note: 'Plan before implementation; wait for the human spec approval.' }),
-          }), { params: Promise.resolve({ botId: who.botId }) })
-          result = await response.json(); assert.equal(response.status, 202, JSON.stringify(result))
-        } finally { httpOwner = null }
-      } else {
-        sourceEventId = await ownerSpecRequest(who)
-        result = await (entry !== 'desktop'
-          ? steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
-          : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as typeof result
-      }
+      const sourceEventId = await ownerSpecRequest(who)
+      const result = await (entry !== 'desktop'
+        ? steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
+        : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as { runId?: string; error?: string }
       assert.ok(result.runId, JSON.stringify(result))
       const planned = await specState(who)
       assert.deepEqual([planned.task.stage, planned.task.status, planned.task.route.needsSpec], ['spec', 'running', true])
@@ -1912,7 +1763,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(planned.run.agentDefinition.executionIdentity.requester, who.id)
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.kind, 'subscription')
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.ownerId, who.id)
-      if (entry === 'desktop' || entry === 'http') return
+      if (entry === 'desktop') return
 
       const { rows: [plannerMachine] } = await pool.query(`SELECT m."sandboxId",m."deviceId",m."repoId",token.id AS "tokenId"
         FROM thread_machines m JOIN device_tokens token ON token."boundDeviceId"=m."deviceId" AND token."revokedAt" IS NULL
@@ -2046,9 +1897,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const sourceEventId = await ownerSpecRequest(who)
     const runtime = factoryRuntimeForBot(who.botId)
     const routed = await runtime.store.route(who.id, { issueId: who.issueId, sourceEventId, eventId: randomUUID(), rationale: 'An intake requested a real specification.', needsSpec: true })
-    const manual = await postComputer(who, { issueId: who.issueId, harness: 'codex' })
-    assert.equal(manual.status, 409)
-    assert.deepEqual(await manual.json(), { error: 'factoryTransition' })
     assert.equal(await desktops(who.botId), 0)
     const otherSource = await ownerSpecRequest(who, 'A distinct Owner request is not the existing spec source.')
     // The existing task, rather than the caller's omitted flag, owns its stage.

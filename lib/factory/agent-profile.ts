@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { digest } from '@/lib/agent-kit/definition'
 import { bindAgentToConnection, resolveModelDispatch, type ModelDispatch } from '@/lib/model-dispatch'
 import { credentialStates, orderCandidates, selectedOrderCandidates, readOrder, poolDevices } from '@/lib/model-order'
-import { entryKey, planDispatch, sameModelSource, sourceId as entrySourceId, type OrderEntry, type OrderHarness, type RunLocation } from '@/lib/model-order-plan'
+import { entryKey, planDispatch, sameModelSource, sourceId as entrySourceId, type DispatchEntry, type OrderEntry, type OrderHarness, type RunLocation, type WorkerHarness } from '@/lib/model-order-plan'
 import { cloudModelSupport } from '@/lib/cloud-template-models'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, profileStage, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
@@ -22,7 +22,7 @@ export interface AgentProfileDispatchRequest {
   stage?: string
   note?: string
   profileId?: string
-  asked?: { harness: OrderHarness; model?: string } | null
+  asked?: { harness: WorkerHarness; model?: string } | null
   requestedModel?: import('../task-run-settings-schema').TaskRunSettings['model']
   location?: RunLocation
   deviceId?: string
@@ -30,7 +30,7 @@ export interface AgentProfileDispatchRequest {
   withoutCloud?: boolean
   cloudPurpose?: import('../cloud-template-models').CloudModelPurpose
   /** Bot-level fallback. An explicit Worker or selected Agent wins. */
-  defaultHarness?: OrderHarness
+  defaultHarness?: WorkerHarness
 }
 export interface AgentProfileDispatchResult {
   target: ModelDispatch
@@ -48,7 +48,7 @@ const requestConstraints = async (pool: Pool, scope: AgentProfileScope, request:
   let harness = request.asked?.harness, deviceId = request.deviceId
   if (request.agentId) {
     z.uuid().parse(request.agentId)
-    const { rows: [agent] } = await pool.query<{ harness: OrderHarness; deviceId: string | null }>('SELECT harness,"deviceId" FROM agents WHERE id=$1 AND "userId"=$2', [request.agentId, scope.ownerId])
+    const { rows: [agent] } = await pool.query<{ harness: WorkerHarness; deviceId: string | null }>('SELECT harness,"deviceId" FROM agents WHERE id=$1 AND "userId"=$2', [request.agentId, scope.ownerId])
     if (!agent || !agent.deviceId) throw new AgentProfileError('agentProfileUnavailable')
     if ((harness && harness !== agent.harness) || (deviceId && deviceId !== agent.deviceId)) throw new AgentProfileError('agentProfilePinConflict')
     harness = agent.harness; deviceId = agent.deviceId
@@ -186,7 +186,7 @@ export async function assertProfileTarget(query: ProfileQuery, scope: AgentProfi
   // harness and model fence it was admitted with.
   const entry = selection.targetEntry, harness = profileHarness(selection), fixed = profileFixedModel(selection)
   if (!entry || (harness && harness !== entry.harness) || (fixed && entryKey(fixed) !== entryKey(entry))) throw new AgentProfileError('agentProfilePinConflict')
-  if (selection.profileId !== BUILTIN_AGENT_PROFILE_ID && (selection.source === 'explicit' || selection.source === 'decision') && fixed) {
+  if (entry.harness !== 'cursor' && entry.source.kind !== 'local_cli' && selection.profileId !== BUILTIN_AGENT_PROFILE_ID && (selection.source === 'explicit' || selection.source === 'decision') && fixed) {
     const selected = await selectedOrderCandidates(query, scope, entry)
     // The exact lookup is intentionally narrow. On a miss, distinguish a
     // missing model from a disconnected account without selecting a substitute.
@@ -196,7 +196,7 @@ export async function assertProfileTarget(query: ProfileQuery, scope: AgentProfi
 }
 
 /** Check the exact configured source without selecting another role or model. */
-export async function assertFrozenModelTarget(query: ProfileQuery, scope: AgentProfileScope, entry: OrderEntry): Promise<void> {
+export async function assertFrozenModelTarget(query: ProfileQuery, scope: AgentProfileScope, entry: DispatchEntry): Promise<void> {
   validateProfileScope(scope)
   if (entry.source.kind === 'local_cli') {
     const { readLocalCliModels } = await import('../local-cli-models')
@@ -205,6 +205,7 @@ export async function assertFrozenModelTarget(query: ProfileQuery, scope: AgentP
       throw new AgentProfileError('agentProfileModelUnavailable')
     return
   }
+  if (entry.harness === 'cursor') throw new AgentProfileError('agentProfileModelUnavailable')
   await assertFrozenModelCandidates(query, scope, entry, await orderCandidates(query, scope))
 }
 
@@ -270,7 +271,11 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   const selectionMode = asked ? 'picked' as const : 'preference' as const
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
-  const workerEntry = worker && { id: worker.workerId, harness: worker.harness, model: worker.model.id, source: worker.source }
+  const workerEntry: DispatchEntry | undefined = worker
+    ? (worker.harness === 'cursor'
+      ? { id: worker.workerId, harness: 'cursor', model: worker.model.id, source: worker.source }
+      : { id: worker.workerId, harness: worker.harness, model: worker.model.id, source: worker.source })
+    : undefined
   let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, {
     requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness,
     agentId: request.agentId, bindSubscription: false,
@@ -303,7 +308,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   } else if (target.kind !== 'none') agentProfile = builtinAgentProfileSelection(scope, target.entry)
   const admit = async (client: PoolClient) => {
     if (agentProfile) await assertProfileTarget(client, scope, agentProfile)
-    if (target.kind === 'device' && target.entry.source.kind === 'subscription') target = { ...target, subscriptionBindingId: await bindAgentToConnection(client, scope, target.agentId, target.entry.harness, target.entry.source.connectionId, target.entry.model) }
+    if (target.kind === 'device' && target.entry.source.kind === 'subscription' && target.entry.harness !== 'cursor') target = { ...target, subscriptionBindingId: await bindAgentToConnection(client, scope, target.agentId, target.entry.harness, target.entry.source.connectionId, target.entry.model) }
     // Finish shared-source authorization before taking the Profile lock.
     // Binding effects remain uncommitted until the current Profile and
     // fresh membership checks both pass.

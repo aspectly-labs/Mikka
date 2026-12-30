@@ -10,7 +10,7 @@ import { digest, type DefinitionSnapshot } from './definition'
 import { snapshotMailboxTools, workerMailboxScope, type WorkerMailboxScope, type WorkerMailboxGrant } from '../personal-mailbox-capability'
 import type { RepositoryAdmission } from '../repository-admission'
 import { mcpAuthoritySchema, type McpAuthority } from '../plugins/contracts'
-import { entryKey, type OrderEntry, type RunLocation } from '../model-order-plan'
+import { entryKey, type DispatchEntry, type OrderEntry, type RunLocation } from '../model-order-plan'
 import { runPolicySchema, type RunPolicy } from '@mikka/protocol/agent-policy'
 import type { FrozenModelRoutingSnapshot } from '../model-routing'
 
@@ -18,7 +18,7 @@ import type { FrozenModelRoutingSnapshot } from '../model-routing'
 export interface WorkerModelDispatch {
   mode: 'preference' | 'picked'
   location?: RunLocation
-  entry?: OrderEntry
+  entry?: DispatchEntry
   /** Host-validated difficulty choice, frozen with the actual model. */
   routing?: FrozenModelRoutingSnapshot
   /** The model was not named: the task followed the dispatching chat's own
@@ -36,7 +36,7 @@ export interface WorkerModelDispatch {
 /** Freeze the options authorized for this exact route by the dispatcher. */
 export function workerModelDispatchFromTarget(
   target: {
-    entry: OrderEntry
+    entry: DispatchEntry
     pro?: true
     effort?: import('../model-routing').ModelRoutingEffort
     serviceTier?: import('../model-routing').ModelSpeedMode

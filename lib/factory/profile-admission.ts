@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolClient } from 'pg'
 import { agentRuns } from '@/lib/db/schema'
 import { credentialStates, orderCandidates, selectedOrderCandidates } from '@/lib/model-order'
-import { sameModelSource, type OrderEntry } from '@/lib/model-order-plan'
+import { sameModelSource, type DispatchEntry } from '@/lib/model-order-plan'
 import { threadModelKey } from '@/lib/thread-model-choice'
 import { executionIdentityForRun, ExecutionIdentityError } from '@/lib/execution-identity'
 import { assertProfileTarget, assertProfileSelection, BUILTIN_AGENT_PROFILE_ID, isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile'
@@ -18,7 +18,7 @@ import { watchdogProfileAdmission, watchdogProfileClaimContext, type ProfileFact
 // Match the fixed-Profile target fence. Inherited/default roles still need the
 // complete preference catalogue; a frozen custom source cannot choose another.
 function profileQuotaCandidates(pool: Pool, scope: { ownerId: string; workspaceId: string }, selection: AgentProfileSelection) {
-  return selection.profileId !== BUILTIN_AGENT_PROFILE_ID && (selection.source === 'explicit' || selection.source === 'decision') && profileFixedModel(selection) !== undefined
+  return selection.targetEntry.harness !== 'cursor' && selection.profileId !== BUILTIN_AGENT_PROFILE_ID && (selection.source === 'explicit' || selection.source === 'decision') && profileFixedModel(selection) !== undefined
     ? selectedOrderCandidates(pool, scope, selection.targetEntry) : orderCandidates(pool, scope)
 }
 
@@ -45,7 +45,7 @@ export async function refreshCloudRunProfileClaim(pool: Pool, actor: { userId: s
     `SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 AND status='queued' AND "stopRequestedAt" IS NULL
       AND "agentDefinition"->'executionIdentity'->>'workspaceId'=$4`, [runId, actor.userId, deviceId, actor.workspaceId])
   const definition = run?.agentDefinition, selection = definition?.agentProfile, entry = selection?.targetEntry
-  if (!run || !definition || !selection || !entry || entry.source.kind !== 'subscription' || definition.profileOriginRunId || run.questionContinuation) return
+  if (!run || !definition || !selection || !entry || entry.harness === 'cursor' || entry.source.kind !== 'subscription' || definition.profileOriginRunId || run.questionContinuation) return
   if (selection.scope.ownerId !== actor.userId || selection.scope.workspaceId !== actor.workspaceId || entry.harness !== definition.harness || entry.model !== definition.model || definition.apiKey || definition.subscription?.bindingId !== subscriptionBindingId) return
   try { await executionIdentityForRun(pool, runId, actor.userId) }
   catch (error) { if (error instanceof ExecutionIdentityError) return; throw error }
@@ -67,7 +67,7 @@ export async function refreshProfileQuota(pool: Pool, input: {
 }): Promise<void> {
   const selection = input.selection, entry = selection?.targetEntry
   if (!selection || selection.scope?.ownerId !== input.ownerId || selection.scope?.workspaceId !== input.workspaceId ||
-    !entry || entry.source?.kind !== 'subscription' || entry.model !== input.model || !input.subscriptionBindingId) return
+    !entry || entry.harness === 'cursor' || entry.source?.kind !== 'subscription' || entry.model !== input.model || !input.subscriptionBindingId) return
   const { nativeRunBinding } = await import('@/lib/computer/native-run-binding')
   const binding = await nativeRunBinding(pool, input.ownerId, input.agentId, entry.harness, input.workspaceId, input.subscriptionBindingId)
   if (!binding || binding.connectionId !== entry.source.connectionId || binding.modelId !== entry.model) return
@@ -78,7 +78,7 @@ export async function refreshProfileQuota(pool: Pool, input: {
 type ProfileBinding = {
   ownerId: string; workspaceId: string; harness: string
   selection?: AgentProfileSelection; model?: string; apiKeyId?: string; subscriptionBindingId?: string
-  entry?: OrderEntry
+  entry?: DispatchEntry
 }
 
 async function assertProfileBinding(query:Pool | PoolClient, input:ProfileBinding) {

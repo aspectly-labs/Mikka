@@ -1,6 +1,7 @@
 // Keep native conversations open across local turns. The supervisor has
 // already verified the predecessor, Worker and checkout. Never find a chat by
 // role, "latest", provider history, model or machine name.
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentAdapter, AgentSession, ExitEvent, StartOptions } from '../adapters/types'
 import { sessionRunContext } from '../adapters/types'
@@ -11,22 +12,34 @@ import { SessionMcp } from './session-mcp'
 
 type NativeHarness = 'codex' | 'claude_code' | 'cursor'
 
+function fingerprint(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
 function launchSettings(harness: AgentAdapter['harness'], options: StartOptions) {
   const { localCli, modelCredential, subscriptionBinding, machineEnvironment, apps, mailbox,
     github, githubEnvironment, skillReceipt, skills, mcp, planTask, codexGoal, factoryCheck,
-    taskSecretEnv, requireSessionResume, continueSession } = options
-  // These have a per-run transport, environment, or explicit end-of-run
-  // contract. Keep their native resume path and never cache their credentials.
-  if ((!localCli && harness !== 'cursor') || modelCredential || subscriptionBinding || machineEnvironment ||
-    apps || mailbox || (github && !githubEnvironment?.GH_CONFIG_DIR) || skillReceipt || skills?.length || planTask ||
-    codexGoal || factoryCheck || requireSessionResume || options.kind === 'acceptance' ||
+    taskSecretEnv, continueSession } = options
+  // These have a per-run transport, expiring bearer token, or explicit end-of-run
+  // contract; keep their native resume path. Static credentials are SHA-256 fingerprinted below.
+  if (machineEnvironment || (apps?.apps.length ?? 0) > 0 || (github && !githubEnvironment?.GH_CONFIG_DIR) ||
+    skillReceipt || planTask || codexGoal || factoryCheck || options.kind === 'acceptance' ||
     Object.keys(taskSecretEnv ?? {}).length || continueSession?.followUpControl?.kind === 'plan') return
   const { MIKKA_RUN_ID: _run, ...env } = options.env
   const { cwd, model, effort, serviceTier, kind, standaloneThread, policy, policyHash,
     networkAllow, nativeInput, profileSkills, repositorySkills } = options
-  return { harness, env, cwd, model, effort, serviceTier, kind, standaloneThread, policy,
-    policyHash, networkAllow, nativeInput, profileSkills, repositorySkills, catalogue: mcp?.decisionCatalogue,
-    repo: github && [github.repository, github.branch, github.subscribePr, github.draft, github.issueId] }
+  return {
+    harness, localCli: Boolean(localCli), env, cwd, model, effort, serviceTier, kind, standaloneThread,
+    policy, policyHash, networkAllow, nativeInput, profileSkills, repositorySkills,
+    catalogue: mcp?.decisionCatalogue,
+    credentialHash: modelCredential ? fingerprint(modelCredential) : null,
+    subscriptionBinding: subscriptionBinding ?? null,
+    skillsHash: skills?.length ? fingerprint(skills) : null,
+    mailboxTools: mailbox ? mailbox.tools.map(tool => tool.name) : null,
+    appsServersHash: apps?.servers?.length ? fingerprint(apps.servers) : null,
+    hasGithubEnv: Boolean(githubEnvironment?.GH_CONFIG_DIR),
+    repo: github && [github.repository, github.branch, github.subscribePr, github.draft, github.issueId],
+  }
 }
 
 export class LocalTurns {
@@ -97,6 +110,8 @@ export class LocalTurns {
   }
 
   get runId() { return this.active?.runId }
+
+  get mailbox() { return this.active?.mailbox }
 
   observeModel(sessionId: string, model: string) {
     this.active?.onRuntimeModel?.(sessionId, model)

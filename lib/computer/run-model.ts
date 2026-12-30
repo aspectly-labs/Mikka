@@ -48,7 +48,7 @@ export function threadRunModel(definition: Pick<WorkerDefinitionSnapshot, 'model
 }
 
 /** An owner can select another model on the same authorized account. */
-export function sameAccountEntry(previous: RunModel | null, model?: string): OrderEntry | undefined {
+export function sameAccountEntry(previous: RunModel | null, model?: string): import('../model-order-plan').DispatchEntry | undefined {
   const entry = previous?.modelDispatch?.entry ?? previous?.agentProfile?.targetEntry
   if (!previous || !entry || previous.model !== entry.model) return
   const source = entry.source
@@ -67,12 +67,12 @@ async function selectedRunModel(pool: Pool, scope: RunModelScope, agentId: strin
   target: Exclude<ModelDispatch, { kind: 'none' }>, picked: boolean, frozenEffort?: ModelRoutingEffort, effort?: ModelRoutingEffort,
 ): Promise<RunModelChoice> {
   if (effort && (target.pro || effort !== (frozenEffort ?? target.effort))) return { error: 'machineUnavailable' }
-  const { model, entry: { harness, source } } = target
+  const { model, entry } = target
   const modelDispatch = workerModelDispatchFromTarget(target, { mode: picked ? 'picked' : 'preference', location: target.kind === 'cloud' ? 'cloud' : 'local' })
-  if (source.kind === 'api_key') return { model, apiKeyId: source.keyId, modelDispatch }
-  if (source.kind === 'credits' || source.kind === 'local_cli') return { model, modelDispatch }
+  if (entry.source.kind === 'api_key') return { model, apiKeyId: entry.source.keyId, modelDispatch }
+  if (entry.source.kind === 'credits' || entry.source.kind === 'local_cli' || entry.harness === 'cursor') return { model, modelDispatch }
   const { bindAgentToConnection } = await import('@/lib/model-dispatch')
-  const subscriptionBindingId = await bindAgentToConnection(pool, scope, agentId, harness, source.connectionId, model)
+  const subscriptionBindingId = await bindAgentToConnection(pool, scope, agentId, entry.harness, entry.source.connectionId, model)
   return { model, subscriptionBindingId, modelDispatch }
 }
 

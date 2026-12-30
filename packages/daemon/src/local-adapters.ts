@@ -57,7 +57,11 @@ export function createLocalAdapters(host: LocalDevice) {
     ["cursor", new CursorAdapter({ stateDir, binary: binaries?.cursor, computerProvider })],
   ])
 
-  async function startSubscription(assignment: RunAssignment, options: StartOptions): Promise<AgentSession> {
+  async function startSubscription(
+    assignment: RunAssignment,
+    options: StartOptions,
+    launch?: (adapter: AgentAdapter, options: StartOptions) => Promise<AgentSession>,
+  ): Promise<AgentSession> {
     const gate = requireRunToolApproval(options.runId, options.toolApproval)
     const selected = assignment.subscriptionBinding
     const kind = assignment.harness
@@ -86,7 +90,8 @@ export function createLocalAdapters(host: LocalDevice) {
       const checked = await preflightLocalSubscription(kind, { store: host.store, scratchDir: stateDir, binary: executable })
       if (!checked.ready) throw checked.error
       if (!await gate.checkLive()) throw unavailable('run_closed')
-      const session = await adapter.start({
+      const startAdapter = launch ?? ((target, opts) => target.start(opts))
+      const session = await startAdapter(adapter, {
         ...options, modelCredential: credential, subscriptionBinding: selected,
         ...(options.continueSession ? { requireSessionResume: true } : {}),
       })
@@ -98,6 +103,8 @@ export function createLocalAdapters(host: LocalDevice) {
           try { yield* session.events() } finally { finish() }
         },
         send: (text, sendOptions) => session.send(text, sendOptions),
+        ...(session.compact ? { compact: (instructions?: string) => session.compact!(instructions) } : {}),
+        ...(session.detach ? { detach: async () => { try { await session.detach!() } finally { finish() } } } : {}),
         cancel: async () => { try { await session.cancel() } finally { finish() } },
       }
     } catch (error) {

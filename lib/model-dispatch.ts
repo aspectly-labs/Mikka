@@ -11,7 +11,7 @@ import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type PoolDevice, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type DispatchEntry, type NoDeviceWhy, type NothingReason, type OrderEntry, type OrderHarness, type PoolDevice, type RunLocation, type SkippedEntry, type WorkerHarness } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram, type ModelCapabilities } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -35,11 +35,11 @@ import type { TaskRunSettings } from './task-run-settings-schema'
  */
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
-interface DispatchTarget {
+interface DispatchTarget<E extends DispatchEntry = DispatchEntry> {
   model: string
   /** A qualified request verified against the selected preset's own native ID. */
   matchedCatalogId?: string
-  entry: OrderEntry
+  entry: E
   effort?: ModelRoutingEffort
   serviceTier?: ModelSpeedMode
   cyberAccessProgram?: CyberAccessProgram
@@ -47,11 +47,11 @@ interface DispatchTarget {
   quotaCheckPending?: true
 }
 export type ModelDispatch =
-  | DispatchTarget & { kind: 'device'; deviceId: string; agentId: string; subscriptionBindingId?: string }
-  | DispatchTarget & { kind: 'cloud'; harness: OrderEntry['harness']; apiKey: boolean }
+  | DispatchTarget<DispatchEntry> & { kind: 'device'; deviceId: string; agentId: string; subscriptionBindingId?: string }
+  | DispatchTarget<OrderEntry> & { kind: 'cloud'; harness: OrderHarness; apiKey: boolean }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[] }
 
-type ModelRequest = { harness: OrderEntry['harness']; model?: string }
+type ModelRequest = { harness: WorkerHarness; model?: string }
 
 /** Qualified IDs are verified against the actual source. */
 export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: ModelRequest) {
@@ -65,7 +65,7 @@ export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: Mod
 type DispatchOptions = {
   cloudPurpose?: import('./cloud-template-models').CloudModelPurpose; refreshQuota?: RefreshOrderQuota
   /** Host-only placement constraint: the Agent is already chosen, but its model still follows preferences. */
-  harness?: OrderEntry['harness']
+  harness?: WorkerHarness
   /** Host-only continuation fence: a task never cycles through failed entries again. */
   excludeEntryKeys?: readonly string[]
   /** Provider recovery can try another model only on the already authorized source. */
@@ -73,7 +73,7 @@ type DispatchOptions = {
   /** Host-only continuation constraint. Claim keeps the admitted Profile effort unless the target uses Pro. */
   frozenEffort?: ModelRoutingEffort
   /** Host-selected profile source; still verified against authorized candidates. */
-  exactEntry?: OrderEntry
+  exactEntry?: DispatchEntry
   /** Candidate enumeration is read-only: bind only the selected Agent. */
   bindSubscription?: boolean
   probeQuota?: boolean
@@ -94,7 +94,7 @@ function dispatchFilter({ excludeEntryKeys, frozenSource }: DispatchOptions) {
     (!frozenSource || sameModelSource(frozenSource, entry.source)) && !excluded.has(entryKey(entry))
 }
 
-async function localCliTarget(pool: Pool, scope: OrderScope, exact: OrderEntry, dependencies: DispatchOptions,
+async function localCliTarget(pool: Pool, scope: OrderScope, exact: DispatchEntry, dependencies: DispatchOptions,
   asked?: ModelRequest | null, location?: RunLocation, deviceId?: string): Promise<ModelDispatch> {
   const { agentId, frozenEffort, requestedModel } = dependencies
   const unavailable = { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered',
@@ -122,6 +122,9 @@ function namedDeviceUnavailable(devices: readonly PoolDevice[], wanted: OrderEnt
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   const exact = dependencies.exactEntry
   if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
+  if (exact?.harness === 'cursor' || asked?.harness === 'cursor' || dependencies.harness === 'cursor') {
+    return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES.cursor, model: exact?.model ?? asked?.model ?? '' }) }
+  }
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   // A host-frozen source cannot fall through to another account. A harness-only
@@ -304,7 +307,7 @@ async function e2bKeyWouldFix(query: Pick<Pool, 'query'>, ownerId: string) {
   } catch { return false }
 }
 
-const HARNESS_NAMES: Record<OrderEntry['harness'], string> = { claude_code: 'Claude Code', codex: 'Codex' }
+const HARNESS_NAMES: Record<WorkerHarness, string> = { claude_code: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }
 
 /** 没有能跑这个任务的模型: the reason, and the rows that fix it. A model or computer the thread named is named in it. */
 export function modelUnavailableCard(reason: DispatchNothingReason, named?: { agent: string; model: string; installed?: boolean; device?: NoDeviceWhy; detail?: SubscriptionPreflightFailure }, place: { /** 云端 without a cloud that runs: an E2B key would also fix it. */ offerE2B?: boolean; rejection?: ModelRouteRejection } = {}) {

@@ -138,7 +138,7 @@ export interface SupervisorDeps extends PublicationDeps {
   worktrees: WorktreeManager
   adapters: ReadonlyMap<Harness, AgentAdapter>
   /** Hosted subscription runs never fall back to local CLI authentication. */
-  startSubscription?(assignment:RunAssignment,options:StartOptions):Promise<AgentSession>
+  startSubscription?(assignment:RunAssignment,options:StartOptions,launch?:(adapter:AgentAdapter,options:StartOptions)=>Promise<AgentSession>):Promise<AgentSession>
   /** Hosted fresh Claude only: no task frame before start consumes final options. */
   prepareSubscription?(assignment: RunAssignment, options: StartOptions, signal: AbortSignal): PreparedAgentStart
   /** The task VM prepares its actual API key and starts the official CLI directly. */
@@ -1720,8 +1720,10 @@ export class RunSupervisor {
         // Keep the durable delivery fence before either supported question path.
         if (assignment.requireSessionResume && !resuming && (!startBound || assignment.subscriptionBinding))
           this.deps.journal.update(runId, { questionResumeState: "starting" })
-        if (startBound) return startBound(assignment, start)
-        return this.localSessions.start(adapter, start, this.deps.adapterStateDir, this.deps.computerProvider)
+        const launchLocal = (target: AgentAdapter, opts: StartOptions) =>
+          this.localSessions.start(target, opts, this.deps.adapterStateDir, this.deps.computerProvider)
+        if (startBound) return startBound(assignment, start, launchLocal)
+        return launchLocal(adapter, start)
       }, undefined, preparedSession)
       const evidence: SessionEvidence = {}
       if (assignment.requireSessionResume) {

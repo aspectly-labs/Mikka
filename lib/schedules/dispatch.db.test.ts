@@ -859,7 +859,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
     const { deviceModelMenu } = await import('../threads/device-models')
     await deviceModelMenu({ownerId,workspaceId},botId,{save:`device:${deviceId}:test-foreman`})
     const schedule = await scheduleFor({eachRun:'new_task'})
-    await configure(actor, false)
+    await configure(actor as Parameters<typeof configure>[0], false)
     const failed = await fire(schedule)
     assert.deepEqual([failed.status,failed.error,failed.result],['failed','threadModelUnavailable',null])
     assert.deepEqual(await admitted(failed.id),[])
