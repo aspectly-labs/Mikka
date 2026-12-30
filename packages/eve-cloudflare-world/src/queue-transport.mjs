@@ -92,10 +92,10 @@ async function deliver(message, env, ctx) {
     ? privateKey.startsWith('ed25519-pkcs8:') ? privateKey : 'ed25519-pkcs8:' + privateKey
     : undefined
   if (business && !material) throw new Error('Business workflow signer unavailable')
+  const headers = await deliveryHeaders(material ?? env.EVE_QUEUE_SIGNING_KEY, entry.revision, message.attempts - 1,
+    entry.key ? entry.key.slice('eve-queue/'.length) : await bodyDigest(entry.body), business ? 'business' : 'eve')
   const response = await target.fetch(new Request(new URL(WORKFLOW_FLOW_ROUTE, business ? 'https://business-workflow.internal' : 'https://eve.internal'), {
-    method: 'POST', redirect: 'manual',
-    headers: await deliveryHeaders(material ?? env.EVE_QUEUE_SIGNING_KEY, entry.revision, message.attempts - 1,
-      entry.key ? entry.key.slice('eve-queue/'.length) : await bodyDigest(entry.body), business ? 'business' : 'eve'),
+    method: 'POST', redirect: 'manual', headers,
     body: body?.body ?? entry.body, duplex: 'half',
   }))
   // The executor returns its acknowledgement after handling the delivery.
@@ -107,17 +107,26 @@ async function deliver(message, env, ctx) {
   if (!response.ok || response.headers.get('x-mikka-eve-release') !== entry.revision) {
     throw new Error('Pinned Eve deployment did not acknowledge delivery')
   }
+  if (business) return async () => {
+    if (!env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT || !env.EVE_WORLD_NAMESPACE?.startsWith('mikka-eve-schedule-')) return
+    console.info({ msg: 'scheduled_native_queue_ack', deliverySha256: await bodyDigest(headers['x-mikka-queue-signature']),
+      attempts: message.attempts, revision: entry.revision })
+  }
 }
 
 /** A failed message retains its original envelope for Cloudflare's bounded
  * retry and configured DLQ. No request URL or current deployment is a fallback. */
 export async function consumeWorldQueue(batch, env, ctx) {
   await Promise.all(batch.messages.map(async message => {
+    let observe
     try {
-      await deliver(message, env, ctx)
+      observe=await deliver(message, env, ctx)
       message.ack()
     } catch {
       message.retry({ delaySeconds: Math.min(60, 2 ** Math.min(6, message.attempts - 1)) })
+      return
     }
+    // Diagnostics run only AFTER the original decision. A broken sink can never retry an accepted job.
+    if (observe) await observe().catch(() => undefined)
   }))
 }

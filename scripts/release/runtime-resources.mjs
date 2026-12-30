@@ -17,7 +17,7 @@ export async function runtimeResources(root) {
     'packages/daemon/scripts/official-e2b-instance-bootstrap.sh', 'packages/daemon/scripts/refresh-cloud-worker.py',
     'packages/daemon/src/agents/capture-video.mjs', 'packages/protocol/src/node-task-workspace-archive.mjs']
   for (const item of await readdir(join(root, 'scripts/e2b'), { withFileTypes: true })) {
-    if (item.isFile() && /\.(?:py|mjs|sh)$/.test(item.name)) files.push(`scripts/e2b/${item.name}`)
+    if (item.isFile() && /(?<!\.test)\.(?:py|mjs|sh)$/.test(item.name)) files.push(`scripts/e2b/${item.name}`)
   }
   for (const binary of ['mikka-subscription-worker', 'mikka-subscription-enrollment']) {
     const path = `packages/subscription-worker/bin/${binary}`

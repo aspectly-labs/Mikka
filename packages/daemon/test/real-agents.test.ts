@@ -15,7 +15,7 @@ import { afterAll, describe, expect, it } from "vitest"
 
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 
 const HARNESSES = (process.env.MIKKA_REAL_AGENTS ?? "")

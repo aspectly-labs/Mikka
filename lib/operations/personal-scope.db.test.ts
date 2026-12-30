@@ -55,7 +55,7 @@ test('full migrations preserve personal direct writes and all deletion fences', 
       await client.query('BEGIN')
       await client.query('INSERT INTO agent_kit_heads(owner_id,bot_key,active_version) VALUES($1,\'coordinator\',$2)', [owner, revision])
       await client.query('INSERT INTO agent_kit_versions(id,owner_id,bot_key,version,definition,digest,source,request_key) VALUES($1,$2,\'coordinator\',1,$3,$4,\'user\',$5)', [revision, owner, definition, digest(definition), randomUUID()])
-      await client.query('INSERT INTO agent_kit_executions(id,owner_id,bot_key,execution_key,version_id,snapshot) VALUES($1,$2,\'coordinator\',$3,$4,$5)', [runId, owner, randomUUID(), revision, makeSnapshot(revision, 1, definition, 'host', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })])
+      await client.query('INSERT INTO agent_kit_executions(id,owner_id,bot_key,execution_key,version_id,snapshot) VALUES($1,$2,\'coordinator\',$3,$4,$5)', [runId, owner, randomUUID(), revision, makeSnapshot(revision, 1, definition, 'host', { harness: 'ai_sdk', model: 'mikka-planning' })])
       await client.query('COMMIT')
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
     const service = createApprovedWrites(db, provider, action, { modelRun: { ownerId: owner, botId: null, workspaceId: null, runId } })

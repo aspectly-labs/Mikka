@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { closeSync, fstatSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, constants } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
 import { request as httpRequest } from 'node:http'
-import { isDeepStrictEqual } from 'node:util'
 import { copyCaptureFd } from './capture-copy.mjs'
 
 // Acceptance-only, best-effort observation of the two business fetch paths
@@ -381,7 +380,7 @@ const PROFILE_SKILL_UNAVAILABLE = {
 }
 
 /**
- * The real Mikka tool implementation, shared by stdio and an in-process host.
+ * The real Mikka tool implementation, shared by stdio and the SDK worker.
  * Context is copied once. Merely constructing it performs no business request
  * and never creates a handoff, capture, repository or credential file.
  */
@@ -886,7 +885,10 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       case "ping":
         return reply(id, {})
       case "tools/list":
-        return reply(id, { tools: await readTools() })
+        return reply(id, { tools: toolCatalogue({
+          repositorySelection: repositoryRoot, profileSkills: profileSkillsDir,
+          captures: capturesDir, factoryVerify, artifactInspection: artifactRoot,
+        }, await decisionTools(), decisionMcpAvailable && preparedDecisionCatalogue !== undefined) })
       case "tools/call": {
         if (decisionMcpAvailable && params?.name === 'record_decision') return reply(id, await recordDecision(params.arguments ?? {}))
         if (decisionMcpAvailable && params?.name === PR_STATUS_TOOL.name) {
@@ -953,15 +955,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
 
   }
 
-  function readTools() {
-    return decisionTools().then(decisions => structuredClone([
-      ...TOOLS, ...decisions, ...(decisionMcpAvailable && preparedDecisionCatalogue !== undefined ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
-      ...(repositoryRoot ? [REPOSITORY_TOOL] : []),
-      ...(profileSkillsDir ? [LOAD_SKILL_TOOL] : []),
-      ...(capturesDir ? [CAPTURE_TOOL] : []), ...(factoryVerify ? [VERIFY_TOOL] : []),
-      ...(artifactRoot ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
-    ]))
-  }
   function handle(message) {
     if (closed || lifetime.signal.aborted) return Promise.resolve(fail(message?.id ?? null, -32603, 'Mikka tool unavailable'))
     const request = Promise.resolve().then(() => {
@@ -993,91 +986,19 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
   } }
 }
 
-
-/** Static metadata for the same implemented tools. No placeholder tools and
- * no authorization are introduced by advertising this catalogue. */
-export function mikkaMcpToolCatalogue({
-  decisionCatalogue, repositorySelection = false, captures = false,
-  factoryVerify = false, artifactInspection = false, profileSkills = false,
-} = {}) {
+function toolCatalogue(profile, decisions, includeWorkerTools) {
   return structuredClone([
-    ...TOOLS, ...(decisionCatalogue === undefined ? [] : [readPreparedDecisionCatalogue(decisionCatalogue), PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS]),
-    ...(repositorySelection ? [REPOSITORY_TOOL] : []), ...(captures ? [CAPTURE_TOOL] : []),
-    ...(factoryVerify ? [VERIFY_TOOL] : []), ...(artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
-    ...(profileSkills ? [LOAD_SKILL_TOOL] : []),
+    ...TOOLS, ...decisions, ...(includeWorkerTools ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
+    ...(profile.repositorySelection ? [REPOSITORY_TOOL] : []), ...(profile.profileSkills ? [LOAD_SKILL_TOOL] : []),
+    ...(profile.captures ? [CAPTURE_TOOL] : []), ...(profile.factoryVerify ? [VERIFY_TOOL] : []),
+    ...(profile.artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
   ])
 }
 
-/**
- * Register this exact catalogue before connecting an SDK server, then bind a
- * single authorized task context. Only metadata is available while unbound.
- * This does not start/claim a CLI and is not connected to a default run path.
- */
-export function prepareMikkaMcpBackend(profile) {
-  const catalogue = mikkaMcpToolCatalogue(profile)
-  const lifetime = new AbortController()
-  let consumed = false, closed = false, bound = false, backend, binding, closing, assertLive, signal
-  const assertBound = () => {
-    if (closed || lifetime.signal.aborted || !bound || !backend || !assertLive) throw new Error('Mikka MCP context is unavailable')
-    assertLive()
-  }
-  const close = () => {
-    closed = true
-    lifetime.abort()
-    return closing ??= Promise.resolve().then(async () => {
-      await binding?.catch(() => undefined)
-      await backend?.close({ abort: true })
-      signal?.removeEventListener('abort', onAbort)
-    })
-  }
-  const onAbort = () => { void close() }
-  return {
-    tools() {
-      if (closed) throw new Error('Mikka MCP backend is closed')
-      return structuredClone(catalogue)
-    },
-    bind(context, authority) {
-      if (consumed || closed) return Promise.reject(new Error('Mikka MCP context is already bound or closed'))
-      consumed = true
-      binding = Promise.resolve().then(async () => {
-        if (typeof authority?.assertLive !== 'function' || !authority.signal) throw new Error('Mikka MCP authority is required')
-        assertLive = authority.assertLive
-        signal = authority.signal
-        signal.addEventListener('abort', onAbort, { once: true })
-        signal.throwIfAborted()
-        lifetime.signal.throwIfAborted()
-        assertLive()
-        // A prepared path uses the claim's canonical catalogue. Missing old
-        // metadata belongs to the existing stdio path, never another lookup.
-        if (context.decisionUrl && /^mkw_[A-Za-z0-9_-]{43}$/.test(context.decisionToken ?? '')
-          && context.decisionCatalogue === undefined) throw new Error('Mikka MCP prepared catalogue is required')
-        backend = createMikkaMcpBackend(context, { signal: lifetime.signal, assertLive })
-        const actual = await backend.tools()
-        lifetime.signal.throwIfAborted()
-        assertLive()
-        if (!isDeepStrictEqual(actual, catalogue)) throw new Error('Mikka MCP catalogue changed')
-        bound = true
-      }).catch(async error => {
-        closed = true
-        lifetime.abort()
-        await backend?.close({ abort: true })
-        signal?.removeEventListener('abort', onAbort)
-        throw error
-      })
-      return binding
-    },
-    async handle(message) {
-      if (message?.id === undefined || message.id === null) return
-      if (closed) return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Mikka tool unavailable' } }
-      if (message.method === 'initialize') return { jsonrpc: '2.0', id: message.id, result: {
-        protocolVersion: message.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mikka', version: '0.0.1' },
-      } }
-      if (message.method === 'ping') return { jsonrpc: '2.0', id: message.id, result: {} }
-      if (message.method === 'tools/list') return { jsonrpc: '2.0', id: message.id, result: { tools: structuredClone(catalogue) } }
-      if (message.method !== 'tools/call') return { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } }
-      try { assertBound(); return await backend.handle(message) }
-      catch { return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Mikka tool unavailable' } } }
-    },
-    close,
-  }
+/** Static metadata for the same implemented tools. No placeholder tools and
+ * no authorization are introduced by advertising this catalogue. */
+export function mikkaMcpToolCatalogue(profile = {}) {
+  const { decisionCatalogue } = profile
+  const prepared = decisionCatalogue !== undefined
+  return toolCatalogue(profile, prepared ? [readPreparedDecisionCatalogue(decisionCatalogue)] : [], prepared)
 }

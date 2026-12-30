@@ -31,7 +31,7 @@ test('the private Gateway inference routes accept fixed POST paths without queri
 test('the LiteLLM service exposes only model routes', () => {
   const forwarded = converterRequest(new Request('https://anything.example/v1/responses', { method: 'POST', body: '{}' }))
   assert.equal(forwarded.url, 'http://litellm/v1/responses')
-  for (const [path, method] of [['/v1/mikka/catalog', 'POST'], ['/v1/responses', 'GET'], ['/v1/responses?debug=1', 'POST'], ['/health', 'GET']]) {
+  for (const [path, method] of [['/v1/model/info', 'GET'], ['/v1/mikka/catalog', 'POST'], ['/v1/responses', 'GET'], ['/v1/responses?debug=1', 'POST'], ['/health', 'GET']]) {
     assert.equal(converterRequest(new Request('https://anything.example' + path, { method, body: method === 'POST' ? '{}' : undefined })), null)
   }
 })

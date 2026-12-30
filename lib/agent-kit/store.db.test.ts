@@ -319,7 +319,8 @@ test('approval and rollback bind exact candidate, baseline and scoped evidence (
 })
 test('authenticated HTTP commands use the actual PostgreSQL store with optimistic versions',async()=>{
   const scope=await owner();const origin='https://example.test'
-  const handler=createAgentDefinitionHandler({enabled:()=>true,authenticate:async()=>scope.ownerId,scope:async()=>scope,store,defaults,evaluate:async()=>{throw new Error('not invoked')}})
+  const handler=createAgentDefinitionHandler({enabled:()=>true,scope:async()=>scope,store,defaults,evaluate:async()=>{throw new Error('not invoked')}})
+    .bind(null, { user: { id:scope.ownerId,name:'Owner',email:'owner@example.test' },session: { id:randomUUID() } })
   const url=`${origin}/api/bots/${scope.botId}/definition`
   assert.equal((await handler(new Request(url),scope.botId!)).status,200)
   const command={action:'save',definition:{...defaults,instructions:'HTTP version'},expectedVersion:1,requestId:randomUUID()}
@@ -361,11 +362,11 @@ test('one Coordinator turn with five tool calls reads the execution row without 
   const execution=await store.beginExecution(scope,`turn-bytes-${randomUUID()}`,hostInstructions,{harness:'ai_sdk',model:null} as never,defaults)
   const snapshotBytes=Buffer.byteLength(JSON.stringify(execution.snapshot))
   assert.ok(snapshotBytes>25_000,'the fixture snapshot is production sized')
-  // A synthetic chat history the round reads once for its prompt (workflows/coordinator/steps.ts preparePrompt → loadConversation).
+  // Seed a synthetic transcript to measure the cost of a single history read.
   for(let position=1;position<=40;position++) await pool.query('insert into coordinator_messages(id,"userId","botId",position,message) values($1,$2,$3,$4,$5)',[randomUUID(),scope.ownerId,scope.botId,position,{role:position%2?'user':'assistant',content:'synthetic history '.repeat(500)}])
   const historyBytes=(await pool.query('select position,message from coordinator_messages where "userId"=$1 and "botId"=$2',[scope.ownerId,scope.botId])).rows.reduce((sum,row)=>sum+Buffer.byteLength(JSON.stringify(row)),0)
   const measured=measuredStore()
-  // The round as workflows/coordinator/workflow.ts runs it: the history once, then before/after for each tool call, then finish.
+  // Include one history read in the budget before recording each tool call and finishing the execution.
   await measured.pool.query('select "position","message" from coordinator_messages where ("userId"=$1 and "botId"=$2 and "position">$3) order by "position" asc',[scope.ownerId,scope.botId,0])
   const tools=execution.snapshot.effectiveTools.slice(0,5)
   assert.equal(tools.length,5)

@@ -33,6 +33,7 @@
       "lib/env/runtime.mjs",
       ".github/workflows/cloudflare-api-image.yml",
       ".github/actions/cloudflare-registry-credentials/**",
+      ".github/actions/cloudflare-source/**",
       ".github/actions/zero-install-protocol/**"
     ],
     "application": [
@@ -135,7 +136,6 @@
         "cloudflare/credential-identity/transport.mjs",
         "tests/mvp/isolated-env.mjs",
         "scripts/dev-local/guard.mjs",
-        "scripts/test-model-policy.mjs",
         "scripts/ops/cloudflare-capacity.mjs",
         "scripts/ops/runtime-outcomes.mjs"
       ],
@@ -242,6 +242,7 @@
       "paths": [
         "packages/eve-cloudflare-world/**",
         "scripts/build-cloudflare-world.mjs",
+        "packages/protocol/src/node-native-delivery-receipt.mjs",
         "packages/protocol/src/node-session-control-delivery.mjs",
         "packages/protocol/src/deployment-id.mjs"
       ],

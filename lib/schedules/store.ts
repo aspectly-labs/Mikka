@@ -307,17 +307,18 @@ export class ScheduleStore {
       await tx.query('SELECT id FROM user_schedules WHERE id=$1 FOR UPDATE', [row.id])
       // A lost lease means another worker owns this occurrence; it repeats the same idempotent dispatch.
       const done = (await tx.query<Occurrence>(`UPDATE schedule_occurrences SET status='succeeded',result=$3,error=NULL,finished_at=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND status='running' AND lease_token=$2 RETURNING *`, [o.id, o.lease_token, result, this.clock()])).rows[0]
-      if (!done) return false
+      if (!done) return
       // 查看运行: only a task this run made (requestedBy, as the migration's backfill) remembers the automation; a run
       // that continued an existing task or thread (continued) leaves that task as it was.
       if (result.requestedBy && !result.continued && UUID.test(result.id)) await tx.query('UPDATE issues SET source_schedule_id=$2 WHERE id=$1::uuid AND source_schedule_id IS NULL', [result.id, row.id])
       await this.lockChat(tx, row)
       await this.report(tx, row, done, 'succeeded', result, null)
-      return true
+      return done
     }))
-    if (recorded) await this.notice(o.id, 'succeeded')
+    if (!recorded) return
+    await this.notice(recorded, 'succeeded')
     // The request event waits in the runner's Bot chat: waking their chats delivers it.
-    return recorded ? runner : undefined
+    return runner
   }
   /**
    * 满足任一条件就运行: the run goes ahead when any trigger that took the event has no condition, or one of their
@@ -358,21 +359,20 @@ export class ScheduleStore {
    * 运行后发到 Slack: a finished run is claimed once (notified_at) and posted; a post that fails is logged, never retried
    * into a second post, and never changes the run.
    */
-  private async notice(occurrenceId: string, status: 'succeeded' | 'failed') {
-    if (!this.automation.notify) return
+  private async notice(o: Occurrence, status: 'succeeded' | 'failed') {
+    const slack = o.definition.notify?.slack
+    if (!slack || !this.automation.notify) return
     try {
-      const o = (await this.pool.query<Occurrence & { result: DispatchResult | null; runner: string; workspace_id: string | null; post_as_runner: boolean }>(`UPDATE schedule_occurrences o SET notified_at=clock_timestamp() FROM user_schedules s
-        WHERE o.id=$1 AND s.id=o.schedule_id AND o.notified_at IS NULL AND o.definition ? 'notify' RETURNING o.*,COALESCE(s.run_as_user_id,s.owner_id) AS runner,s.workspace_id,
-          (s.definition#>>'{notify,slack,postAsRunner}')='true' AS post_as_runner`, [occurrenceId])).rows[0]
-      const slack = o?.definition.notify?.slack
-      if (!o || !slack || !o.workspace_id) return
-      // Posted through the current run-as person's Slack membership, else the creator's.
+      // The occurrence fixes the channel. The current schedule determines whose membership and consent apply.
+      const claim = (await this.pool.query<{ result: DispatchResult | null; runner: string; workspace_id: string | null; post_as_runner: boolean | null }>(`UPDATE schedule_occurrences o SET notified_at=clock_timestamp() FROM user_schedules s
+        WHERE o.id=$1 AND s.id=o.schedule_id AND o.notified_at IS NULL AND o.definition ? 'notify' RETURNING o.result,COALESCE(s.run_as_user_id,s.owner_id) AS runner,s.workspace_id,
+          (s.definition#>>'{notify,slack,postAsRunner}')='true' AS post_as_runner`, [o.id])).rows[0]
+      if (!claim?.workspace_id) return
+      const { result } = claim
       await this.automation.notify({
-        ownerId: o.runner, workspaceId: o.workspace_id, scheduleId: o.schedule_id, title: o.definition.title, channel: slack.channel, locale: slack.locale, status,
-        task: o.result?.id ? { id: o.result.id, identifier: o.result.identifier, title: o.result.title } : null, error: o.error,
-        // Posting as a person follows the automation as it is now (who it runs as, whether they still want it), not the
-        // definition the run was queued with.
-        ...(slack.postAsRunner && o.post_as_runner ? { postAsRunner: true as const } : {}), ...(slack.quiet ? { quiet: true as const } : {}),
+        ownerId: claim.runner, workspaceId: claim.workspace_id, scheduleId: o.schedule_id, title: o.definition.title, channel: slack.channel, locale: slack.locale, status,
+        task: result?.id ? { id: result.id, identifier: result.identifier, title: result.title } : null, error: o.error,
+        ...(slack.postAsRunner && claim.post_as_runner ? { postAsRunner: true as const } : {}), ...(slack.quiet ? { quiet: true as const } : {}),
       })
     } catch (error) { console.error('schedule_notice_failed', error instanceof ScheduleError ? error.code : error instanceof Error ? error.name : 'unknown') }
   }
@@ -400,8 +400,9 @@ export class ScheduleStore {
       if (row?.event_id) { const schedule = (await tx.query<Schedule>('SELECT * FROM user_schedules WHERE id=$1', [row.schedule_id])).rows[0]; if (schedule) await this.lockChat(tx, schedule); await this.retireEvent(tx, row.event_id) }
       return row?.status === 'failed' ? row : null
     })
-    if (failed) await this.publishFailedReport(failed)
-    if (failed) await this.notice(failed.id, 'failed')
+    if (!failed) return
+    await this.publishFailedReport(failed)
+    await this.notice(failed, 'failed')
   }
   private async publishFailedReport(o: Occurrence) {
     const row = (await this.pool.query<Schedule>('SELECT * FROM user_schedules WHERE id=$1', [o.schedule_id])).rows[0]

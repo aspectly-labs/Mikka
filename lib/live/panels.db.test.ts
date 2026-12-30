@@ -3,10 +3,11 @@ import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
+import { sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { seedTeam } from '../../tests/support/workspace-admin-db'
+import { seedBot, seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits, databaseCommitScope, captureDatabaseQuery } from '../db/commit-effects'
 import { issueAudienceTargets, runLiveTargets, runChanged, threadLiveReferences } from './panels'
@@ -239,12 +240,22 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { sendOwnedRunMessage, stopOwnedRun } = await import('../run-control')
       const messageId = randomUUID()
       await scope.run(async () => {
+        await assert.rejects(db.transaction(async tx => {
+          await sendOwnedRunMessage(tx, 'owner', { runId: privateRun, messageId, text: 'rolled back' })
+          assert.equal((await tx.execute(sql`SELECT id FROM run_messages WHERE id=${messageId}`)).rowCount, 1)
+          assert.equal(pending.length, 0)
+          throw new Error('message rollback')
+        }), /message rollback/)
+        assert.equal(pending.length, 0)
+        assert.equal((await databasePool.query('SELECT id FROM run_messages WHERE id=$1', [messageId])).rowCount, 0)
         await sendOwnedRunMessage(db, 'owner', { runId: privateRun, messageId, text: 'Please continue' })
         assert.equal(pending.length, 1)
         await sendOwnedRunMessage(db, 'owner', { runId: privateRun, messageId, text: 'Please continue' })
         assert.equal(pending.length, 1)
-        await assert.rejects(sendOwnedRunMessage(db, 'foreign', { runId: privateRun, text: 'forbidden' }))
+        await assert.rejects(sendOwnedRunMessage(db, 'foreign', { runId: privateRun, text: 'forbidden' }), { code: 'runNotFound' })
         assert.equal(pending.length, 1)
+        assert.deepEqual((await databasePool.query('SELECT id,"userId",text,origin,"mailboxWakeDepth" FROM run_messages WHERE "runId"=$1', [privateRun])).rows,
+          [{ id: messageId, userId: 'owner', text: 'Please continue', origin: 'owner', mailboxWakeDepth: -1 }])
         await drain(); sent.length = 0
         await stopOwnedRun(db, 'owner', privateRun)
         assert.equal(pending.length, 1)
@@ -255,29 +266,47 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       })
     })
 
-    await t.test('the actual document exchange notifies after a committed body change, never for unchanged versions or rollback', async () => {
+    const { syncFactoryPresentation } = await import('../factory/stage-progress')
+    const { withFactoryTransaction } = await import('../factory/transaction')
+    async function prepareStage(issueId: string, workspaceId: string) {
+      const { createFactoryStore } = await import('../factory/store')
+      const { factoryAuthorize } = await import('../factory/authorize')
+      const botId = await seedBot(databasePool, workspaceId, 'owner')
+      const sourceEventId = randomUUID()
+      await databasePool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+        VALUES($1,'owner',$2,'user_message',$3,'{"text":"Requested task"}')`, [sourceEventId, botId, sourceEventId])
+      const store = createFactoryStore(databasePool, factoryAuthorize, botId)
+      const { task } = await store.route('owner', { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Requested task', missingInformation: [], missingPermissions: [], needsSpec: false })
+      // Drain the route's own keys before observing the document transaction.
+      await drain()
+      sent.length = 0
+      return task
+    }
+
+    await t.test('Factory stage comments notify after commit and stay silent on rollback and replay', async () => {
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
-      const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
+      const { listMembers } = await import('../../app/actions/collaboration')
       const docId = await issue()
-      const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
-        await assert.rejects(db.transaction(outer => withDatabaseTransaction(outer, async () => {
-          await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => exchangeDocument({ id: docId, seed: Buffer.from(seed).toString('base64') }))
+        const task = await prepareStage(docId, personal)
+        await assert.rejects(withFactoryTransaction(databasePool, async tx => {
+          await syncFactoryPresentation(tx, task)
+          assert.equal((await tx.query('SELECT 1 FROM issue_documents WHERE "issueId"=$1', [docId])).rowCount, 1)
           assert.equal(pending.length, 0)
           throw new Error('document rollback')
-        })), /document rollback/)
+        }), /document rollback/)
         assert.equal(pending.length, 0)
         assert.equal((await databasePool.query('SELECT "issueId" FROM issue_documents WHERE "issueId"=$1', [docId])).rowCount, 0)
-        const first = await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => exchangeDocument({ id: docId, seed: Buffer.from(seed).toString('base64') }))
-        assert.equal(first.workspaceId, personal)
+        await withFactoryTransaction(databasePool, tx => syncFactoryPresentation(tx, task))
         assert.equal(pending.length, 1)
-        assert.deepEqual(await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => exchangeDocument({ id: docId, known: first.version })), { version: first.version, workspaceId: personal })
-        assert.equal(pending.length, 1)
-        await assert.rejects(actAs({ id: 'foreign', [tokenWorkspace]: foreignPersonal }, () => exchangeDocument({ id: docId, known: first.version })), { code: 'issueNotFound' })
         await drain()
         assert.deepEqual(sent.splice(0), [{ scope: { ownerId: 'owner', workspaceId: personal }, events: [{ kind: 'issue_document', id: docId }] }])
+        await withFactoryTransaction(databasePool, tx => syncFactoryPresentation(tx, task))
+        assert.equal(pending.length, 0)
+        const members = await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => listMembers(docId))
+        assert.equal(members.live.workspaceId, personal)
+        await assert.rejects(actAs({ id: 'foreign', [tokenWorkspace]: foreignPersonal }, () => listMembers(docId)), { code: 'issueNotFound' })
       })
     })
     await t.test('deletion and restore invalidate exactly the readable task in its original workspace', async () => {
@@ -307,36 +336,25 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       })
     })
 
-    await t.test('disabling sync preserves the tenant; a committed document change rechecks members and never publishes in the personal workspace', async () => {
-      const { changeIssueScopeLocally } = await import('../issue-scope-store')
+    await t.test('a committed document change on a sync-disabled task rechecks members and stays in its workspace', async () => {
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
-      const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
+      const { listMembers } = await import('../../app/actions/collaboration')
       const id = await issue('owner', a)
-      await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=false WHERE id=$1`, [id])
-      const before = (await databasePool.query('SELECT revision FROM issues WHERE id=$1', [id])).rows[0].revision
-      const seed = issueDocumentBytes({ type: 'doc', content: [] })
+      await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='disabled',"linearSyncBlocked"=true WHERE id=$1 AND "workspaceId"=$2`, [id, a])
       await scope.run(async () => {
-        await db.transaction(outer => withDatabaseTransaction(outer, async () => {
-          const result = await changeIssueScopeLocally('owner', { id, revision: before, scope: 'personal' }, { allowLinkedPersonal: true })
-          assert.ok('issue' in result && result.issue)
-          assert.equal(result.issue.workspaceId, a)
-          assert.equal(result.issue.scope, 'workspace')
-          assert.equal(result.issue.linearSyncPolicy, 'disabled')
-          assert.equal(pending.length, 0)
-          await actAs({ id: 'owner', [tokenWorkspace]: a }, () => exchangeDocument({ id, seed: Buffer.from(seed).toString('base64') }))
+        const task = await prepareStage(id, a)
+        const members = () => actAs({ id: 'peer', [tokenWorkspace]: a }, () => listMembers(id))
+        assert.equal((await members()).live.workspaceId, a)
+        await withFactoryTransaction(databasePool, async tx => {
+          await syncFactoryPresentation(tx, task)
           assert.equal(pending.length, 0)
           await databasePool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [a])
-        }))
+        })
         assert.equal(pending.length, 1)
         await drain()
-        assert.deepEqual(new Set(sent.map(target => JSON.stringify(target.scope))), new Set([
-          JSON.stringify({ ownerId: 'owner', workspaceId: a }),
-        ]))
-        assert.ok(sent.every(target => target.events.every(event => event.id === id && Object.keys(event).length === 2)))
-        await assert.rejects(actAs({ id: 'peer', [tokenWorkspace]: a }, () => exchangeDocument({ id, known: 'a'.repeat(32) })), { code: 'issueNotFound' })
-        sent.length = 0
+        assert.deepEqual(sent.splice(0), [{ scope: { ownerId: 'owner', workspaceId: a }, events: [{ kind: 'issue_document', id }] }])
+        await assert.rejects(members(), { code: 'issueNotFound' })
       })
       await databasePool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='peer'`, [a])
     })

@@ -16,7 +16,6 @@ const fail = () => { throw new Error('fact storage must not be reached before ca
 const botRead = { from() { return botRead }, where() { return botRead }, limit: async () => [{ workspaceId }] }
 mock.module('../db', { namedExports: { db: { select: () => botRead, execute: fail, insert: fail, update: fail, transaction: fail } } })
 mock.module('../workspace-db', { namedExports: { workspaceDb: { select: fail } } })
-mock.module('../issue-access', { namedExports: { issueForUser: fail } })
 mock.module('./store', { namedExports: { memoryEnabled: async () => true } })
 
 test('memory preserves the original session, PAT and delegation principal at canonical workspace admission', async () => {
@@ -40,7 +39,6 @@ test('memory preserves the original session, PAT and delegation principal at can
       () => memory.reviewMemoryFact(reader, workspaceId, id, 'reject'),
       () => memory.setMemoryFactScope(reader, workspaceId, id, { kind: 'global', ids: [] }),
       () => memory.mayCorrectMemoryFact(reader, workspaceId, id, 'Corrected'),
-      () => memory.recordMemoryFactUsage(reader, workspaceId, { eventId: id, kind: 'thread', targetId: id }, [id]),
       () => memory.memoryForBotPrompt(reader, id, true),
     ]
     for (const operation of operations) {

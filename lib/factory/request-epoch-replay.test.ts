@@ -91,7 +91,6 @@ mock.module('../db/index.ts', { namedExports: {
   db: {}, pool: { query: async () => assert.fail('Replay fixture must not open an unrelated APP query') },
 } })
 mock.module('../session.ts', { namedExports: { getSession: async () => assert.fail('Owner replay must not look up a new browser session') } })
-mock.module('../request-log.ts', { namedExports: { noteLogUser: () => {} } })
 mock.module('../run-control.ts', { namedExports: { stopOwnedRun: async () => assert.fail('Accepted replay must not stop the current executor') } })
 mock.module('../run-completion-effects.ts', { namedExports: { afterRunEnded: async () => assert.fail('Accepted replay must not invoke completion or reconciliation') } })
 

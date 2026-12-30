@@ -521,11 +521,6 @@
       "849e91650701c477f5adb8df": 1
     }
   },
-  "lib/cloud-computer/retained-deliverable.ts": {
-    "fingerprints": {
-      "606f3a47486d16809979f25f": 1
-    }
-  },
   "lib/cloud-computer/sponsored-lifecycle.ts": {
     "fingerprints": {
       "2246db4b0e9c9f3ddae0e209": 1,
@@ -550,14 +545,6 @@
   "lib/cloud-computer/subagents.ts": {
     "fingerprints": {
       "125c0d4afd0cef49301bb1f1": 1
-    }
-  },
-  "lib/cloud-computer/suggestions.ts": {
-    "fingerprints": {
-      "5bab7384c726e27a0ac5143e": 1,
-      "62ef58d3a3098df008e46d19": 1,
-      "8d1929cb32aceb3eb68b7a8e": 1,
-      "9285ad1d6a288623dc1e5b49": 1
     }
   },
   "lib/cloud-computer/task-compute-provider.ts": {
@@ -791,7 +778,6 @@
   "lib/computer/auto-runtime.ts": {
     "fingerprints": {
       "26875575d99cf21d0f3729c8": 1,
-      "a548392c1a5eed7e02695f5e": 1,
       "edcc5b348487f3f94ed58b08": 1
     }
   },
@@ -823,11 +809,6 @@
   "lib/computer/cloud-device.ts": {
     "fingerprints": {
       "1e3e08c48934506d749bc0cf": 1
-    }
-  },
-  "lib/computer/cloud-task-target.ts": {
-    "fingerprints": {
-      "16bd5f34ba54e1445328b4e4": 1
     }
   },
   "lib/computer/provision.ts": {
@@ -903,10 +884,8 @@
   },
   "lib/coordinator/group-factory.ts": {
     "fingerprints": {
-      "3b2c76d763502aad0489c7a0": 1,
       "c4c3d26264e2ab334ecf8ace": 1,
-      "eb9bb098e574439e24346a46": 1,
-      "ee46b3db3233291f94b55f8e": 1
+      "eb9bb098e574439e24346a46": 1
     }
   },
   "lib/coordinator/group-member-catalog.ts": {
@@ -917,14 +896,6 @@
   "lib/coordinator/group-runtime.ts": {
     "fingerprints": {
       "4006ff91cab025eee0927eca": 1
-    }
-  },
-  "lib/coordinator/group-turns.ts": {
-    "fingerprints": {
-      "81804e556973531ef4b0132a": 1,
-      "9dbc4941a194388bc47843a5": 1,
-      "a17dc79fcdd903692e852bb0": 1,
-      "b765bdd531697fe613717bb9": 1
     }
   },
   "lib/coordinator/issue-team.ts": {
@@ -950,19 +921,9 @@
       "83d9b06a257da648d88e62af": 1
     }
   },
-  "lib/coordinator/turn-revisions.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
-    }
-  },
-  "lib/credentials/route.ts": {
-    "fingerprints": {
-      "c6af1ecf1db8650743bc6dd9": 1
     }
   },
   "packages/credential-security/src/access.ts": {
@@ -1070,11 +1031,6 @@
       "a9d3fa1dc02064f9edfbac3e": 1
     }
   },
-  "lib/eve/history.ts": {
-    "fingerprints": {
-      "95eb44ffa96bbd741b12a241": 1
-    }
-  },
   "lib/eve/outcome-delivery.ts": {
     "fingerprints": {
       "dfe5004d218ce029203735c8": 1
@@ -1112,11 +1068,6 @@
       "75c2fbaf5db9ee0302b90cdc": 1
     }
   },
-  "lib/eve/submission.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/execution-identity.ts": {
     "fingerprints": {
       "307b63a839ed0e94861e8467": 1,
@@ -1126,8 +1077,6 @@
   },
   "lib/execution-settings.ts": {
     "fingerprints": {
-      "031d5bc4e49b0c90eeab9877": 1,
-      "89b08f76e29849e968cae36a": 1,
       "e9ab4e58bfc67333343e4d6f": 1,
       "f5912f58a6ed2828c7cc263a": 1
     }
@@ -1225,11 +1174,6 @@
       "37c8a2f36f330ff5f6a7bcd0": 1,
       "5490a650a1a1da43ee18196d": 1,
       "58426d62accd2f966754aa70": 1
-    }
-  },
-  "lib/factory/deliverable-recovery.ts": {
-    "fingerprints": {
-      "816aa366cb0d3daeab8f1166": 1
     }
   },
   "lib/factory/deliverable-snapshot.ts": {
@@ -1476,7 +1420,6 @@
       "178b562881f9f7f0d00e22a2": 1,
       "1a4f81a0cf161158c949a7d5": 1,
       "256bc89341f6957a935f8796": 1,
-      "3e74984c16a9bc469e4e90df": 1,
       "574d64da9e1ea0034474fcdf": 1,
       "7225f17cabff66fdef95da57": 1,
       "75cbda1631528487bb76c9a3": 1,
@@ -1696,11 +1639,6 @@
       "c040a7f8dcedb06ae214d5e5": 1
     }
   },
-  "lib/mcp/actions.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/model-admission/store.ts": {
     "fingerprints": {
       "f7f88d2023b5c1fb06cfdc5b": 1
@@ -1833,7 +1771,6 @@
   },
   "lib/run-quota.ts": {
     "fingerprints": {
-      "05d920ebe11ccf7a7a6f2cd2": 1,
       "704c26e4718e3d8bd2876979": 1,
       "85cc85d1ade9d7d62a170923": 1
     }
@@ -1880,12 +1817,6 @@
       "7c6ffbdd586d3be29aeceb16": 1
     }
   },
-  "lib/self-improvement/activation.ts": {
-    "fingerprints": {
-      "b00ed3ec7b01f7afe3cd791e": 1,
-      "e942096140c825341e0cd6ae": 2
-    }
-  },
   "lib/self-improvement/assignments.ts": {
     "fingerprints": {
       "8e64f0154ec0daa7c20c339b": 1,
@@ -1894,17 +1825,9 @@
       "fa499485c4273b6ed2a29f5f": 1
     }
   },
-  "lib/self-improvement/comparison-collector.ts": {
-    "fingerprints": {
-      "0b51136c99d5c208f122504d": 1,
-      "1597e0e9fdd1730df9b1ed85": 1,
-      "b1c6e394827c8a25120fbb6d": 1
-    }
-  },
   "lib/self-improvement/evaluations.ts": {
     "fingerprints": {
       "0b51136c99d5c208f122504d": 1,
-      "1dbc2c6f2ca5aa12928ec6a2": 1,
       "3edba0c75b71ef245e13d69c": 1,
       "4e0cda083b0d68287ada4680": 1,
       "4e424689a6cc201a8b8570bd": 1,
@@ -1927,8 +1850,7 @@
   "lib/self-improvement/server.ts": {
     "fingerprints": {
       "93c284d540528f27f588dfac": 1,
-      "d7427181b8ec10bdb5a9e406": 1,
-      "ead1dcf5ecd7a2d4b57b9537": 1
+      "d7427181b8ec10bdb5a9e406": 1
     }
   },
   "lib/self-improvement/skill-mounts.ts": {
@@ -2130,28 +2052,12 @@
       "e2a66130a6fab7f8d1dc9338": 1
     }
   },
-  "lib/thread-lifecycle-owner.ts": {
-    "fingerprints": {
-      "0026f9b1322bf804768bb9eb": 1,
-      "0bfa4cd7565d00e70464898f": 1,
-      "19c8edeb1b795288468f583e": 1,
-      "34edeec06544324507c7400c": 1,
-      "5bcb21d7ae415b13cc7ff280": 1,
-      "6d4c88542bc2fdcd61579045": 1,
-      "998369f502a87b41fbc39fe5": 1,
-      "a52f5c482efb993c4908934d": 1,
-      "b997bf19ce7cd53059009abd": 1
-    }
-  },
   "lib/thread-lifecycle.ts": {
     "fingerprints": {
       "15c4fcd7768ddb4d022ab2eb": 1,
       "255504b1595da23dbebfc163": 1,
       "5efbdb90cb061b906f394913": 1,
-      "6d3d2ac8f474f062181fac01": 1,
-      "73ab8f72e5d8e56a7258ba9e": 1,
       "a63ff156d1fde8c4dc07af51": 1,
-      "f134f2dfe382763d1f065ca4": 1,
       "fb6031ff697d74c9bebcc068": 1
     }
   },
@@ -2662,11 +2568,6 @@
   "tests/fixtures/claim-response-runtime.mjs": {
     "fingerprints": {
       "033ad94e0aefda0dd4f4dde7": 1
-    }
-  },
-  "tests/fixtures/scope-store-runtime.mjs": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
     }
   },
   "tests/helpers/factory-execution-claim.ts": {

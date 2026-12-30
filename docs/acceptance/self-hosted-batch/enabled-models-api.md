@@ -22,7 +22,7 @@ An API key with no reported models offers no selectable models.
 interface EnabledModelsSource {
   id: string // subscription/key UUID, or 'hosted'
   kind: 'subscription' | 'api_key' | 'hosted'
-  models: {id: string; family: string | null; enabled: boolean; fresh: boolean}[] // raw model IDs
+  models: {id: string; enabled: boolean; fresh: boolean}[] // raw model IDs
   enabledCount: number
   total: number
   freshCount: number
@@ -34,9 +34,9 @@ interface EnabledModelsSource {
 
 The existing `model_settings` live invalidation refreshes both settings and bot
 pickers after the transaction commits, including authorized shared users.
-The models array preserves the credential's reported order. The family
-field is a display label from the existing model-display-name classification.
-Unrecognized IDs return null. The frontend formats display names.
+The models array preserves the credential's reported order and exact IDs.
+The picker shows the source's own display name or the reported ID.
+Settings clients can drop their use of the former inferred family label.
 
 Subscription settings follow the account wherever its owner shares it.
 Automatic enablement includes every model the subscription reports. Family

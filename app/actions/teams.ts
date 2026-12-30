@@ -9,7 +9,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { teamIssues, teams, teamMembers } from '@/lib/db/team-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { loadWorkspaceContext, requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
-import { accessibleTeams, lockTeamRelations, requireActiveTeam, requireTeam } from '@/lib/team-access'
+import { accessibleTeams, lockTeamRelations, requireActiveTeam, requireTeam, teamDirectory } from '@/lib/team-access'
 import type { ActionResult } from '@/lib/action-result'
 import { workspaceAction } from '@/lib/workspace-admin/action'
 import { archiveTeamData, deleteTeamData, readTeamLifecycleAudit, removeTeamGroupingData, restoreTeamData, teamDeletionImpact, teamLifecycleImpact, type TeamDeletion, type TeamDeletionImpact } from '@/lib/workspace-admin/teams'
@@ -55,15 +55,7 @@ export async function listTeams() {
 }
 export async function loadTeamDirectory(workspaceId?: string) {
   const context = await loadWorkspaceContext(workspaceId)
-  const [all, counts] = await Promise.all([
-    accessibleTeams(context.currentUserId, context.workspace.id, { includeArchived: true }),
-    workspaceDb.select({ teamId: teamMembers.teamId, total: count() }).from(teamMembers)
-      .innerJoin(teams, and(eq(teams.id, teamMembers.teamId), eq(teams.workspaceId, context.workspace.id)))
-      .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, context.workspace.id), eq(workspaceMembers.userId, teamMembers.userId), eq(workspaceMembers.status, 'active')))
-      .groupBy(teamMembers.teamId),
-  ])
-  const memberCounts = new Map(counts.map(row => [row.teamId, row.total]))
-  return { ...context, teams: all.map(team => ({ ...team, memberCount: memberCounts.get(team.id) ?? 0 })) }
+  return { ...context, teams: await teamDirectory(context.currentUserId, context.workspace.id) }
 }
 export async function saveTeam(input: { id?: string; workspaceId: string; name: string; identifier: string; description: string }) {
   const i18nText = await getTranslations();
@@ -129,9 +121,9 @@ export async function listTeamMembers(id: string, tokenWorkspaceId?: string, inc
   ))
   return { ...directory, taskCount: visible.total }
 }
-async function changeTeamMemberBody(input: { teamId: string; userId?: string; action: 'join' | 'leave' | 'add' | 'remove' | 'owner' | 'member' }) {
+export async function changeTeamMember(input: { teamId: string; userId?: string; action: 'join' | 'leave' | 'add' | 'remove' | 'owner' | 'member' }) {
   const i18nText = await getTranslations();
-  return result(async () => {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     const action = z.enum(['join', 'leave', 'add', 'remove', 'owner', 'member']).parse(input.action)
     const targetId = action === 'join' || action === 'leave' ? user.id : z.string().min(1).max(200).parse(input.userId)
@@ -161,7 +153,7 @@ async function changeTeamMemberBody(input: { teamId: string; userId?: string; ac
       else await tx.update(teamMembers).set({ role: action === 'owner' ? 'owner' : 'member' }).where(scope)
       await workspaceListChanged(tx, team.workspaceId, ['workspace_settings', 'issue_list'])
     })
-  })
+  }))
 }
 
 /** Explicit hard-delete preview, including run/PR references and eligibility. */
@@ -170,13 +162,9 @@ export async function getTeamDeletionImpact(teamId: string): Promise<ActionResul
 }
 
 /** Hard delete is only available for empty teams; nonempty requests are refused. */
-async function deleteTeamBody(teamId: string, confirmName: string): Promise<ActionResult<TeamDeletion>> {
-  return workspaceAction(async () => deleteTeamData(await teamLifecycleActor(teamId), teamId, confirmName))
+export async function deleteTeam(teamId: string, confirmName: string): Promise<ActionResult<TeamDeletion>> {
+  return withFreshSession(() => workspaceAction(async () => deleteTeamData(await teamLifecycleActor(teamId), teamId, confirmName)))
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function changeTeamMember(...args: Parameters<typeof changeTeamMemberBody>) { return withFreshSession(() => changeTeamMemberBody(...args)) }
-export async function deleteTeam(...args: Parameters<typeof deleteTeamBody>) { return withFreshSession(() => deleteTeamBody(...args)) }
 
 export async function getTeamLifecycleImpact(teamId: string) {
   return workspaceAction(async () => teamLifecycleImpact(await teamLifecycleActor(teamId), teamId))

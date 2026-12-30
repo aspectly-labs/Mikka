@@ -493,7 +493,7 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
 
     await t.test('relinking a Thread restores the latest snapshot on that review board', async () => {
       const f = await fixture(), threadId = randomUUID()
-      const { patchThread } = await import('../../thread-lifecycle')
+      const { patchThread } = await import('../../thread-lifecycle-owner')
       const { tokenWorkspace } = await import('../../tokens/principal')
       const user = { id: f.person.id, [tokenWorkspace]: f.where.id }
       await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id) VALUES ($1,$2,$3,$4)`,

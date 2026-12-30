@@ -3,7 +3,7 @@ import { getAuthenticatorName } from '@better-auth/passkey'
 import { isAPIError } from '@better-auth/core/utils/is-api-error'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { assertTwoFactorManagement } from '@/lib/enterprise/two-factor'
 import { GovernanceError } from '@/lib/governance/errors'
@@ -98,7 +98,7 @@ export async function passkeyAccountSession(request: Request) {
   if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('origin') !== new URL(request.url).origin) {
     throw new GovernanceError('access_denied')
   }
-  const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
   if (!session?.user || !session.session) throw new PasskeyUnauthenticatedError()
   if (session.tokenId || session.tokenWorkspaceId) throw new GovernanceError('access_denied')
   const { rows } = await pool.query(

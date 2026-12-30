@@ -2,7 +2,6 @@
 // (`grok agent stdio`) or legacy Cursor CLI (`agent --sandbox disabled acp`)
 // as an ACP agent, one process per session, with an
 // isolated `CURSOR_CONFIG_DIR` (its login stays in the Keychain).
-// Shared ACP protocol/chunking/session wiring lives in `./acp.ts`.
 // Chats live in the run's `CURSOR_DATA_DIR`, so a follow-up run copies the
 // earlier run's chats into its own before `session/load`.
 import { join } from "node:path"
@@ -10,12 +9,11 @@ import { join } from "node:path"
 import { claimRunDir, endedSession, spawnCli } from "../agents/child"
 import { carryHistory, prepareCursorHome } from "../agents/harness-home"
 import {
-  RESUME_MESSAGE,
   RunContext,
   runPaths,
   type ComputerSpecProvider,
 } from "../agents/run-context"
-import { acpMcpServers, openAcpSession } from "./acp"
+import { acpMcpServers, startCursorSession, type CursorStart } from "./acp"
 import {
   sessionRunContext,
   type AgentAdapter,
@@ -63,42 +61,23 @@ export class CursorAdapter implements AgentAdapter {
   constructor(private readonly options: CursorAdapterOptions) {}
 
   start(options: StartOptions): Promise<AgentSession> {
-    const continued = options.continueSession
-    return continued
-      ? this.open(continued.sessionId, "continue", continued.message, options)
-      : this.open(null, "new", options.prompt, options)
+    return this.open(options)
   }
 
   resume(sessionId: string, options: SessionOptions): Promise<AgentSession> {
-    return this.open(sessionId, "restart", RESUME_MESSAGE, options)
+    return this.open({ ...options, restartId: sessionId })
   }
 
-  /**
-   * `restart`: this run's own session after a daemon restart. `continue`:
-   * an earlier run's session, for a follow-up run; when `session/load`
-   * fails, a new session gets the full brief instead.
-   */
-  private async open(
-    resumeId: string | null,
-    mode: "new" | "restart" | "continue",
-    firstMessage: string,
-    options: SessionOptions &
-      Partial<Pick<StartOptions, "prompt" | "continueSession">>
-  ): Promise<AgentSession> {
+  private async open(options: CursorStart): Promise<AgentSession> {
     const log = options.log.child({ harness: "cursor" })
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    if (mode === "continue" && options.continueSession) {
+    const home = join(paths.runDir, "cursor-home")
+    const previous = "restartId" in options ? undefined : options.continueSession
+    if (previous) {
       try {
-        const earlier = runPaths(
-          this.options.stateDir,
-          options.continueSession.runId
-        ).runDir
-        carryHistory(
-          join(earlier, "cursor-home"),
-          join(paths.runDir, "cursor-home"),
-          CURSOR_HISTORY
-        )
+        const earlier = runPaths(this.options.stateDir, previous.runId)
+        carryHistory(join(earlier.runDir, "cursor-home"), home, CURSOR_HISTORY)
       } catch (error) {
         log.info({ err: error }, "could not copy the earlier cursor chats")
       }
@@ -108,7 +87,7 @@ export class CursorAdapter implements AgentAdapter {
     // The path as given, not its real path: with `/private/tmp/...` Cursor
     // 2026.09 stopped using CURSOR_DATA_DIR and wrote to `/tmp/.cursor`.
     const configDir = prepareCursorHome(
-      join(paths.runDir, "cursor-home"),
+      home,
       (options.apps?.servers ?? []).flatMap((server) =>
         (server.disabledTools ?? []).map((name) => `Mcp(${server.name}:${name})`)
       )
@@ -119,8 +98,10 @@ export class CursorAdapter implements AgentAdapter {
       privateDir: paths.privateDir,
     })
     // A hand-in the last daemon never got to act on ends the session now.
-    const earlier = mode === "restart" ? ctx.readHandoff(log) : null
-    if (resumeId && earlier) return endedSession(resumeId, earlier)
+    if ("restartId" in options) {
+      const handoff = ctx.readHandoff(log)
+      if (handoff) return endedSession(options.restartId, handoff)
+    }
     ctx.clearHandoff()
     const computerMcp = this.options.computerProvider?.(
       options.runId,
@@ -128,6 +109,7 @@ export class CursorAdapter implements AgentAdapter {
     )
     const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
     ctx.assertLaunchInputs()
+    const servers = acpMcpServers(ctx, options.apps, computerMcp)
     const child = await spawnCli(argv, {
       cwd: ctx.worktree,
       env: {
@@ -141,18 +123,6 @@ export class CursorAdapter implements AgentAdapter {
       marker: ctx.runDir,
     })
 
-    return openAcpSession({
-      agentId: "cursor",
-      displayName: "Cursor",
-      child,
-      ctx,
-      log,
-      mode,
-      resumeId,
-      firstMessage,
-      fallbackPrompt: options.prompt,
-      mcpServers: acpMcpServers(ctx, options.apps, computerMcp),
-      traceContext: options.traceContext,
-    })
+    return startCursorSession(child, ctx, servers, options, log)
   }
 }

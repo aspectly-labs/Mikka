@@ -1,8 +1,13 @@
 /** Provider metadata for LiteLLM routing and read-only credential/model discovery.
  * These addresses are never application model egress endpoints. */
-import type { ApiKeyPreset, ApiKeyProtocol } from '../model-api-key-providers'
+import type { ApiKeyPreset, ApiKeyProtocol, ApiKeyView } from '../model-api-key-providers'
 import type { LanguageModel } from 'ai'
-import { MANAGED_WEB_SEARCH_MODELS } from '../model-catalog-metadata'
+import { envString } from '../env/server'
+
+export function apiKeyChatProvider({ provider, protocol }: Pick<ApiKeyView, 'provider' | 'protocol'>) {
+  if (provider === 'anthropic') return 'anthropic'
+  return provider === 'custom' && protocol === 'gemini' ? 'gemini' : 'openai'
+}
 
 export type NativeWebSearchBackend = 'openai' | 'anthropic'
 type Tools = Parameters<Extract<LanguageModel, { specificationVersion: 'v4' }>['doStream']>[0]['tools']
@@ -16,15 +21,12 @@ export function nativeWebSearchBackendForTools(tools: Tools): NativeWebSearchBac
   return responses ? 'openai' : messages ? 'anthropic' : undefined
 }
 
-/** Vercel Gateway allocation for search. The catalogue still supplies capabilities. */
-export const MANAGED_WEB_SEARCH_MODEL = MANAGED_WEB_SEARCH_MODELS.responses
-const MANAGED_SEARCH_ROUTES = new Map<string, { backend: 'openai'; alias: string } | { backend: 'anthropic' }>([
-  [MANAGED_WEB_SEARCH_MODEL, { backend: 'openai', alias: 'mikka-native-responses/' + MANAGED_WEB_SEARCH_MODEL }],
-  [MANAGED_WEB_SEARCH_MODELS.messages, { backend: 'anthropic' }],
-])
-
+// The operator selects the native protocols provisioned on this deployment.
 export function managedSearchRoute(modelId: string) {
-  return MANAGED_SEARCH_ROUTES.get(modelId)
+  if (modelId === envString('MIKKA_NATIVE_RESPONSES_MODEL') && modelId.startsWith('openai/'))
+    return { backend: 'openai', alias: 'mikka-native-responses/' + modelId } as const
+  if (modelId === envString('MIKKA_NATIVE_MESSAGES_MODEL') && modelId.startsWith('anthropic/'))
+    return { backend: 'anthropic' } as const
 }
 
 interface PresetEndpoint {

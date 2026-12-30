@@ -64,6 +64,21 @@ test('control EOF cannot release APP or its WS lease before the original query a
  assert.equal(f.releases.length,1);assert.ok(f.releases[0])
 })
 
+test('a rejected mailbox BEGIN is discarded without rollback and a failed rollback preserves the denial', async () => {
+  for (const refusedBegin of [true, false]) {
+    const original = Error(refusedBegin ? 'BEGIN rejected' : 'permission denied')
+    const rollback = Error('lost rollback')
+    const f = fixture(async statement => {
+      if (statement === 'BEGIN' && refusedBegin) throw original
+      if (statement === 'ROLLBACK') throw rollback
+      return { rows: [] }
+    })
+    await assert.rejects(writeTransaction(f.pool, async () => { throw original }, { purpose: 'mailbox' }), error => error === original)
+    assert.deepEqual(f.statements, refusedBegin ? ['BEGIN'] : ['BEGIN', 'ROLLBACK'])
+    assert.deepEqual(f.releases, [refusedBegin ? original : rollback])
+  }
+})
+
 test('cancellation during BEGIN observes the original result then rolls back without entering work', async () => {
  const begin=defer<unknown>(),started=defer<void>(),c=new AbortController();let work=0,settled=false
  const f=fixture(async text=>{if(text==='BEGIN'){started.resolve();return begin.promise}return {rows:[],command:'ROLLBACK'}})

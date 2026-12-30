@@ -4,8 +4,10 @@ import { runAssignmentSchema } from '@mikka/protocol/device'
 import { policySnapshotHash } from '@mikka/protocol/node-policy-snapshot'
 import { POLICY_SNAPSHOT_TTL_MS, policySnapshotMessage, type PolicySnapshotPayload } from '@mikka/protocol/policy-snapshot'
 import { Daemon } from '../src/main'
+import { HttpServerLink } from '../src/server-link-http'
 import { createLogger } from '../src/log'
-import { MemoryServer, type RunAssignment, type ServerLink } from '../src/server-link'
+import type { RunAssignment, ServerLink } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { DeviceSessionRequiredError, ServerUnreachableError } from '../src/errors'
 import { DAEMON_VERSION } from '../src/paths'
 import * as service from '../src/service'
@@ -44,18 +46,22 @@ afterEach(async () => {
 })
 
 it('reads with wait 0 and the release this daemon knows: it never long-polls', async () => {
-  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue([])
-  const { read } = readsCommands(fetch)
+  const urls: URL[] = []
+  const link = new HttpServerLink('http://server.test', async input => {
+    urls.push(new URL(String(input)))
+    return Response.json({ commands: [] })
+  })
+  const { read } = readsCommands(link.fetchCommands.bind(link))
   await read()
-  expect(fetch).toHaveBeenCalledOnce()
-  expect(fetch.mock.calls[0]![1]).toBe(0)
-  expect(fetch.mock.calls[0]![2]?.updates).toEqual({ daemonLatest: DAEMON_VERSION })
+  expect(urls).toHaveLength(1)
+  expect(urls[0]!.searchParams.get('wait')).toBe('0')
+  expect(urls[0]!.searchParams.get('daemonLatest')).toBe(DAEMON_VERSION)
 })
 
 it('delivers and acknowledges a message on the read; a lost acknowledgement is sent again on the next read, without redelivery', async () => {
-  const fetch = vi.fn<ServerLink['fetchCommands']>()
-    .mockResolvedValueOnce([{ kind: 'input', runId: 'run-1', messageId: 'message-1', text: 'hello' }])
-    .mockResolvedValue([{ kind: 'input', runId: 'run-1', messageId: 'message-1', text: 'hello' }])
+  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue({
+    commands: [{ kind: 'input', runId: 'run-1', messageId: 'message-1', text: 'hello' }],
+  })
   const { read, send, ackCommands } = readsCommands(fetch)
   ackCommands.mockRejectedValueOnce(new ServerUnreachableError('offline'))
   await expect(read()).rejects.toBeInstanceOf(ServerUnreachableError)
@@ -66,10 +72,25 @@ it('delivers and acknowledges a message on the read; a lost acknowledgement is s
   expect(ackCommands).toHaveBeenLastCalledWith('device-1', ['message-1'])
 })
 
+it('reports a steer for an ended run as refused even when the next read has no commands', async () => {
+  const messageId = crypto.randomUUID()
+  const fetch = vi.fn<ServerLink['fetchCommands']>()
+    .mockResolvedValueOnce({ commands: [{ kind: 'steer', runId: 'run-1', messageId, text: 'hello' }] })
+    .mockResolvedValue({ commands: [] })
+  const { daemon, read, send, ackCommands } = readsCommands(fetch)
+  Reflect.set(daemon, 'journal', { get: () => ({ state: 'succeeded' }) })
+  ackCommands.mockRejectedValueOnce(new ServerUnreachableError('offline'))
+  await expect(read()).rejects.toBeInstanceOf(ServerUnreachableError)
+  await read()
+  expect(send).not.toHaveBeenCalled()
+  expect(ackCommands).toHaveBeenCalledTimes(2)
+  expect(ackCommands).toHaveBeenLastCalledWith('device-1', [], [messageId])
+})
+
 it('pushes a mailbox notice once and ACKs notification ids without treating it as user input', async () => {
   const ids = ['10000000-0000-4000-8000-000000000001']
   const command = { kind: 'mailbox_notice' as const, runId: 'run-1', messageIds: ids }
-  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue([command])
+  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue({ commands: [command] })
   const { read, notifyMailbox, send, ackCommands } = readsCommands(fetch)
   ackCommands.mockRejectedValueOnce(new ServerUnreachableError('lost receipt'))
   await read().catch(() => undefined)
@@ -82,9 +103,11 @@ it('pushes a mailbox notice once and ACKs notification ids without treating it a
 })
 
 it('never delivers a mailbox notice to an ended run', async () => {
-  const { daemon, notifyMailbox, ackCommands } = readsCommands(async () => [])
+  const { daemon, read, notifyMailbox, ackCommands } = readsCommands(async () => ({
+    commands: [{ kind: 'mailbox_notice', runId: 'run-1', messageIds: [crypto.randomUUID()] }],
+  }))
   Reflect.set(daemon, 'journal', { get: () => ({ state: 'succeeded' }) })
-  await Reflect.get(daemon, 'applyCommands').call(daemon, [{ kind: 'mailbox_notice', runId: 'run-1', messageIds: ['10000000-0000-4000-8000-000000000001'] }])
+  await read()
   expect(notifyMailbox).not.toHaveBeenCalled()
   expect(ackCommands).not.toHaveBeenCalled()
 })
@@ -92,24 +115,26 @@ it('never delivers a mailbox notice to an ended run', async () => {
 it('batches notification receipts within the ACK protocol limit', async () => {
   const commands = Array.from({ length: 11 }, () => ({ kind: 'mailbox_notice' as const, runId: 'run-1',
     messageIds: Array.from({ length: 50 }, () => crypto.randomUUID()) }))
-  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValueOnce(commands).mockResolvedValue([])
-  const { read, ackCommands } = readsCommands(fetch)
+  const { read, ackCommands } = readsCommands(async () => ({ commands }))
   await read()
   expect(ackCommands.mock.calls.map(call => (call as unknown as [string, string[]])[1].length)).toEqual([500, 50])
 })
 
-it('does not deliver work returned by a read that resolves during shutdown', async () => {
-  let answer!: () => void
-  const fetch = vi.fn<ServerLink['fetchCommands']>(() => new Promise(resolve => {
-    answer = () => resolve([{ kind: 'input', runId: 'run-1', messageId: 'message-1', text: 'hello' }])
-  }))
-  const { daemon, read, send, ackCommands } = readsCommands(fetch)
+it('ignores run and device commands when an HTTP read resolves during shutdown', async () => {
+  let answer!: (response: Response) => void
+  const reply = new Promise<Response>(resolve => { answer = resolve })
+  const link = new HttpServerLink('http://server.test', () => reply)
+  const { daemon, read, send, ackCommands } = readsCommands(link.fetchCommands.bind(link))
   const reading = read()
   await daemon.stop()
-  answer()
+  answer(Response.json({
+    commands: [{ kind: 'input', runId: 'run-1', messageId: crypto.randomUUID(), text: 'hello' }],
+    deviceCommands: [UPDATE],
+  }))
   await reading
   expect(send).not.toHaveBeenCalled()
   expect(ackCommands).not.toHaveBeenCalled()
+  expect(Reflect.get(daemon, 'heldDeviceCommand')).toBeUndefined()
 })
 
 function readsWithClaims(fetchCommands: ServerLink['fetchCommands'], claimAndStart: (runId: string) => Promise<unknown>) {
@@ -126,29 +151,29 @@ function readsWithClaims(fetchCommands: ServerLink['fetchCommands'], claimAndSta
   return { daemon, read }
 }
 
-const queued = (runId: string): ServerLink['fetchCommands'] => async (_device, _wait, options) => { options?.onQueuedRuns?.([runId]); return [] }
+const queued = (runId: string): ServerLink['fetchCommands'] => async () => ({ commands: [], queuedRuns: [runId] })
 
 it('claims a run the commands read reports queued at once', async () => {
   const claim = vi.fn(async () => ({}))
-  const { read } = readsWithClaims(vi.fn(queued('run-new')), claim)
+  const { read } = readsWithClaims(queued('run-new'), claim)
   await read()
   expect(claim).toHaveBeenCalledWith('run-new')
 })
 
 it('a failed claim is left out of the next read until a pass retries it', async () => {
   const claim = vi.fn(async () => { throw new Error('claim refused') })
-  const fetch = vi.fn<ServerLink['fetchCommands']>().mockImplementationOnce(queued('run-bad')).mockResolvedValue([])
+  const fetch = vi.fn<ServerLink['fetchCommands']>().mockImplementationOnce(queued('run-bad')).mockResolvedValue({ commands: [] })
   const { daemon, read } = readsWithClaims(fetch, claim)
   await read()
   await vi.waitFor(() => expect(Reflect.get(daemon, 'queuedClaims').get('run-bad')).toBe('failed'))
   await read()
   expect(claim).toHaveBeenCalledTimes(1)
-  expect(fetch.mock.calls[1]?.[2]?.skipRuns).toContain('run-bad')
+  expect(fetch.mock.calls[1]?.[1]?.skipRuns).toContain('run-bad')
 })
 
 it('a run still being claimed is not claimed twice by a second push', async () => {
   const claim = vi.fn(async () => new Promise(() => {}))
-  const { read } = readsWithClaims(vi.fn(queued('run-slow')), claim)
+  const { read } = readsWithClaims(queued('run-slow'), claim)
   await read()
   await read()
   expect(claim).toHaveBeenCalledTimes(1)
@@ -156,7 +181,7 @@ it('a run still being claimed is not claimed twice by a second push', async () =
 
 it('a claim the server refuses for want of an open session redials the socket instead of retrying', async () => {
   const claim = vi.fn(async () => { throw new DeviceSessionRequiredError() })
-  const { daemon, read } = readsWithClaims(vi.fn(queued('run-early')), claim)
+  const { daemon, read } = readsWithClaims(queued('run-early'), claim)
   const redial = vi.fn()
   Reflect.set(daemon, 'session', { redial, stop: async () => {} })
   await read()
@@ -226,11 +251,10 @@ function withDesktopSnapshot(assignment: RunAssignment, changed?: 'ownerId' | 'r
   } })
 }
 
-it.each(['task-owner', 'shared-subscription-owner'])('starts an owned desktop task using the authorized subscription of %s', async subscriptionOwnerId => {
-  const assignment = desktopAssignment(subscriptionOwnerId)
+it.each([false, true])('starts a desktop task with its owner’s subscription (signed policy=%s)', async signed => {
+  const owned = desktopAssignment('task-owner')
+  const assignment = signed ? withDesktopSnapshot(owned) : owned
   const { claim, claimRun, start } = desktopClaimDaemon(assignment)
-  // The server authorizes the desktop for the task owner and a separately
-  // shared subscription for billing. The payer does not own the desktop.
   await expect(claim(assignment.runId)).resolves.toEqual({})
   expect(claimRun).toHaveBeenCalledExactlyOnceWith(assignment.deviceId, assignment.runId, expect.any(AbortSignal), undefined)
   expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
@@ -247,11 +271,12 @@ it('starts a desktop API-key assignment from an older server without a policy sn
   expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
 })
 
-it('starts a shared-subscription desktop task whose signed policy names the task owner', async () => {
-  const assignment = withDesktopSnapshot(desktopAssignment('shared-subscription-owner'))
+it.each([false, true])('refuses another owner’s subscription before desktop startup (signed policy=%s)', async signed => {
+  const foreign = desktopAssignment('another-owner')
+  const assignment = signed ? withDesktopSnapshot(foreign) : foreign
   const { claim, start } = desktopClaimDaemon(assignment)
-  await expect(claim(assignment.runId)).resolves.toEqual({})
-  expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
+  await expect(claim(assignment.runId)).rejects.toThrow('Cloud computer runtime unavailable')
+  expect(start).not.toHaveBeenCalled()
 })
 
 it.each(['ownerId', 'runId', 'deviceId'] as const)('refuses a desktop grant whose signed policy names another %s', async changed => {
@@ -339,22 +364,22 @@ function readsWithUpdates(fetch: ServerLink['fetchCommands'], runs: unknown[] = 
 
 it('a release named on a commands read installs at once when idle, and later reads say the daemon knows it', async () => {
   const fetch = vi.fn<ServerLink['fetchCommands']>()
-    .mockImplementationOnce(async (_id, _wait, options) => { options?.onUpdates?.({ daemonVersions: { min: '0.0.299', latest: '999.0.0' }, deviceCommands: [] }); return [] })
-    .mockResolvedValue([])
+    .mockResolvedValueOnce({ commands: [], daemonVersions: { min: '0.0.299', latest: '999.0.0' } })
+    .mockResolvedValue({ commands: [] })
   const { daemon, read, install, restart } = readsWithUpdates(fetch)
   await read()
   await Reflect.get(daemon, 'maintenance')
   expect(install).toHaveBeenCalledExactlyOnceWith('999.0.0')
   expect(restart).toHaveBeenCalledOnce()
   await read()
-  expect(fetch.mock.calls[1]![2]?.updates?.daemonLatest).toBe('999.0.0')
+  expect(fetch.mock.calls[1]![1]?.updates?.daemonLatest).toBe('999.0.0')
 })
 
 it('a release named while a run is active waits for the run to end, then the local timer installs it', async () => {
   const runs: unknown[] = [{ runId: 'run-1' }]
   const fetch = vi.fn<ServerLink['fetchCommands']>()
-    .mockImplementationOnce(async (_id, _wait, options) => { options?.onUpdates?.({ daemonVersions: { min: '0.0.299', latest: '999.0.0' }, deviceCommands: [] }); return [] })
-    .mockResolvedValue([])
+    .mockResolvedValueOnce({ commands: [], daemonVersions: { min: '0.0.299', latest: '999.0.0' } })
+    .mockResolvedValue({ commands: [] })
   const { daemon, read, install } = readsWithUpdates(fetch, runs)
   await read()
   expect(install).not.toHaveBeenCalled()
@@ -365,9 +390,7 @@ it('a release named while a run is active waits for the run to end, then the loc
 })
 
 it('an update a person asked for arrives on a commands read and waits for the pass to carry it out', async () => {
-  const fetch = vi.fn<ServerLink['fetchCommands']>()
-    .mockImplementation(async (_id, _wait, options) => { options?.onUpdates?.({ deviceCommands: [UPDATE] }); return [] })
-  const { daemon, read, install } = readsWithUpdates(fetch)
+  const { daemon, read, install } = readsWithUpdates(async () => ({ commands: [], deviceCommands: [UPDATE] }))
   await read()
   await read()
   expect(Reflect.get(daemon, 'heldDeviceCommand')).toEqual(UPDATE)

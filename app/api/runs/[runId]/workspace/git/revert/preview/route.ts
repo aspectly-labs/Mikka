@@ -19,7 +19,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   gitPost,
 )

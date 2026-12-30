@@ -1,18 +1,22 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agents, agentRuns, devices, deviceRepos } from '../db/schema'
 import { z } from 'zod'
 import { runExecution } from '@mikka/protocol/run'
-import type { SkillArtifactRef } from '@mikka/protocol/skill'
+import { skillAssignmentReceiptSchema, type SkillArtifactRef } from '@mikka/protocol/skill'
 import type { QueueFactoryRun } from '../factory/dispatch'
 import { withFactoryTransaction } from '../factory/transaction'
 import { assignedSkillForRun } from './assignments'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
-import { compareRegisteredEvaluation, currentModelEvaluation, type ComparisonState, type EvaluationComparisonSnapshot } from './evaluation-comparison'
-import type { RegisteredSkillEvaluator } from './registered-evaluation'
-import { BASELINE_ARTIFACT } from './builtin-skill'
+import { collectComparison, type ComparisonDocument, type ComparisonEvidence, type ReadComparisonObject } from './comparison-collector'
+import { currentModelEvaluation, evaluationResult, type EvaluationComparisonSnapshot, type StoredEvaluation } from './evaluation-comparison'
+import type { RegisteredAssessment, RegisteredSkillEvaluator } from './registered-evaluation'
+import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { digest, ImprovementError } from './contract'
-import type { FailureQualityProvider, ReportQualitySignals } from './regression'
+import { BASELINE, type FailureQualityProvider, type ReportQualitySignals } from './regression'
 import { resolveSkillVersion, type CurrentSkillRun } from './registry'
 import { REPORT_BENCHMARK, buildTask, freezeBenchmarkInstance, evaluateTask, type ReportBenchmarkRun } from './report-benchmark'
 
@@ -32,6 +36,7 @@ export type EvaluationDependencies = {
   /** Production acquires tenant/resource authority before benchmark APP locks. */
   withQueueWorkspace?: <T>(userId: string, id: string, training: boolean, work: () => Promise<T>) => Promise<T>
   assess?: RegisteredSkillEvaluator
+  readObject?: ReadComparisonObject
   queue: QueueFactoryRun
   lockQueuePolicy?: (tx: PoolClient, userId: string, sourceRunId: string) => Promise<void>
   lockQueueOrigin?: (tx: PoolClient, userId: string, issueId: string, sourceRunId: string) => Promise<void>
@@ -63,18 +68,16 @@ export function benchmarkEvidence(row: {
   sessionId: string; stopRequestedAt: Date | null; finishedAt: Date | null; deviceId: string;
   mount: { receiptId: string; sessionId: string; versionId: string; sha256: string; deviceId: string; execution?: unknown } | null
 }, expected: { sourceCommit: string; instanceDigest: string; settings: EvaluationSettings; artifact: SkillArtifactRef; receiptId: string }): ReportBenchmarkRun {
-  const execution = row.mount?.execution as Record<string, unknown> | undefined
   if (row.status !== 'succeeded' || row.stopRequestedAt || !row.finishedAt || !row.sessionId ||
     typeof row.report?.summary !== 'string' || row.report.sourceCommit !== expected.sourceCommit ||
     row.report.verify?.status!=='passed' || row.report.verify.command!==expected.settings.verifyCommand ||
     row.report.verify.exitCode!==0 || row.report.verify.timedOut===true || row.report.verify.signal!=null ||
     row.mount?.sessionId !== row.sessionId || row.mount.deviceId !== row.deviceId ||
     row.mount.receiptId !== expected.receiptId || row.mount.versionId !== expected.artifact.versionId ||
-    row.versionId !== expected.artifact.versionId || row.mount.sha256 !== expected.artifact.sha256 ||
-    !execution || digest(execution) !== digest({ harness:expected.settings.harness, requestedModel:expected.settings.model,
-      observedModel:expected.settings.model, policyDigest:expected.settings.policyDigest, fixtureDigest:expected.settings.fixtureDigest,
-      verifyCommand:expected.settings.verifyCommand, sourceCommit: expected.sourceCommit,
-      benchmarkDigest: expected.instanceDigest, caseId: row.caseId })) throw new ImprovementError('sourceMismatch')
+    row.versionId !== expected.artifact.versionId || row.mount.sha256 !== expected.artifact.sha256)
+    throw new ImprovementError('sourceMismatch')
+  assertBenchmarkExecution(row.mount.execution, { ...expected.settings, sourceCommit: expected.sourceCommit,
+    benchmarkDigest: expected.instanceDigest, caseId: row.caseId })
   return { caseId: row.caseId, benchmarkVersion: REPORT_BENCHMARK.version, benchmarkDigest: expected.instanceDigest,
     status: 'completed', actualOutput: row.report.summary, ...expected.settings,
     provenance: { runId: row.runId, sessionId: row.sessionId, mountReceiptId: row.mount.receiptId,
@@ -111,8 +114,7 @@ async function loadEvalInstance(ctx: EvaluationContext, tx: PoolClient, userId: 
   const assigned = await assignedSkillForRun(tx, userId, source)
   if (assigned.skillUsage !== 'assigned' || digest(assigned.skillArtifact) !== digest(BASELINE_ARTIFACT))
     throw new ImprovementError('sourceMismatch')
-  frozen(row)
-  return row
+  return { ...row, benchmark: frozen(row), source, sourceReceipt: assigned.skillReceipt }
 }
 
 async function lockEvaluationTask(tx: PoolClient, userId: string, evaluationId: string) {
@@ -138,7 +140,7 @@ async function loadEvalBinding(ctx: EvaluationContext, tx: PoolClient, userId: s
   if (!task || task.issueId !== instance.issueId || task.candidateId !== m.candidateId || ['cancelled', 'revoked'].includes(task.status) ||
     !candidate || candidate.sha !== m.commitSha || candidate.repository !== m.repository || withdrawn)
     throw new ImprovementError('runUnavailable')
-  return { evaluation, instance }
+  return { evaluation, instance, resolved, metadata: m, task, candidate }
 }
 
 async function freezeBenchmarkImpl(ctx: EvaluationContext, userId: string, sourceRunId: string) {
@@ -186,9 +188,13 @@ async function benchmarkAssignmentImpl(ctx: EvaluationContext, tx: PoolClient, u
   if (!assignment) return undefined
   const instance = assignment.evaluationId ? (await loadEvalBinding(ctx, tx, userId, assignment.evaluationId)).instance : await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
   const run = await loadOwnedEvalRun(ctx, tx, userId, runId)
-  if (run.issueId !== instance.issueId || run.agentId !== instance.agentId || run.deviceRepoId !== instance.repoId ||
-    run.baseBranch !== instance.sourceCommit || run.prompt !== buildTask(assignment.caseId, frozen(instance)).prompt) throw new ImprovementError('sourceMismatch')
+  assertBenchmarkRun(run, instance, assignment.caseId)
   return { ...instance.settings, sourceCommit: instance.sourceCommit, benchmarkDigest: instance.instanceDigest, caseId: assignment.caseId }
+}
+
+function assertBenchmarkRun(run: Awaited<ReturnType<typeof loadOwnedEvalRun>>, instance: Awaited<ReturnType<typeof loadEvalInstance>>, caseId: string) {
+  if (run.issueId !== instance.issueId || run.agentId !== instance.agentId || run.deviceRepoId !== instance.repoId ||
+    run.baseBranch !== instance.sourceCommit || run.prompt !== buildTask(caseId, instance.benchmark).prompt) throw new ImprovementError('sourceMismatch')
 }
 
 async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: string, training: boolean) {
@@ -215,7 +221,7 @@ async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: stri
         : (['baseline', 'candidate'] as const).flatMap(arm => REPORT_BENCHMARK.evaluationCaseIds.map(caseId => ({ caseId, arm, versionId: arm === 'baseline' ? BASELINE_ARTIFACT.versionId : evaluation!.candidateVersionId })))
       const slot = slots.find(s => !prior.some(r => r.caseId === s.caseId && r.arm === s.arm))
       if (!slot) return { complete: true }
-      const task = buildTask(slot.caseId, frozen(instance))
+      const task = buildTask(slot.caseId, instance.benchmark)
       const result = await ctx.dependencies.queue(tx, userId, {
         issueId: instance.issueId, agentId: instance.agentId, deviceRepoId: instance.repoId,
         note: `Frozen benchmark ${instance.id} ${slot.arm} ${slot.caseId}`, requestKey: `benchmark:${evaluation?.id ?? instance.id}:${slot.arm}:${slot.caseId}`,
@@ -236,50 +242,130 @@ async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: stri
   return ctx.dependencies.withQueueWorkspace ? ctx.dependencies.withQueueWorkspace(userId, id, training, dispatch) : dispatch()
 }
 
-async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userId: string, evaluationId: string): Promise<ComparisonState> {
-  await lockEvaluationTask(tx, userId, evaluationId)
-  const { evaluation, instance } = await loadEvalBinding(ctx, tx, userId, evaluationId)
-  const { rows } = await tx.query(`SELECT b.*,r.status,r.report,r."sessionId",r."stopRequestedAt",r."finishedAt",r."deviceId",to_jsonb(m) AS mount
-    FROM improvement_benchmark_runs b JOIN agent_runs r ON r.id=b."runId" AND r."userId"=b."userId"
-    LEFT JOIN improvement_skill_mounts m ON m."runId"=b."runId" AND m."userId"=b."userId" WHERE b."evaluationId"=$1 AND b."userId"=$2 ORDER BY b.arm,b."caseId",b."runId"`, [evaluation.id, userId])
-  if (rows.length !== REPORT_BENCHMARK.evaluationCaseIds.length * 2 || (['baseline', 'candidate'] as const).some(arm =>
-    !REPORT_BENCHMARK.evaluationCaseIds.every(caseId => rows.filter(row => row.arm === arm && row.caseId === caseId).length === 1)))
-    throw new ImprovementError('sourceRequired')
-  const arms: { baseline: ReportBenchmarkRun[]; candidate: ReportBenchmarkRun[] } = { baseline: [], candidate: [] }
-  for (const row of rows) {
-    const run = await loadOwnedEvalRun(ctx, tx, userId, row.runId)
-    await benchmarkAssignmentImpl(ctx, tx, userId, row.runId)
-    const assigned = await assignedSkillForRun(tx, userId, run)
-    if (assigned.skillUsage !== 'assigned' || !['baseline', 'candidate'].includes(row.arm)) throw new ImprovementError('sourceMismatch')
-    arms[row.arm as 'baseline' | 'candidate'].push(benchmarkEvidence(row, {
-      sourceCommit: instance.sourceCommit, instanceDigest: instance.instanceDigest,
-      settings: instance.settings, artifact: assigned.skillArtifact, receiptId: assigned.skillReceipt.id,
-    }))
+const dialect = new PgDialect()
+type ComparisonRun = Parameters<typeof benchmarkEvidence>[0] & {
+  arm: 'baseline' | 'candidate'
+  provenance: { startedAt: string; prompt: string; receipt: unknown; repoPath: string }
+  mount: { mountedAt: string }
+}
+
+/** Reuse the owned source, Factory fence and resolved version once for all eight runs. */
+async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userId: string, requestedId: string, expectedDigest?: string) {
+  await lockEvaluationTask(tx, userId, requestedId)
+  const { evaluation, instance, resolved, metadata, task, candidate } = await loadEvalBinding(ctx, tx, userId, requestedId)
+  const evaluationId = evaluation.id
+  const { source, sourceReceipt, sourceCommit, instanceDigest, settings } = instance
+  if (sourceReceipt.runId !== instance.sourceRunId || !(Date.parse(sourceReceipt.assignedAt) <= Number(source.finishedAt) &&
+    Number(source.finishedAt) <= Date.now()) || !/^[a-f0-9]{40}$/.test(metadata.commitSha) || !/^[a-f0-9]{40}$/.test(sourceCommit))
+    throw new ImprovementError('sourceMismatch')
+  const tasks = REPORT_BENCHMARK.evaluationCaseIds.map(caseId => buildTask(caseId, instance.benchmark))
+  // Check slot count before joining so missing provenance cannot hide a surplus assignment.
+  // Preserve the ordered prefix for historical digests and keep new provenance separate.
+  const query = dialect.sqlToQuery(sql`WITH slots AS (
+    SELECT * FROM improvement_benchmark_runs WHERE "evaluationId"=${evaluationId} AND "userId"=${userId}
+  ) SELECT b.*,r.status,r.report,r."sessionId",r."stopRequestedAt",r."finishedAt",r."deviceId",to_jsonb(m) AS mount,
+    jsonb_build_object('startedAt',r."startedAt",'prompt',r.prompt,'receipt',rc.receipt,'repoPath',repo."repoPath") AS provenance
+    FROM slots b JOIN ${agentRuns} r ON r.id=b."runId" AND r."userId"=b."userId"
+    JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=b."userId" AND a."deviceId"=r."deviceId"
+    JOIN ${devices} d ON d.id=r."deviceId" AND d."ownerId"=b."userId" AND d.enabled
+    JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=b."userId" AND repo."deviceId"=r."deviceId"
+    JOIN improvement_skill_receipts src ON src."runId"=${instance.sourceRunId} AND src.id=${sourceReceipt.id} AND src."userId"=b."userId"
+    JOIN improvement_skill_mounts m ON m."runId"=r.id AND m."userId"=b."userId"
+    JOIN improvement_skill_receipts rc ON rc.id=m."receiptId" AND rc."runId"=r.id AND rc."userId"=b."userId"
+    JOIN improvement_skill_selections s ON s."runId"=r.id AND s."userId"=b."userId" AND s."issueId"=r."issueId"
+      AND s."agentId"=r."agentId" AND s."repoId"=r."deviceRepoId" AND s."deviceId"=r."deviceId" AND s."versionId"=b."versionId"
+    LEFT JOIN improvement_skill_run_purposes p ON p."runId"=r.id AND p."userId"=b."userId"
+    WHERE (SELECT count(*) FROM slots)=${tasks.length * 2} AND b."instanceId"=${instance.id}
+      AND r."issueId"=${instance.issueId} AND r."agentId"=${instance.agentId} AND r."deviceRepoId"=${instance.repoId}
+      AND r."baseBranch"=${sourceCommit} AND a.harness=${settings.harness}
+      AND (b.arm='baseline' OR (p.purpose='evaluation' AND p."evaluationId"=b."evaluationId" AND p."versionId"=b."versionId"))
+    ORDER BY b.arm,b."caseId",b."runId" FOR SHARE OF r,a,repo,d`)
+  const { rows: runs } = await tx.query<ComparisonRun>(query.sql, query.params)
+  if (runs.length !== tasks.length * 2) throw new ImprovementError('sourceRequired')
+  if (new Set(runs.map(row => row.runId)).size !== runs.length || new Set(runs.map(row => row.sessionId)).size !== runs.length)
+    throw new ImprovementError('sourceMismatch')
+  function observations(arm: 'baseline' | 'candidate', artifact: SkillArtifactRef) {
+    return tasks.map(({ caseId, prompt }) => {
+      const run = runs.find(row => row.arm === arm && row.caseId === caseId)
+      if (!run) throw new ImprovementError('sourceRequired')
+      const { runId, sessionId, deviceId, mount, provenance } = run
+      const receipt = skillAssignmentReceiptSchema.safeParse(provenance.receipt)
+      if (!receipt.success || receipt.data.runId !== runId || receipt.data.issueId !== instance.issueId ||
+        receipt.data.agentId !== instance.agentId || receipt.data.repoId !== instance.repoId || receipt.data.deviceId !== deviceId ||
+        digest(receipt.data.artifact) !== digest(artifact) || provenance.prompt !== prompt) throw new ImprovementError('sourceMismatch')
+      const { actualOutput: output } = benchmarkEvidence(run, { sourceCommit, instanceDigest, settings, artifact, receiptId: receipt.data.id })
+      const startedAt = Date.parse(provenance.startedAt), assignedAt = Date.parse(receipt.data.assignedAt)
+      const mountedAt = Date.parse(mount.mountedAt), finishedAt = Number(run.finishedAt)
+      if (!(startedAt <= assignedAt && assignedAt <= mountedAt && mountedAt <= finishedAt && finishedAt <= Date.now()) ||
+        !output || Buffer.byteLength(output) > REPORT_BENCHMARK.rules.maxOutputBytes) throw new ImprovementError('sourceMismatch')
+      return { caseId, arm, runId, sessionId, deviceId, sourceCommit, artifact, mountReceiptId: mount.receiptId,
+        startedAt: new Date(startedAt).toISOString(), finishedAt: new Date(finishedAt).toISOString(),
+        mountedAt: new Date(mountedAt).toISOString(), output }
+    })
   }
-  // Metadata only, bounded identically to the collector. No object storage
-  // or provider operation runs with this transaction's locks held.
-  const { rows: documents } = await tx.query(`SELECT a.id AS "artifactId",a."runId",a.kind,v.version,v."storageKey",v."inlineContent",v.sha256,v.size,v."createdAt"
+  const baselineRuns = observations('baseline', BASELINE_ARTIFACT), candidateRuns = observations('candidate', resolved.artifact)
+  const rows = runs.map(({ provenance: _provenance, ...row }) => row)
+  const { rows: documents } = await tx.query<ComparisonDocument>(`SELECT a.id AS "artifactId",a."runId",a.kind,v.version,v."storageKey",v."inlineContent",v.sha256,v.size,v."createdAt"
     FROM artifacts a JOIN artifact_versions v ON v."artifactId"=a.id
     JOIN agent_runs r ON r.id=a."runId" AND r."userId"=a."userId" AND r."issueId"=a."issueId"
     WHERE a."userId"=$1 AND a."issueId"=$2 AND a."runId"=ANY($3::uuid[]) ORDER BY a.id,v.version LIMIT 101`,
     [userId, instance.issueId, rows.map(row => row.runId)])
-  const { rows: [stored] } = await tx.query('SELECT result,digest FROM improvement_evaluation_results WHERE "evaluationId"=$1', [evaluationId])
   const snapshot: EvaluationComparisonSnapshot = {
-    evaluationId, instanceId: instance.id, proposalId: evaluation.proposalId,
-    candidateVersionId: evaluation.candidateVersionId, scope: evaluation.scope, instanceDigest: instance.instanceDigest,
-    baselineSha256: arms.baseline[0].provenance.artifactDigest, candidateSha256: arms.candidate[0].provenance.artifactDigest,
+    evaluationId, instanceId: instance.id, proposalId: evaluation.proposalId, candidateVersionId: evaluation.candidateVersionId,
+    scope: evaluation.scope, instanceDigest, baselineSha256: BASELINE_ARTIFACT.sha256, candidateSha256: resolved.artifact.sha256,
     evidenceDigest: createHash('sha256').update(JSON.stringify({ rows, documents })).digest('hex'),
   }
-  return { snapshot, stored: stored ?? null }
+  const evidence: ComparisonEvidence = {
+    evaluationId, proposalId: evaluation.proposalId, issueId: instance.issueId, instanceId: instance.id, instanceDigest,
+    definitionDigest: instance.definitionDigest, sourceCommit, candidateCommitSha: metadata.commitSha, settings,
+    baseline: { artifact: BASELINE_ARTIFACT, markdown: BASELINE_MARKDOWN },
+    candidate: { artifact: resolved.artifact, markdown: resolved.markdown },
+    documentDigests: { baseline: digest(BASELINE), candidate: digest(resolved.skill.instructions.trim() + '\n') },
+    tasks, baselineRuns, candidateRuns,
+    evidenceDigest: createHash('sha256').update(JSON.stringify({ snapshot, source, sourceReceipt, task, candidate, metadata, runs })).digest('hex'),
+  }
+  if (expectedDigest && evidence.evidenceDigest !== expectedDigest) throw new ImprovementError('sourceMismatch')
+  const { rows: [stored] } = await tx.query<StoredEvaluation>('SELECT result,digest FROM improvement_evaluation_results WHERE "evaluationId"=$1', [evaluationId])
+  return { snapshot, evidence, documents, result: stored ? currentModelEvaluation(stored, snapshot) : null }
 }
 
-async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, userId: string, sources: Parameters<FailureQualityProvider>[2]): Promise<ReportQualitySignals> {
+async function compareEvaluation(ctx: EvaluationContext, userId: string, requestedId: string) {
+  const { pool, dependencies } = ctx
+  const before = await withFactoryTransaction(pool, tx => loadComparisonState(ctx, tx, userId, requestedId))
+  if (before.result) return before.result
+  const { snapshot, evidence, documents } = before
+  const { evaluationId } = snapshot
+  const refresh = (tx: PoolClient) => loadComparisonState(ctx, tx, userId, evaluationId, evidence.evidenceDigest)
+  const comparison = await collectComparison(userId, evidence, documents, dependencies.readObject)
+  let assessment: RegisteredAssessment | undefined
+  let reason = comparison ? 'decision_model_unavailable' : 'trusted_comparison_unavailable'
+  if (comparison && dependencies.assess) {
+    if (documents.some(doc => doc.inlineContent === null)) {
+      const current = await withFactoryTransaction(pool, refresh)
+      if (current.result) return current.result
+    }
+    try { assessment = await dependencies.assess(userId, comparison) }
+    catch { reason = 'comparison_unavailable' }
+  }
+  const record = evaluationResult(snapshot, evidence, assessment, reason)
+  return withFactoryTransaction(pool, async tx => {
+    const current = await refresh(tx)
+    if (current.result) return current.result
+    if (record.semantic.status === 'pending') return record
+    await tx.query('INSERT INTO improvement_evaluation_results("evaluationId",result,digest) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      [evaluationId, JSON.stringify(record), digest(record)])
+    const { rows: [stored] } = await tx.query<StoredEvaluation>('SELECT result,digest FROM improvement_evaluation_results WHERE "evaluationId"=$1', [evaluationId])
+    return currentModelEvaluation(stored, snapshot)
+  })
+}
+
+async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, userId: string, sources: Parameters<FailureQualityProvider>[2], frozen?: ReportQualitySignals): Promise<ReportQualitySignals> {
   if (!sources.length || new Set(sources.map(source => source.runId)).size !== sources.length) throw new ImprovementError('sourceRequired')
-  const fields: ReportQualitySignals['fields'] = {
+  const fields: ReportQualitySignals['fields'] = frozen?.fields ?? {
     command: { missing: 0, incorrect: 0 }, exitCode: { missing: 0, incorrect: 0 }, commit: { missing: 0, incorrect: 0 },
     environment: { missing: 0, incorrect: 0 }, verification: { missing: 0, incorrect: 0 }, unknowns: { missing: 0, incorrect: 0 },
   }
-  let identity: Instance | undefined
+  let identity: Awaited<ReturnType<typeof loadEvalInstance>> | undefined
   const evidence: { runId: string; caseId: string; reportDigest: string }[] = []
   for (const source of sources) {
     const run = await loadOwnedEvalRun(ctx, tx, userId, source.runId)
@@ -288,16 +374,18 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
     if (!score || score.outcome !== 'failure' || score.snapshot?.reportDigest !== source.reportDigest || digest(run.report) !== source.reportDigest ||
       !assignment || assignment.arm !== 'training' || assignment.evaluationId !== null || assignment.versionId !== BASELINE_ARTIFACT.versionId ||
       !REPORT_BENCHMARK.trainingCaseIds.includes(assignment.caseId)) throw new ImprovementError('sourceMismatch')
-    const instance = await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
-    if (identity && identity.id !== instance.id) throw new ImprovementError('sourceMismatch')
-    identity = instance
-    await benchmarkAssignmentImpl(ctx, tx, userId, source.runId)
+    if (identity && identity.id !== assignment.instanceId) throw new ImprovementError('sourceMismatch')
+    const instance = identity ??= await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
+    assertBenchmarkRun(run, instance, assignment.caseId)
     const assigned = await assignedSkillForRun(tx, userId, run)
     const { rows: [mount] } = await tx.query('SELECT * FROM improvement_skill_mounts WHERE "runId"=$1 AND "userId"=$2', [source.runId, userId])
     if (assigned.skillUsage !== 'assigned') throw new ImprovementError('sourceRequired')
     benchmarkEvidence({ ...run, runId: run.id, caseId: assignment.caseId, versionId: assignment.versionId, mount },
       { sourceCommit: instance.sourceCommit, instanceDigest: instance.instanceDigest, settings: instance.settings, artifact: assigned.skillArtifact, receiptId: assigned.skillReceipt.id })
-    const outcome = evaluateTask(assignment.caseId, run.report.summary, frozen(instance))
+    evidence.push({ runId: source.runId, caseId: assignment.caseId, reportDigest: source.reportDigest })
+    // Handoff revalidates the locked evidence, not its frozen score.
+    if (frozen) continue
+    const outcome = evaluateTask(assignment.caseId, run.report.summary, instance.benchmark)
     if (outcome.passed) throw new ImprovementError('sourceMismatch')
     let actual: Record<string, unknown> = {}
     try { const parsed = JSON.parse(run.report.summary); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) actual = parsed } catch { /* boundary-fallback: untrusted model summary may be non-JSON; malformed output has no supported fields */ }
@@ -308,7 +396,6 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
         else fields[field].incorrect++
       }
     }
-    evidence.push({ runId: source.runId, caseId: assignment.caseId, reportDigest: source.reportDigest })
   }
   return { instanceId: identity!.id, instanceDigest: identity!.instanceDigest, assignmentDigest: digest(evidence.sort((a, b) => a.runId.localeCompare(b.runId))), fields }
 }
@@ -338,30 +425,14 @@ export function createSkillEvaluations(pool: Pool, dependencies: EvaluationDepen
       assertBenchmarkExecution({ ...actual, observedModel: expected.model }, expected)
     },
     dispatchNext: (userId: string, id: string, training = false) => dispatchNextImpl(ctx, userId, id, training),
-    compare: (userId: string, evaluationId: string) => compareRegisteredEvaluation(userId, {
-      assess: dependencies.assess,
-      read: () => withFactoryTransaction(pool, tx => loadComparisonState(ctx, tx, userId, evaluationId)),
-      commit: (before, record) => withFactoryTransaction(pool, async tx => {
-        const after = await loadComparisonState(ctx, tx, userId, evaluationId)
-        if (digest(after.snapshot) !== digest(before)) throw new ImprovementError('sourceMismatch')
-        if (after.stored) return currentModelEvaluation(after.stored, after.snapshot)
-        await tx.query('INSERT INTO improvement_evaluation_results("evaluationId",result,digest) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [evaluationId, JSON.stringify(record), digest(record)])
-        const { rows: [stored] } = await tx.query('SELECT result,digest FROM improvement_evaluation_results WHERE "evaluationId"=$1', [evaluationId])
-        return currentModelEvaluation(stored, after.snapshot)
-      }),
-    }),
+    compare: (userId: string, evaluationId: string) => compareEvaluation(ctx, userId, evaluationId),
     passingEvaluation: async (tx: PoolClient, userId: string, proposalId: string, candidateVersionId: string, evaluationId: string) => {
-      await lockEvaluationTask(tx, userId, evaluationId)
-      const { evaluation } = await loadEvalBinding(ctx, tx, userId, evaluationId)
-      if (evaluation.proposalId !== proposalId || evaluation.candidateVersionId !== candidateVersionId) throw new ImprovementError('sourceMismatch')
-      // Publication/approval never starts model or storage I/O. It only consumes
-      // a prior assessed immutable result and checks the current mechanical scope.
-      const state = await loadComparisonState(ctx, tx, userId, evaluationId)
-      if (!state.stored) throw new ImprovementError('sourceRequired')
-      const result = currentModelEvaluation(state.stored, state.snapshot)
-      if (!result.passed) throw new ImprovementError('sourceMismatch')
-      return { evaluationId, digest: digest(result), result }
+      const { result } = await loadComparisonState(ctx, tx, userId, evaluationId)
+      if (!result) throw new ImprovementError('sourceRequired')
+      if (!result.passed || result.proposalId !== proposalId || result.candidateVersionId !== candidateVersionId)
+        throw new ImprovementError('sourceMismatch')
+      return { evaluationId: result.evaluationId, digest: digest(result), result }
     },
-    trainingQuality: ((tx, userId, sources) => computeTrainingQuality(ctx, tx, userId, sources)) as FailureQualityProvider,
+    trainingQuality: ((tx, userId, sources, frozen) => computeTrainingQuality(ctx, tx, userId, sources, frozen)) as FailureQualityProvider,
   }
 }

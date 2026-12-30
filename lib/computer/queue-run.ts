@@ -25,7 +25,7 @@ import type { AgentExecution } from '@/lib/agent-kit/store'
 import { ComputerError } from './store'
 import { hasE2BRuntimeCredential } from '../secrets/e2b-owner-sql'
 import { RunModelMissingError } from './run-model'
-import { runCredentialSource, type RunApiKey } from '@/lib/run-credential-source'
+import { cloudRunCredentials } from './dispatch-runtime'
 import { cloudTaskIdentity, cloudTaskTarget } from './cloud-task-target'
 import { writeQueuedThreadPlaceholder } from './queued-thread-placeholder'
 import { isMachineSize, provisionableMachineSize } from '../cloud-computer/machine-pricing'
@@ -35,7 +35,7 @@ import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import type { ProjectExecutionSnapshot } from '@/lib/project-resources/contracts'
-import { requestedRunSettings, storedRunSettings, withRequestedEffort } from '@/lib/task-run-settings'
+import { requestedRunSettings, storedRunSettings } from '@/lib/task-run-settings'
 import { assertProjectExecutionTarget, requireProjectResourceLease } from '@/lib/project-resources/store'
 import { initializeWorkVisibility } from '@/lib/settings/work-creation'
 
@@ -68,10 +68,6 @@ type QueueCloudRunInput = {
   pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
   idempotencyKey?: string; execution?: AgentExecution
-  /** A quota continuation's key (lib/run-quota.ts): frozen as given instead of choosing the credential. */
-  apiKey?: RunApiKey
-  /** A quota continuation's Mikka-额度 slot (lib/run-quota.ts): frozen as given instead of choosing the credential. */
-  credits?: { model: string }
   /** The API key the 优先使用的模型 entry names; used only when the run may use it (lib/run-credential-source.ts). */
   apiKeyId?: string
   /** The dispatcher's exact subscription selection; an id is reauthorized here, never an owner grant. */
@@ -134,7 +130,7 @@ async function buildFrozenWorkerDefinition(
 ) {
   // Every cloud run freezes its definition (Agent, model, credential source) when it is created (orchestration.md § 5):
   // the Agent's subscription bound here, else the person's API key. The key is opened only when the run is claimed.
-  const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, runBotId, target.harness, model)
+  const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, target.harness, model)
   const frozen = freezeWorkerDefinition({ harness: target.harness, instructions, prompt, parent: input.execution?.snapshot ?? null, executionId: input.execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, allowLocalRecovery, mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: runBotId, workspaceId: actor.workspaceId }, readOnly: input.readOnly })
   if (input.followUpControl) frozen.followUpControl = input.followUpControl
   return frozen
@@ -219,11 +215,11 @@ async function resolveComputeAndEnvironment(
 export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input: QueueCloudRunInput,
   existing?: PoolClient, factoryContext?: FactoryQueueContext, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string }> {
   if (input.idempotencyKey !== undefined && (input.idempotencyKey.length < 1 || input.idempotencyKey.length > 256)) throw new ComputerError(400, 'Invalid task request')
-  if (input.subscriptionBindingId !== undefined && (!z.uuid().safeParse(input.subscriptionBindingId).success || input.apiKeyId || input.apiKey)) throw new ComputerError(400, 'Invalid task request')
+  if (input.subscriptionBindingId !== undefined && (!z.uuid().safeParse(input.subscriptionBindingId).success || input.apiKeyId)) throw new ComputerError(400, 'Invalid task request')
   const { digest, runId } = cloudTaskIdentity(actor.userId, input.idempotencyKey)
   // A run is never frozen without its model: a caller that left it out fails here, before anything is written.
   const model = typeof input.model === 'string' ? input.model.trim() : ''
-  if (!model || model === 'auto' || (input.apiKey && input.apiKey.model !== model)) {
+  if (!model || model === 'auto') {
     const error = new RunModelMissingError(runId, input.threadRunId ?? null)
     console.error(JSON.stringify({ msg: 'cloud_run_model_missing', runId, threadRunId: input.threadRunId ?? null, issueId: input.issueId, agentId: input.agentId }))
     throw error
@@ -245,12 +241,11 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
       WHERE id=$1 AND "userId"=$2 AND kind='user_message' AND ("issueId"=$3 OR "issueId" IS NULL) FOR SHARE`, [input.sourceEventId, actor.userId, input.issueId])).rows[0] : undefined
     const sponsored = request?.destination?.kind === 'cloud' && request.destination.provider === 'cloudflare'
     // The request's run settings apply to the thread it starts, not to a continuation.
-    const settings = !input.threadRunId && request ? storedRunSettings(request.run, input.sourceEventId) : {}
-    if (input.modelDispatch) input = { ...input, modelDispatch: withRequestedEffort(input.modelDispatch, settings, model) }
+    const settings = !input.threadRunId && !input.frozenSourceRunId && request ? storedRunSettings(request.run, input.sourceEventId) : {}
     const allowLocalRecovery = input.allowLocalRecovery === true && request && request.destination == null ? true as const : undefined
     // Absent stays byte-compatible with historical fingerprints; a replay
     // cannot upgrade an old cloud-only run to a newly inferred permission.
-    const selectionFingerprint = createHash('sha256').update(JSON.stringify([input.subscriptionBindingId ?? null, model, input.apiKeyId ?? null, input.apiKey ?? null, ...(allowLocalRecovery ? [{ allowLocalRecovery }] : []), ...(sponsored ? [{ cloudflareRequest: input.sourceEventId }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(settings.visibility ? [{ visibility: settings.visibility }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])])).digest('hex')
+    const selectionFingerprint = createHash('sha256').update(JSON.stringify([input.subscriptionBindingId ?? null, model, input.apiKeyId ?? null, null /* reserved fingerprint slot */, ...(allowLocalRecovery ? [{ allowLocalRecovery }] : []), ...(sponsored ? [{ cloudflareRequest: input.sourceEventId }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(settings.visibility ? [{ visibility: settings.visibility }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])])).digest('hex')
     const target = await cloudTaskTarget(client, actor, input)
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
     assertProjectExecutionTarget(projectExecution, { userId: actor.userId, workspaceId: actor.workspaceId, repositoryKey: target.remoteUrl ? target.repoPath : null, runtime: 'cloud', harness: target.harness })
@@ -310,25 +305,6 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
 }
 
 type CloudActor = { userId: string; workspaceId: string }
-
-export async function cloudRunCredentials(client: PoolClient, actor: CloudActor, input: {
-  agentId: string; subscriptionBindingId?: string; apiKeyId?: string; apiKey?: RunApiKey; credits?: { model: string }
-}, runBotId: string | null, harness: WorkerHarness, model: string) {
-  const binding = await (await import('./native-run-binding')).nativeRunBinding(client, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
-  if (input.subscriptionBindingId && (!binding || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
-  const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
-    : input.credits ? { subscription: null, apiKey: undefined, credits: input.credits }
-    : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness, model, keyId: input.apiKeyId,
-    botWorkspaceId: runBotId ? actor.workspaceId : null, choiceWorkspaceId: actor.workspaceId, subscription: binding })
-  // A key selected before runtime preparation can be withdrawn during wake.
-  if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')
-  if (!subscription && !apiKey && !credits) throw new ComputerError(409,'Bot subscription unavailable')
-  // The hosted runner starts a subscription run only on that subscription's own model: a different one is refused here, not at startup.
-  if (subscription && subscription.modelId !== model) throw new ComputerError(409, 'Bot subscription unavailable')
-  return { subscription, apiKey, credits }
-}
-
-type WorkerHarness = Parameters<typeof freezeWorkerDefinition>[0]['harness']
 
 export async function admitE2BCompute(client: PoolClient, userId: string, frozen: ReturnType<typeof freezeWorkerDefinition>,
   compute: import('../cloud-computer/machine-pricing').MachineSku, planLimit: import('../cloud-computer/machine-pricing').MachineGeometry | undefined) {

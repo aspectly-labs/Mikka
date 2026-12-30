@@ -1,10 +1,11 @@
-import { AgentProfileError, builtinAgentProfileSelection, profileFixedModel } from '@/lib/factory/agent-profile-definition'
+import { AgentProfileError, builtinAgentProfileSelection } from '@/lib/factory/agent-profile-definition'
 import { AgentProfileAdmissionError } from '@/lib/factory/profile-admission'
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { cloudComputerRunsEnabled } from '@/lib/cloud-computer-flag'
 import { runInvalidDetail } from '@/lib/run-invalid-reason'
-import { taskDestinationSchema } from '@/lib/task-destination'
+import type { TaskDispatchCommand } from '@/lib/factory/profile-request'
+import type { TaskRunSettings } from '@/lib/task-run-settings-schema'
 import { FatalError } from 'workflow'
 import { issueMutationsEnabled } from '@/lib/coordinator/issue-tools-enabled'
 import { FactoryError } from '@/lib/factory/contract'
@@ -18,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { assertNativeToolScope, type NativeToolScope } from './tool-scope'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
+import type { TaskThreadRun, ThreadReplacement } from '@/lib/thread-dispatch'
 import { actAs } from '@/lib/acting-user'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { coordinatorTaskWorkspace } from '@/lib/coordinator/issue-team'
@@ -322,6 +324,20 @@ function namedThreadProfile(previous: import('@/lib/computer/run-model').RunMode
   return builtinAgentProfileSelection(scope, entry)
 }
 
+async function taskModelRefusal(userId: string, workspaceId: string, request: { issueId: string; profileId?: string },
+  asked: Parameters<typeof import('@/lib/model-dispatch').modelNotAllowed>[2], previous: TaskThreadRun | null, working: boolean) {
+  const { modelNotAllowed } = await import('@/lib/model-dispatch')
+  const refusal = await modelNotAllowed(pool, { ownerId: userId, workspaceId }, asked)
+  if (refusal) return { ...refusal, issueId: request.issueId }
+  if (!previous) return
+  const profile = previous.runModel?.agentProfile
+  // A message cannot change an active worker's model. A custom Profile also fixes it across runs.
+  const fixed = working || (profile && profile.source !== 'default')
+  if ((asked && asked.harness !== previous.harness) || (request.profileId && request.profileId !== profile?.profileId) ||
+    (fixed && asked?.model && asked.model !== previous.runModel?.model))
+    return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
+}
+
 export async function dispatchRun(userId: string, input: { brief?: string; issueId: string; profileId?: string; agentId?: string; repo?: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; newThread?: boolean; sourceEventId?: string; origin?: RunOrigin; originRef?: RunOriginRef | null; target?: import('@/lib/dispatch-target').DispatchTarget; model?: { harness: 'claude_code' | 'codex'; model?: string } }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string) {
   'use step'
   // The performance boundary includes initial scope and Profile admission.
@@ -335,6 +351,7 @@ export async function dispatchRun(userId: string, input: { brief?: string; issue
  */
 async function withDispatchBrief<T>(userId: string, brief: string | undefined, result: T): Promise<T> {
   if (!brief || !result || typeof result !== 'object' || !('runId' in result) || typeof result.runId !== 'string' || 'error' in result) return result
+  if ('thread' in result && result.thread === 'existing') return result
   await (await import('@/lib/subagent-run-read')).recordDispatchBrief(pool, userId, result.runId, brief)
   return result
 }
@@ -343,45 +360,26 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   await timedPhase('authorizeDispatch', () => assertNativeToolScope(userId,scope))
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   const { newThread, sourceEventId, target: offeredTarget, ...request } = input
-  let target = offeredTarget
-  let creation: { eventId: string; botId: string; workspaceId: string } | undefined
-  let botDefaults: import('@/lib/bot-settings').BotDispatchDefaults | null = null
-  // The task form's or schedule's Agent: undefined without one of those commands, null when it named none.
-  let commanded: 'claude_code' | 'codex' | null | undefined
-  let commandedModel: string | undefined
   requestEventId ??= sourceEventId
-  try {
-    const workspaceId = await timedPhase('executionWorkspace', async () => (await import('@/lib/execution-settings')).executionWorkspace(userId, botId))
-    const selection = await timedPhase('requestedAgentProfile', async () => (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, botId, workspaceId }, requestEventId, request.profileId))
-    if (selection.commandIssueId && requestEventId) {
-      if (selection.commandIssueId !== request.issueId || !await (await import('@/lib/issue-access')).issueForUser(userId, request.issueId, false, undefined, { withoutBody: true })) return { error: 'issueNotFound' as const }
-      creation = { eventId: requestEventId, botId, workspaceId }
-      request.requestKey = `task-command:${requestEventId}`
-    }
-    request.profileId = selection.profileId
-    botDefaults = await timedPhase('botDispatchDefaults', async () => (await import('@/lib/bot-settings-store')).botDispatchDefaults(pool, botId))
-    // Task explicit > Bot default > the person's own defaults (lib/bot-settings.ts withBotDispatchDefaults).
-    if (selection.commandIssueId) { commanded = selection.agent ?? botDefaults?.defaultAgent ?? null; commandedModel = selection.model }
-    if (selection.taskDestination?.kind === 'cloud') target = 'cloud'
-    // The computer the person named, when the model left the place out, and
-    // its Agent whatever the model passed. A different place stays refused.
-    if (selection.taskDestination?.kind === 'device') {
-      if (target === undefined) target = { deviceId: selection.taskDestination.deviceId }
-      if (selection.taskDestination.agentId) request.agentId = selection.taskDestination.agentId
-    }
-  } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
-  // The Agent the person picked in the task form, or the schedule stored, is the
-  // task's, whatever the model passed; a command that named none is refused.
-  if (commanded === null) return { error: 'agentRequired' as const, issueId: request.issueId }
-  if (commanded && request.model?.harness !== commanded) request.model = { harness: commanded }
-  // The command's own model (an automation's) wins over one the Bot named.
-  if (commanded && commandedModel) request.model = { harness: commanded, model: commandedModel }
-  // The Agent or model the Bot named must be one of 优先使用的模型, the list its prompt shows; otherwise nothing is queued.
-  if (request.model) {
-    const { modelNotAllowed } = await import('@/lib/model-dispatch')
-    const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId: await (await import('@/lib/execution-settings')).executionWorkspace(userId, botId) }, request.model)
-    if (refused) return { ...refused, issueId: request.issueId }
+  const workspaceId = await timedPhase('executionWorkspace', async () => (await import('@/lib/execution-settings')).executionWorkspace(userId, botId))
+  const selection = await asToolResult(() => timedPhase('requestedAgentProfile', async () =>
+    (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, botId, workspaceId, issueId: request.issueId },
+      requestEventId, request.profileId, { ...request, harness: request.model?.harness, model: request.model?.model, key: request.requestKey, target: offeredTarget, newThread })))
+  if ('error' in selection) return selection
+  const { dispatch: command, taskDestination: pin, model: requestedModel } = selection
+  if (command?.creation) {
+    if (!await issueForUser(userId, request.issueId, false, undefined, { withoutBody: true })) return { error: 'issueNotFound' as const }
+    request.model = selection.agent && { harness: selection.agent, model: requestedModel?.id }
+    request.requestKey = command.key
   }
+  request.profileId = selection.profileId
+  const target = pin?.kind === 'cloud' ? 'cloud' : pin ? { deviceId: pin.deviceId } : offeredTarget
+  if (pin?.kind === 'device' && pin.agentId) request.agentId = pin.agentId
+  const botDefaults = await timedPhase('botDispatchDefaults', async () => (await import('@/lib/bot-settings-store')).botDispatchDefaults(pool, botId))
+  const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
+  const initial = withBotDispatchDefaults({ place: target, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
+  const ownedAgent = async (id: string) => (await pool.query<{ deviceId: string | null; harness: 'codex' | 'claude_code' }>(
+    'SELECT a."deviceId",a.harness FROM agents a WHERE a.id=$1 AND a."userId"=$2', [id, userId])).rows[0]
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   const { movesThread, runPlacement } = await import('@/lib/dispatch-target')
   // The result says where the work actually runs, so the reply names that place and no other (decision 2026-11-01-1330).
@@ -392,21 +390,20 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   }
   // A bare name ("Mikka_test") becomes the one repository this user authorized by that name, or a card; only a new run needs it.
   const { withResolvedRepository } = await import('@/lib/coordinator/repository-resolution')
-  const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
   // A new thread runs in the repository named; the thread's next run only ever in the thread's own (never the one the model passed).
   // A new thread runs on the Agent the dispatch names; nothing picks one (decision 2026-11-17-1800).
   // The thread's next run keeps the thread's own Agent, never the other one.
   const byRules = (note: string | undefined, place: import('@/lib/dispatch-target').DispatchTarget | undefined, named: string | null | undefined,
-    previous?: Pick<import('@/lib/thread-dispatch').TaskThreadRun, 'id' | 'harness' | 'readOnly'>, recovery?: BillingLocalRecovery) => {
+    { previous, recovery, replacement }: { previous?: import('@/lib/thread-dispatch').TaskThreadRun; recovery?: BillingLocalRecovery; replacement?: ThreadReplacement }) => {
     if (!named?.trim()) return Promise.resolve({ error: 'repositoryRequired' as const, issueId: request.issueId })
     const own: { harness: 'claude_code' | 'codex' } | undefined = previous?.harness === 'claude_code' || previous?.harness === 'codex' ? { harness: previous.harness } : undefined
     // A new thread falls back on the Bot's defaults for what the task left open; a thread's next run keeps its own (never a move).
     const asked = previous
       ? { place, model: recovery && own ? { ...own, model: recovery.model } : request.model ?? own, profileId: request.profileId, agentId: request.agentId }
-      : withBotDispatchDefaults({ place, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
-    if (!asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
-    const sponsoredDefault = 'sponsored' in asked && asked.sponsored === true
-    return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, ...(asked.model ? { model: asked.model } : {}), ...(asked.profileId ? { profileId: asked.profileId } : {}), ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, recovery, readOnly: Boolean(request.readOnly || previous?.readOnly),
+      : initial
+    if (previous && !asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
+    const sponsoredDefault = (pin?.kind === 'cloud' && pin.provider === 'cloudflare') || ('sponsored' in asked && asked.sponsored === true)
+    return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, command, ...(asked.model ? { model: asked.model } : {}), ...(asked.profileId ? { profileId: asked.profileId } : {}), ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, replacement, recovery, requestedModel: previous ? undefined : requestedModel, readOnly: Boolean(request.readOnly || previous?.readOnly),
       ...(sponsoredDefault ? { sponsoredDefault: true as const } : {}) }, scope, botId, execution, requestEventId, asked.place))
   }
   // The thread's repository is not the one named: a different one, or a name that is not one repository yet (its card comes from the new thread's lookup).
@@ -418,52 +415,65 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     return repositoryMove
   }
   return asToolResult(async () => placed(await dispatchToTask(userId, request.issueId, {
-    note: request.note, newThread, sourceEventId: requestEventId, creation,
+    note: request.note, newThread, sourceEventId: requestEventId, command,
     // A named place other than the thread's own is a move, which only the person's explicit request grants. So is a
     // repository the person named that is not the thread's ("It's in the mikka-web repo"): the work goes there, in a new thread.
     moves: async previous => movesThread(target, await runPlacement(pool, userId, previous.id)) || await movesRepository(previous),
-    explicit: async () => (repositoryMove && await personNamed(userId, botId, sourceEventId, request.repo!)) || explicitNewThread(userId, botId, sourceEventId),
+    explicit: !sourceEventId ? undefined : async () => (repositoryMove && await personNamed(userId, botId, sourceEventId, request.repo!)) || explicitNewThread(userId, botId, sourceEventId),
+    checkModel: async (previous, working) => {
+      if (!previous && (command?.creation ? !selection.agent : !initial.model && !initial.agentId)) return { error: 'agentRequired' as const, issueId: request.issueId }
+      const selected = previous ? undefined : requestedModel
+      const harness = initial.model?.harness ?? (selected && initial.agentId ? (await ownedAgent(initial.agentId))?.harness : undefined)
+      if (selected && !harness) return { error: 'agentProfileUnavailable' as const }
+      const asked = selected && harness ? { harness, model: selected.id } : previous ? request.model : initial.model
+      return taskModelRefusal(userId, previous?.cloud?.workspaceId ?? workspaceId, request, asked, previous, working)
+    },
     start: async (previous, note, replaces) => {
-      // A new thread runs in the repository the person named, else in the one of the thread it replaces.
-      if (!previous) return byRules(note, target, request.repo?.trim() || replaces?.remoteUrl || botDefaults?.repository)
+      if (!previous) return byRules(note, target, request.repo?.trim() || replaces?.remoteUrl || botDefaults?.repository, { replacement: replaces?.primary })
       // The thread's next run goes where the thread ran, so its session can be resumed; elsewhere it starts fresh with the note's context.
       // It keeps the thread's own model and account, or the one the person just named; never another one silently.
-      const { latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
-      const threadModel = await latestThreadRunModel(pool, userId, request.issueId, previous.agentId)
-      if (request.profileId && request.profileId !== threadModel?.agentProfile?.profileId) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
+      const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
+      const threadModel = previous.runModel
       const customProfile = threadModel?.agentProfile && threadModel.agentProfile.source !== 'default'
-      if (request.model && (request.model.harness !== previous.harness || (customProfile && request.model.model && request.model.model !== threadModel?.model))) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
+      const replacement = customProfile ? undefined : request.model?.model
+      const unavailable = { error: 'threadModelUnavailable' as const, issueId: request.issueId, threadRunId: previous.id }
       if (previous?.cloud && (previous.harness === 'codex' || previous.harness === 'claude_code')) {
-        const named = request.model?.model && !customProfile ? await chooseCloudRunModel(pool, { ownerId: userId, workspaceId: previous.cloud.workspaceId, botId: previous.cloud.botId }, previous.agentId, previous.harness, request.model.model, previous.remoteUrl ? 'repository_admission' : 'desktop') : null
+        const named = replacement ? await chooseCloudRunModel(pool, { ownerId: userId, workspaceId: previous.cloud.workspaceId, botId: previous.cloud.botId }, previous.agentId, previous.harness, replacement, previous.remoteUrl ? 'repository_admission' : 'desktop') : null
         const runModel = named && !('error' in named) && named.modelDispatch?.entry
           ? { ...named, agentProfile: namedThreadProfile(threadModel, named, previous.harness, { ownerId: userId, workspaceId: previous.cloud.workspaceId }) }
           : named ?? threadModel
-        if (!runModel || 'error' in runModel) return { error: 'threadModelUnavailable' as const, issueId: request.issueId, threadRunId: previous.id }
-        const cloud = await dispatchComputerTask(userId, { botId: previous.cloud.botId, factoryBotId: botId, sourceEventId: requestEventId, issueId: request.issueId, harness: previous.harness, note, ...runModel, threadRunId: previous.id, ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), ...(request.readOnly || previous.readOnly ? { readOnly: true } : {}), ...(request.origin ? { origin: request.origin } : {}), ...(request.originRef ? { originRef: request.originRef } : {}) }, `thread:${previous.id}:${request.requestKey ?? requestEventId ?? crypto.randomUUID()}`, scope, execution, target === undefined && previous.allowLocalRecovery === true ? true : undefined)
+        if (!runModel || 'error' in runModel) return unavailable
+        const cloud = await dispatchComputerTask(userId, { command, botId: previous.cloud.botId, factoryBotId: botId, sourceEventId: requestEventId, issueId: request.issueId, harness: previous.harness, note, ...runModel, threadRunId: previous.id, ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), ...(request.readOnly || previous.readOnly ? { readOnly: true } : {}), ...(request.origin ? { origin: request.origin } : {}), ...(request.originRef ? { originRef: request.originRef } : {}) }, `thread:${previous.id}:${request.requestKey ?? requestEventId ?? crypto.randomUUID()}`, scope, execution, target === undefined && previous.allowLocalRecovery === true ? true : undefined)
         if (!('error' in cloud)) return cloud
-        if (cloud.error !== 'cloudComputerUnavailable') return { ...cloud, issueId: request.issueId }
+        if (cloud.error !== 'cloudComputerUnavailable' || cloudRecoveryBlocked(cloud)) return { ...cloud, issueId: request.issueId }
         if ('billingRefusal' in cloud && cloud.billingRefusal && cloud.failedRunId) {
           const receipt = { billingRefusal: cloud.billingRefusal, failedRunId: cloud.failedRunId, model: runModel.model }
           if (customProfile || target !== undefined) return { error: receipt.billingRefusal, issueId: request.issueId, failedRunId: receipt.failedRunId }
-          return byRules(note, undefined, previous.remoteUrl, previous, receipt)
+          return byRules(note, undefined, previous.remoteUrl, { previous, recovery: receipt })
         }
       } else if (previous?.remoteUrl) {
-        // A server or computer thread keeps its own model too; with none left the person is told, never the CLI's pick.
-        const device = request.model?.model && !customProfile ? (await pool.query<{ deviceId: string; harness: 'codex' | 'claude_code'; workspaceId: string }>('SELECT a."deviceId",a.harness FROM agents a WHERE a.id=$1 AND a."userId"=$2', [previous.agentId, userId])).rows[0] : undefined
-        const named = device ? await chooseLocalRunModel(pool, { ownerId: userId, workspaceId: await (await import('@/lib/execution-settings')).executionWorkspace(userId, botId), botId }, { id: previous.agentId, deviceId: device.deviceId, harness: device.harness }, request.model!.model) : null
-        const localModel = named && !('error' in named) && named.modelDispatch?.entry
-          ? { ...named, agentProfile: namedThreadProfile(threadModel, named, previous.harness, { ownerId: userId, workspaceId: await (await import('@/lib/execution-settings')).executionWorkspace(userId, botId) }) }
-          : threadModel
-        if (!localModel) return { error: 'threadModelUnavailable' as const, issueId: request.issueId, threadRunId: previous.id }
+        let localModel = threadModel
+        if (replacement) {
+          const device = await ownedAgent(previous.agentId)
+          if (!device?.deviceId) return unavailable
+          const named = await chooseLocalRunModel(pool, { ownerId: userId, workspaceId, botId }, { id: previous.agentId, deviceId: device.deviceId, harness: device.harness }, replacement)
+          if ('error' in named || !named.modelDispatch?.entry) return unavailable
+          localModel = { ...named, agentProfile: namedThreadProfile(threadModel, named, previous.harness, { ownerId: userId, workspaceId }) }
+        }
+        if (!localModel) return unavailable
         // Read-only sticks: a read-only request, or a thread that runs read-only, gives a read-only next run.
-        const result = await queueTaskRun(userId, { issueId: request.issueId, agentId: previous.agentId, repo: previous.remoteUrl, note, readOnly: Boolean(request.readOnly || previous.readOnly), requestKey: `thread:${previous.id}:${request.requestKey ?? crypto.randomUUID()}`.slice(0, 200), ...localModel, threadRunId: previous.id }, botId, execution, requestEventId, { origin: request.origin ?? 'web', originRef: request.originRef ?? null }).catch(error => { if (error instanceof FactoryError) throw error; return null })
+        const result = await queueTaskRun(userId, { command, issueId: request.issueId, agentId: previous.agentId, repo: previous.remoteUrl, note, readOnly: Boolean(request.readOnly || previous.readOnly), requestKey: `thread:${previous.id}:${request.requestKey ?? crypto.randomUUID()}`.slice(0, 200), ...localModel, threadRunId: previous.id }, botId, execution, requestEventId, { origin: request.origin ?? 'web', originRef: request.originRef ?? null }).catch(error => { if (error instanceof FactoryError) throw error; return null })
         if (result) return { ...result, status: 'queued' as const }
       }
       // Where the thread ran could not take it: placed by the rules, in the thread's repository and at the place the person named, if any.
-      if (customProfile) return { error: 'threadModelUnavailable' as const, issueId: request.issueId, threadRunId: previous.id }
-      return byRules(note, target, previous.remoteUrl, previous)
+      if (customProfile) return unavailable
+      return byRules(note, target, previous.remoteUrl, { previous })
     },
   })))
+}
+
+function cloudRecoveryBlocked(cloud: Awaited<ReturnType<typeof dispatchComputerTask>>) {
+  return 'recoveryBlocked' in cloud && cloud.recoveryBlocked
 }
 
 /** Whether the person's own message (host-supplied event) names this repository: their words, not the model's, grant a move. */
@@ -475,28 +485,15 @@ async function personNamed(userId: string, botId: string, sourceEventId: string 
   return typeof event?.text === 'string' && name.length > 0 && loose(event.text).includes(loose(name))
 }
 
-/** Where a new run goes and on which model (decision 2026-11-02-1400): a named computer, else 运行位置; the model by the same rule either way. */
-/**
- * The Agent a run on a named computer uses. A computer registers one Agent per
- * installed CLI, so the choice is explicit or unambiguous, never a default:
- * agentRequired when several remain, agentHarnessMissing when the named Agent
- * (or the model's harness) is not one of this computer's installed Agents.
- */
-async function namedDeviceAgent(userId: string, deviceId: string, agentId: string | undefined, harness: string | undefined): Promise<{ id: string } | { error: 'agentRequired' | 'agentHarnessMissing' }> {
-  const { rows: [device] } = await pool.query<{ harnesses: { harness: string; installed?: boolean }[] | null }>('SELECT harnesses FROM devices WHERE id=$1 AND "ownerId"=$2', [deviceId, userId])
-  const installed = new Set((device?.harnesses ?? []).filter(item => item.installed).map(item => item.harness))
-  const { rows } = await pool.query<{ id: string; harness: string }>('SELECT id,harness FROM agents WHERE "userId"=$1 AND "deviceId"=$2 ORDER BY "createdAt",id', [userId, deviceId])
-  return (await import('@/lib/dispatch-target')).chooseDeviceAgent(rows, installed, agentId, harness)
-}
-
 type BillingLocalRecovery = { billingRefusal: import('@/lib/abuse/policy').PaidResourceCode; failedRunId: string; model: string }
 
-async function dispatchByRules(userId: string, { followed, sponsoredDefault, recovery, ...input }: { recovery?: BillingLocalRecovery; threadRunId?: string; issueId: string; profileId?: string; agentId?: string; repo: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; origin?: RunOrigin; originRef?: RunOriginRef | null; model?: { harness: 'claude_code' | 'codex'; model?: string }; followed?: true; /** The Bot's default is the Cloudflare coding machine and the task named no place. */ sponsoredDefault?: true }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string, place?: import('@/lib/dispatch-target').DispatchTarget) {
-  if (!input.threadRunId) input = { ...input, needsSpec: await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: input.issueId, botId, needsSpec: input.needsSpec }) }
+/** Where a new run goes and on which model (decision 2026-11-02-1400): a named computer, else 运行位置; the model by the same rule either way. */
+async function dispatchByRules(userId: string, { followed, sponsoredDefault, recovery, requestedModel, ...input }: { command?: TaskDispatchCommand; replacement?: ThreadReplacement; recovery?: BillingLocalRecovery; requestedModel?: TaskRunSettings['model']; threadRunId?: string; issueId: string; profileId?: string; agentId?: string; repo: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; origin?: RunOrigin; originRef?: RunOriginRef | null; model?: { harness: 'claude_code' | 'codex'; model?: string }; followed?: true; /** The Bot's default is the Cloudflare coding machine and the task named no place. */ sponsoredDefault?: true }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string, place?: import('@/lib/dispatch-target').DispatchTarget) {
+  if (!input.threadRunId) input = { ...input, needsSpec: await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: input.issueId, botId, needsSpec: input.needsSpec, replacement: input.replacement }) }
   const stage = input.needsSpec ? 'spec' : 'execute'
   // A computer the person named: theirs, not removed, online; otherwise refused or the card at once, never another computer.
   if (place && place !== 'cloud') {
-    const { targetDevice } = await import('@/lib/dispatch-target')
+    const { targetDevice, chooseDeviceAgent } = await import('@/lib/dispatch-target')
     const device = await targetDevice(pool, userId, place.deviceId)
     if ('error' in device) return device.error === 'notFound'
       ? { error: 'deviceNotFound' as const }
@@ -504,18 +501,15 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     // The named computer fixes where; the model is chosen as for any run (the thread's own, else 优先使用的模型 in order), among what this computer runs.
     const { issueForUser } = await import('@/lib/issue-access')
     if (!await issueForUser(userId, input.issueId)) throw new ActionFailureError('issueNotFound')
-    // Which of the computer's Agents runs it is decided here, never by a default:
-    // the named Agent, the model's own Agent, or the computer's only one. A
-    // computer with several Agents and nothing naming one refuses at once.
-    const agentId = await namedDeviceAgent(userId, device.deviceId, input.agentId, input.model?.harness)
-    // A computer that lacks the asked harness keeps its own card (这台电脑没装 …) from the planner below.
-    if ('error' in agentId && (agentId.error === 'agentRequired' || input.agentId)) return { error: agentId.error, issueId: input.issueId }
-    if (!('error' in agentId)) input = { ...input, agentId: agentId.id }
+    const agent = chooseDeviceAgent(device.agents, input.agentId, input.model?.harness)
+    // Let the planner supply the missing-harness card (这台电脑没装 …) when no Agent was named.
+    if ('id' in agent) input = { ...input, agentId: agent.id }
+    else if (agent.error === 'agentRequired' || input.agentId) return { error: agent.error, issueId: input.issueId }
     const { executionWorkspace } = await import('@/lib/execution-settings')
     const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
-    const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: await executionWorkspace(userId, botId), botId }, { issueId: input.issueId, stage, note: input.note, profileId: input.profileId, asked: input.model, location: 'local', deviceId: device.deviceId, agentId: input.agentId, defaultOnly: Boolean(input.threadRunId) })
+    const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: await executionWorkspace(userId, botId), botId }, { issueId: input.issueId, stage, note: input.note, profileId: input.profileId, asked: input.model, requestedModel, location: 'local', deviceId: device.deviceId, agentId: input.agentId, defaultOnly: Boolean(input.threadRunId) })
     if (target.kind !== 'device') return { error: 'machineUnavailable' as const, issueId: input.issueId, ...(target.kind === 'none' ? { reason: target.reason, card: target.card } : {}) }
-    const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(target, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), location: 'local', followed, profileEffort: agentProfile?.effort })
+    const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(target, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), location: 'local', followed })
     const result = await queueTaskRun(userId, { ...input, agentId: target.agentId, model: target.model, modelDispatch, agentProfile, pinnedDeviceId: target.deviceId, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}), ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }, botId, execution, requestEventId, { origin: input.origin ?? 'web', originRef: input.originRef ?? null })
     return { ...result, status: 'queued' as const }
   }
@@ -530,27 +524,10 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     const workspaceId = await timedPhase('executionWorkspace', () => executionWorkspace(userId, botId))
     const { resolveModelDispatch } = await import('@/lib/model-dispatch')
     const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
-    let sponsored = place === 'cloud' && sponsoredDefault === true
-    if (requestEventId) {
-      const event=(await pool.query(`SELECT "userId","botId","issueId",kind,"deliveredAt",
-        payload ? 'taskDestination' AS "hasTaskDestination",payload->'taskDestination' AS "taskDestination"
-        FROM coordinator_events WHERE id=$1`,[requestEventId])).rows[0]
-      if (!event || event.userId!==userId || event.botId!==botId) throw new ActionFailureError('runInvalid', { reason: 'taskDestinationMismatch' })
-      if (event.hasTaskDestination) {
-        const destination = taskDestinationSchema.safeParse(event.taskDestination)
-        // create_issue binds a task-form event to the created issue. A chat
-        // request has no destination and retains ordinary placement behavior.
-        if (!destination.success || destination.data.kind !== 'cloud' || event.issueId !== input.issueId ||
-          event.kind !== 'user_message' || !event.deliveredAt) throw new ActionFailureError('runInvalid', { reason: 'taskDestinationMismatch' })
-        // The person's fixed cloud choice also applies when the model omitted
-        // target; startup failure cannot turn it into local placement recovery.
-        place = 'cloud'
-        sponsored = destination.data.provider === 'cloudflare'
-      }
-    }
+    const sponsored = place === 'cloud' && sponsoredDefault === true
     const { taskProviderSelectionConfigured } = await import('@/lib/cloud-computer/task-provider-admission')
     const cloudPurpose = sponsored || taskProviderSelectionConfigured(workspaceId) ? 'repository_admission' as const : undefined
-    const { target, agentProfile, selectionMode } = await timedPhase('resolveModelDispatch', () => resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId, botId }, { issueId: input.issueId, stage, note: input.note, profileId: input.profileId, asked: input.model, location: place === 'cloud' ? 'cloud' : undefined, cloudPurpose, withoutCloud: recovery ? true : undefined, agentId: input.agentId, defaultOnly: Boolean(input.threadRunId) }))
+    const { target, agentProfile, selectionMode } = await timedPhase('resolveModelDispatch', () => resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId, botId }, { issueId: input.issueId, stage, note: input.note, profileId: input.profileId, asked: input.model, requestedModel, location: place === 'cloud' ? 'cloud' : undefined, cloudPurpose, withoutCloud: recovery ? true : undefined, agentId: input.agentId, defaultOnly: Boolean(input.threadRunId) }))
     if (target.kind === 'none') {
       if (recovery) return { error: recovery.billingRefusal, issueId: input.issueId, failedRunId: recovery.failedRunId }
       if (target.reason === 'cloudNotConfigured' && !sponsored) {
@@ -564,10 +541,10 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     const onDevice = async (device: Extract<typeof target, { kind: 'device' }>, threadRunId = input.threadRunId) => {
       // Automatic placement selects the initial worker, not an owner-pinned
       // destination. Only the named-device branch above freezes that constraint.
-      const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(device, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), followed, profileEffort: agentProfile?.effort })
+      const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(device, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), followed })
       const selectedProfile = agentProfile?.source === 'default' ? builtinAgentProfileSelection(agentProfile.scope, device.entry)
         : agentProfile ? { ...structuredClone(agentProfile), targetEntry: structuredClone(device.entry) } : undefined
-      const result = await queueTaskRun(userId, { ...input, threadRunId, agentId: device.agentId, model: device.model, modelDispatch, agentProfile: selectedProfile, ...(device.subscriptionBindingId ? { subscriptionBindingId: device.subscriptionBindingId } : {}), ...(device.entry.source.kind === 'api_key' ? { apiKeyId: device.entry.source.keyId } : {}) }, botId, execution, requestEventId, { origin: input.origin ?? 'web', originRef: input.originRef ?? null })
+      const result = await queueTaskRun(userId, { ...input, threadRunId, replacement: threadRunId ? undefined : input.replacement, agentId: device.agentId, model: device.model, modelDispatch, agentProfile: selectedProfile, ...(device.subscriptionBindingId ? { subscriptionBindingId: device.subscriptionBindingId } : {}), ...(device.entry.source.kind === 'api_key' ? { apiKeyId: device.entry.source.keyId } : {}) }, botId, execution, requestEventId, { origin: input.origin ?? 'web', originRef: input.originRef ?? null })
       return { ...result, status: 'queued' as const }
     }
     if (target.kind === 'device') return recovery
@@ -582,19 +559,20 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     const { bindAgentToConnection } = await import('@/lib/model-dispatch')
     const source = target.entry.source
     const subscriptionBindingId = runtime && source.kind === 'subscription' ? await timedPhase('bindAgentToConnection', () => bindAgentToConnection(pool, { ownerId: userId, workspaceId }, runtime.agentId, target.harness, source.connectionId, target.model)) : undefined
-    const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(target, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), ...(place === 'cloud' ? { location: 'cloud' as const } : {}), followed, profileEffort: agentProfile?.effort })
-    const cloud = runtime ? await dispatchComputerTask(userId,{botId:runtime.botId,issueId:input.issueId,harness:runtime.harness,note:input.note,model:target.model,modelDispatch,agentProfile,repo:input.repo,threadRunId:input.threadRunId,sourceEventId:requestEventId,factoryBotId:botId,needsSpec:input.needsSpec,...(subscriptionBindingId ? {subscriptionBindingId} : {}),...(target.entry.source.kind === 'api_key' ? {apiKeyId:target.entry.source.keyId} : {}),...(input.readOnly ? {readOnly:true} : {}),origin: input.origin ?? 'web', originRef: input.originRef ?? null},`rule:${input.requestKey ?? requestEventId ?? crypto.randomUUID()}`,scope,execution,place !== 'cloud' ? true : undefined) : { error: 'cloudComputerUnavailable' as const }
+    const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(target, { mode: selectionMode ?? (input.model ? 'picked' : 'preference'), ...(place === 'cloud' ? { location: 'cloud' as const } : {}), followed })
+    const cloud = runtime ? await dispatchComputerTask(userId,{command:input.command,botId:runtime.botId,issueId:input.issueId,harness:runtime.harness,note:input.note,model:target.model,modelDispatch,agentProfile,repo:input.repo,threadRunId:input.threadRunId,replacement:input.replacement,sourceEventId:requestEventId,factoryBotId:botId,needsSpec:input.needsSpec,...(subscriptionBindingId ? {subscriptionBindingId} : {}),...(target.entry.source.kind === 'api_key' ? {apiKeyId:target.entry.source.keyId} : {}),...(input.readOnly ? {readOnly:true} : {}),origin: input.origin ?? 'web', originRef: input.originRef ?? null},`rule:${input.requestKey ?? requestEventId ?? crypto.randomUUID()}`,scope,execution,place !== 'cloud' ? true : undefined) : { error: 'cloudComputerUnavailable' as const }
     if (!('error' in cloud) || cloud.error !== 'cloudComputerUnavailable') return cloud
     // 云端 could not start it (the key refused, a limit, the template, E2B down, the worker never came up;
     // the queued cloud run is already ended): a server, else a computer, unless the person asked for the cloud.
-    if (place !== 'cloud' && !('recoveryBlocked' in cloud && cloud.recoveryBlocked)) {
-      // A computer instead of the cloud, never another Agent: the thread keeps the one it was given (decision 2026-11-17-1800).
-      const exact = selectionMode === 'picked' || profileFixedModel(agentProfile) !== undefined
-      const fallback = await resolveModelDispatch(pool, { ownerId: userId, workspaceId, botId }, input.model ?? null, undefined, undefined, {
-        withoutCloud: true, agentId: input.agentId, harness: target.entry.harness, ...(exact ? { exactEntry: target.entry } : {}),
+    if (place !== 'cloud' && !cloudRecoveryBlocked(cloud)) {
+      // Retry a pick under its admitted provider ID, even when the request used a qualified catalogue ID.
+      const exactEntry = selectionMode === 'picked' ? target.entry : undefined
+      const effort = requestedModel?.id === (target.matchedCatalogId ?? target.model) ? requestedModel.effort : target.effort
+      const fallback = await resolveModelDispatch(pool, { ownerId: userId, workspaceId, botId }, exactEntry ?? input.model, undefined, undefined, {
+        withoutCloud: true, agentId: input.agentId, harness: target.harness, exactEntry,
+        requestedModel: exactEntry ? { id: target.model, effort } : 'failedRunId' in cloud ? undefined : requestedModel,
       })
-      // An admitted but unclaimed startup failure is the same Factory intent.
-      // Its server-confirmed failed run supplies ancestry for the normal retry.
+      // An unclaimed startup failure keeps its server-confirmed Factory ancestry.
       if (fallback.kind === 'device') return { ...await onDevice(fallback, 'failedRunId' in cloud ? cloud.failedRunId : input.threadRunId), fallback: 'cloudUnavailable' as const }
     }
     if ('billingRefusal' in cloud && cloud.billingRefusal)
@@ -654,48 +632,57 @@ export async function listComputerBots(userId: string, scope?: NativeToolScope) 
   return visible.filter(item => item !== null)
 }
 
+const computerDispatchKey = (toolCallId: string, suggestionId?: string) =>
+  suggestionId ? `suggestion:${suggestionId}` : `coordinator:${toolCallId}`
+
 /** `dispatch_bot_computer`: on a task that has a thread, that thread's next work (lib/thread-dispatch.ts), on this Bot's computer. */
-export async function dispatchComputerThread(userId: string, input: { brief?: string; botId: string; issueId: string; profileId?: string; harness?: 'codex' | 'claude_code'; model?: string; note?: string; suggestionId?: string; readOnly?: boolean; needsSpec?: boolean; newThread?: boolean; sourceEventId?: string; origin?: RunOrigin; originRef?: RunOriginRef | null }, toolCallId: string, scope?: NativeToolScope, execution?: AgentExecution, chatBotId?: string) {
+export async function dispatchComputerThread(userId: string, input: { brief?: string; botId: string; issueId: string; profileId?: string; harness?: 'codex' | 'claude_code'; model?: string; note?: string; suggestionId?: string; readOnly?: boolean; needsSpec?: boolean; newThread?: boolean; sourceEventId?: string; origin?: RunOrigin; originRef?: RunOriginRef | null }, toolCallId: string, scope?: NativeToolScope, execution?: AgentExecution, chatBotId?: string, requestEventId = input.sourceEventId) {
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' as const }
-  const { newThread, sourceEventId, model: asked, brief, ...request } = input
+  const { newThread, sourceEventId, model: offered, brief, ...request } = input
   // Access precedes model catalogue/credential selection as well as the later
   // provider preparation. dispatchComputerTask rechecks it before waking.
   const bot = (await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [request.botId, userId])).rows[0]
   if (!bot) return { error: 'cloudComputerUnavailable' as const }
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' as const } }
   if (!await issueForUser(userId, request.issueId)) return { error: 'issueNotFound' as const }
-  try { request.profileId = await (await import('@/lib/factory/profile-request')).requestedAgentProfile(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId }, sourceEventId, request.profileId) } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
-  // A model the Bot named must be one of 优先使用的模型 of the computer Bot's workspace, the list its prompt shows; otherwise nothing is queued.
-  if (asked) {
-    if (!request.harness) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
-    const { modelNotAllowed } = await import('@/lib/model-dispatch')
-    const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId }, { harness: request.harness, model: asked })
-    if (refused) return { ...refused, issueId: request.issueId }
-  }
+  const selection = await asToolResult(async () => (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool,
+    { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId, issueId: request.issueId }, requestEventId, request.profileId,
+    { ...request, key: computerDispatchKey(toolCallId, request.suggestionId), target: 'cloud', model: offered, newThread }))
+  if ('error' in selection) return selection
+  const { dispatch: command, model: requestedModel } = selection
+  request.profileId = selection.profileId
+  const initialAgent = command?.creation ? selection.agent : request.harness
+  const initial = initialAgent && { harness: initialAgent, model: requestedModel?.id ?? (command?.creation ? undefined : offered) }
+  const proposal = request.harness && { harness: request.harness, model: offered }
+  const { bindAgentToConnection } = await import('@/lib/model-dispatch')
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   return withDispatchBrief(userId, brief, await asToolResult(() => dispatchToTask(userId, request.issueId, {
-    note: request.note, newThread, sourceEventId,
-    explicit: () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
+    note: request.note, newThread, sourceEventId: requestEventId, command,
+    explicit: !sourceEventId ? undefined : () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
+    checkModel: async (previous, working) => {
+      const choice = previous ? proposal : initial
+      if (!choice && offered && !request.harness && !command?.creation) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
+      if (!previous && !initial) return { error: 'agentRequired' as const, issueId: request.issueId }
+      return taskModelRefusal(userId, bot.workspaceId, request, choice, previous, working)
+    },
     // Read-only sticks across the thread's runs, as on a computer.
-    start: async (previous, note) => {
-      const { latestThreadRunModel, chooseCloudRunModel } = await import('@/lib/computer/run-model')
+    start: async (previous, note, replaces) => {
       let harness: 'claude_code' | 'codex'
       let runModel: import('@/lib/computer/run-model').RunModel
       if (previous) {
         if (previous.harness !== 'claude_code' && previous.harness !== 'codex') return { error: 'threadModelUnavailable' as const }
-        const kept = await latestThreadRunModel(pool, userId, request.issueId, previous.agentId)
+        const kept = previous.runModel
         const customProfile = kept?.agentProfile && kept.agentProfile.source !== 'default'
-        if ((request.harness && request.harness !== previous.harness) || (customProfile && asked && asked !== kept?.model) ||
-          (request.profileId && request.profileId !== kept?.agentProfile?.profileId)) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
         harness = previous.harness
-        if (asked && !customProfile) {
+        if (offered && !customProfile) {
+          const { chooseCloudRunModel } = await import('@/lib/computer/run-model')
           const runtime = (await pool.query<{ agentId: string }>(`SELECT "agentId" FROM bot_cloud_runtimes
             WHERE "botId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND harness=$4`, [request.botId, userId, bot.workspaceId, harness])).rows[0]
           if (!runtime) return { error: 'cloudComputerUnavailable' as const }
-          const selected = await chooseCloudRunModel(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, runtime.agentId, harness, asked, previous.remoteUrl ? 'repository_admission' : 'desktop')
+          const selected = await chooseCloudRunModel(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, runtime.agentId, harness, offered, previous.remoteUrl ? 'repository_admission' : 'desktop')
           if ('error' in selected) return { ...selected, issueId: request.issueId }
           runModel = { ...selected, ...(selected.modelDispatch?.entry ? { agentProfile: namedThreadProfile(kept, selected, previous.harness, { ownerId: userId, workspaceId: bot.workspaceId }) } : {}) }
         } else {
@@ -703,45 +690,41 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
           runModel = kept
         }
       } else {
-        // A new thread names its Agent; the host never picks one (decision 2026-11-17-1800).
-        if (!request.harness) return { error: 'agentRequired' as const, issueId: request.issueId }
-        request.needsSpec = await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: request.issueId, botId: chatBotId ?? request.botId, needsSpec: request.needsSpec })
+        request.needsSpec = await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: request.issueId, botId: chatBotId ?? request.botId, needsSpec: request.needsSpec, replacement: replaces?.primary })
         const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
         const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, {
           issueId: request.issueId, stage: request.needsSpec ? 'spec' : 'execute', note, profileId: request.profileId, location: 'cloud', cloudPurpose: 'desktop',
-          asked: { harness: request.harness, ...(asked ? { model: asked } : {}) },
+          asked: initial, requestedModel,
         })
         if (target.kind !== 'cloud') return { error: 'machineUnavailable' as const, ...(target.kind === 'none' ? { reason: target.reason, card: target.card } : {}) }
         const runtime = await (await import('@/lib/computer/auto-runtime')).ensureBotCloudRuntime(pool, { userId, workspaceId: bot.workspaceId }, request.botId, { harness: target.harness })
         if (!runtime) return { error: 'cloudComputerUnavailable' as const }
         const source = target.entry.source
-        const { bindAgentToConnection } = await import('@/lib/model-dispatch')
         const subscriptionBindingId = source.kind === 'subscription' ? await bindAgentToConnection(pool,
           { ownerId: userId, workspaceId: bot.workspaceId }, runtime.agentId, target.harness, source.connectionId, target.model) : undefined
         harness = target.harness
-        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (request.harness ? 'picked' : 'preference'), location: 'cloud', profileEffort: agentProfile?.effort }),
+        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (initial?.model ? 'picked' : 'preference'), location: 'cloud' }),
           ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : {}) }
       }
       // A repository thread stays on its admitted repository even when its
       // next turn arrives through the computer tool instead of dispatch_run.
-      return dispatchComputerTask(userId, { ...request, harness, factoryBotId: chatBotId ?? request.botId, sourceEventId, note, ...runModel, ...(previous ? { threadRunId: previous.id } : {}), ...(previous?.remoteUrl ? { repo: previous.remoteUrl } : {}), ...(request.readOnly || previous?.readOnly ? { readOnly: true } : {}) }, previous ? `thread:${previous.id}:${toolCallId}` : toolCallId, scope, execution)
+      return dispatchComputerTask(userId, { ...request, command, harness, replacement: replaces?.primary, factoryBotId: chatBotId ?? request.botId, sourceEventId: requestEventId, note, ...runModel, ...(previous ? { threadRunId: previous.id } : {}), ...(previous?.remoteUrl ? { repo: previous.remoteUrl } : {}), ...(request.readOnly || previous?.readOnly ? { readOnly: true } : {}) }, previous ? `thread:${previous.id}:${toolCallId}` : command?.creation ? command.key : toolCallId, scope, execution)
     },
   })))
 }
 
 /** Queue and bind atomically, with a stable tool-call id for workflow retries. */
-export async function dispatchComputerTask(userId: string, input: { sourceEventId?: string; factoryBotId?: string | null; botId: string; issueId: string; harness: 'codex' | 'claude_code'; note?: string; model: string; modelDispatch?: WorkerModelDispatch; agentProfile?: WorkerDefinitionSnapshot['agentProfile']; policyCeiling?: WorkerDefinitionSnapshot['policyCeiling']; threadRunId?: string; refreshTaskEnvironment?: true; pinnedEnvironmentId?: string | null; forkParentRunId?: string; repo?:string; suggestionId?: string; readOnly?: boolean; needsSpec?: boolean; apiKeyId?: string; subscriptionBindingId?: string; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; origin?: RunOrigin; originRef?: RunOriginRef | null; /** An MCP-owned thread retains its original result destination. */ withoutBot?: boolean }, toolCallId: string, scope?: NativeToolScope, execution?: AgentExecution, allowLocalRecovery?: true) {
+export async function dispatchComputerTask(userId: string, input: { command?: TaskDispatchCommand; replacement?: ThreadReplacement; sourceEventId?: string; factoryBotId?: string | null; botId: string; issueId: string; harness: 'codex' | 'claude_code'; note?: string; model: string; modelDispatch?: WorkerModelDispatch; agentProfile?: WorkerDefinitionSnapshot['agentProfile']; policyCeiling?: WorkerDefinitionSnapshot['policyCeiling']; threadRunId?: string; refreshTaskEnvironment?: true; pinnedEnvironmentId?: string | null; forkParentRunId?: string; repo?:string; suggestionId?: string; readOnly?: boolean; needsSpec?: boolean; apiKeyId?: string; subscriptionBindingId?: string; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; origin?: RunOrigin; originRef?: RunOriginRef | null; /** An MCP-owned thread retains its original result destination. */ withoutBot?: boolean }, toolCallId: string, scope?: NativeToolScope, execution?: AgentExecution, allowLocalRecovery?: true) {
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' }
-  const readTarget = async () => (await pool.query<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM bots b
+  const target = (await pool.query<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM bots b
     JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
     JOIN agents a ON a.id=r."agentId" AND a."userId"=b."ownerId" AND a.harness=r.harness
     JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true
     JOIN cloud_machines m ON m."deviceId"=d.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId"
     WHERE b.id=$1 AND b."ownerId"=$2 AND b."archivedAt" IS NULL AND r.harness=$3`, [input.botId, userId, input.harness])).rows[0]
-  let target = await readTarget()
   if (!target) return { error: 'cloudComputerUnavailable' }
   const { timedPhase } = await import('@/lib/dispatch-timing')
   try { await timedPhase('authorizeSubscriptionWorkspace', async () => (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, target.workspaceId)) } catch { return { error: 'cloudComputerUnavailable' } }
@@ -752,28 +735,26 @@ export async function dispatchComputerTask(userId: string, input: { sourceEventI
     if (input.suggestionId && !(await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND ("botId" IS NULL OR "botId"=$4)', [input.suggestionId, userId, target.workspaceId, input.botId])).rowCount) return { error: 'suggestionUnavailable' }
     const actor = { userId, workspaceId: target.workspaceId }
     const runtime = await timedPhase('ensureBotCloudRuntime', async () => (await import('@/lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, { ...input, agentId: target.agentId }))
-    if (!runtime || runtime.botId !== input.botId || runtime.harness !== input.harness || runtime.agentId !== target.agentId) return { error: 'cloudComputerUnavailable' }
-    // A wake may move this Bot's unchanged Agent to its replacement computer.
-    // Re-read its repository/device, but never borrow a different Agent or Bot.
-    const prepared = await readTarget()
-    if (!prepared || prepared.workspaceId !== target.workspaceId || prepared.agentId !== target.agentId) return { error: 'cloudComputerUnavailable' }
+    if (!runtime) return { error: 'cloudComputerUnavailable' }
     await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, target.workspaceId)
-    target = prepared
-    const deviceRepoId = input.repo ? (await timedPhase('ensureDeviceRepository', async () => (await import('@/lib/device-repositories')).ensureDeviceRepository(userId,target.deviceId,input.repo!))).id : target.repoId
-    const result = await timedPhase('queueCloudRun', () => queueCloudRun(pool, { userId, workspaceId: target.workspaceId }, { botId: input.botId, factoryBotId: input.factoryBotId, sourceEventId: input.sourceEventId, issueId: issue.id, agentId: target.agentId, deviceRepoId, title: issue.title, body: tiptapToText(issue.content), note: input.note, model: input.model, needsSpec: input.needsSpec, origin: input.origin ?? 'web', originRef: input.originRef ?? null, ...(input.modelDispatch ? { modelDispatch: input.modelDispatch } : {}), ...(input.agentProfile ? { agentProfile: input.agentProfile } : {}), ...(input.policyCeiling ? { policyCeiling: input.policyCeiling } : {}), ...(input.threadRunId ? { threadRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment } : {}), ...(input.pinnedEnvironmentId !== undefined ? { pinnedEnvironmentId: input.pinnedEnvironmentId } : {}), ...(input.forkParentRunId ? { forkParentRunId: input.forkParentRunId } : {}), ...(input.apiKeyId ? { apiKeyId: input.apiKeyId } : {}), ...(input.subscriptionBindingId ? { subscriptionBindingId: input.subscriptionBindingId } : {}), ...(input.followUpControl ? { followUpControl: input.followUpControl } : {}), ...(input.withoutBot ? { withoutBot: true } : {}), idempotencyKey: input.suggestionId ? `suggestion:${input.suggestionId}` : `coordinator:${toolCallId}`, execution, ...(allowLocalRecovery === true ? { allowLocalRecovery } : {}), ...(input.readOnly ? { readOnly: true } : {}) }))
-    if (input.suggestionId) await pool.query('UPDATE suggestion_executions SET "botId"=$4,"runId"=$5,status=\'running\' WHERE "suggestionId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND ("runId" IS NULL OR "runId"=$5)', [input.suggestionId, userId, target.workspaceId, input.botId, result.runId])
+    const deviceRepoId = input.repo ? (await timedPhase('ensureDeviceRepository', async () => (await import('@/lib/device-repositories')).ensureDeviceRepository(userId,runtime.deviceId,input.repo!))).id : runtime.repoId
+    const result = await timedPhase('queueCloudRun', () => queueCloudRun(pool, { userId, workspaceId: target.workspaceId }, { command: input.command, suggestionId: input.suggestionId, botId: input.botId, factoryBotId: input.factoryBotId, sourceEventId: input.sourceEventId, replacement: input.replacement, issueId: issue.id, agentId: target.agentId, deviceRepoId, title: issue.title, body: tiptapToText(issue.content), note: input.note, model: input.model, needsSpec: input.needsSpec, origin: input.origin ?? 'web', originRef: input.originRef ?? null, ...(input.modelDispatch ? { modelDispatch: input.modelDispatch } : {}), ...(input.agentProfile ? { agentProfile: input.agentProfile } : {}), ...(input.policyCeiling ? { policyCeiling: input.policyCeiling } : {}), ...(input.threadRunId ? { threadRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment } : {}), ...(input.pinnedEnvironmentId !== undefined ? { pinnedEnvironmentId: input.pinnedEnvironmentId } : {}), ...(input.forkParentRunId ? { forkParentRunId: input.forkParentRunId } : {}), ...(input.apiKeyId ? { apiKeyId: input.apiKeyId } : {}), ...(input.subscriptionBindingId ? { subscriptionBindingId: input.subscriptionBindingId } : {}), ...(input.followUpControl ? { followUpControl: input.followUpControl } : {}), ...(input.withoutBot ? { withoutBot: true } : {}), idempotencyKey: computerDispatchKey(toolCallId, input.suggestionId), execution, ...(allowLocalRecovery === true ? { allowLocalRecovery } : {}), ...(input.readOnly ? { readOnly: true } : {}) }))
+    if ('replayed' in result && result.replayed) return result
     queuedRunId = result.runId
-    await timedPhase('ensureThreadMachine', async () => (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, result.runId))
+    await timedPhase('ensureThreadMachine', async () => (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, result.runId,
+      undefined, undefined, false, input.command && input.replacement ? 'factoryPending' : undefined))
     const { start } = await import('workflow/api')
     const { threadMachineLifecycle } = await import('@/workflows/thread-machine/workflow')
     await timedPhase('startLifecycle', () => start(threadMachineLifecycle, [actor, result.runId]))
     queuedRunId = null
     return { ...result, botId: input.botId, task: issue.title, status: 'queued' as const }
   } catch (error) {
+    if (queuedRunId && input.command && error instanceof (await import('@/lib/cloud-computer/thread-machines')).FactoryHandoffClosed)
+      return { runId: queuedRunId, replayed: true as const }
     const { RunModelMissingError } = await import('@/lib/computer/run-model')
     // Nothing was queued: the run named no model, or the thread's own model and account no longer serve it.
     if (error instanceof RunModelMissingError) return { error: 'runModelMissing' as const, runId: error.runId, threadRunId: error.threadId }
-    if (error instanceof AgentProfileError || error instanceof AgentProfileAdmissionError) return asToolResult(() => Promise.reject(error))
+    if (error instanceof AgentProfileError || error instanceof AgentProfileAdmissionError || (!queuedRunId && input.replacement && error instanceof ActionFailureError)) return asToolResult(() => Promise.reject(error))
     const { FactoryError } = await import('@/lib/factory/contract')
     if (error instanceof FactoryError) return { error: error.code }
     const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
@@ -786,7 +767,9 @@ export async function dispatchComputerTask(userId: string, input: { sourceEventI
     }
     // A machine startup failure is not an Owner stop. Finalize only a still
     // unclaimed run, before cleanup can reconcile it as a cancelled task.
-    const forkBusy = input.forkParentRunId && error instanceof (await import('@/lib/cloud-computer/thread-machines')).TaskMachineOccupied
+    const occupied = (input.forkParentRunId || input.replacement) && error instanceof (await import('@/lib/cloud-computer/thread-machines')).TaskMachineOccupied
+    if (!queuedRunId && occupied && input.replacement) return { error: 'threadStopping' as const }
+    const forkBusy = input.forkParentRunId && occupied
     if (queuedRunId) {
       const failed = await (await import('@/lib/run-leases')).failUnclaimedCloudStart({ userId, workspaceId: target.workspaceId }, queuedRunId, error, input.forkParentRunId ? true : undefined)
       if (forkBusy) return { error: 'threadWorking' as const }

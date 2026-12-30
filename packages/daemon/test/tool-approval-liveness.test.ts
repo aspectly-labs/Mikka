@@ -9,7 +9,7 @@ import { afterEach, expect, it, vi } from "vitest"
 
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { HttpServerLink } from "../src/server-link-http"
 import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
 
@@ -25,7 +25,7 @@ afterEach(async () => {
 
 /** `answer` is the tool-approval route's reply to each check. */
 async function boot(answer: (body: { policyRevision: string }) => Response | Promise<Response>, prompt = "HANG") {
-  const server = new MemoryServer(DEVICE, { leaseMs: 90_000 })
+  const server = new MemoryServer(DEVICE)
   server.addRepo(DEVICE, { repoId: "repo", name: "sandbox", path: await makeRepo() })
   const checks: string[] = []
   const http = new HttpServerLink("http://server.test", (async (url: URL | string, init?: RequestInit) => {
@@ -119,7 +119,7 @@ it("drains a stop pushed during a pending read and revokes the running session w
   vi.spyOn(link, 'fetchCommands').mockImplementationOnce(async () => {
     reading.resolve()
     await release.promise
-    return []
+    return { commands: [] }
   })
   server.pushWork(DEVICE)
   await reading.promise

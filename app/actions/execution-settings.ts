@@ -18,9 +18,6 @@ async function context(workspaceId?: string) {
   const workspace = await loadWorkspaceContext(workspaceId, session.user);
   return { ownerId: session.user.id, workspaceId: workspace.workspace.id };
 }
-export async function listBotModels() {
-  return new ExecutionSettings(pool).botModels(await context());
-}
 /** The chat's bot (no bot named: the person's Coordinator, an ordinary bot row) and the scope its picker reads and saves in. */
 async function chatScope(chatBot: string | null, workspaceId?: string) {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -79,10 +76,6 @@ export async function setPreferredModelRoute(chatBot: string | null, modelKey: s
     const { botId, scope } = await chatScope(chatBot);
     return setPreferredRoute(pool, new ExecutionSettings(pool), scope, botId, modelKey, optionId);
   });
-}
-
-export async function refreshBotModels(connectionId: string, workspaceId?: string) {
-  return new ExecutionSettings(pool).refreshBotModels(await context(workspaceId), connectionId);
 }
 
 /**

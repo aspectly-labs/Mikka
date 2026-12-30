@@ -41,6 +41,7 @@ async function userToken(userId: string, headers?: Headers, minValidityMs?: numb
     ? await auth.api.listUserAccounts({ headers })
     : await (await auth.$context).internalAdapter.findAccounts(userId)
   const account = accounts.find(row => row.providerId === 'github' && row.userId === userId)
+  if (!account && headers && accounts.some(row => row.userId !== userId)) throw new GitHubAccessError('authRequired', 401)
   if (!account) throw new GitHubAccessError('githubNotConnected', 409)
   // The legacy library may rotate here. Reserve its full independent 10s
   // HTTP window and persistence, and never race/abandon an in-flight refresh.
@@ -265,9 +266,9 @@ export async function listRepositoriesForUser(userId: string) {
 }
 
 /** Live GitHub user/App repository intersection; no access is inferred from installation redirect parameters. */
-export async function listAuthorizedRepositories(headers: Headers) {
-  const { token: _token, ...result } = await authorizedRepositories(headers)
-  return result
+export async function listAuthorizedRepositories(viewerId: string, headers: Headers) {
+  const { githubAccountId, installations, repositories } = await repositoriesForUser(viewerId, headers)
+  return { githubAccountId, installations, repositories }
 }
 
 export async function readAuthorizedPullRequest(headers: Headers, url: string) {

@@ -188,7 +188,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       VALUES($1,$2,$3,$4,'user_message',$5,'{"taskDestination":{"kind":"cloud","provider":"cloudflare"}}',now()) ON CONFLICT (id) DO NOTHING`,
     [sourceEventId, ownerId, runtime.botId, issueId, 'fixture:' + sourceEventId])
     return (await queueCloudRun(pool, actor, { botId: runtime.botId, issueId, agentId: runtime.agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
-      title: 'Portable checkout fixture', body: '', model: creditsModel, credits: { model: creditsModel }, readOnly })).runId
+      title: 'Portable checkout fixture', body: '', model: creditsModel, readOnly })).runId
   }
   const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider, { socketId = randomUUID(), expectRestore = true } = {}) => {
     const dataDir = registrationDirs.get(services.guest(provider, machine.sandboxId))

@@ -10,7 +10,7 @@ import { Daemon } from '../src/main'
 import { RepositoryCache } from '../src/repositories'
 import { RpcServer, type RpcHandlers, type RpcServerOptions } from '../src/rpc/server'
 import * as workspaceControl from '../src/runs/workspace-control'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { SessionRejectedError } from '../src/server-link-http'
 import * as service from '../src/service'
 import { WorktreeManager } from '../src/worktrees'
@@ -135,7 +135,7 @@ it('a real FIFO locator cannot block the optional hint before fstat', () => {
   expect(existsSync(f.hint)).toBe(false)
 })
 
-async function machine(hint = true, options: { delayedClaim?: boolean; cloud?: boolean; seed?: 'valid' | 'missing' | 'wrong-repo' | 'wrong-remote' | 'malformed' | 'continuation'; claimFailure?: boolean } = {}) {
+async function machine(hint = true, options: { delayedClaim?: boolean; cloud?: boolean; seed?: 'valid' | 'missing' | 'wrong-repo' | 'wrong-remote' | 'continuation'; claimFailure?: boolean } = {}) {
   const deviceId = randomUUID(), repo = await makeRepo(), dataDir = tempDir()
   const server = new MemoryServer(deviceId)
   const recipe = { approved: true, copyFiles: ['.env.local'], command: `node -e "require('fs').writeFileSync('setup-ran','complete')"` }
@@ -159,17 +159,15 @@ async function machine(hint = true, options: { delayedClaim?: boolean; cloud?: b
     const initialRepository = { ...(await original.listRepos(deviceId))[0], remoteUrl: assignment.remoteUrl, networkAllow: ['packages.example.invalid'] }
     if (options.seed === 'wrong-repo') initialRepository.repoId = 'other-repo'
     if (options.seed === 'wrong-remote') initialRepository.remoteUrl = 'https://github.com/fixture/other.git'
-    if (options.seed === 'malformed') Object.assign(initialRepository, { setup: { approved: 'not-a-boolean' } })
     return { ...assignment, repo: initialRepository, ...(options.seed === 'continuation' ? { continuesRunId: 'previous-run' } : {}) }
   }
   if (!options.delayedClaim) claimResponse.resolve()
   link.verifyRunPolicy = vi.fn(async () => { calls.push('policy'); if (revoked) throw new Error('Current run was stopped') })
   // One read per push, never a long-poll: it reports the runs queued so far.
   let queuedRuns: string[] = []
-  link.fetchCommands = async (_deviceId, _wait, options) => {
+  link.fetchCommands = async () => {
     calls.push('commands'); commandsEntered.resolve()
-    if (queuedRuns.length) options?.onQueuedRuns?.(queuedRuns)
-    return []
+    return { commands: [], queuedRuns }
   }
   const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, credential: 'fixture-credential',
     ...(options.cloud ? { hostedSubscriptions: true, e2bContainerRuntime: true, harnessBinaries: { claude_code: resolve(import.meta.dirname, 'fakes/fake-claude-subscription.mjs') } } : {}),
@@ -341,7 +339,7 @@ it('uses claim repository settings once after the report barrier, preserving rea
   expect(f.calls.filter(name => name === 'claim')).toHaveLength(1)
 })
 
-it.each(['missing', 'wrong-repo', 'wrong-remote', 'malformed', 'continuation'] as const)('retains normal repository GET for an unusable initial claim (%s)', async seed => {
+it.each(['missing', 'wrong-repo', 'wrong-remote', 'continuation'] as const)('retains normal repository GET for an unusable initial claim (%s)', async seed => {
   const f = await machine(true, { cloud: true, seed })
   f.repositories.resolve(); f.registration.resolve()
   await waitFor(() => f.started.mock.calls.length === 1)

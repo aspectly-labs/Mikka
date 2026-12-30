@@ -69,13 +69,14 @@ async function fixture(options: { cloneFailure?: boolean; legacyCatalogue?: bool
       config.signal?.addEventListener('abort', () => { void stopGroup(child, 1000) }, { once: true })
       return child as ChildProcessWithoutNullStreams
     } })
+  let finalMailbox: StartOptions['mailbox']
   const nativeOptions = (value: StartOptions): StartOptions => ({ ...value, env: { ...value.env, HOME: home }, machineEnvironment: true })
   const prepare = vi.fn<NonNullable<SupervisorDeps['prepareSubscription']>>((claimed, input, signal) => {
     const value = nativeOptions(input)
     const prepared = prepareAgentStart(signal, control => adapter.startPrepared(value, { ...claimed.subscriptionBinding!,
       runId: claimed.runId, sessionId: randomUUID(), cwd: value.cwd, deviceId: claimed.deviceId,
       accountId: claimed.subscriptionContext!.accountId, revision: claimed.subscriptionContext!.revision, model: claimed.model!, policyHash: value.policyHash ?? null,
-    }, { ...control, finalOptions: control.finalOptions.then(nativeOptions) }, async () => { await Promise.all(children.map(child => stopGroup(child, 1000))) }),
+    }, { ...control, finalOptions: control.finalOptions.then(options => { finalMailbox = options.mailbox; return nativeOptions(options) }) }, async () => { await Promise.all(children.map(child => stopGroup(child, 1000))) }),
     runDiagnosticsEnabled(claimed.taskEnv, options.diagnostics === 'host') ? { runId: claimed.runId, harness: 'claude_code' } : undefined)
     void prepared.ready.then(() => parked.resolve(), () => undefined)
     return prepared
@@ -117,7 +118,7 @@ async function fixture(options: { cloneFailure?: boolean; legacyCatalogue?: bool
   }
   const supervisor = new RunSupervisor(deps)
   cleanups.push(async () => { cloneRelease.resolve(); await supervisor.stop(); await supervisor.idle(); await Promise.all(children.map(child => stopGroup(child, 1000))) })
-  return { supervisor, deps, assignment, worktrees, cloneEntered, cloneRelease, parked, user, agentStarted, children, events, records, prepare, ordinary, methods, mailboxEntered, mailboxAborted, mikkaCatalogue, mikkaTool }
+  return { supervisor, deps, assignment, get finalMailbox() { return finalMailbox }, worktrees, cloneEntered, cloneRelease, parked, user, agentStarted, children, events, records, prepare, ordinary, methods, mailboxEntered, mailboxAborted, mikkaCatalogue, mikkaTool }
 }
 
 it.each(['ordinary', 'task', 'host'] as const)('emits the earlier task-owned clock only on the existing opted-in stage (%s)', async diagnostics => {
@@ -152,6 +153,8 @@ it('overlaps the actual native initialize with clone, then joins checkout and pa
   f.cloneRelease.resolve(); await f.user.promise
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(1)
   expect(f.prepare).toHaveBeenCalledOnce(); expect(f.ordinary).not.toHaveBeenCalled()
+  expect(f.finalMailbox).toBeDefined()
+  expect(f.finalMailbox).toBe(f.prepare.mock.calls[0][1].mailbox)
   await f.supervisor.stop(); await f.supervisor.idle()
 })
 
@@ -174,12 +177,14 @@ it('starts a fresh hosted Claude Plan without a prewarmed execution process', as
 
 it('keeps checkout tools available throughout gateway prewarm and binds them to the final Git worktree', async () => {
   const f = await fixture({ checkoutTools: true })
+  f.assignment.repositorySkills = ['tdd']
   f.supervisor.start(f.assignment)
   await f.cloneEntered.promise; await f.parked.promise
-  expect(await f.mikkaCatalogue.promise).toEqual(expect.arrayContaining(['submit', 'switch_repository']))
+  expect(await f.mikkaCatalogue.promise).toEqual(expect.arrayContaining(['submit', 'switch_repository', 'load_skill', 'submit_capture']))
   expect(existsSync(f.worktrees.pathFor(f.assignment.runId))).toBe(false)
   f.cloneRelease.resolve()
-  await f.user.promise
+  await Promise.race([f.user.promise, f.supervisor.idle()])
+  expect(f.supervisor.get(f.assignment.runId).error).toBeNull()
   expect(await f.mikkaTool.promise).toMatchObject({
     result: { content: [{ type: 'text', text: expect.stringContaining('Repository selection recorded') }] },
   })

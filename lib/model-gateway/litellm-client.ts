@@ -7,12 +7,14 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { wrapLanguageModel, type LanguageModel } from 'ai'
 import { setTimeout } from 'node:timers/promises'
 import { gatewayLiteLlm, managedLiteLlmModel } from './config'
-import { modelKeyOf, PRO_MODELS } from '../model-capabilities'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
 import { toMicros } from './usage'
+import { applyServiceTier } from './upstream'
+import type { ModelSpeedMode } from '../model-routing'
 import { parseCustomHeaders } from '../model-api-key-providers'
+import { UnsentModelRoleError } from '../abuse/policy'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type ModelCallOptions = Parameters<Model['doStream']>[0]
@@ -28,16 +30,18 @@ type Credential = {
   customHeaders?: Record<string, string>
 }
 
-function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string) {
+function managedMessagesModel(config: ReturnType<typeof connection>, modelId: string, callId?: string, serviceTier?: ModelSpeedMode) {
   const baseURL = config.baseURL + '/mikka/managed-search/haiku'
   return createGateway({ baseURL, apiKey: config.apiKey, async fetch(_input, init) {
     const stream = new Headers(init?.headers).get('ai-language-model-streaming') === 'true'
     const path = stream ? '/stream/language-model' : '/generate/language-model'
     const headers = new Headers({ 'authorization': 'Bearer ' + config.apiKey, 'content-type': 'application/json' })
+    headers.set('x-pass-ai-language-model-id', modelId)
     if (callId) headers.set('x-litellm-call-id', callId)
     const body = JSON.parse(String(init?.body))
     delete body.headers
     delete body.providerOptions
+    if (serviceTier === 'fast') body.providerOptions = { anthropic: { speed: 'fast' } }
     const response = await fetch(baseURL + path, {
       method: 'POST', signal: init?.signal, headers, redirect: 'error',
       body: JSON.stringify({ custom_body: body, ...(stream && { stream }) }),
@@ -81,7 +85,7 @@ async function gatewayGenerationCost(config: ReturnType<typeof connection>, mode
   return null
 }
 
-function managedHaikuStream(result: ModelStreamResult, lookupCost: (id: string | undefined, signal: AbortSignal) => Promise<number | null>) {
+function managedMessagesStream(result: ModelStreamResult, lookupCost: (id: string | undefined, signal: AbortSignal) => Promise<number | null>) {
   const reader = result.stream.getReader()
   const cancellation = new AbortController()
   let generationId: string | undefined
@@ -182,10 +186,25 @@ function providerFields(credential: Credential) {
   }
 }
 
-export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
+/** Add the selector after SDK request recording. Even an old converter receives
+ * an unassigned model, never a newly rebound bare alias. */
+export async function postLiteLLM(input: RequestInfo | URL, init: RequestInit, payload: Record<string, unknown>, roleSelector?: string) {
+  const headers = new Headers(init.headers)
+  if (roleSelector) headers.set('accept', 'application/vnd.mikka.role+json')
+  const body = JSON.stringify(roleSelector ? { ...payload, model: roleSelector } : payload)
+  const response = await fetch(input, { ...init, headers, body, redirect: 'error' })
+  if (roleSelector && response.status === 412 && response.headers.get('x-mikka-role-unsent') === '1')
+    throw new UnsentModelRoleError('usage_cost_unavailable')
+  return response
+}
+
+export function createLiteLLMModel(modelId: string, options: {
+  user?: string; credential?: Credential; callId?: string; creditVendor?: string; roleSelector?: string
+  serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
+} = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
   const config = connection()
-  if (options.pro && (options.credential ? options.credential.provider !== 'openai' : !PRO_MODELS.has(modelKeyOf(modelId, 'mikka')))) throw new Error('model_pro_unavailable')
+  if (options.pro && options.credential && options.credential.provider !== 'openai') throw new Error('model_pro_unavailable')
   if (options.cyberAccessProgram && options.credential?.provider !== 'openai') throw new Error('model_daybreak_unavailable')
   const transport: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers)
@@ -208,17 +227,18 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       headers.set('x-litellm-api-key', 'Bearer ' + config.apiKey)
       payload.store = false
     }
+    applyServiceTier(payload, headers, options.credential?.provider ?? options.creditVendor, options.serviceTier)
     delete payload.access_programs
     if (options.pro) {
       payload.reasoning = { mode: 'pro' }
       delete payload.service_tier
-    }
+    } else delete payload.reasoning?.mode
     if (options.cyberAccessProgram) {
       payload.access_programs = { cyber: options.cyberAccessProgram }
     }
-    const body = JSON.stringify({ ...payload, ...(options.user && { user: options.user }), ...fields })
+    const body = { ...payload, ...(options.user && { user: options.user }), ...fields }
     // Add the person's key beyond the SDK's request-body recording boundary.
-    return fetch(input, { ...init, headers, body, redirect: 'error' })
+    return postLiteLLM(input, { ...init, headers }, body, options.roleSelector)
   }
   const target = options.credential ? modelId : managedLiteLlmModel(modelId)
   const responsesModel = (route = target) => createOpenAI({ ...config, fetch: transport }).responses(route)
@@ -233,7 +253,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
     if (!backend) return
     const managed = options.credential ? undefined : managedSearchRoute(modelId)
     if (managed?.backend === 'openai' && backend === 'openai') return responsesModel(managed.alias)
-    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedHaikuModel(config, modelId, options.callId)
+    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedMessagesModel(config, modelId, options.callId, options.serviceTier)
     if (backend === 'openai' && options.credential?.provider === 'openai' && options.credential.nativeResponses)
       return responsesByDefault ? undefined : responsesModel()
     if (backend === 'anthropic' && options.credential?.provider === 'anthropic' && options.credential.nativeMessages)
@@ -258,7 +278,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       async wrapStream({ doStream, params }) {
         const selected = searchModel(params)
         const result = await (selected ? selected.doStream(params) : doStream())
-        if (selected?.provider === 'gateway') return managedHaikuStream(result, (generationId, signal) =>
+        if (selected?.provider === 'gateway') return managedMessagesStream(result, (generationId, signal) =>
           gatewayGenerationCost(config, modelId, generationId, params.abortSignal ? AbortSignal.any([signal, params.abortSignal]) : signal))
         const { liteLLM } = receipt(result.response?.headers)
         let streamCost: number | null = null

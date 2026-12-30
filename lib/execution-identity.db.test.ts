@@ -1,14 +1,20 @@
 import { observePoolCommits } from './db/commit-effects'
-import { seedBoundBot } from '../tests/support/workspace-admin-db'
+import { seedBoundBot, seedIssue, seedPersonalWorkspace } from '../tests/support/workspace-admin-db'
+import { ALLOWED_MODEL, seedAllowedModel } from '../tests/support/allowed-model'
+import { measured } from '../tests/helpers/read-metrics'
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
-import { Pool } from 'pg'
+import { Pool, type PoolClient, type TransactionStatus } from 'pg'
 import { orderMigrations } from '../scripts/migration-order.mjs'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../tests/support/drop-test-database'
 import { freezeWorkerDefinition } from './agent-kit/worker'
+import { DEFAULT_AGENT_DEFINITION } from './agent-kit/builtin'
+import { makeSnapshot } from './agent-kit/definition'
+import { personalWorkerMailboxScopeMatches } from './personal-mailbox-capability'
+import { overrideDeploymentSwitch } from './deployment-switches'
 import { freezeExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import { createExecutionClaim } from '../tests/helpers/factory-execution-claim'
 import { sealSecret } from './secrets/crypto'
@@ -32,7 +38,9 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
     const directory = new URL('../drizzle/', import.meta.url)
     for (const migration of orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql')))) await pool.query(await readFile(new URL(migration, directory), 'utf8'))
     await pool.query(await readFile(new URL('20261103220200_execution_identity_provenance.sql', directory), 'utf8'))
-    mock.module('@/lib/server-runtime/server', { namedExports: { after() {} } })
+    let writer: PoolClient | undefined
+    const responseStatuses: TransactionStatus[] = []
+    mock.module('@/lib/server-runtime/server', { namedExports: { after() { responseStatuses.push(writer?.getTransactionStatus() ?? null) } } })
     const { issueRunToken, verifyRunToken } = await import('./mcp/worker')
     const { validateRunApiKey } = await import('./model-api-keys')
     const { authorizeRunApp } = await import('./run-app-mcp')
@@ -117,9 +125,58 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
       assert.equal(await readArtifact(other, result.artifactId), null)
       await assert.rejects(() => submitArtifact({ userId: other, runId, issueId: issue, authorName: 'Codex' }, { title: 'Wrong owner', kind: 'markdown', content: 'Synthetic' }), ExecutionIdentityError)
     })
-    await t.test('cloud quota continuation freezes parent placement, then rebinds to a new child with the same principal', async t => {
+    await t.test('local dispatch freezes the task subscription and principal with or without mailbox access', async t => {
+      const { queueRun } = await import('./agent-runs')
+      const { SubscriptionRepository } = await import('./subscription-repository')
+      const subscriptions = new SubscriptionRepository(pool)
+      const { connectionId } = await seedAllowedModel(pool, requester, { workspaceId: workspace, deviceIds: [device] })
+      const binding = await subscriptions.bind(requester, workspace, agent, connectionId, 1, 'codex_cli', ALLOWED_MODEL)
+      // A newer binding for the same Agent must not override the task's workspace.
+      const personal = await seedAllowedModel(pool, requester, { workspaceId: await seedPersonalWorkspace(pool, requester) })
+      await subscriptions.bind(requester, personal.workspaceId, agent, personal.connectionId, 1, 'codex_cli', ALLOWED_MODEL)
+      const unowned = await seedBoundBot(pool, workspace, other)
+      const snapshot = makeSnapshot(randomUUID(), 1, { ...DEFAULT_AGENT_DEFINITION, tools: ['mailbox_inbox'] }, 'HOST', { harness: 'ai_sdk', model: 'synthetic' })
+      const execution = { id: randomUUID(), status: 'running' as const, snapshot }
+      overrideDeploymentSwitch('byos', true)
+      t.after(() => overrideDeploymentSwitch('byos', undefined))
+      t.after(() => overrideDeploymentSwitch('personalMailbox', undefined))
+      for (const [botId, enabled] of [[bot, true], [null, true], [bot, false]] as const) {
+        overrideDeploymentSwitch('personalMailbox', enabled)
+        const issueId = await seedIssue(pool, requester, workspace, { registered: true })
+        const input = { issueId, agentId: agent, repo: 'https://github.com/example/fixture.git', model: ALLOWED_MODEL }
+        if (botId) {
+          await assert.rejects(measured(() => queueRun(requester, input, unowned, execution),
+            sql => assert.doesNotMatch(sql, /\binsert\s+into\s+"?agent_runs\b/i)), { code: 'botNotFound' })
+          assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 0)
+        }
+        let workspaceReads = 0
+        const { value: queued } = await measured(() => queueRun(requester, input, botId, execution), sql => {
+          if (/^\s*select\s+"workspaceId"\s+from\s+"?bots"?\s/i.test(sql) && !/for\s+share/i.test(sql)) workspaceReads++
+        })
+        const { rows: [run] } = await pool.query('SELECT * FROM agent_runs WHERE id=$1', [queued.runId])
+        assert.partialDeepStrictEqual(run, {
+          userId: requester, workspaceId: workspace, botId, issueId, agentId: agent, deviceId: device, status: 'queued',
+          agentDefinition: {
+            harness: 'codex', model: ALLOWED_MODEL, modelSource: 'subscription', parent: { executionId: execution.id },
+            subscription: { bindingId: binding, modelId: ALLOWED_MODEL, route: 'codex_cli' },
+            repositoryAdmission: { userId: requester, deviceId: device, remoteUrl: input.repo },
+            executionIdentity: { requester, executionPrincipal: requester, outputOwner: requester, workspaceId: workspace, botId, botOwner: botId ? requester : null,
+              billingAccount: { model: { kind: 'subscription', ownerId: requester, resourceId: binding } } },
+          },
+        })
+        if (enabled) {
+          assert.equal(personalWorkerMailboxScopeMatches('codex', run.agentDefinition, { botId, workspaceId: workspace }), true)
+          assert.deepEqual(run.agentDefinition.mailbox.tools, ['mailbox_inbox'])
+        } else {
+          assert.equal(run.agentDefinition.mailbox, undefined)
+          assert.equal(workspaceReads, 1, 'only the ownership check reads the Bot workspace before admission')
+        }
+      }
+    })
+    await t.test('cloud dispatch and quota continuation retain the authorized principal', async t => {
       const { queueCloudRun } = await import('./computer/queue-run')
-      const { queueCloudQuotaContinuation } = await import('./run-quota')
+      const { resumeQuotaPausedRunOnApiKey } = await import('./run-quota')
+      t.mock.module('workflow/api', { namedExports: { start: async () => ({ runId: 'synthetic-workflow' }) } })
       const { claimCloudRun } = await import('./computer/claim')
       const { revalidateExecutionIdentity } = await import('./execution-identity')
       const { fakeThreadMachines } = await import('../tests/support/thread-machine-fake')
@@ -222,20 +279,28 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
         assert.equal(scheduled.agentDefinition.subscription?.bindingId, binding)
         assert.equal(scheduled.agentDefinition.apiKey, undefined, 'the quota source starts on its subscribed model, before any API-key continuation')
         const originalChild = await machines.start(actor, source.runId)
-        await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
+        await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"stopReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
         const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
         assert.equal(original.agentDefinition.executionIdentity.resourceBindings[0].id, originalChild.deviceId)
-        const nextId = await queueCloudQuotaContinuation(original, { workspaceId: workspace, botId: bot }, { keyId: ownKey, model: 'gpt-5' })
-        const queued = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [nextId])).rows[0]
+        const resume = () => resumeQuotaPausedRunOnApiKey(requester, source.runId)
+        // The key's catalogue refresh listed a new model. It remains disabled until the owner enables it.
+        await assert.rejects(resume(), { code: 'apiKeyNotFound' })
+        await (await import('./enabled-models')).changeEnabledModels(pool, { ownerId: requester, workspaceId: workspace }, ownKey,
+          { kind: 'model', modelId: original.agentDefinition.model, enabled: true })
+        // An ended old sandbox makes the existing provider path create the next child.
+        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now() WHERE "runId"=$1`, [source.runId])
+        let queued: typeof original
+        machines.beforeNextCreate(async () => {
+          queued = (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [source.runId])).rows[0]
+          await revalidateExecutionIdentity(pool, queued, pool)
+        })
+        const { runId: nextId } = await resume()
+        assert.equal(queued.id, nextId)
         assert.equal(queued.deviceId, cloudDevice)
         assert.equal(queued.agentDefinition.executionIdentity.resourceBindings[0].id, cloudDevice)
         assert.equal(queued.agentDefinition.repositoryAdmission.deviceId, cloudDevice)
         assert.equal(queued.agentDefinition.executionIdentity.billingAccount.model.resourceId, ownKey)
-        await revalidateExecutionIdentity(pool, queued, pool)
-        // An ended old sandbox makes the existing provider path create the next child.
-        await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [source.runId])
-        await pool.query('UPDATE thread_machines SET state=\'ended\',"endedAt"=now() WHERE "runId"=$1', [source.runId])
-        const nextChild = await machines.start(actor, nextId)
+        const nextChild = (await pool.query('SELECT "deviceId" FROM thread_machines WHERE "runId"=$1', [nextId])).rows[0]
         assert.notEqual(nextChild.deviceId, originalChild.deviceId)
         const moved = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [nextId])).rows[0]
         assert.equal(moved.agentDefinition.executionIdentity.resourceBindings[0].id, nextChild.deviceId)
@@ -244,6 +309,100 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
         await revalidateExecutionIdentity(pool, moved, pool)
         await validateRunApiKey(pool, nextId, ownKey)
         assert.ok(await claimCloudRun(pool, actor, nextId, nextChild.deviceId, new Date(lease()), null, undefined, undefined, false))
+        await t.test('cloud queue commits the chosen worker, parent and mailbox scope only for authorized checkouts', async t => {
+          const { saveWorkspaceRepositoryPolicy } = await import('./project-resources/store')
+          const gitlab = randomUUID(), desktop = randomUUID(), repositoryKey = 'v2/gitlab.com/example/review'
+          await pool.query(`INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch")
+            VALUES($1,$2,$3,$4,'https://gitlab.com/example/review.git','trunk'),($5,$2,$3,'/workspace',NULL,'main')`,
+          [gitlab, requester, cloudDevice, repositoryKey, desktop])
+          await pool.query('UPDATE bot_cloud_runtimes SET "repoId"=$2 WHERE "agentId"=$1', [cloudAgent, desktop])
+          const { rows: [{ environmentId }] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [bot])
+          const snapshot = makeSnapshot(randomUUID(), 2, { ...DEFAULT_AGENT_DEFINITION, tools: ['mailbox_inbox'] }, 'HOST', { harness: 'ai_sdk', model: 'synthetic' })
+          const execution = { id: randomUUID(), status: 'running' as const, snapshot }
+          const input = { botId: bot, agentId: cloudAgent, title: 'Review', body: '', model: 'gpt-5' }
+          let checkouts = 0
+          const acquired = (client: PoolClient) => { writer = client; checkouts++ }
+          pool.on('acquire', acquired)
+          overrideDeploymentSwitch('personalMailbox', true)
+          t.after(() => {
+            pool.off('acquire', acquired)
+            overrideDeploymentSwitch('personalMailbox', undefined)
+            overrideDeploymentSwitch('agentKit', undefined)
+          })
+          const checkQueue = async (deviceRepoId: string, key: string | null, baseBranch: string, policyRevision: number) => {
+            const issueId = await seedIssue(pool, requester, workspace)
+            // The payload's workspace cannot select the mailbox namespace.
+            const request = { ...input, issueId, deviceRepoId, execution, subscriptionBindingId: binding, idempotencyKey: randomUUID(), workspaceId: randomUUID() }
+            const before = responseStatuses.length
+            const queued = await queueCloudRun(pool, actor, request)
+            assert.equal(pool.idleCount, pool.totalCount)
+            assert.ok(responseStatuses.length > before, 'the successful dispatch schedules response work')
+            assert.ok(responseStatuses.slice(before).every(status => status === 'I'), 'response work waits for COMMIT')
+            const { rows: [run] } = await pool.query(`SELECT r.*, t.environment_id, m.state, m."snapshotId", m."issueId" AS "machineIssue",
+                p."runId" AS publication, r.xmin=t.xmin AND r.xmin=b.xmin AND r.xmin=m.xmin AS atomic
+              FROM agent_runs r JOIN threads t ON t.id=r.thread_id AND t.kind='work' AND t.issue_id=r."issueId"
+                AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.bot_id=r."botId"
+              JOIN computer_run_bindings b ON b."runId"=r.id AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId" AND b."botId"=r."botId"
+              JOIN thread_machines m ON m."runId"=r.id AND m."workspaceId"=r."workspaceId" AND m."ownerId"=r."userId" AND m."botId"=r."botId"
+              LEFT JOIN run_publications p ON p."runId"=r.id WHERE r.id=$1`, [queued.runId])
+            assert.partialDeepStrictEqual(run, {
+              id: queued.runId, workspaceId: workspace, userId: requester, botId: bot, issueId, agentId: cloudAgent, deviceId: cloudDevice,
+              deviceRepoId, baseBranch, status: 'queued', kind: 'implement', origin: 'web', originRef: null, promptTaskStart: 0,
+              environment_id: environmentId, state: 'starting', snapshotId: 'pending', machineIssue: null, publication: null, atomic: true,
+              agentDefinition: {
+                harness: 'codex', model: 'gpt-5', cliModelSelection: 'explicit', modelSource: 'subscription',
+                subscription: { bindingId: binding, modelId: 'gpt-5', route: 'codex_cli' },
+                parent: { executionId: execution.id, revisionId: snapshot.revisionId, revision: 2, definitionDigest: snapshot.definitionDigest },
+                projectExecution: { version: 1, workspaceId: workspace, projectId: null, projectRevision: null, policyRevision,
+                  repositoryKey: key, baseBranch, environment: { id: environmentId } },
+                executionIdentity: { requester, workspaceId: workspace, botId: bot, botOwner: requester,
+                  billingAccount: { model: { kind: 'subscription', ownerId: requester, resourceId: binding } } },
+              },
+            })
+            assert.equal(run.agentDefinition.repositoryAdmission, undefined)
+            assert.equal(personalWorkerMailboxScopeMatches('codex', run.agentDefinition, { botId: bot, workspaceId: workspace }), true)
+            assert.deepEqual(run.agentDefinition.mailbox.tools, ['mailbox_inbox'])
+            return { request, queued, threadId: run.thread_id }
+          }
+
+          const { request, queued: first, threadId } = await checkQueue(gitlab, repositoryKey, 'trunk', 0)
+          const committed = responseStatuses.length
+          assert.deepEqual(await queueCloudRun(pool, actor, request), first)
+          await assert.rejects(queueCloudRun(pool, actor, { ...request, execution: { ...execution, id: randomUUID() } }),
+            { status: 409, message: 'Task request changed' })
+          assert.equal(writer?.getTransactionStatus(), 'I')
+          assert.equal(pool.idleCount, pool.totalCount)
+          await assert.rejects(queueCloudRun(pool, actor, { ...request, idempotencyKey: randomUUID(), model: 'example-model' }),
+            { status: 409, message: 'Bot subscription unavailable' })
+          assert.equal(responseStatuses.length, committed)
+
+          await pool.query(`UPDATE mikka_workspace_members SET role='admin' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, other])
+          await saveWorkspaceRepositoryPolicy(other, { workspaceId: workspace, revision: 0, mode: 'restricted', repositoryKeys: [] })
+          const reads = checkouts
+          await assert.rejects(queueCloudRun(pool, actor, { ...request, idempotencyKey: randomUUID() }), { code: 'projectRepositoryDenied' })
+          assert.equal(checkouts, reads + 1, 'policy denial permits only the scoped checkout preflight')
+          assert.equal(responseStatuses.length, committed)
+          const { rows } = await pool.query(`SELECT r.id, t.id AS thread, r."agentDefinition"->'parent'->>'executionId' AS parent
+            FROM threads t FULL JOIN agent_runs r ON r.thread_id=t.id
+            WHERE t.issue_id=$1 OR r."issueId"=$1`, [request.issueId])
+          assert.deepEqual(rows, [{ id: first.runId, thread: threadId, parent: execution.id }])
+          await checkQueue(desktop, null, 'main', 1)
+
+          overrideDeploymentSwitch('agentKit', false)
+          const { RunModelMissingError } = await import('./computer/run-model')
+          const beforeInvalid = checkouts
+          for (const model of ['auto', '', undefined]) {
+            await assert.rejects(queueCloudRun(pool, actor, { ...request, model: model as string, threadRunId: first.runId }),
+              error => error instanceof RunModelMissingError && error.threadId === first.runId && Boolean(error.runId))
+          }
+          assert.equal(checkouts, beforeInvalid, 'missing cloud models fail before any database checkout or replay')
+          const bare = await queueCloudRun(pool, actor, { ...input, issueId: await seedIssue(pool, requester, workspace), deviceRepoId: desktop })
+          const { rows: [unversioned] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [bare.runId])
+          assert.partialDeepStrictEqual(unversioned.agentDefinition, {
+            parent: null, harness: 'codex', cliModelSelection: 'explicit', model: 'gpt-5', modelSource: 'subscription',
+            subscription: { bindingId: binding, modelId: 'gpt-5', route: 'codex_cli' },
+          })
+        })
       } finally { machines.restore() }
     })
     await t.test('preexisting runs keep the legacy own-resource path without fabricated history', async () => {

@@ -40,7 +40,7 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
   t.mock.module(new URL('../lib/subscription-runtime.ts', import.meta.url).href, { namedExports: {
     ...runtime,
     subscriptionRuntime: () => ({
-      member: runtime.authorizeSubscriptionWorkspace, workspace: runtime.authorizeSubscriptionWorkspace,
+      workspace: runtime.authorizeSubscriptionWorkspace,
       allowance: async (_owner: string, connection: string) => {
         allowanceCalls++
         await pool.query('UPDATE byos_connections SET quota=jsonb_set(quota,\'{observedAt}\',to_jsonb($2::text)) WHERE id=$1', [connection, new Date().toISOString()])

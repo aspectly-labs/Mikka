@@ -1,29 +1,29 @@
 import { getTranslations } from '@/lib/intl/i18n-server'
-import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
-import { getApiSession } from '@/lib/api-auth'
 import { actAs } from '@/lib/acting-user'
 import { listTeamMembers } from '@/app/actions/teams'
-import { WorkspaceError } from '@/lib/workspace-access'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { WorkspaceError } from '@/lib/workspace-error'
+import { defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { teamAuthRequired, teamWorkspaceDenied } from '../../request'
 
-export const GET = defineRoute<'public', 'none', { teamId: string }>(
+export const GET = defineRoute<'session', 'pat-scoped', { teamId: string }>(
   {
     route: '/api/teams/[teamId]/members',
-    auth: 'public',
+    auth: 'session',
     origin: 'any',
-    workspace: 'none',
+    workspace: 'pat-scoped',
+    onAuthFailure: teamAuthRequired,
+    onWorkspaceError: teamWorkspaceDenied,
   },
-  async ({ request, params: { teamId } }) => {
-    const i18nText = await getTranslations();
-    const headers = { 'Cache-Control': 'private, no-store' }
-    const session = await getApiSession({ headers: request.headers })
-    if (!session?.user) return RouteResponse.json({ error: i18nText("Errors.authRequired") }, { status: 401, headers })
-    if (!z.uuid().safeParse(teamId).success) return RouteResponse.json({ error: i18nText("FeatureCopy.c_424dce2c") }, { status: 400, headers })
+  async ({ request, user, tokenWorkspaceId, params: { teamId } }) => {
+    const i18nText = await getTranslations()
+    if (!z.uuid().safeParse(teamId).success) return routeJson({ error: i18nText('FeatureCopy.c_424dce2c') }, 400)
     try {
-      return RouteResponse.json(await actAs(session.user.id, () => listTeamMembers(teamId, session.tokenWorkspaceId, new URL(request.url).searchParams.get('include') === 'task-count')), { headers })
+      const includeTaskCount = new URL(request.url).searchParams.get('include') === 'task-count'
+      return routeJson(await actAs(user, () => listTeamMembers(teamId, tokenWorkspaceId, includeTaskCount)))
     } catch (error) {
-      return RouteResponse.json({ error: error instanceof WorkspaceError ? (i18nText.has(`Errors.${error.code}` as never) ? i18nText(`Errors.${error.code}` as never) : error.message) : i18nText("FeatureCopy.c_411f8090") }, { status: error instanceof WorkspaceError ? 403 : 500, headers })
+      if (error instanceof WorkspaceError) throw error
+      return routeJson({ error: i18nText('FeatureCopy.c_411f8090') }, 500)
     }
   },
 )

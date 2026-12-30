@@ -13,6 +13,7 @@ import test from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 import { templateModelsFixture } from './support/template-models'
+import { cleanGitHubThreadDispatch } from './support/local-run-fixture'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { threadPromptView } from '../lib/thread-prompt'
 
@@ -46,20 +47,8 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     github.restore()
     restoreModels.restore()
     await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM thread_machines WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM cloud_machines WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM github_repository_installations WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM account WHERE "userId" = ANY($1)', [users])
+    await cleanGitHubThreadDispatch(pool, users)
     await builtinGateway()?.stop()
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
@@ -351,10 +340,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     await runAt(c, 'cloud')
     // With no named selection, route to this same authorized Bot. A refused
     // start has a failed infrastructure receipt, never an active worker.
-    const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
-    const provision = botRuntimeProvisioner.provision
-    botRuntimeProvisioner.provision = async () => { throw new Error('E2B refused') }
-    const unnamed = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
+    const unnamed = await dispatch(c.id, c.issueId) as unknown as NoMachine
     assert.equal(unnamed.error, 'machineUnavailable')
     const ended = async () => (await pool.query(`SELECT r."botId",r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
     const failure = { botId, status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }

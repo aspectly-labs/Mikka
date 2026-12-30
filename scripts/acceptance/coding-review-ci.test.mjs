@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { buildTimeJobs, subscriptionJobs } from './release-jobs.fixture.mjs'
 import { attestCodingWorkspace, readWorkspaceReviewOptions } from './coding-review-ci.mjs'
 
 const app = 'a'.repeat(40), source = 'b'.repeat(40), worker = 'c'.repeat(40), token = 'synthetic-private-github-token'
@@ -12,33 +13,20 @@ const env = () => ({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo, GITHUB_REP
   WORKSPACE_REVIEW_RELEASE_RUN_ID: '123', WORKSPACE_REVIEW_RELEASE_RUN_ATTEMPT: '2', ACCEPTANCE_MODE: 'workspace-review',
   TASK_SECRETS_MODEL_CASE: 'all', PRODUCTION_CANARY: 'false', FACTORY_ACCEPTANCE_REQUESTED: 'false', TASK_SECRETS_WINDOW: '' })
 
-function fixture({ buildTime = false } = {}) {
+function fixture() {
   const now = Date.now(), workflow = { id: 456, name: 'E2B additive runtime release', path: '.github/workflows/e2b-official-runtime.yml', state: 'active' }
   const run = { id: 123, run_attempt: 2, workflow_id: 456, name: workflow.name, path: workflow.path, head_sha: source, head_branch: 'main',
     event: 'push', status: 'completed', conclusion: 'success', run_started_at: new Date(now - 60000).toISOString(),
     repository: { id: 1427517699, full_name: repo, owner: { id: 183887963 } },
     head_repository: { id: 1427517699, full_name: repo, owner: { id: 183887963 } } }
-  const names = buildTime ? ['test', 'check', 'web-ready', 'release / recheck', 'release / validate / build',
-    'release / await-web', 'release / templates', 'release / cleanup', 'release / remember-failure']
-    : ['test', 'check', 'validate / build', 'await-web', 'subscriptions', 'publish / deploy', 'cleanup']
-  const jobs = { total_count: names.length, jobs: names.map((name, index) => ({ id: index + 1, name, run_id: 123, run_attempt: 2,
-    head_sha: source, status: 'completed', conclusion: name === 'release / remember-failure' ? 'skipped' : 'success',
-    ...(name === 'release / templates' ? { steps: [
-      { number: 11, name: 'Make only fully accepted candidates public', status: 'completed', conclusion: 'success' },
-      { number: 12, name: 'Preserve the complete public release report', status: 'completed', conclusion: 'success' },
-    ] } : {}) })) }
+  const jobs = buildTimeJobs(run)
   const artifact = { id: 321, name: 'e2b-release-evidence-123-2', expired: false, size_in_bytes: 1000, digest: 'sha256:' + 'd'.repeat(64),
     created_at: new Date(now - 10000).toISOString(), expires_at: new Date(now + 3600000).toISOString(),
     url: `${api}/actions/artifacts/321`, archive_download_url: `${api}/actions/artifacts/321/zip`,
     workflow_run: { id: 123, repository_id: 1427517699, head_repository_id: 1427517699, head_branch: 'main', head_sha: source } }
   const report = { sourceCommit: source, workerSha: worker,
     templates: Object.fromEntries(['desktop', 'claude', 'codex'].map(kind => [kind, { name: `mikka-${source.slice(0, 12)}-123-2-${kind}`,
-      baseTemplate: kind, templateId: `released-${kind}`, buildId: `build-${kind}`, preinstalled: true, public: true, buildStatus: 'ready' }])),
-    subscriptionAcceptance: Object.fromEntries([['claude', 'claude_code', 'claude-haiku-5-5'], ['codex', 'codex', 'gpt-6-luna']].map(([kind, harness, model]) => [kind, {
-      status: 'passed', sourceCommit: source, workerSha: worker, templateId: `released-${kind}`, harness, model,
-      credentialRoute: 'subscription', replyVerified: true, replyVerifiedAfterTool: true,
-    }])) }
-  if (buildTime) delete report.subscriptionAcceptance
+      baseTemplate: kind, templateId: `released-${kind}`, buildId: `build-${kind}`, preinstalled: true, public: true, buildStatus: 'ready' }])) }
   const calls = []; let attestations = 0, reads = 0
   const path = `/compare/${source}...${app}`
   const data = { workflow, run, jobs, artifact, report, mutateFinalRun: false,
@@ -94,18 +82,23 @@ test('manual application and exact published worker release are independently bo
 })
 
 test('a later main workflow can publish the explicitly pinned older served worker source', async () => {
-  for (const buildTime of [false, true]) {
-    const f = laterWorkflow(buildTime), workflowSource = 'd'.repeat(40)
-    const proof = await attestCodingWorkspace(env(), f.dependencies)
-    assert.equal(proof.upstream.sourceCommit, workflowSource)
-    assert.equal(proof.workerSourceCommit, source)
-    assert.equal(proof.sourceCommit, app)
-    assert.equal(f.attestations(), 2)
-  }
+  const f = laterWorkflow(), workflowSource = 'd'.repeat(40)
+  const proof = await attestCodingWorkspace(env(), f.dependencies)
+  assert.equal(proof.upstream.sourceCommit, workflowSource)
+  assert.equal(proof.workerSourceCommit, source)
+  assert.equal(proof.sourceCommit, app)
+  assert.equal(f.attestations(), 2)
 })
 
-function laterWorkflow(buildTime = true) {
-  const f = fixture({ buildTime }), workflowSource = 'd'.repeat(40)
+test('a retired publication is refused before reading any artifact', async () => {
+  const f = laterWorkflow()
+  f.data.jobs = subscriptionJobs(f.data.run)
+  await assert.rejects(attestCodingWorkspace(env(), f.dependencies), /workspace_review_guard_refused/)
+  assert.equal(f.calls.some(url => url.includes('/artifacts')), false)
+})
+
+function laterWorkflow() {
+  const f = fixture(), workflowSource = 'd'.repeat(40)
   f.data.run.head_sha = workflowSource; f.data.run.event = 'workflow_dispatch'
   for (const job of f.data.jobs.jobs) job.head_sha = workflowSource
   f.data.artifact.workflow_run.head_sha = workflowSource
@@ -150,13 +143,12 @@ test('modern manual publication keeps the explicitly selected report source, art
   }
 })
 
-test('a stale attempt, failed publish, wrong subscription/template or changed upstream is refused', async () => {
+test('a stale attempt, failed publish, wrong template or changed upstream is refused', async () => {
   for (const mutate of [
-    data => { data.run.run_attempt = 1 }, data => { data.jobs.jobs.find(job => job.name === 'publish / deploy').conclusion = 'failure' },
+    data => { data.run.run_attempt = 1 }, data => { data.jobs.jobs.find(job => job.name === 'release / templates').conclusion = 'failure' },
     data => { data.jobs.jobs[2].conclusion = 'skipped' }, data => { data.artifact.workflow_run.head_sha = app },
     data => { data.report.templates.claude.templateId = 'other-template' },
-    data => { data.report.subscriptionAcceptance.codex.model = 'gpt-6-pro' },
-    data => { data.report.subscriptionAcceptance.claude.credentialRoute = 'api_key' }, data => { data.mutateFinalRun = true },
+    data => { data.mutateFinalRun = true },
   ]) {
     const f = fixture(); mutate(f.data)
     await assert.rejects(attestCodingWorkspace(env(), f.dependencies))

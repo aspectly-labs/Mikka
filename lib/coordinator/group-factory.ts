@@ -279,8 +279,7 @@ async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactor
     const {bindAgentToConnection}=await import('@/lib/model-dispatch')
     const {resolveAgentProfileDispatch}=await import('@/lib/factory/agent-profile')
     const {ensureBotCloudRuntime}=await import('@/lib/computer/auto-runtime')
-    const {latestThreadRunModel}=await import('@/lib/computer/run-model')
-    const kept=previous ? await latestThreadRunModel(pool,userId,input.issueId,previous.agentId) : null
+    const kept=previous?.runModel
     if (previous && !kept) return {error:'threadModelUnavailable' as const}
     // A new thread runs on the Agent the message names; nothing picks one (decision 2026-11-17-1800).
     if (!previous && !input.agent) return {error:'agentRequired' as const}
@@ -294,7 +293,7 @@ async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactor
     const source=target?.kind==='cloud' ? target.entry.source : null
     const subscriptionBindingId=source?.kind==='subscription' && target?.kind==='cloud' ? await bindAgentToConnection(pool,{ownerId:userId,workspaceId},runtime.agentId,harness,source.connectionId,target.model) : undefined
     const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud',profileEffort:choice?.agentProfile?.effort}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
+    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud'}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
     if (!selection) return {error:'threadModelUnavailable' as const}
     const {dispatchComputerTask}=await import('@/workflows/coordinator/steps')
     return dispatchComputerTask(userId,{botId,issueId:input.issueId,harness,note,...selection,sourceEventId:input.sourceEventId,factoryBotId:botId,...(previous?{threadRunId:previous.id}:{}),...(previous?.readOnly?{readOnly:true}:{})},`group:${input.sourceEventId}`)

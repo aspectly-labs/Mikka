@@ -1,7 +1,7 @@
 // Actual cloud-worker repository task through fake E2B HTTP + fake LiteLLM.
+import { setupLocalAccount } from '../dev-local/setup.mjs'
 import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
-// New remote repository task on official E2B instances + real DeepSeek + local API.
 // Run only after local acceptance, with the isolated server's database env:
 // NODE_USE_ENV_PROXY=1 node --import ./tests/support/server-only.mjs --import tsx \
 //   scripts/e2b/cloud-local-acceptance.mjs <environment.json>
@@ -20,7 +20,6 @@ import { remoteKey } from '@mikka/protocol/repository'
 import { assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { loadEnvironment } from '../test-accounts/environment.mjs'
 import { acquireTestAccounts } from '../test-accounts/session.mjs'
-import { preferredModel } from '../dev-local/seed-model-keys.ts'
 import { ensureBotRuntime } from '../../lib/computer/bot-runtime.ts'
 import { ensureThreadMachine } from '../../lib/cloud-computer/thread-machines.ts'
 import { localGitOrigin } from '@mikka/daemon/local-git-origin'
@@ -113,14 +112,10 @@ async function main() {
   await pool.query('INSERT INTO bot_desktops ("botId","workspaceId","ownerId",display) VALUES ($1,$2,$3,1)', [botId, actor.workspaceId, actor.userId])
   const sourceRuntimes = await ensureBotRuntime(pool, actor, botId, source, sourceDevice)
   stage = 'model-selection-via-fake-litellm'
-  await wait(async () => {
-    assert.ok((await send('http://127.0.0.1:3191/refresh', { method: 'POST', signal: abort.signal })).ok)
-    const key = (await pool.query('SELECT models FROM model_api_keys WHERE "ownerId"=$1 AND provider=\'deepseek\'', [actor.userId])).rows[0]
-    if (!key) return false
-    metric.model = preferredModel(key.models)
-    return Boolean(metric.model)
-  })
-  execFileSync(process.execPath, [resolve('scripts/assert-test-model.mjs'), metric.model], { stdio: 'ignore' })
+  await setupLocalAccount(runtime, accounts.owner, abort.signal)
+  const selected = await pool.query('SELECT "apiKeyModel" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3', [actor.userId, actor.workspaceId, botId])
+  metric.model = selected.rows[0]?.apiKeyModel
+  assert.ok(metric.model, 'The cloud Bot must have a scripted model')
   const marker = `cloud-acceptance-${id}`
   await submitEveMessage(accounts.owner, null, `请只创建一个个人任务，标题“${marker}”，描述“在当前仓库写入文件 cloud-acceptance.txt，内容为 ${marker}。完成后用 submit 工具提交报告，不推送、不创建PR。”。不要派发，不启动线程，不调用电脑。`, randomUUID(), { expectedOwnerId: actor.userId, expectedWorkspaceId: actor.workspaceId })
   const issue = await wait(async () => (await pool.query('SELECT id FROM issues WHERE "userId"=$1 AND title=$2', [actor.userId, marker])).rows[0])

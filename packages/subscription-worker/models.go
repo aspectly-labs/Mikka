@@ -118,12 +118,13 @@ func (w *Worker) Models(ctx context.Context, epoch int64) ([]ModelOption, error)
 			}
 			for _, m := range body.Models {
 				if m.Visibility == "" || m.Visibility == "list" {
+					priority, ultrafast := codexServiceTiers(m.ServiceTiers)
 					efforts := codexEfforts(m.ReasoningLevels)
 					entries = append(entries, ModelOption{
 						ID:                 m.Slug,
 						Name:               m.Name,
-						PrioritySupported:  codexPrioritySupported(m.ServiceTiers),
-						UltrafastSupported: codexUltrafastSupported(m.ServiceTiers),
+						PrioritySupported:  priority,
+						UltrafastSupported: ultrafast,
 						WebSearchSupported: m.SupportsSearch,
 						Efforts:            efforts,
 						DefaultEffort:      defaultEffort(efforts, m.DefaultLevel),
@@ -136,12 +137,13 @@ func (w *Worker) Models(ctx context.Context, epoch int64) ([]ModelOption, error)
 				return nil, ErrProvider
 			}
 			for _, m := range body.Data {
+				fast, search, efforts := claudeCapabilities(m.Capabilities, m.SupportsFastMode)
 				entries = append(entries, ModelOption{
 					ID:                 m.ID,
 					Name:               m.Name,
-					FastSupported:      claudeFastSupported(m.SupportsFastMode, m.Capabilities),
-					WebSearchSupported: claudeWebSearchSupported(m.Capabilities),
-					Efforts:            claudeEfforts(m.Capabilities),
+					FastSupported:      fast,
+					WebSearchSupported: search,
+					Efforts:            efforts,
 				})
 			}
 		}
@@ -183,66 +185,54 @@ func (w *Worker) Models(ctx context.Context, epoch int64) ([]ModelOption, error)
 	return options, nil
 }
 
-func claudeWebSearchSupported(capabilities json.RawMessage) *bool {
-	var value struct {
-		ServerTools struct {
-			WebSearch struct {
-				Supported *bool `json:"supported"`
-			} `json:"web_search"`
-		} `json:"server_tools"`
-	}
-	if json.Unmarshal(capabilities, &value) != nil {
-		return nil
-	}
-	return value.ServerTools.WebSearch.Supported
-}
-
-// codexServiceTierSupported projects only the account's current model catalogue.
-// Missing or malformed capability data is unknown, never evidence of support.
-func codexServiceTierSupported(raw json.RawMessage, target string) *bool {
+// A malformed tier makes the entire list unknown, even after both IDs matched.
+func codexServiceTiers(raw json.RawMessage) (*bool, *bool) {
 	var tiers []map[string]json.RawMessage
 	if json.Unmarshal(raw, &tiers) != nil || tiers == nil {
-		return nil
+		return nil, nil
 	}
-	supported := false
+	var priority, ultrafast bool
 	for _, tier := range tiers {
 		var id string
 		if json.Unmarshal(tier["id"], &id) != nil || id == "" {
-			return nil
+			return nil, nil
 		}
-		supported = supported || id == target
+		switch id {
+		case "priority":
+			priority = true
+		case "ultrafast":
+			ultrafast = true
+		}
 	}
-	return &supported
+	return &priority, &ultrafast
 }
 
-func codexPrioritySupported(raw json.RawMessage) *bool {
-	return codexServiceTierSupported(raw, "priority")
+type claudeCapability struct {
+	Supported *bool `json:"supported"`
 }
 
-func codexUltrafastSupported(raw json.RawMessage) *bool {
-	return codexServiceTierSupported(raw, "ultrafast")
-}
-
-// claudeFastSupported projects explicit Anthropic fast-mode capability from /v1/models
-// without reading Codex service_tiers or legacy speed aliases.
-func claudeFastSupported(explicit *bool, capabilities json.RawMessage) *bool {
-	if explicit != nil {
-		v := *explicit
-		return &v
+// Decode each field independently so a malformed capability leaves the others intact.
+func claudeCapabilities(raw json.RawMessage, fast *bool) (*bool, *bool, []string) {
+	var caps struct {
+		FastMode    json.RawMessage `json:"fast_mode"`
+		ServerTools json.RawMessage `json:"server_tools"`
+		Effort      json.RawMessage `json:"effort"`
 	}
-	if len(capabilities) == 0 {
-		return nil
+	if json.Unmarshal(raw, &caps) != nil {
+		return fast, nil, nil
 	}
-	var parsed struct {
-		FastMode *struct {
-			Supported *bool `json:"supported"`
-		} `json:"fast_mode"`
+	var fastMode claudeCapability
+	if fast == nil && json.Unmarshal(caps.FastMode, &fastMode) == nil {
+		fast = fastMode.Supported
 	}
-	if json.Unmarshal(capabilities, &parsed) != nil || parsed.FastMode == nil || parsed.FastMode.Supported == nil {
-		return nil
+	var tools struct {
+		WebSearch claudeCapability `json:"web_search"`
 	}
-	v := *parsed.FastMode.Supported
-	return &v
+	var search *bool
+	if json.Unmarshal(caps.ServerTools, &tools) == nil {
+		search = tools.WebSearch.Supported
+	}
+	return fast, search, claudeEfforts(caps.Effort)
 }
 
 // codexDaybreakTiers reads a Codex catalogue entry's available_access_programs:
@@ -318,18 +308,13 @@ func codexEfforts(raw json.RawMessage) []string {
 
 // claudeEfforts reads Anthropic's capabilities.effort: {supported, <level>: {supported}}.
 // Levels are kept in Anthropic's documented order; absent data is unknown (nil).
-func claudeEfforts(capabilities json.RawMessage) []string {
-	if len(capabilities) == 0 {
-		return nil
-	}
-	var parsed struct {
-		Effort map[string]json.RawMessage `json:"effort"`
-	}
-	if json.Unmarshal(capabilities, &parsed) != nil || parsed.Effort == nil {
+func claudeEfforts(raw json.RawMessage) []string {
+	var effort map[string]json.RawMessage
+	if json.Unmarshal(raw, &effort) != nil || effort == nil {
 		return nil
 	}
 	var supported *bool
-	if raw, ok := parsed.Effort["supported"]; ok && json.Unmarshal(raw, &supported) != nil {
+	if raw, ok := effort["supported"]; ok && json.Unmarshal(raw, &supported) != nil {
 		return nil
 	}
 	if supported != nil && !*supported {
@@ -337,13 +322,11 @@ func claudeEfforts(capabilities json.RawMessage) []string {
 	}
 	efforts := []string{}
 	for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
-		raw, ok := parsed.Effort[level]
+		raw, ok := effort[level]
 		if !ok {
 			continue
 		}
-		var flag struct {
-			Supported *bool `json:"supported"`
-		}
+		var flag claudeCapability
 		if json.Unmarshal(raw, &flag) != nil || flag.Supported == nil {
 			return nil
 		}

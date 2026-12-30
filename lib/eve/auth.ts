@@ -84,12 +84,12 @@ export async function authenticateEveRequest(request: Request, readExpectation?:
     const expected = URL.parse(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN)?.origin
     if (!origin || !expected || origin !== expected) return null
   }
-  const { auth } = await import('../api-auth')
+  const { getApiSession } = await import('../api-auth')
   const credentials = new Headers(request.headers)
   // An explicit bearer is its own credential. Never let an invalid header
   // fall back to a cookie after bypassing the browser Origin gate.
   if (credentials.has('authorization')) credentials.delete('cookie')
-  const session = await auth.api.getSession({ headers: credentials, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: credentials, query: { disableCookieCache: true } })
   if (!session) return null
   const expected = await readExpectation?.()
   if (expected === null || (expected?.expectedOwnerId && expected.expectedOwnerId !== session.user.id)) return null

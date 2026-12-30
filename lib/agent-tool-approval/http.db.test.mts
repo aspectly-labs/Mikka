@@ -34,7 +34,6 @@ Object.assign(process.env,isolatedEnv)
 // Use real Drizzle, repository preparation, device authentication, MCP tokens,
 // Skill's unassigned path and the final scope/lease response fence. Only the
 // browser session identity and unrelated mailbox capability are substituted.
-mock.module(new URL('../mcp/resource.ts', import.meta.url).href, { namedExports: { mcpResourceURL: null } })
 mock.module(new URL('../personal-mailbox-config.ts', import.meta.url).href, { namedExports: { personalMailboxEnabled: () => false } })
 mock.module(new URL('../auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async ({ headers }: { headers: Headers }) => ({ user: { id: headers.get('cookie') === 'owner=1' ? owner : 'other' }, session: { id: 'approval-fixture-session' } }) } } } })
 let server: Server, origin: string
@@ -198,7 +197,7 @@ test('a policy stop persists a stop command; operations check locally and legacy
     // The real authenticated commands route delivers the committed stop.
     // The supervisor consumes this command by aborting the held local run;
     // its process termination is covered in the full daemon liveness suite.
-    assert.deepEqual(await link.fetchCommands(deviceId, 0), [{ kind: 'stop', runId }])
+    assert.deepEqual((await link.fetchCommands(deviceId)).commands, [{ kind: 'stop', runId }])
     assert.deepEqual(sends, [`/v1/devices/${deviceId}/commands`])
     stop.abort()
     assert.equal(gate.revoked, true)

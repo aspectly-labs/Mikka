@@ -9,6 +9,7 @@ import { withBrowserNotes, NOTE_MAX, NOTES_MAX } from '../browser/note'
 import { isDeepStrictEqual } from 'node:util'
 import { dispatchTaskIntent } from '../task-create-command'
 import { taskDestinationSchema } from '../task-destination'
+import { storedRunSettings } from '../task-run-settings'
 import { taskTitleInputSchema } from '../task-title-input'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission, personalSubmissionEventId, SubmissionConflictError } from '../coordinator/record-submission'
@@ -52,10 +53,10 @@ async function readPlanReceipt(tx: Parameters<typeof eveGoalBlocksPlan>[0], scop
 
 async function resolveHumanSessionId(request: Request, ownerId: string) {
   if (!request.headers.has('authorization') && !request.headers.has('cookie')) return undefined
-  const { auth } = await import('../api-auth')
+  const { getApiSession } = await import('../api-auth')
   const headers = new Headers(request.headers)
   if (headers.has('authorization')) headers.delete('cookie')
-  const session = await auth.api.getSession({ headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers, query: { disableCookieCache: true } })
   return session?.user.id === ownerId && !session.tokenWorkspaceId ? session.session.id : undefined
 }
 
@@ -142,6 +143,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
   if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
+  const retryModel = retry && storedRunSettings(retry.payload.threadRunSettings, retry.id).model
   const options = {
     turnPolicy, botId: scope.botId, submissionId: input.submissionId, images: input.images,
     taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand: product.taskCommand,
@@ -149,6 +151,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     ...(product.mentions?.length ? { mentions: product.mentions } : {}),
     ...(product.retryOf ? { retryOf: product.retryOf } : {}),
     ...(retry ? { taskRequestSourceEventId: retry.taskRequestSourceEventId } : {}),
+    ...(retryModel ? { threadRunSettings: { model: retryModel } } : {}),
     ...(humanSessionId ? { humanSessionId } : {}),
   }
   const record = (executor: Parameters<typeof recordPersonalSubmission>[0]) => recordPersonalSubmission(

@@ -320,7 +320,7 @@ describe("HttpServerLink", () => {
     ])
   })
 
-  it("asks the commands poll for releases and device commands, and passes on what the server names", async () => {
+  it("reads valid releases and device commands alongside run commands", async () => {
     const command = { id: "6f1c2b8e-2a8e-4c39-9d1a-3b5d7c9e1f20", kind: "update" }
     const answers = [
       { commands: [], daemonVersions: { min: "0.0.299", latest: "0.0.401" }, deviceCommands: [command] },
@@ -329,14 +329,12 @@ describe("HttpServerLink", () => {
     ]
     const { fetch, calls } = scripted(() => json(answers[calls.length - 1]))
     const link = new HttpServerLink("http://server.test", fetch)
-    const updates = vi.fn()
-    await link.fetchCommands("d", 25, { updates: { daemonLatest: "0.0.400", skipDeviceCommands: ["c1"] }, onUpdates: updates })
-    expect(calls[0]!.path).toBe("/v1/devices/d/commands?wait=25&daemonLatest=0.0.400&skipDeviceCommands=c1")
-    expect(updates).toHaveBeenCalledExactlyOnceWith({ daemonVersions: { min: "0.0.299", latest: "0.0.401" }, deviceCommands: [command] })
-    await expect(link.fetchCommands("d", 25, { updates: { daemonLatest: "0.0.400" }, onUpdates: updates })).resolves.toEqual([])
-    expect(calls[1]!.path).toBe("/v1/devices/d/commands?wait=25&daemonLatest=0.0.400")
-    await expect(link.fetchCommands("d", 25, { onUpdates: updates })).resolves.toEqual([])
-    expect(updates).toHaveBeenCalledOnce() // nothing named, or nothing valid: no call, no failure
+    const result = await link.fetchCommands("d", { updates: { daemonLatest: "0.0.400", skipDeviceCommands: ["c1"] } })
+    expect(calls[0]!.path).toBe("/v1/devices/d/commands?wait=0&daemonLatest=0.0.400&skipDeviceCommands=c1")
+    expect(result).toEqual(answers[0])
+    await expect(link.fetchCommands("d", { updates: { daemonLatest: "0.0.400" } })).resolves.toEqual({ commands: [] })
+    expect(calls[1]!.path).toBe("/v1/devices/d/commands?wait=0&daemonLatest=0.0.400")
+    await expect(link.fetchCommands("d")).resolves.toEqual({ commands: [] })
   })
 
   it("426 from a claim is the update-required refusal, with the release the server names", async () => {
@@ -368,15 +366,11 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get(MCP_CHECK_HEADER)).toBe('1')
       return json(response)
     }) as typeof fetch)
-    const checks = vi.fn()
-    expect(await link.fetchCommands('device', 0, { onMcpChecks: checks })).toEqual([])
-    expect(checks).toHaveBeenCalledExactlyOnceWith([command])
+    expect(await link.fetchCommands('device')).toEqual({ commands: [], mcpChecks: [command] })
     response = { commands: [] }
-    expect(await link.fetchCommands('device', 0, { onMcpChecks: checks })).toEqual([])
-    expect(checks).toHaveBeenCalledOnce()
+    expect(await link.fetchCommands('device')).toEqual({ commands: [] })
     response = { commands: [], mcpChecks: [{ ...command, server: { ...command.server, command: 'bad\u0000command' } }] }
-    await expect(link.fetchCommands('device', 0, { onMcpChecks: checks })).rejects.toThrow()
-    expect(checks).toHaveBeenCalledOnce()
+    await expect(link.fetchCommands('device')).rejects.toThrow()
   })
 
   it("409 on a claim: no open session means redial; anything else is another device's run", async () => {
@@ -477,7 +471,7 @@ describe("HttpServerLink", () => {
   it.each(["redirect", "protection401"] as const)("preserves the saved credential on %s and removes it only for the app's 401", async protection => {
     let directRejection = false
     // Default Fetch follows the deployment's 302 and receives the SSO endpoint's 401.
-    const { fetch } = scripted(call => directRejection
+    const { fetch, calls } = scripted(call => directRejection
       ? json({ error: "Unauthorized" }, 401)
       : protection === "protection401" ? json(PROTECTION_401, 401)
       : call.redirect === "manual"
@@ -488,8 +482,10 @@ describe("HttpServerLink", () => {
     const device = { credential: "valid-device-session" }
     // Exercise the sync boundary without starting the daemon's local RPC server.
     Reflect.set(daemon, "device", device)
+    Reflect.set(daemon, "inventory", { harnesses: [] })
     writeJsonAtomic(daemon.paths.device, device)
     await daemon.syncWithServer()
+    expect(calls).toHaveLength(1)
     expect(readJson(daemon.paths.device)).toEqual(device)
     expect(Reflect.get(daemon, "device").credential).toBe(device.credential)
     directRejection = true
@@ -640,10 +636,11 @@ describe("mikka daemon login (device authorization)", () => {
 })
 
 
+const initialRepository = { repoId: 'repo-1', path: 'v2/github.com/fixture/repository', name: 'repository',
+  remoteUrl: 'https://github.com/fixture/repository.git', setup: { approved: true, copyFiles: ['.env.local'], command: 'npm ci' }, networkAllow: ['registry.npmjs.org'] }
+
 it('requests and decodes the initial repository only on the explicitly selected claim', async () => {
   const calls: { path: string; initial: string | null }[] = []
-  const initialRepository = { repoId: 'repo-1', path: 'v2/github.com/fixture/repository', name: 'repository',
-    remoteUrl: 'https://github.com/fixture/repository.git', setup: { approved: true, copyFiles: ['.env.local'], command: 'npm ci' }, networkAllow: ['registry.npmjs.org'] }
   const link = new HttpServerLink('https://fixture.invalid', (async (url, init) => {
     const path = new URL(String(url)).pathname
     calls.push({ path, initial: new Headers(init?.headers).get('x-mikka-initial-repository') })
@@ -656,8 +653,8 @@ it('requests and decodes the initial repository only on the explicitly selected 
   expect(calls.map(call => call.initial)).toEqual(['1', null, null])
 })
 
-it.each([undefined, { repoId: 'repo-1', setup: { approved: 'wrong' } }])('drops unknown or malformed initial settings while retaining the assignment', async initialRepository => {
-  const link = new HttpServerLink('https://fixture.invalid', (async () => json({ ...assignment('run-1'), repo: initialRepository })) as typeof fetch)
+it.each([undefined, { ...initialRepository, setup: { ...initialRepository.setup, approved: 'wrong' } }])('drops unknown or malformed initial settings while retaining the assignment', async repo => {
+  const link = new HttpServerLink('https://fixture.invalid', (async () => json({ ...assignment('run-1'), remoteUrl: initialRepository.remoteUrl, repo })) as typeof fetch)
   const result = await link.claimRun('dev-1', 'run-1', undefined, { initialRepository: true })
   expect(result.runId).toBe('run-1')
   expect(result.repo).toBeUndefined()

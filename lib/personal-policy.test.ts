@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { beforeEach, mock, test } from 'node:test'
+import { mock, test } from 'node:test'
 import type { Pool } from 'pg'
 import { COMMIT_EXECUTOR } from './db/commit-effects'
 import { createReadBatch } from './desktop-rpc/read-batch'
@@ -18,35 +18,7 @@ for (const [path, names] of [
 ] as const) mock.module(new URL(path, import.meta.url).href, {
   namedExports: Object.fromEntries(names.map(name => [name, changed])),
 })
-// Keep the real Organization policy decision in this query-boundary suite.
-const resourcePolicySql = "select w.kind,l.\"organizationId\",p.\"modelCredentialSharing\",p.\"mcpSharing\",p.\"allowedModelProviders\" from mikka_workspaces w left join mikka_organization_workspaces l on l.\"workspaceId\"=w.id left join mikka_organization_resource_policies p on p.\"organizationId\"=l.\"organizationId\" where w.id=$1"
-const resourceApprovalSql = 'select status from mikka_organization_resource_approvals where "organizationId"=$1 and "workspaceId"=$2 and kind=$3 and "resourceId"=$4 and "ownerId"=$5'
-let organizationId: string | null = null
-let sharing: 'allow' | 'approval_required' | 'deny' = 'allow'
-let approval: 'approved' | 'denied' | null = null
-const workspaceReads: string[] = []
-const policyFixtureWorkspaces = new Set(['workspace', '10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000004'])
-beforeEach(() => { organizationId = null; sharing = 'allow'; approval = null; workspaceReads.length = 0 })
-const unexpectedWorkspace = () => assert.fail('unexpected Workspace operation in share-policy fixture')
-mock.module(new URL('./workspace-db.ts', import.meta.url).href, { namedExports: {
-  workspaceDb: { select: unexpectedWorkspace, transaction: unexpectedWorkspace },
-  workspacePool: { query: async (sql: string, values: unknown[]) => {
-    const normalized = sql.replace(/\s+/g, ' ').trim()
-    if (normalized === resourcePolicySql) {
-      assert.equal(values.length, 1)
-      assert.equal(typeof values[0], 'string')
-      assert.ok(policyFixtureWorkspaces.has(values[0] as string), 'only the three explicit fixture workspaces may read policy')
-      workspaceReads.push('policy')
-      return { rows: [{ kind: 'team', organizationId, modelCredentialSharing: sharing, mcpSharing: 'allow', allowedModelProviders: null }], rowCount: 1 }
-    }
-    assert.equal(normalized, resourceApprovalSql, 'only the exact policy and approval reads are admissible')
-    assert.deepEqual(values, [organizationId, 'workspace', 'subscription', 'payor', 'payor'])
-    assert.ok(organizationId)
-    workspaceReads.push('approval')
-    return { rows: approval ? [{ status: approval }] : [], rowCount: approval ? 1 : 0 }
-  } },
-} })
-const { memberSubscriptionsAllowed } = await import('./personal-policy')
+const { workspaceMemberCredentialsAllowed } = await import('./personal-policy')
 const { usableApiKeys } = await import('./model-api-keys')
 
 
@@ -91,7 +63,8 @@ function batchConsumers(query: Pick<Pool, 'query'>) {
   const batch = createReadBatch(() => ({ 'coordinator.syncCoordinatorChat': {
     args: desktopActionSchemas['coordinator.syncCoordinatorChat'], invoke: () => readPolicyConsumers(query),
   } }))
-  return batch([{ action: 'coordinator.syncCoordinatorChat', args: [null] }])
+  const [calls] = desktopActionSchemas['desktop.readBatch'].parse([[{ action: 'coordinator.syncCoordinatorChat', args: [null] }]])
+  return batch(calls)
 }
 
 test('a Native read batch shares its workspace policy across the real key and subscription readers', async () => {
@@ -118,7 +91,7 @@ test('a refused batch policy withholds the person\'s own keys and keeps the work
 test('concurrent batches never share a policy observation, while sibling reads join only their batch', async () => {
   const f = policyReader()
   const read = () => withReadBatchContext(() => Promise.all([
-    memberSubscriptionsAllowed(f.query, workspace), memberSubscriptionsAllowed(f.query, workspace),
+    workspaceMemberCredentialsAllowed(f.query, workspace), workspaceMemberCredentialsAllowed(f.query, workspace),
   ]))
   assert.deepEqual(await Promise.all([read(), read()]), [[true, true], [true, true]])
   assert.equal(f.calls.length, 2)
@@ -145,15 +118,15 @@ test('a batch policy belongs to its actual request database executor and exact w
   const alias = { [COMMIT_EXECUTOR]: firstPool, query: firstPool.query.bind(firstPool) }
   try {
     const result = await withReadBatchContext(() => Promise.all([
-      first.run(() => memberSubscriptionsAllowed(pool, workspace)),
-      second.run(() => memberSubscriptionsAllowed(pool, workspace)),
-      first.run(() => memberSubscriptionsAllowed(pool, anotherWorkspace)),
-      first.run(() => memberSubscriptionsAllowed(alias, workspace)),
-      second.run(() => memberSubscriptionsAllowed(pool, workspace)),
+      first.run(() => workspaceMemberCredentialsAllowed(pool, workspace)),
+      second.run(() => workspaceMemberCredentialsAllowed(pool, workspace)),
+      first.run(() => workspaceMemberCredentialsAllowed(pool, anotherWorkspace)),
+      first.run(() => workspaceMemberCredentialsAllowed(alias, workspace)),
+      second.run(() => workspaceMemberCredentialsAllowed(pool, workspace)),
     ]))
     assert.deepEqual(result, [true, false, false, true, false])
     assert.deepEqual(calls.sort(), [`first:${workspace}`, `first:${anotherWorkspace}`, `second:${workspace}`].sort())
-    await first.run(() => memberSubscriptionsAllowed(pool, workspace))
+    await first.run(() => workspaceMemberCredentialsAllowed(pool, workspace))
     assert.equal(calls.length, 4, 'ordinary access still queries the real database')
   } finally {
     firstQuery.mock.restore(); secondQuery.mock.restore()
@@ -165,7 +138,7 @@ test('a failed batch policy preserves its original rejection and cannot poison t
   const f = policyReader(), failure = new Error('synthetic_policy_unavailable')
   f.state.error = failure
   const results = await withReadBatchContext(() => Promise.allSettled([
-    memberSubscriptionsAllowed(f.query, workspace), memberSubscriptionsAllowed(f.query, workspace),
+    workspaceMemberCredentialsAllowed(f.query, workspace), workspaceMemberCredentialsAllowed(f.query, workspace),
   ]))
   assert.equal(f.calls.length, 1)
   for (const result of results) {
@@ -185,8 +158,8 @@ test('bound after-work reads fresh after both fulfilled and rejected batch lifet
     const f = policyReader(), failure = new Error('synthetic_batch_failure')
     let after!: () => Promise<boolean>
     const work = withReadBatchContext(async () => {
-      assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
-      after = AsyncLocalStorage.bind(() => memberSubscriptionsAllowed(f.query, workspace))
+      assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
+      after = AsyncLocalStorage.bind(() => workspaceMemberCredentialsAllowed(f.query, workspace))
       if (reject) throw failure
     })
     if (reject) await assert.rejects(work, error => error === failure)
@@ -218,11 +191,11 @@ test('ordinary policy readers observe changes on every call without touching bat
     if (property === COMMIT_EXECUTOR) assert.fail('ordinary reads must not inspect the batch executor key')
     return Reflect.get(target, property, receiver)
   } })
-  assert.equal(await memberSubscriptionsAllowed(ordinary, workspace), true)
+  assert.equal(await workspaceMemberCredentialsAllowed(ordinary, workspace), true)
   f.state.allowed = false
-  assert.equal(await memberSubscriptionsAllowed(ordinary, workspace), false)
+  assert.equal(await workspaceMemberCredentialsAllowed(ordinary, workspace), false)
   f.state.allowed = undefined
-  assert.equal(await memberSubscriptionsAllowed(ordinary, workspace), true)
+  assert.equal(await workspaceMemberCredentialsAllowed(ordinary, workspace), true)
   assert.equal(f.calls.length, 3)
 })
 
@@ -232,15 +205,15 @@ test('afterJob cannot reuse a foreground policy while its parent read batch is s
   const f = policyReader()
   let deferred!: () => unknown
   await withReadBatchContext(async () => {
-    assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
-    afterJob('after:factory-dispatch-recovery', () => memberSubscriptionsAllowed(f.query, workspace), {
+    assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
+    afterJob('after:factory-dispatch-recovery', () => workspaceMemberCredentialsAllowed(f.query, workspace), {
       retainContext: true, schedule: task => { deferred = task },
     })
     f.state.allowed = false
     assert.equal(await deferred(), false, 'the real deferred job must query its current policy even before the batch settles')
     f.state.allowed = true
     assert.equal(await deferred(), true, 'separate background calls must not share their own earlier observation')
-    assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true, 'foreground siblings keep their own batch observation')
+    assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true, 'foreground siblings keep their own batch observation')
     assert.equal(f.calls.length, 3)
   })
 })
@@ -251,7 +224,7 @@ test('cron and workflow jobs cannot inherit an active foreground policy observat
   const { runJob } = await import('./tracing/jobs')
   for (const kind of ['cron', 'workflow'] as const) {
     const f = policyReader(false)
-    const read = () => memberSubscriptionsAllowed(f.query, workspace)
+    const read = () => workspaceMemberCredentialsAllowed(f.query, workspace)
     const job = kind === 'cron' ? cronJob('policy-fixture', read) : () => runJob('workflow:policy-fixture/read', 'workflow', read)
     await withReadBatchContext(async () => {
       assert.equal(await read(), false)
@@ -292,17 +265,17 @@ test('standalone policy refusal and absence are observed again by the next read'
 test('standalone observations isolate parallel reads, exact workspaces and actual executors', async () => {
   const f = policyReader()
   const read = () => observePolicy(() => Promise.all([
-    memberSubscriptionsAllowed(f.query, workspace), memberSubscriptionsAllowed(f.query, workspace),
+    workspaceMemberCredentialsAllowed(f.query, workspace), workspaceMemberCredentialsAllowed(f.query, workspace),
   ]))
   assert.deepEqual(await Promise.all([read(), read()]), [[true, true], [true, true]])
   assert.equal(f.calls.length, 2)
   const other = policyReader(false)
   const alias = { [COMMIT_EXECUTOR]: f.query, query: f.query.query.bind(f.query) }
   assert.deepEqual(await observePolicy(() => Promise.all([
-    memberSubscriptionsAllowed(f.query, workspace),
-    memberSubscriptionsAllowed(alias, workspace),
-    memberSubscriptionsAllowed(f.query, '10000000-0000-4000-8000-000000000004'),
-    memberSubscriptionsAllowed(other.query, workspace),
+    workspaceMemberCredentialsAllowed(f.query, workspace),
+    workspaceMemberCredentialsAllowed(alias, workspace),
+    workspaceMemberCredentialsAllowed(f.query, '10000000-0000-4000-8000-000000000004'),
+    workspaceMemberCredentialsAllowed(other.query, workspace),
   ])), [true, true, true, false])
   assert.equal(f.calls.length, 4)
   assert.equal(other.calls.length, 1)
@@ -312,7 +285,7 @@ test('standalone policy failures retain their original cause and do not poison t
   const f = policyReader(), failure = new Error('synthetic_standalone_policy_failure')
   f.state.error = failure
   const settled = await observePolicy(() => Promise.allSettled([
-    memberSubscriptionsAllowed(f.query, workspace), memberSubscriptionsAllowed(f.query, workspace),
+    workspaceMemberCredentialsAllowed(f.query, workspace), workspaceMemberCredentialsAllowed(f.query, workspace),
   ]))
   assert.equal(f.calls.length, 1)
   for (const result of settled) {
@@ -320,7 +293,7 @@ test('standalone policy failures retain their original cause and do not poison t
     if (result.status === 'rejected') assert.equal(result.reason, failure)
   }
   f.state.error = null
-  assert.equal(await observePolicy(() => memberSubscriptionsAllowed(f.query, workspace)), true)
+  assert.equal(await observePolicy(() => workspaceMemberCredentialsAllowed(f.query, workspace)), true)
   assert.equal(f.calls.length, 2)
 })
 
@@ -329,8 +302,8 @@ test('standalone observation closes on fulfillment and rejection before bound af
     const f = policyReader(), failure = new Error('synthetic_standalone_read_failure')
     let after!: () => Promise<boolean>
     const reading = observePolicy(async () => {
-      assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
-      after = AsyncLocalStorage.bind(() => memberSubscriptionsAllowed(f.query, workspace))
+      assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
+      after = AsyncLocalStorage.bind(() => workspaceMemberCredentialsAllowed(f.query, workspace))
       if (reject) throw failure
     })
     if (reject) await assert.rejects(reading, error => error === failure)
@@ -346,16 +319,16 @@ test('standalone observation closes on fulfillment and rejection before bound af
 test('standalone foreground observation never supplies policy to after, cron or workflow work', async () => {
   const f = policyReader()
   await observePolicy(async () => {
-    assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
+    assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
     for (const route of ['after:policy-fixture', 'cron:policy-fixture', 'workflow:policy-fixture/read']) {
       await routeScope.run(route, () => observePolicy(async () => {
         f.state.allowed = false
-        assert.equal(await memberSubscriptionsAllowed(f.query, workspace), false)
+        assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), false)
         f.state.allowed = true
-        assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
+        assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
       }))
     }
-    assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
+    assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
     assert.equal(f.calls.length, 7)
   })
 })
@@ -363,24 +336,11 @@ test('standalone foreground observation never supplies policy to after, cron or 
 test('standalone read-only observation preserves the surrounding Native batch policy', async () => {
   const f = policyReader()
   await withReadBatchContext(async () => {
-    assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
+    assert.equal(await workspaceMemberCredentialsAllowed(f.query, workspace), true)
     f.state.allowed = false
-    assert.equal(await observePolicy(() => memberSubscriptionsAllowed(f.query, workspace)), true)
+    assert.equal(await observePolicy(() => workspaceMemberCredentialsAllowed(f.query, workspace)), true)
     assert.equal(f.calls.length, 1)
   })
-  assert.equal(await observePolicy(() => memberSubscriptionsAllowed(f.query, workspace)), false)
+  assert.equal(await observePolicy(() => workspaceMemberCredentialsAllowed(f.query, workspace)), false)
   assert.equal(f.calls.length, 2)
-})
-
-test('the retired Organization credential-sharing rule never turns the workspace switch off (decision 2026-11-27-1740)', async () => {
-  for (const observe of [withReadBatchContext, observePolicy]) {
-    organizationId = 'organization'; sharing = 'deny'; workspaceReads.length = 0
-    const f = policyReader()
-    await observe(async () => {
-      assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true, 'the page shows the switch that governs runs')
-      assert.equal(await memberSubscriptionsAllowed(f.query, workspace), true)
-      assert.equal(f.calls.length, 1, 'only the existing APP policy observation is shared')
-      assert.equal(workspaceReads.length, 0, 'no Organization policy read')
-    })
-  }
 })

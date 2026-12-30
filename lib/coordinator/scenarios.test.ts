@@ -10,7 +10,6 @@ import { overrideDeploymentSwitch } from '../deployment-switches'
  * a model that replays a recorded turn, and the steps behind the tools
  * mocked. Each scenario checks what the model is told, that the recorded
  * call fits the tool's schema, and which step it reaches with which input.
- * The live-model version of these scenarios is scripts/coordinator-eval.mts.
  */
 const OWNER = 'alex'
 const COORDINATOR_BOT = '00000000-0000-4000-8000-0000000c0de1'
@@ -187,7 +186,7 @@ test('more work on a task goes to its thread; a new thread only when the person 
 })
 
 // Alex's own words, from the Acme production thread (2026-11-03). Recorded turns: these check what the model is told
-// and that what it should do reaches the host as it should; the live-model version is scripts/coordinator-eval.mts.
+// and that what it should do reaches the host as it should.
 const MIKKA_SITE = 'On phones, the How it works section on the Mikka site is cut off. Can you fix it?'
 const acmeCandidates = [
   { fullName: 'alexj11324/Mikka', description: 'Mikka app: bots, threads and the Coordinator', homepage: 'https://app.mikka.example', usedByThisWorkspace: true },

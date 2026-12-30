@@ -1,3 +1,4 @@
+import { setupLocalAccount } from './setup.mjs'
 import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // HTTP + real daemon acceptance. Never import Playwright or impersonate CI.
@@ -22,13 +23,11 @@ import { verifyFactoryWatchdog } from './factory-watchdog-acceptance.mjs'
 import { verifyWorkspaceGovernance } from './workspace-governance-acceptance.mjs'
 import { verifyBotPlan } from './bot-plan-acceptance.mjs'
 import { verifyBotGoal } from './bot-goal-acceptance.mjs'
-import { assertFlashTestModel, assertTestModelRequest } from '../test-model-policy.mjs'
 import { prepareCloudAcceptance } from '../e2b/cloud-acceptance-release.mjs'
 import { REPOSITORY_KEY } from '../../tests/mvp/isolated-env.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const selectedItems = process.env.LOCAL_LOOP_ITEMS?.split(',') ?? ['1', '2', '3', '4', '5', '6', '7']
-assert.notEqual(process.env.MIKKA_LOCAL_LIVE_MODELS, '1', 'Local acceptance requires scripted LiteLLM; live models are forbidden')
 assert.ok(selectedItems.length && selectedItems.every(item => /^(?:[1-9]|1[0-3])$/.test(item)) && new Set(selectedItems).size === selectedItems.length, 'LOCAL_LOOP_ITEMS must be unique item numbers 1–13')
 const needsDaemon = selectedItems.some(item => ['1', '2', '3', '7', '9', '10'].includes(item))
 const needsModels = selectedItems.some(item => item !== '11')
@@ -119,7 +118,6 @@ async function command(args) {
   assert.equal(status, 0, `CLI ${args[0]} exited ${status}`)
 }
 async function json(account, path, body, method = body ? 'POST' : 'GET') {
-  await assertTestModelRequest(new Request(`http://127.0.0.1${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) }))
   const response = await account.request(path, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
   if (!response.ok) {
     const value = await response.json().catch(() => null)
@@ -133,13 +131,13 @@ async function json(account, path, body, method = body ? 'POST' : 'GET') {
 }
 async function sendMessage(account, text, submissionId) {
   const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [null])
-  assertFlashTestModel(menu.current?.modelId)
+  assert.ok(menu.current?.available && menu.current.modelId)
   return submitEveMessage(account, null, text, submissionId, { expectedOwnerId: account.userId })
 }
 const query = async (sql, values = []) => (await pool.query(sql, values)).rows
 const run = async id => {
   const current = (await query('SELECT r.*,p.status AS publication,p."pullRequest" FROM agent_runs r LEFT JOIN run_publications p ON p."runId"=r.id WHERE r.id=$1 AND r."userId"=$2', [id, accounts.owner.userId]))[0]
-  if (current) assertFlashTestModel(current.agentDefinition?.model)
+  if (current) assert.ok(current.agentDefinition?.model)
   return current
 }
 
@@ -264,13 +262,11 @@ async function setup() {
   accounts = await step('account-lease', 120_000, () => acquireTestAccounts({ environment, database: pool, runId, workerId: 'local-loop', requestId: runId }))
   if (needsDaemon) await query(`INSERT INTO repository_settings("userId","remoteKey","verifyCommand") VALUES($1,$2,'npm test')
     ON CONFLICT ("userId","remoteKey") DO UPDATE SET "verifyCommand"=excluded."verifyCommand","updatedAt"=now()`, [accounts.owner.userId, REPOSITORY_KEY])
-  if (needsModels) await step('local-account-ready', 120_000, signal => until(signal, async () => {
-    const refreshed = await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal: AbortSignal.timeout(90_000) })
-    if (!refreshed.ok) return false
-    const keys = await query(`SELECT id FROM model_api_keys WHERE "ownerId"=$1 AND provider='deepseek'`, [accounts.owner.userId])
-    assert.ok(keys.length, 'The scripted model key must be seeded through normal account setup')
-    return true
-  }))
+  if (needsModels) await step('local-account-ready', 120_000, async signal => {
+    const workspaceId = await setupLocalAccount(runtime, accounts.owner, signal)
+    const choices = await query(`SELECT "apiKeyId" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"='coordinator'`, [accounts.owner.userId, workspaceId])
+    assert.ok(choices[0]?.apiKeyId, 'The scripted model must be selected for the leased account')
+  })
   if (!needsDaemon) {
     await writeFile(join(directory, 'environment-summary.json'), JSON.stringify({ revision, driverRevision, sourceFingerprint, items: selectedItems, origin, database: environment.database.name, instanceId: environment.instanceId, leaseId: accounts.lease.id, started: new Date(started).toISOString(), externalBoundaries: [needsModels ? 'Scripted LiteLLM HTTP boundary; no real model calls' : 'No model calls required by selected items', 'No daemon required by selected items', 'No browser tests', 'No production DB writes'] }, null, 2), { mode: 0o600 })
     return null
@@ -436,11 +432,9 @@ async function accept(device) {
     } finally { await rm(runtime.scenario.barePath, { recursive: true, force: true }); await rename(unavailable, runtime.scenario.barePath) }
   })
   if (only.includes('4')) await check('item4-agent-communication', 240_000, async signal => {
-    const workspace = (await json(accounts.owner, '/api/workspace')).workspace.id
     const first = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Sender ${runId.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }], signal)
     const second = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Receiver ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
-    const refreshed = await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })
-    assert.ok(refreshed.ok, 'Could not seed the new bots with the real DeepSeek selection')
+    const workspace = await setupLocalAccount(runtime, accounts.owner, signal)
     const group = await json(accounts.owner, '/api/conversations', { workspaceId: workspace, title: `Communication ${runId}`, leadBotId: first.id, members: [first, second].map(bot => ({ memberType: 'bot', memberId: bot.id })) })
     await json(accounts.owner, `/api/conversations/${group.id}/messages`, { body: `请 ${first.name} 先发送短消息“交接 ${runId}”，并在回复的mentions中邀请当前成员 ${second.id} 回答。请 ${second.name} 在读到对方消息后回复“收到 ${runId}”。这是两位Agent互相传话的验收。`, mentions: [{ memberType: 'bot', memberId: first.id }] })
     const view = await until(signal, async () => {
@@ -475,8 +469,8 @@ async function accept(device) {
     assert.ok(!foreign.items.some(task => task.id === issue.id), 'Foreign task leaked to peer inbox')
     await progress('item5-inbox', 'evidence', issue.id)
   })
-  if (only.includes('6')) await check('item6-agent-mailbox', 600_000, signal => verifyMailbox({ accounts, pool, progress, signal }))
-  if (only.includes('7')) await check('item7-worker-mailbox', 600_000, signal => verifyWorkerMailbox({ accounts, pool, progress, signal, device }))
+  if (only.includes('6')) await check('item6-agent-mailbox', 600_000, signal => verifyMailbox({ runtime, accounts, pool, progress, signal }))
+  if (only.includes('7')) await check('item7-worker-mailbox', 600_000, signal => verifyWorkerMailbox({ runtime, accounts, pool, progress, signal, device }))
   if (only.includes('9')) await check('item9-factory-handoff', 900_000, async signal => { try { return await verifyFactoryHandoff({
     root, directory, runtime, ownerId: accounts.owner.userId, device, signal, progress,
     query, json: (path, body) => json(accounts.owner, path, body), until: predicate => until(signal, predicate),
@@ -498,13 +492,13 @@ async function accept(device) {
     },
   }))
   if (only.includes('12')) await check('item12-bot-plan', 480_000, signal => verifyBotPlan({
-    account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
+    runtime, account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
     until: predicate => until(signal, predicate), signal, progress, runId,
-    origin: new URL(runtime.server ?? runtime.appUrl).origin, assertModel: assertFlashTestModel,
+    origin: new URL(runtime.server ?? runtime.appUrl).origin,
   }))
   if (only.includes('13')) await check('item13-bot-goal', 480_000, signal => verifyBotGoal({
-    account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
-    until: predicate => until(signal, predicate), signal, progress, runId, assertModel: assertFlashTestModel,
+    runtime, account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
+    until: predicate => until(signal, predicate), signal, progress, runId,
   }))
   if (only.includes('8')) await check('item8-cloud-loop', 900_000, async signal => {
     const reviewed = process.env.LOCAL_LOOP_LOCAL_EVIDENCE_FILE

@@ -20,9 +20,7 @@ let routeModule: typeof import('./route')
 before(async () => {
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: {
-        api: {
-          getSession: async () => (
+      getApiSession: async () => (
             currentUser
               ? {
                   user: currentUser,
@@ -31,8 +29,6 @@ before(async () => {
                 }
               : null
           ),
-        },
-      },
     },
   })
 

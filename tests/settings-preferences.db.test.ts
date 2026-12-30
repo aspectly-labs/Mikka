@@ -37,7 +37,6 @@ before(async () => {
   } })
   mock.module('@/lib/session', { namedExports: { getSession: async () => sessionUser ? { user: sessionUser, session: { id: 'preferences-fixture-session' } } : null } })
   mock.module('@/lib/api-auth', { namedExports: {
-    auth: { api: { getSession: async () => sessionUser ? { user: sessionUser, session: { id: 'preferences-fixture-session' } } : null } },
     getApiSession: async () => sessionUser ? { user: sessionUser, session: { id: 'preferences-fixture-session' } } : null,
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,

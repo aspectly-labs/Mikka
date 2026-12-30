@@ -19,8 +19,6 @@ import {
 import { dirname, join, resolve } from "node:path"
 
 import type { Harness, RunKind } from "@mikka/protocol"
-import { runQuestion, runRepositorySelection, runVisualEvidence, type RunQuestion } from "@mikka/protocol/run"
-import { planHandoff, planSplitProblem } from "@mikka/protocol/plan"
 import {
   MAX_PROFILE_SKILL_INSTRUCTIONS_LENGTH,
   MAX_PROFILE_SKILLS_PER_RUN,
@@ -48,6 +46,7 @@ import {
   type RunPolicy,
 } from "../permissions"
 import { CAPTURES_DIR } from "../captures"
+import { allowsRepositorySelection, decodeAgentReport } from "./handoff"
 import { ownDir } from "./harness-home"
 import { localGitOrigin } from './local-git-origin'
 
@@ -122,26 +121,6 @@ export interface RunContextOptions extends RunMcpOptions {
   privateDir: string
   /** Node binary for the MCP server; defaults to the daemon's own. */
   nodeBinary?: string
-}
-
-/** Recorded by `mikka-mcp.mjs`. */
-interface HandoffFile {
-  repositorySelection?: unknown
-  verificationCommand?: AgentReport['verificationCommand']
-  kind: "submit" | "ask" | "blocked"
-  summary?: string
-  nextStep?: string | null
-  openQuestions?: string[]
-  question?: RunQuestion
-  blockedOn?: string
-  awaitingCi?: unknown
-  /** A planning hand-in; see `planFromHandoff`. */
-  plan?: unknown
-  /** Per acceptance criterion, with the evidence the agent saw. */
-  criteria?: unknown
-  visualEvidence?: AgentReport["visualEvidence"]
-  reviewVerdict?: AgentReport["reviewVerdict"]
-  previewDatabaseBranch?: unknown
 }
 
 /** Where one run's daemon-side files live under an adapter's state dir. */
@@ -254,7 +233,7 @@ type ProfileSkillManifestEntry = {
 }
 
 export function runMcpProfile(options: RunContextOptions) {
-  const repositorySelection = !options.factoryCheck && ['implement', 'fix'].includes(options.kind ?? '')
+  const repositorySelection = allowsRepositorySelection(options)
   const readOnlyInspection = !options.factoryCheck && ['implement', 'fix', 'plan'].includes(options.kind ?? '') && runPolicy(options.policy).readOnly === true
   return {
     captures: true, repositorySelection,
@@ -477,94 +456,34 @@ export class RunContext {
   }
 
   /** The agent's hand-in as the session's exit, or null if it made none. */
-  readHandoff(log?: Logger): ExitEvent | null {
+  readHandoff(log?: Logger): (ExitEvent & { report: AgentReport }) | null {
     const stat = lstatSync(this.handoffFile, { throwIfNoEntry: false })
     if (!stat) return null
-    let file: HandoffFile
+    let file: unknown
     try {
       if (!stat.isFile()) throw new Error("not a regular file")
-      file = JSON.parse(readFileSync(this.handoffFile, "utf8")) as HandoffFile
+      file = JSON.parse(readFileSync(this.handoffFile, "utf8"))
     } catch (error) {
-      log?.warn({ err: error }, "unreadable handoff file; ignoring it")
+      // JSON syntax errors can quote the handoff text.
+      log?.warn({ name: error instanceof Error ? error.name : "Error" }, "unreadable handoff file; ignoring it")
       return null
     }
-    // Only a `plan` run hands in a spec; another kind that attaches one is
-    // dropped rather than passed up as if the daemon had asked for it.
-    const plan =
-      this.options.kind === "plan" ? planFromHandoff(file.plan, log) : null
-    const visualEvidence = runVisualEvidence.safeParse(file.visualEvidence)
-    const question = runQuestion.safeParse(file.question)
-    const repositorySelection = !this.options.factoryCheck && ['implement', 'fix'].includes(this.options.kind ?? '')
-      ? runRepositorySelection.safeParse(file.repositorySelection) : null
-    const report: AgentReport = {
-      ...(file.kind === 'blocked' && repositorySelection?.success ? { repositorySelection: repositorySelection.data } : {}),
-      ...(question.success ? { question: question.data } : {}),
-      summary: file.summary ?? "",
-      openQuestions: file.openQuestions ?? [],
-      nextStep: file.nextStep ?? null,
-      ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
-      ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
-      ...(plan ? { plan } : {}),
-      ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
-      ...(Array.isArray(file.criteria) ? { criteria: file.criteria } : {}),
-      ...(visualEvidence.success ? { visualEvidence: visualEvidence.data } : {}),
-      ...(file.reviewVerdict ? { reviewVerdict: file.reviewVerdict } : {}),
-      ...(file.verificationCommand ? { verificationCommand: file.verificationCommand } : {}),
-      ...(runQuestion.safeParse(file.question).success
-        ? { question: runQuestion.parse(file.question) }
-        : {}),
+    if (!file || typeof file !== "object" || !("kind" in file)) return null
+    const { kind } = file
+    if (kind !== "submit" && kind !== "ask" && kind !== "blocked") return null
+    const stopReason = kind === "blocked" ? "blocked" : kind === "ask" ? "asked_human" : "submitted"
+    const report = {
+      summary: "", openQuestions: [], nextStep: null,
+      ...decodeAgentReport(file, this.options, stopReason, log),
     }
-    if (file.kind === "submit")
+    if (stopReason === "blocked")
       return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "submitted",
+        type: "exit", outcome: "failed", stopReason,
+        error: `Blocked on ${report.blockedOn ?? "an external condition"}`,
         report,
       }
-    if (file.kind === "ask")
-      return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "asked_human",
-        report,
-      }
-    if (file.kind === "blocked")
-      return {
-        type: "exit",
-        outcome: "failed",
-        stopReason: "blocked",
-        error: `Blocked on ${file.blockedOn ?? "an external condition"}`,
-        report,
-      }
-    return null
+    return { type: "exit", outcome: "succeeded", stopReason, report }
   }
-}
-
-/**
- * The planning hand-in, checked here as well as on the server: a spec or a
- * split that does not match the shared shapes is dropped rather than sent on.
- * A dropped hand-in means the run ends with no spec, which the person waiting
- * on it sees — better than storing a plan nobody can build.
- */
-function planFromHandoff(
-  raw: unknown,
-  log?: Logger,
-): AgentReport["plan"] | null {
-  if (!raw) return null
-  const parsed = planHandoff.safeParse(raw)
-  if (!parsed.success) {
-    log?.warn("planning hand-in did not match the spec and split shapes")
-    return null
-  }
-  const problem = planSplitProblem(parsed.data.split)
-  if (problem) {
-    log?.warn(
-      { problem },
-      "planning hand-in proposes a split that cannot be built",
-    )
-    return null
-  }
-  return parsed.data
 }
 
 /**

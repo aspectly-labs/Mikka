@@ -1,4 +1,6 @@
 import type { PoolClient } from 'pg'
+import { withModelOptions } from '@/lib/model-effort'
+import { modelRequestPolicy } from '@/lib/subscription-service-tier'
 import type { HostedModelScope, HostedRuntimeSnapshot } from '@/lib/subscription-model-snapshot'
 
 /** Use the same Bot binding choice and frozen non-secret references as its
@@ -13,6 +15,9 @@ export async function freezeGroupBotModel(scope: HostedModelScope, client: PoolC
   return {
     harness: value.harness,
     model: value.model,
+    ...(value.pro && { pro: value.pro }),
+    ...(value.effort ? { effort: value.effort } : {}),
+    ...(value.serviceTier && { serviceTier: value.serviceTier }),
     ...(value.modelSelection === undefined ? {} : { modelSelection: hostedModelSelectionSchema.parse(value.modelSelection) }),
     ...(value.cyberAccessProgram ? { cyberAccessProgram: value.cyberAccessProgram } : {}),
   }
@@ -22,11 +27,12 @@ export async function resolveGroupBotModel(scope: HostedModelScope, runtime: Hos
   const [{ resolveFrozenHostedModel }, { subscriptionRuntime, authorizeSubscriptionWorkspace }] = await Promise.all([
     import('@/lib/subscription-model-snapshot'), import('@/lib/subscription-runtime'),
   ])
-  const modelRequestPolicy = runtime.modelSelection?.type === 'subscription' && runtime.cyberAccessProgram
-    ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
+  const policy = runtime.modelSelection?.type === 'subscription'
+    ? modelRequestPolicy(runtime.modelSelection, runtime.serviceTier ?? 'standard', runtime.cyberAccessProgram)
     : undefined
-  return resolveFrozenHostedModel(scope, runtime, {
-    service: () => subscriptionRuntime(false, false, modelRequestPolicy ? { modelRequestPolicy } : undefined),
+  const model = await resolveFrozenHostedModel(scope, runtime, {
+    service: () => subscriptionRuntime(false, false, policy ? { modelRequestPolicy: policy } : undefined),
     workspace: authorizeSubscriptionWorkspace,
   }, signal)
+  return runtime.modelSelection ? withModelOptions(model, { effort: runtime.effort }) : model
 }

@@ -1,14 +1,19 @@
 import { z } from 'zod'
 
+/** Subscription IDs must be accepted by the CPA worker's modelIDPattern. */
+export const subscriptionModelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+
+export function throwIfModelCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException('Model resolution cancelled', 'AbortError')
+}
+
 /** Pure non-secret model descriptors shared with durable serialization.
  * Provider resolution and credential access stay in subscription-model-snapshot. */
 export const hostedSubscriptionSnapshotSchema = z.strictObject({
   coordinator: z.literal(true).optional(),
   type: z.literal('subscription'), bindingId: z.uuid(), ownerId: z.string().min(1),
   consumerId: z.uuid(), workspaceId: z.uuid(), connectionId: z.uuid(),
-  /** Retired (decision 2026-11-17: a subscription serves its owner only). Parsed for old snapshots, which are refused. */
-  runOwnerId: z.string().min(1).optional(),
-  connectionRevision: z.number().int().positive(), modelId: z.string().min(1).max(128),
+  connectionRevision: z.number().int().positive(), modelId: subscriptionModelId,
   route: z.enum(['codex_cpa', 'claude_cpa', 'openai_siwc']),
   afterPoints: z.literal(true).optional(),
 })
@@ -49,8 +54,12 @@ export interface HostedRuntimeSnapshot {
 }
 /** The bot scope a frozen selection belongs to. */
 export const selectionScope = (selection: HostedModelSelection): HostedModelScope => ({
-  ownerId: selection.type === 'subscription' ? selection.runOwnerId ?? selection.ownerId : selection.ownerId,
+  ownerId: selection.ownerId,
   botId: selection.coordinator ? null : selection.consumerId ?? null,
   workspaceId: selection.workspaceId,
 })
 export interface HostedModelScope { ownerId: string; botId: string | null; workspaceId: string | null }
+export function matchesSelectionScope(scope: HostedModelScope, selection: HostedModelSelection) {
+  const expected = selectionScope(selection)
+  return expected.ownerId === scope.ownerId && expected.botId === scope.botId && expected.workspaceId === scope.workspaceId
+}

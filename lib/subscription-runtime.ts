@@ -21,7 +21,7 @@ import { AccessProjectionMissing, authorizedAccessName, subscriptionAccessSnapsh
 import { join } from 'node:path'
 import { sessionDatabaseURL } from '../scripts/postgres-connection.mjs'
 
-export async function authorizeSubscriptionWorkspace(userId: string, workspaceId: string, borrowerId?: string) {
+export async function authorizeSubscriptionWorkspace(userId: string, workspaceId: string) {
   z.uuid().parse(workspaceId)
   // This authorization contains one read and protects no later operation.
   // Its implicit transaction retains the same FOR SHARE lock until that read
@@ -31,8 +31,6 @@ export async function authorizeSubscriptionWorkspace(userId: string, workspaceId
     .where(and(eq(workspaces.id, workspaceId), eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active')))
     .for('share').limit(1)
   if (!row) throw new WorkspaceError('workspaceAccessDenied')
-  // A subscription serves its owner only (decision 2026-11-17).
-  if (borrowerId && borrowerId !== userId) throw new SubscriptionRefusal('account_unavailable')
 }
 /** A subscription runs its owner's own bots in every workspace the owner belongs to (decision 2026-11-01-2240),
  * and never another member's bot (decision 2026-11-17). */
@@ -113,5 +111,5 @@ export function subscriptionRuntime(nativeBroker = false, custodyOnly = false, o
     // The private device route also requires a server allow-list and the hosted
     // runner capability. This never enables raw nativeAuth credential export.
     nativeIsolation: nativeBroker ? 'verified_runtime' : 'none'
-  }, undefined, authorizeSubscriptionUse, undefined, authorizeSubscriptionWorkspace, options.modelRequestPolicy)
+  }, undefined, authorizeSubscriptionUse, undefined, options.modelRequestPolicy)
 }

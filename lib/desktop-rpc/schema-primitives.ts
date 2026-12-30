@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { snapshotInput } from '@/lib/project-resources/environment-snapshot-contract'
-import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
@@ -34,7 +33,6 @@ import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatch
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
 import { THREAD_COST_GROUPINGS } from '@/lib/thread-cost-grouping'
 import { updateWorkspaceInput } from '@/lib/workspace-admin/general-input'
-import { editTaskCommentInput, setTaskCommentReactionInput, taskCommentRefSchema } from '@/lib/task-comments/contract'
 
 const uuid = z.uuid()
 const id = z.string().min(1).max(200)
@@ -132,23 +130,24 @@ const createBotInput = tuple(object({
   name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
-const reviseCoordinatorTurnInput = tuple(bot, z.discriminatedUnion('operation', [
-  object({ operation: z.literal('edit'), position: positive, requestId: uuid, text: text(10_000).min(1) }),
-  object({ operation: z.literal('regenerate'), position: positive, requestId: uuid }),
-]))
 
-export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
-  return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
-    .min(1).max(MAX_READ_BATCH)).superRefine((value, context) => {
-    const [calls] = value as [ReadBatchCall[]]
+export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>) {
+  const call = object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) })
+  const batch = z.array(call).min(1).max(MAX_READ_BATCH).transform<ReadBatchCall[]>((calls, context) => {
     const schemas = getSchemas()
-    for (const [index, call] of calls.entries()) {
-      if (!schemas[call.action].safeParse(call.args).success) {
-        context.addIssue({ code: 'custom', path: [0, index, 'args'], message: 'desktop_rpc_request_invalid' })
+    return calls.map(({ action, args }, index) => {
+      const parsed = schemas[action].safeParse(args)
+      if (!parsed.success || !Array.isArray(parsed.data)) {
+        context.addIssue({ code: 'custom', path: [index, 'args'], message: 'desktop_rpc_request_invalid' })
+        return z.NEVER
       }
-    }
-  })
+      return { action, args: parsed.data }
+    })
+  }).brand<'ParsedReadBatch'>()
+  return z.tuple([batch])
 }
+
+export type ParsedReadBatch = z.output<ReturnType<typeof createReadBatchSchema>>[0]
 
 const threadReplyFields = {
   expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(),
@@ -166,8 +165,7 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  reviseCoordinatorTurnInput,
-  snapshotInput, candidatesSchema, threadModelChoice,
+  snapshotInput, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput,
@@ -181,6 +179,5 @@ export const rpcSchemaHelpers = {
   chatModelOptionsSchema, gatewayFeaturesSchema,
   setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, scheduleListInput, webhookBatchListInput,
   webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
-  THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
-  setTaskCommentReactionInput, taskCommentRefSchema,
+  THREAD_COST_GROUPINGS, updateWorkspaceInput,
 }

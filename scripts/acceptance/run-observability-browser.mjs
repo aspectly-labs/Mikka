@@ -63,7 +63,7 @@ function configuration(ready, env, now) {
   check(deadline > now + 10_000 && deadline <= now + timeoutMs, 'browser_expired')
   check(isDeepStrictEqual(ready, { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
     workspaceId: ready.workspaceId, botId: ready.botId, profileId: fixture.profileId, marker: fixture.marker,
-    model: item.model, harness: item.harness, destination: 'cloud', input: fixture.input,
+    harness: item.harness, destination: 'cloud', input: fixture.input,
     artifact: { title: fixture.title, content: fixture.content }, expiresAt: ready.expiresAt }), 'browser_ready_invalid')
   return { revision, item, deadline }
 }

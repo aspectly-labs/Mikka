@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { offerCreditsModel } from '../../tests/support/allowed-model'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { withBasePath } from '../base-path'
+import { tokenWorkspace } from '../tokens/principal'
 import { workspaceLink } from '../workspace-navigation'
 
 // No mocks for authorization, PostgreSQL or the fact ledger. Runs only against
@@ -70,8 +71,9 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
       issueIds: [], revision: 1,
     })
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: wsA, name: 'Memory consumer' })
-    // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
-    await db.insert(schema.botModelChoices).values({ ownerId: owner, workspaceId: wsA, botKey: botId, creditsModel: offerCreditsModel(t) })
+    const creditsModel = 'fixture/credits'
+    gatewayCatalog(t, [creditsModel])
+    await db.insert(schema.botModelChoices).values({ ownerId: owner, workspaceId: wsA, botKey: botId, creditsModel })
     await db.insert(schema.coordinatorSessions).values({ userId: owner, botId })
 
     const requestId = randomUUID()
@@ -104,32 +106,35 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     assert.equal((await memory.readMemoryView(owner, wsA)).facts.length, 1)
     assert.equal(await memory.setMemoryFactScope(owner, wsA, manual!, { kind: 'workspaces', ids: [wsA] }), true, 'same scope idempotent')
 
-    const eventId = randomUUID()
-    const event = { kind: 'thread' as const, targetId: botId, eventId, url: '/mikka/chat' }
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsA, event, [manual!]), 1)
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsA, event, [manual!]), 0, 'retry never double-counts')
-    assert.equal(await memory.recordMemoryFactUsage(teammate, wsA, event, [manual!]), 0, 'other person cannot record usage')
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsB, event, [manual!]), 0, 'wrong workspace cannot attribute a thread')
-    view = await memory.readMemoryView(owner, wsA)
-    assert.equal(view.facts[0].usedCount, 1)
-    assert.equal(view.facts[0].recentUses[0].url, withBasePath(workspaceLink({ bot: botId })))
-    assert.equal(view.facts[0].recentUses[0].id, botId)
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsA,
-      { ...event, eventId: randomUUID(), url: 'https://evil.invalid/capture' }, [manual!]), 1)
-    assert.equal((await memory.readMemoryView(owner, wsA)).facts[0].recentUses[0].url, withBasePath(workspaceLink({ bot: botId })), 'the supplied external URL is ignored; the link names only the authorized target')
-
-
-    // When the current session really prepares a model turn, the in-scope
-    // fact is added as data and exactly one usage receipt is attributed.
-    await db.update(schema.coordinatorSessions).set({ leaseHolder: 'test-memory-turn-1' })
+    const { userFactUses } = schema
+    const receipts = (factId: string) => db.select({
+      userId: userFactUses.userId, targetKind: userFactUses.targetKind, targetId: userFactUses.targetId, targetUrl: userFactUses.targetUrl,
+    }).from(userFactUses).where(eq(userFactUses.factId, factId))
+    const setLease = (leaseHolder: string | null) => db.update(schema.coordinatorSessions).set({ leaseHolder })
       .where(eq(schema.coordinatorSessions.botId, botId))
+    await setLease('test-memory-turn-1')
+    const pinned = Object.defineProperty({ id: owner }, tokenWorkspace, { value: wsB })
+    assert.equal(await memory.memoryForBotPrompt(teammate, botId), '')
+    await assert.rejects(memory.memoryForBotPrompt(pinned, botId), { code: 'workspaceAccessDenied' })
+    assert.deepEqual(await receipts(manual), [], 'neither a teammate nor a reader pinned elsewhere may attribute usage')
+
     const included = await memory.memoryForBotPrompt(owner, botId)
     assert.match(included, /Own fact/)
-    assert.doesNotMatch(included, /First candidate/, 'unapproved facts are never included')
     assert.equal(await memory.memoryForBotPrompt(owner, botId), included, 'retry uses the same prompt facts')
-    assert.equal((await memory.readMemoryView(owner, wsA)).facts.find(item => item.id === manual)?.usedCount, 3)
-    await db.update(schema.coordinatorSessions).set({ leaseHolder: null })
-      .where(eq(schema.coordinatorSessions.botId, botId))
+    const targetUrl = withBasePath(workspaceLink({ bot: botId }))
+    assert.deepEqual(await receipts(manual), [{ userId: owner, targetKind: 'thread', targetId: botId, targetUrl }], 'one receipt per lease')
+    await db.update(userFactUses).set({ targetUrl: 'https://evil.invalid/capture' }).where(eq(userFactUses.factId, manual))
+    view = await memory.readMemoryView(owner, wsA)
+    assert.equal(view.facts[0].usedCount, 1)
+    assert.equal(view.facts[0].recentUses[0].id, botId)
+    assert.equal(view.facts[0].recentUses[0].url, targetUrl, 'the link is rebuilt from the authorized target')
+    for (const lease of ['test-memory-turn-2', 'test-memory-turn-3']) {
+      await setLease(lease)
+      assert.equal(await memory.memoryForBotPrompt(owner, botId), included)
+    }
+    assert.equal((await receipts(manual)).length, 3)
+    assert.equal((await memory.readMemoryView(owner, wsA)).facts[0].usedCount, 3)
+    await setLease(null)
 
     await t.test('native Eve prompt usage follows its owned source turn and survives retries without a legacy lease', async () => {
       const { registerSession, scopeAuth } = await import('../eve/scope')
@@ -143,7 +148,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
       await contextStorage.run(new ContextContainer(), async () => {
         await hook.events['turn.started']!({ data: { turnId } } as never, { session: { id: sessionId, auth: { current: { ...auth, attributes: { ...auth.attributes, sourceEventId: sourceId } } } } } as never)
       })
-      await db.update(schema.coordinatorSessions).set({ leaseHolder: null }).where(eq(schema.coordinatorSessions.botId, botId))
+      await setLease(null)
       assert.equal((await db.select({ deliveredAt: schema.coordinatorEvents.deliveredAt }).from(schema.coordinatorEvents).where(eq(schema.coordinatorEvents.id, sourceId)))[0].deliveredAt, null, 'native instructions may precede HTTP admission acknowledgement')
       const nativeTurn = { sessionId, turnId }
       assert.match(await memory.memoryForBotPrompt(owner, botId, true, nativeTurn), /Own fact/)
@@ -153,7 +158,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
       await contextStorage.run(new ContextContainer(), async () => {
         await hook.events['turn.started']!({ data: { turnId: 'turn_2' } } as never, { session: { id: sessionId, auth: { current: { ...auth, attributes: { ...auth.attributes, sourceEventId: sourceId } } } } } as never)
       })
-      await db.update(schema.coordinatorSessions).set({ leaseHolder: null }).where(eq(schema.coordinatorSessions.botId, botId))
+      await setLease(null)
       await memory.memoryForBotPrompt(owner, botId, true, { sessionId, turnId: 'turn_2' })
       assert.equal((await memory.readMemoryView(owner, wsA)).facts.find(item => item.id === manual)?.usedCount, 5, 'another turn in the same native session has its own use')
       await assert.rejects(memory.memoryForBotPrompt(owner, botId, true, { ...nativeTurn, turnId: 'unowned-turn' }), /workspaceAccessDenied/)
@@ -204,7 +209,13 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     assert.deepEqual(first.source, { kind: 'thread', id: botId, url: withBasePath(workspaceLink({ bot: botId })) })
     assert.equal(conflicting.source, null, 'no fake history')
     assert.deepEqual(first.actions.slice(0, 2), ['approve', 'reject'])
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsA, { ...event, eventId: randomUUID() }, [first.id]), 0, 'pending not injectable')
+    await setLease('test-memory-pending')
+    const pendingPrompt = await memory.memoryForBotPrompt(owner, botId)
+    assert.match(pendingPrompt, /Own fact/)
+    assert.doesNotMatch(pendingPrompt, /First candidate|Conflicting candidate/)
+    assert.equal((await receipts(manual)).length, 7)
+    assert.deepEqual(await receipts(first.id), [])
+    assert.deepEqual(await receipts(conflicting.id), [])
     assert.equal(await memory.reviewMemoryFact(owner, wsA, first.id, 'approve'), true)
     assert.equal(await memory.reviewMemoryFact(owner, wsA, first.id, 'approve'), true)
     assert.equal(await memory.reviewMemoryFact(owner, wsA, conflicting.id, 'reject'), true)
@@ -230,10 +241,14 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     assert.equal((await memory.readMemoryView(owner, wsA)).facts.some(item => item.id === manual), false)
     assert.equal((await memory.readMemoryView(owner, personal)).facts.some(item => item.id === manual), true)
     // Project-scoped memory is visible for management, but not in an unbound bot chat.
-    await db.insert(schema.bots).values({ id: randomUUID(), ownerId: owner, workspaceId: personal, name: 'Project-unbound' })
-    assert.doesNotMatch(await memory.memoryForBotPrompt(owner, botId), /Own fact/)
-    assert.equal(await memory.recordMemoryFactUsage(owner, wsA,
-      { ...event, eventId: randomUUID() }, [manual!]), 0, 'project fact cannot leak into generic thread')
+    const personalBot = randomUUID()
+    await db.insert(schema.bots).values({ id: personalBot, ownerId: owner, workspaceId: personal, name: 'Project-unbound' })
+    await db.insert(schema.coordinatorSessions).values({ userId: owner, botId: personalBot, leaseHolder: 'test-memory-project' })
+    const projectPrompt = await memory.memoryForBotPrompt(owner, personalBot)
+    assert.match(projectPrompt, /First candidate/)
+    assert.doesNotMatch(projectPrompt, /Own fact/)
+    assert.deepEqual((await receipts(first.id)).map(use => use.targetId), [personalBot])
+    assert.equal((await receipts(manual)).length, 7, 'the project fact received no additional use')
     assert.equal(await memory.removeMemoryFact(owner, wsA, manual!), false, 'hidden project fact cannot be removed from A')
     const visible = await memory.addMemoryFact(owner, wsA, {
       requestId: randomUUID(), kind: 'preference', subject: 'Visible correction candidate', scope: { kind: 'global', ids: [] },

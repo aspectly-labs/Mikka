@@ -1,10 +1,8 @@
 import 'server-only'
-import type { RunCompleteRequest } from '@mikka/protocol/run'
-import type { agentRuns, issues } from '@/lib/db/schema'
+import type { issues } from '@/lib/db/schema'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { requireTaskWorkspace, withTaskWorkspace } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
-import { standaloneRunBound } from './tenant-data/thread-bindings'
 
 type Issue = typeof issues.$inferSelect
 
@@ -27,11 +25,4 @@ export async function withRunWorkspace<T>(userId: string, workspaceId: string | 
     if (error instanceof ActionFailureError && error.code === 'workspaceAccessDenied') return null
     throw error
   }
-}
-
-/** A standalone worker can submit without a Task build. A detached Task,
- * missing report or failed verification never qualifies. */
-export async function submittedStandalone(client: Parameters<typeof standaloneRunBound>[0], run: typeof agentRuns.$inferSelect, report: RunCompleteRequest['report']) {
-  return !run.issueId && !!run.threadId && !!run.workspaceId && report?.verify.status === 'not_run' &&
-    await standaloneRunBound(client, run.userId, run.workspaceId, run.id) === run.threadId
 }

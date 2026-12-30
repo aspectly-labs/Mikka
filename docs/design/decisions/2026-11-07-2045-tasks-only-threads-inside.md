@@ -34,4 +34,4 @@ The tab bar is **Bot · 任务 · 建议 · 设置**, plus the search tab.
 
 ## Sketch, not spec
 
-Figma `zPe5LKycb2XuT1ivCLRw07`, page 1085:2 「只显示任务，线程在任务里」: M0–M3 (phone) and D1–D3 (desktop), light and dark. Alex: 「这个只是草图……你只要记住这个样子就行了」. The frames fix the structure above. They are not a visual spec: build the web with the hosted UI's real BoardUI / affectUI components and the phone with its native components and tokens, not by copying the sketch's spacing, colours or icons.
+Retired Figma file, page 1085:2 「只显示任务，线程在任务里」: M0–M3 (phone) and D1–D3 (desktop), light and dark. Alex: 「这个只是草图……你只要记住这个样子就行了」. The frames fix the structure above. They are not a visual spec: build the web with the hosted UI's real BoardUI / affectUI components and the phone with its native components and tokens, not by copying the sketch's spacing, colours or icons.

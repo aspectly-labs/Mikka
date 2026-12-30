@@ -2,13 +2,7 @@ import chineseMessages from '@/messages/zh-CN.json'
 import englishMessages from '@/messages/en.json'
 import { chatFailure, failureMessageKey, type ChatFailure } from '@/lib/chat-failure'
 
-/**
- * The status line for a turn that failed for a reason the person can act on,
- * for places that cannot draw the web's line: Telegram and the phone push.
- * The words are the web's own (failureMessageKey, the key
- * components/coordinator/failure-reason.tsx reads). Null for any other failure:
- * a crash is retried and has nothing for the person to do.
- */
+/** Telegram uses the web refusal text for actionable failures. */
 export function failureLine(error: string | null | undefined, locale: 'zh-CN' | 'en' = 'zh-CN'): string | null {
   if (!error) return null
   const failure = chatFailure({ working: false, error })

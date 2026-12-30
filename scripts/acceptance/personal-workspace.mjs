@@ -1,7 +1,7 @@
+import { SUBSCRIPTION_CASES, ownSubscription } from './model-order-cases.mjs'
 import { createHash } from 'node:crypto'
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
-export const PERSONAL_MODELS = Object.freeze({ claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
 export const PERSONAL_FAILURE_CODES = Object.freeze([
   'workspace_required', 'workspace_read_failed', 'workspace_identity_mismatch', 'workspace_not_personal',
   'workspace_owner_unavailable', 'workspace_switch_failed', 'session_changed', 'account_unavailable', 'runtime_unavailable',
@@ -21,7 +21,7 @@ const ownMembership = (value, ownerId) => Array.isArray(value.members)
 /** Match the existing subscription-only acceptance policy without changing it. */
 export async function personalFallbackPolicy(client, workspaceId) {
   let value
-  try { value = await client.json('/api/settings/api-keys?workspace=' + workspaceId) }
+  try { value = await client.rpc('model-api-keys.getApiKeys', [workspaceId]) }
   catch { return { code: 'startup_personal_fallback_metadata_unavailable' } }
   return value?.apiKeyAfterQuota === false ? { apiKeyAfterQuota: false }
     : { code: value?.apiKeyAfterQuota === true ? 'startup_personal_paid_fallback_enabled' : 'startup_personal_fallback_policy_unavailable' }
@@ -61,7 +61,7 @@ export async function selectAcceptancePersonal(client, { ownerId, workspace }, r
  * acquires a provider lease, or proves that an actual native model execution succeeded. */
 export async function personalReadiness(client, scope, { harness = 'both', deviceId, agentId } = {}) {
   check(scope?.workspaceKind === 'personal' && scope.ownerId === scope.adminId && UUID.test(scope.workspaceId ?? ''), 'workspace_identity_mismatch')
-  check(harness === 'both' || Object.hasOwn(PERSONAL_MODELS, harness), 'options_invalid')
+  check(harness === 'both' || SUBSCRIPTION_CASES.some(item => item.harness === harness), 'options_invalid')
   // Raw production probes import the shared acceptance client without a
   // workspace installation. Resolve the daemon pin contract only when the
   // personal-native readiness path actually needs it.
@@ -77,10 +77,10 @@ export async function personalReadiness(client, scope, { harness = 'both', devic
   ])
   const order = subscriptions.value?.enabled === true
     ? await read(() => client.rpc('model-order.getModelOrder', [scope.workspaceId]), 'model_metadata_unavailable') : {}
-  const checks = (harness === 'both' ? Object.keys(PERSONAL_MODELS) : [harness]).map(kind => {
+  const checks = SUBSCRIPTION_CASES.filter(item => harness === 'both' || item.harness === harness).map(({ harness: kind, provider }) => {
     const codes = []
     for (const result of [subscriptions, devices, agents, order, fallback]) if (result.code) codes.push(result.code)
-    const provider = kind === 'codex' ? 'codex' : 'claude'
+    let model
     if (subscriptions.value) {
       if (subscriptions.value.enabled !== true) codes.push('startup_personal_runtime_unavailable')
       else {
@@ -89,10 +89,9 @@ export async function personalReadiness(client, scope, { harness = 'both', devic
         if (!connections.length) codes.push('startup_personal_subscription_missing')
         else if (!connected.length) codes.push('startup_personal_subscription_not_ready')
         if (order.value) {
-          const candidates = (Array.isArray(order.value.candidates) ? order.value.candidates : []).filter(item => item.harness === kind
-            && item.model === PERSONAL_MODELS[kind] && item.credentialOwnerId === scope.ownerId
-            && item.source?.kind === 'subscription' && connected.some(connection => connection.id === item.source.connectionId))
-          if (candidates.length !== 1) codes.push('startup_personal_model_missing_or_ambiguous')
+          const { candidate } = ownSubscription(order.value, kind, scope.ownerId, true)
+          if (candidate && connected.some(connection => connection.id === candidate.source.connectionId)) model = candidate.model
+          else codes.push('startup_personal_model_missing_or_ambiguous')
         }
       }
     }
@@ -107,7 +106,7 @@ export async function personalReadiness(client, scope, { harness = 'both', devic
     }
     if (agents.value && (!UUID.test(agentId ?? '') || !Array.isArray(agents.value)
       || agents.value.filter(item => item.id === agentId && item.deviceId === deviceId && item.harness === kind).length !== 1)) codes.push('startup_personal_agent_unavailable')
-    return { harness: kind, model: PERSONAL_MODELS[kind], status: codes.length ? 'blocked' : 'ready_for_attempt', codes: [...new Set(codes)] }
+    return { harness: kind, model, status: codes.length ? 'blocked' : 'ready_for_attempt', codes: [...new Set(codes)] }
   })
   return { status: checks.every(item => item.status === 'ready_for_attempt') ? 'ready_for_attempt' : 'blocked',
     workspaceKind: 'personal', executionVerified: false, checks }

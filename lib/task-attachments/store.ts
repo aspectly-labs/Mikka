@@ -13,7 +13,7 @@ import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { resourceActionAllowed } from '@/lib/resource-access/store'
-import { readDocumentThreads } from '@/lib/task-activity-wake'
+import { readIssueThreads } from '@/lib/task-comments/issue-document'
 import type { ThreadRecord } from '@/lib/task-discussion'
 import { referencedTaskFileIds } from '@/lib/task-comments/document'
 import { syncTaskInlineFileReferences } from '@/lib/task-comments/save-effects'
@@ -169,6 +169,6 @@ function documentThreads(state: string): ThreadRecord[] {
   const doc = new Y.Doc()
   try {
     Y.applyUpdate(doc, Buffer.from(state, 'base64'))
-    return readDocumentThreads(doc)
+    return readIssueThreads(doc)
   } finally { doc.destroy() }
 }

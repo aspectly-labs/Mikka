@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as Y from 'yjs'
-import { readDocumentThreads } from '@/lib/task-activity-wake'
-import { addThread, replyToThread, threadMap } from './comments-model'
+import { encodedIssueDocument, loadIssueDocument, readIssueThreads, upsertThreadMessage } from '@/lib/task-comments/issue-document'
+import { addThread, threadMap } from './comments-model'
 
-test('Yjs discussions retain message IDs, deduplicate replies and notify observers once per write', () => {
+test('Factory updates keep persisted discussion IDs and notify observers only on changes', () => {
   const doc = new Y.Doc()
   const threads = threadMap(doc)
   assert.equal(threads, doc.getMap('threads'))
@@ -12,21 +12,23 @@ test('Yjs discussions retain message IDs, deduplicate replies and notify observe
   threads.observeDeep((_, transaction) => origins.push(transaction.origin))
 
   const at = '2026-11-23T00:00:00Z'
-  const seed = { id: 'source-1', author: 'Alice', body: 'Seed', at }
-  addThread(doc, { id: 't1', author: seed.author, createdAt: at, messages: [seed] }, 'discussion')
   const question = { author: 'Bob', authorUserId: 'bob', body: 'Question', at }
-  addThread(doc, { id: 't2', author: 'Bob', authorUserId: 'bob', createdAt: at, messages: [question] }, 'mobile-comment')
-  const reply = { id: 't2-reply', author: 'Alice', body: 'Answer', at }
-  assert.equal(replyToThread(doc, 't2', reply), true)
-  assert.equal(replyToThread(doc, 't2', { ...reply, body: 'Duplicate' }), true)
-  doc.transact(() => threads.get('t2')!.set('resolved', true), 'threads')
-  assert.deepEqual(origins, ['discussion', 'mobile-comment', 'threads', 'threads'])
+  addThread(doc, { id: 't1', author: 'Bob', authorUserId: 'bob', createdAt: at, messages: [question] }, 'seed')
+  doc.transact(() => threads.get('t1')!.set('resolved', true), 'resolve')
+  const stage = { threadId: 't2', messageId: 'stage-1', author: 'Bot', body: 'Started', at }
+  upsertThreadMessage(doc, stage)
+  upsertThreadMessage(doc, { ...stage, messageId: 'stage-2', body: 'Review' })
+  upsertThreadMessage(doc, { ...stage, body: 'Complete' })
+  upsertThreadMessage(doc, { ...stage, body: 'Complete' })
+  assert.deepEqual(origins, ['seed', 'resolve', 'discussion', 'discussion', 'discussion'])
 
-  const restored = new Y.Doc()
-  Y.applyUpdate(restored, Y.encodeStateAsUpdate(doc))
-  assert.deepEqual(readDocumentThreads(restored), [
-    { id: 't1', author: 'Alice', createdAt: at, resolved: false, messages: [seed] },
-    { id: 't2', author: 'Bob', authorUserId: 'bob', createdAt: at, resolved: true, messages: [{ id: 't2-1', ...question }, reply] },
+  const restored = loadIssueDocument(encodedIssueDocument(doc), { type: 'doc' })
+  assert.deepEqual(readIssueThreads(restored), [
+    { id: 't1', author: 'Bob', authorUserId: 'bob', createdAt: at, resolved: true, messages: [{ id: 't1-1', ...question }] },
+    { id: 't2', author: 'Bot', createdAt: at, resolved: false, messages: [
+      { id: 'stage-1', author: 'Bot', body: 'Complete', at },
+      { id: 'stage-2', author: 'Bot', body: 'Review', at },
+    ] },
   ])
   restored.destroy()
   doc.destroy()

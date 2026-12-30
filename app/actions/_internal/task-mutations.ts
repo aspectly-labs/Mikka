@@ -67,33 +67,36 @@ export async function readIssue(id: string, poll?: { known?: string }): Promise<
   const { issue, user } = await requireIssueAccessWithoutBody(id)
   if (!issue.issuedIdentifier) await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope }])
   return withIssueReadTransaction(async tx => {
+    const documentScope = and(eq(issueDocuments.issueId, issues.id), eq(issueDocuments.userId, issues.userId))
+    const stateDigest = sql<string | null>`md5(${issueDocuments.state})`
     const [locked] = await tx.select({
       ...issueSummaryColumns,
       content: poll ? issueAttrsContent : issues.content,
       ...(poll && { bodyVersion: sql<string>`md5(${issues.content}::text)` }),
+      ...(poll?.known && { documentVersion: sql<string | null>`(select ${stateDigest} from ${issueDocuments} where ${documentScope})` }),
     }).from(issues).where(eq(issues.id, id)).for('share')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
     const { canSteer } = await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id, 'detail')
     // Same unavailable task as the entry ACL, when deletion committed before
     // this lock. A cursor never turns a deleted task into an unchanged result.
     if (readIssueMetadata(locked.content).deletedAt) throw new ActionFailureError('issueNotFound')
-    const { content, bodyVersion, ...columns } = locked
-    const summary = await issueView({ ...columns, canSteer, content, ...(poll && { bodyVersion }) }, tx)
+    const { content, bodyVersion, documentVersion, ...columns } = locked
+    const summary = await issueView({ ...columns, canSteer, content }, tx)
     if (!poll) return summary
-    const version = createHash('sha256').update(JSON.stringify([user.id, summary])).digest('hex').slice(0, 32)
-    if (poll.known === version) return { viewerId: user.id, version, unchanged: true as const }
-    const [body] = await tx.select({ content: issues.content }).from(issues).where(eq(issues.id, id))
-    const { bodyVersion: _bodyVersion, ...view } = summary
-    if (!view.canSteer) {
-      // A reader may view discussions without sending the editor's initial Yjs seed or an update.
-      const [document] = await tx.select({ state: issueDocuments.state }).from(issueDocuments)
-        .where(and(eq(issueDocuments.issueId, id), eq(issueDocuments.userId, issue.userId)))
+    const versionFor = (digest: string | null | undefined) =>
+      createHash('sha256').update(JSON.stringify([user.id, summary, bodyVersion, digest])).digest('hex').slice(0, 32)
+    if (poll.known && poll.known === versionFor(documentVersion)) return { viewerId: user.id, version: poll.known, unchanged: true as const }
+    // Factory can update its discussion under a shared issue lock. Version the exact state returned by this read.
+    const [body] = await tx.select({ content: issues.content, state: issueDocuments.state, digest: stateDigest })
+      .from(issues).leftJoin(issueDocuments, documentScope).where(eq(issues.id, id))
+    let readOnlyDiscussions: ThreadRecord[] = []
+    if (body.state) {
       const { loadIssueDocument, readIssueThreads } = await import('@/lib/task-comments/issue-document')
-      const doc = document ? loadIssueDocument(document.state, body.content) : null
-      try { return { viewerId: user.id, version, issue: { ...view, content: body.content, readOnlyDiscussions: doc ? readIssueThreads(doc) : [] } } }
-      finally { doc?.destroy() }
+      const doc = loadIssueDocument(body.state, body.content)
+      try { readOnlyDiscussions = readIssueThreads(doc) }
+      finally { doc.destroy() }
     }
-    return { viewerId: user.id, version, issue: { ...view, content: body.content } }
+    return { viewerId: user.id, version: versionFor(body.digest), issue: { ...summary, content: body.content, readOnlyDiscussions } }
   })
 }
 
@@ -125,7 +128,7 @@ export async function persistIssue(input: SaveIssueInput, block?: BlockFlag, sta
       const save = () => db.transaction(async tx => {
         if (!id) {
           const issue = await createIssueForUserInTransaction(tx, userId, parsed.data, activityActor(userId), { workspaceId: context.workspace.id })
-          return issue ? { issue } : { error: 'issueCreateFailed' }
+          return issue ? { issue: await issueView(issue, tx) } : { error: 'issueCreateFailed' }
         }
         const [latest] = await tx.select().from(issues).where(and(eq(issues.id, id), eq(issues.userId, ownerId))).for('update')
         if (!latest) return { error: 'issueNotFound' }

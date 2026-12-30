@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import { HOSTED_API_FLOOR, HOSTED_API_VERSION } from '@mikka/protocol/version'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
-import { CLOUD_HEADERS } from '@/lib/cloud-services/http'
+import type { CloudClientStore } from '@/lib/cloud-services/store'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import {
   API_FLOOR_HEADER,
@@ -49,15 +49,18 @@ let apiSession: TestSession | null = null
 let serverSession: { user: { id: string }; session: { id: string } } | null = null
 let serverSessionThrows: Error | null = null
 
-let cloudStatusCalls = 0
-let cloudConnectCalls = 0
-let cloudDisconnectCalls = 0
-let cloudCallbackCalls = 0
-let cloudStatusHandler: (request: Request) => Promise<Response> = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
-let cloudConnectHandler: (request: Request) => Promise<Response> = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
-let cloudDisconnectHandler: (request: Request) => Promise<Response> = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
-let cloudCallbackHandler: (request: Request) => Promise<Response> = async () =>
-  new Response(null, { status: 303, headers: { ...CLOUD_HEADERS, Location: `${ORIGIN}/mikka/settings?section=account` } })
+let sessionReads = 0
+const authorize = 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize'
+const cloudClient = {
+  view: mock.fn(async () => makeCloudView({ serverSecret: SECRET_CANARY, accessToken: SECRET_CANARY })),
+  beginBinding: mock.fn(async () => ({ url: authorize + '?state=abc', verifier: SECRET_CANARY })),
+  completeBinding: mock.fn<CloudClientStore['completeBinding']>(),
+  register: mock.fn(),
+  connectTeamKey: mock.fn(),
+  disconnect: mock.fn<CloudClientStore['disconnect']>(),
+  disconnectServer: mock.fn(),
+}
+const settingsChanged = mock.fn()
 
 let captureOutsideTokenResult = false
 let captureOutsideTokenThrows: Error | null = null
@@ -81,7 +84,6 @@ function makeCloudView(extra: Record<string, unknown> = {}) {
     serverId: '88888888-8888-4888-8888-888888888888',
     serviceUrl: 'https://app.aspectlylabs.com/mikka/cloud',
     administrator: true,
-    pushContent: 'full' as const,
     team: { connected: true, scopes: ['github', 'models'] },
     personal: { connected: false, revoked: false, scopes: [] },
     ...extra,
@@ -200,9 +202,8 @@ async function assertAttachedContractError(
   const parsed = JSON.parse(text) as { error: string; errorContract: MikkaErrorContract }
   assert.equal(parsed.error, expectedLegacyError)
   assert.equal(isMikkaErrorContract(parsed.errorContract), true)
-  if (parsed.errorContract.requestId !== undefined) {
-    assert.equal(parsed.errorContract.requestId, res.headers.get(REQUEST_ID_HEADER))
-  }
+  assert.equal(parsed.errorContract.requestId, res.headers.get(REQUEST_ID_HEADER))
+  assert.equal(parsed.errorContract.httpStatus, expectedLegacyError === 'cloud_quota_exhausted' ? 429 : expectedStatus)
 }
 
 let cloudStatusRoute: typeof import('../app/api/cloud/status/route')
@@ -217,49 +218,23 @@ before(async () => {
       withFreshSession: <T>(fn: () => T) => fn(),
     },
   })
-  mock.module('@/lib/request-log', {
-    namedExports: {
-      withRequestLog: (_route: string, handler: unknown) => handler,
-      noteLogUser: () => {},
-      currentRequestId: () => undefined,
-    },
-  })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => apiSession } },
+      getApiSession: async () => apiSession,
     },
   })
   mock.module('@/lib/server-admin', {
     namedExports: {
-      isServerAdmin: () => true,
+      isServerAdmin: (id: string) => id === 'user-1',
       readServerSession: async () => {
+        sessionReads++
         if (serverSessionThrows) throw serverSessionThrows
         return serverSession
       },
     },
   })
-  mock.module('@/lib/cloud-services/routes', {
-    namedExports: {
-      cloudRoutes: {
-        status: async (request: Request) => {
-          cloudStatusCalls++
-          return cloudStatusHandler(request)
-        },
-        connect: async (request: Request) => {
-          cloudConnectCalls++
-          return cloudConnectHandler(request)
-        },
-        disconnect: async (request: Request) => {
-          cloudDisconnectCalls++
-          return cloudDisconnectHandler(request)
-        },
-        callback: async (request: Request) => {
-          cloudCallbackCalls++
-          return cloudCallbackHandler(request)
-        },
-      },
-    },
-  })
+  mock.module('@/lib/cloud-services/runtime', { namedExports: { cloudClient } })
+  mock.module('@/lib/live/lists', { namedExports: { ownerSettingsChanged: settingsChanged } })
   mock.module('@/lib/tokens/scope', {
     namedExports: {
       captureOutsideToken: async () => {
@@ -311,15 +286,11 @@ beforeEach(() => {
   serverSession = { user: { id: 'user-1' }, session: { id: 'sess-1' } }
   serverSessionThrows = null
 
-  cloudStatusCalls = 0
-  cloudConnectCalls = 0
-  cloudDisconnectCalls = 0
-  cloudCallbackCalls = 0
-  cloudStatusHandler = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
-  cloudConnectHandler = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
-  cloudDisconnectHandler = async () => Response.json(makeCloudView({ personal: { connected: false, revoked: false, scopes: [] } }), { headers: CLOUD_HEADERS })
-  cloudCallbackHandler = async () =>
-    new Response(null, { status: 303, headers: { ...CLOUD_HEADERS, Location: `${ORIGIN}/mikka/settings?section=account` } })
+  sessionReads = 0
+  for (const method of [...Object.values(cloudClient), settingsChanged]) {
+    method.mock.restore()
+    method.mock.resetCalls()
+  }
 
   captureOutsideTokenResult = false
   captureOutsideTokenThrows = null
@@ -343,8 +314,6 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 test('GET /api/cloud/status enforces edition/PAT/CSRF/query guards, strips secrets, and propagates Stripe headers', async () => {
   // Valid response echoes X-Request-Id, strips accidental secrets, and sets security headers.
-  cloudStatusHandler = async () =>
-    Response.json(makeCloudView({ serverSecret: SECRET_CANARY, accessToken: SECRET_CANARY }), { headers: CLOUD_HEADERS })
   const ok = await cloudStatusRoute.GET(makeReq('/api/cloud/status', {
     headers: { [REQUEST_ID_HEADER]: 'client-req-status-1' },
   }))
@@ -363,11 +332,11 @@ test('GET /api/cloud/status enforces edition/PAT/CSRF/query guards, strips secre
   assert.equal(badReqId.status, 200)
   assertStripeHeaders(badReqId)
 
-  // Cloud edition fails closed with 403 before hitting cloudRoutes.status.
-  const callsBefore = cloudStatusCalls
+  // Cloud edition fails closed with 403 before reading connection state.
+  const callsBefore = cloudClient.view.mock.callCount()
   process.env.MIKKA_EDITION = 'cloud'
   await assertAttachedContractError(await cloudStatusRoute.GET(makeReq('/api/cloud/status')), 403, 'cloud_access_denied')
-  assert.equal(cloudStatusCalls, callsBefore)
+  assert.equal(cloudClient.view.mock.callCount(), callsBefore)
   process.env.MIKKA_EDITION = 'community'
 
   // PAT bearer fails closed with 403 even alongside browser cookie.
@@ -378,7 +347,7 @@ test('GET /api/cloud/status enforces edition/PAT/CSRF/query guards, strips secre
     403,
     'cloud_access_denied',
   )
-  assert.equal(cloudStatusCalls, callsBefore)
+  assert.equal(cloudClient.view.mock.callCount(), callsBefore)
 
   // Cross-site fetch fails closed with 403.
   await assertAttachedContractError(
@@ -392,14 +361,11 @@ test('GET /api/cloud/status enforces edition/PAT/CSRF/query guards, strips secre
   // Unexpected query param returns 400 VALIDATION_ERROR.
   await assertRouteError(await cloudStatusRoute.GET(makeReq('/api/cloud/status?extra=1')), 400, 'VALIDATION_ERROR', { param: 'extra' })
 
-  // Upstream 401 authRequired is enriched with MikkaErrorContract.
-  cloudStatusHandler = async () => Response.json({ error: 'authRequired' }, { status: 401, headers: CLOUD_HEADERS })
+  serverSession = null
   await assertAttachedContractError(await cloudStatusRoute.GET(makeReq('/api/cloud/status')), 401, 'authRequired')
 
-  // Unexpected throw becomes 500 INTERNAL_ERROR without leaking secrets or stack.
-  cloudStatusHandler = async () => {
-    throw new Error(`db failure ${SECRET_CANARY}`)
-  }
+  serverSession = makeHumanSession()
+  cloudClient.view.mock.mockImplementationOnce(async () => { throw new Error(`db failure ${SECRET_CANARY}`) })
   await assertRouteError(await cloudStatusRoute.GET(makeReq('/api/cloud/status')), 500, 'INTERNAL_ERROR', { forbidden: SECRET_CANARY })
 })
 
@@ -414,7 +380,7 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
     403,
     'cloud_access_denied',
   )
-  assert.equal(cloudConnectCalls, 0)
+  assert.equal(cloudClient.beginBinding.mock.callCount(), 0)
   process.env.MIKKA_EDITION = 'community'
 
   // PAT bearer fails closed 403 even with ambient cookie.
@@ -458,7 +424,7 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
   for (const req of csrfCases) {
     await assertAttachedContractError(await cloudConnectRoute.POST(req), 403, 'cloud_access_denied')
   }
-  assert.equal(cloudConnectCalls, 0)
+  assert.equal(cloudClient.beginBinding.mock.callCount(), 0)
 
   // Unexpected query param -> 400 VALIDATION_ERROR.
   await assertRouteError(
@@ -491,7 +457,7 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
     { body: { action: 'register', name: '   ' }, param: 'name' },
     { body: { action: 'register', name: 'a'.repeat(101) }, param: 'name' },
     { body: { action: 'key', key: `mkc_invalid_${SECRET_CANARY}` }, param: 'key', forbidden: SECRET_CANARY },
-    { body: { action: 'push-content', value: 'invalid' }, param: 'value' },
+    { body: { action: 'push-content', value: 'reminder' }, param: 'action' },
   ]
   for (const item of invalidPayloads) {
     await assertRouteError(
@@ -504,11 +470,12 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
       { param: item.param, forbidden: item.forbidden },
     )
   }
-  assert.equal(cloudConnectCalls, 0)
+  assert.equal(cloudClient.beginBinding.mock.callCount(), 0)
 
-  // Valid `bind` action strips extra secret fields and returns { url }.
-  cloudConnectHandler = async () =>
-    Response.json({ url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=abc', verifier: SECRET_CANARY }, { headers: CLOUD_HEADERS })
+  assert.equal(cloudClient.register.mock.callCount(), 0)
+  assert.equal(cloudClient.connectTeamKey.mock.callCount(), 0)
+  assert.equal(settingsChanged.mock.callCount(), 0)
+
   const bindRes = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
     method: 'POST',
     headers: { [REQUEST_ID_HEADER]: 'req-bind-1' },
@@ -520,12 +487,12 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
   assert.equal(bindText.includes(SECRET_CANARY), false)
   assert.deepEqual(JSON.parse(bindText), { url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=abc' })
 
-  // Valid `key`, `register`, and `push-content` actions succeed with sanitized CloudConnectionView.
-  cloudConnectHandler = async () => Response.json(makeCloudView({ serverSecret: SECRET_CANARY }), { headers: CLOUD_HEADERS })
+  assert.deepEqual(cloudClient.beginBinding.mock.calls[0].arguments, ['user-1', 'sess-1', ['github', 'models']])
+  assert.equal(settingsChanged.mock.callCount(), 0)
+
   for (const validBody of [
     { action: 'register', name: 'Self Hosted' },
     { action: 'key', key: VALID_TEAM_KEY },
-    { action: 'push-content', value: 'reminder' },
   ]) {
     const res = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', { method: 'POST', body: validBody }))
     assert.equal(res.status, 200)
@@ -536,25 +503,10 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
     assert.deepEqual(JSON.parse(txt), makeCloudView())
   }
 
-  // Preserves 302 redirect + Set-Cookie if upstream returns OAuth redirect, blocks javascript: redirect.
-  cloudConnectHandler = async () =>
-    new Response(null, {
-      status: 302,
-      headers: {
-        Location: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=xyz',
-        'Set-Cookie': 'mikka_oauth=1; HttpOnly; Path=/',
-      },
-    })
-  const redirectRes = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
-    method: 'POST',
-    body: { action: 'bind', scopes: ['github'] },
-  }))
-  assert.equal(redirectRes.status, 302)
-  assert.equal(redirectRes.headers.get('location'), 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=xyz')
-  assert.match(redirectRes.headers.get('set-cookie') ?? '', /mikka_oauth=1/)
-  assertStripeHeaders(redirectRes)
+  assert.deepEqual(cloudClient.register.mock.calls[0].arguments, ['Self Hosted'])
+  assert.deepEqual(cloudClient.connectTeamKey.mock.calls[0].arguments, [VALID_TEAM_KEY])
+  assert.equal(settingsChanged.mock.callCount(), 2)
 
-  // Rejects untrusted authorize URLs (foreign host, wrong path, unpinned loopback, #hash) for BOTH JSON { url } and 302 Location!
   const untrustedAuthorizeUrls = [
     `${EVIL_ORIGIN}/oauth/authorize?state=xyz`,
     'https://app.aspectlylabs.com/mikka/cloud/other?state=xyz',
@@ -563,17 +515,7 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
     'javascript:alert(1)',
   ]
   for (const badUrl of untrustedAuthorizeUrls) {
-    cloudConnectHandler = async () => Response.json({ url: badUrl }, { headers: CLOUD_HEADERS })
-    await assertRouteError(
-      await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
-        method: 'POST',
-        body: { action: 'bind', scopes: ['github'] },
-      })),
-      500,
-      'INTERNAL_ERROR',
-    )
-
-    cloudConnectHandler = async () => new Response(null, { status: 302, headers: { Location: badUrl } })
+    cloudClient.beginBinding.mock.mockImplementationOnce(async () => ({ url: badUrl, verifier: SECRET_CANARY }))
     await assertRouteError(
       await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
         method: 'POST',
@@ -585,12 +527,37 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
   }
 })
 
+test('only server administrators manage the installation, members bind and disconnect their own account', async () => {
+  serverSession = makeHumanSession('member', 'session-A')
+  for (const [path, route, body] of [
+    ['connect', cloudConnectRoute, { action: 'register', name: 'Test' }],
+    ['connect', cloudConnectRoute, { action: 'key', key: VALID_TEAM_KEY }],
+    ['disconnect', cloudDisconnectRoute, { action: 'server' }],
+    ['disconnect', cloudDisconnectRoute, { action: 'key' }],
+  ] as const) {
+    const denied = await route.POST(makeReq('/api/cloud/' + path, { method: 'POST', body }))
+    await assertAttachedContractError(denied, 403, 'cloud_access_denied')
+  }
+  for (const method of Object.values(cloudClient)) assert.equal(method.mock.callCount(), 0)
+  assert.equal(settingsChanged.mock.callCount(), 0)
+  const bound = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
+    method: 'POST', body: { action: 'bind', scopes: ['push'] },
+  }))
+  assert.equal(bound.status, 200)
+  assert.deepEqual(cloudClient.beginBinding.mock.calls[0].arguments, ['member', 'session-A', ['push']])
+  const removed = await cloudDisconnectRoute.POST(makeReq('/api/cloud/disconnect', { method: 'POST', body: { action: 'personal' } }))
+  assert.equal(removed.status, 200)
+  assert.deepEqual(cloudClient.disconnect.mock.calls[0].arguments, ['member', false])
+  assert.deepEqual(cloudClient.view.mock.calls[0].arguments, ['member', false])
+  assert.equal(settingsChanged.mock.calls[0].arguments[1], 'member')
+  assert.equal(sessionReads, 6)
+})
+
 test('POST /api/cloud/connect stays 100% stateless and does not falsely echo Idempotency-Key on non-idempotent OAuth-state-minting writes', async () => {
   let callNumber = 0
-  cloudConnectHandler = async () => {
-    callNumber++
-    return Response.json({ url: `https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=st_${callNumber}` }, { headers: CLOUD_HEADERS })
-  }
+  cloudClient.beginBinding.mock.mockImplementation(async () => ({
+    url: authorize + '?state=st_' + ++callNumber, verifier: SECRET_CANARY,
+  }))
 
   const idemKey = `connect-idem-${Date.now()}`
   const first = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
@@ -611,7 +578,7 @@ test('POST /api/cloud/connect stays 100% stateless and does not falsely echo Ide
   assert.equal(second.status, 200)
   assertStripeHeaders(second, undefined, null)
   assert.deepEqual(await second.json(), { url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=st_2' })
-  assert.equal(cloudConnectCalls, 2)
+  assert.equal(cloudClient.beginBinding.mock.callCount(), 2)
 })
 
 // ---------------------------------------------------------------------------
@@ -689,11 +656,9 @@ test('POST /api/cloud/disconnect enforces auth/CSRF/Zod/413 guards and stateless
     'MESSAGE_TOO_LONG',
     { param: 'body', fromDefineRoute: true },
   )
-  assert.equal(cloudDisconnectCalls, 0)
+  assert.equal(cloudClient.disconnect.mock.callCount(), 0)
 
   // Valid actions + secret stripping + stateless naturally idempotent retries (echoes Idempotency-Key without volatile RAM cache).
-  cloudDisconnectHandler = async () =>
-    Response.json(makeCloudView({ serverSecret: SECRET_CANARY }), { headers: CLOUD_HEADERS })
   const idemKey = `disconnect-idem-${Date.now()}`
   const first = await cloudDisconnectRoute.POST(makeReq('/api/cloud/disconnect', {
     method: 'POST',
@@ -704,7 +669,7 @@ test('POST /api/cloud/disconnect enforces auth/CSRF/Zod/413 guards and stateless
   assertStripeHeaders(first, undefined, idemKey)
   const firstText = await first.text()
   assert.equal(firstText.includes(SECRET_CANARY), false)
-  assert.equal(cloudDisconnectCalls, 1)
+  assert.equal(cloudClient.disconnect.mock.callCount(), 1)
 
   const retry = await cloudDisconnectRoute.POST(makeReq('/api/cloud/disconnect', {
     method: 'POST',
@@ -715,7 +680,7 @@ test('POST /api/cloud/disconnect enforces auth/CSRF/Zod/413 guards and stateless
   assertStripeHeaders(retry, undefined, idemKey)
   assert.deepEqual(await retry.json(), JSON.parse(firstText))
   // Executes live against Postgres (never short-circuits a re-connected binding or revoked session via RAM).
-  assert.equal(cloudDisconnectCalls, 2)
+  assert.equal(cloudClient.disconnect.mock.callCount(), 2)
 
   // Revoked session on retry with the same Idempotency-Key fails closed 401.
   serverSession = null
@@ -730,10 +695,13 @@ test('POST /api/cloud/disconnect enforces auth/CSRF/Zod/413 guards and stateless
   )
   serverSession = { user: { id: 'user-1' }, session: { id: 'sess-1' } }
 
-  // Unexpected throw -> 500 INTERNAL_ERROR without leaking secrets.
-  cloudDisconnectHandler = async () => {
-    throw new Error(`disconnect boom ${SECRET_CANARY}`)
+  for (const action of ['key', 'server']) {
+    const result = await cloudDisconnectRoute.POST(makeReq('/api/cloud/disconnect', { method: 'POST', body: { action } }))
+    assert.equal(result.status, 200)
   }
+  assert.deepEqual(cloudClient.disconnect.mock.calls[2].arguments, ['user-1', true])
+  assert.equal(cloudClient.disconnectServer.mock.callCount(), 1)
+  cloudClient.disconnect.mock.mockImplementationOnce(async () => { throw new Error(`disconnect boom ${SECRET_CANARY}`) })
   await assertRouteError(
     await cloudDisconnectRoute.POST(makeReq('/api/cloud/disconnect', { method: 'POST', body: { action: 'key' } })),
     500,
@@ -745,28 +713,22 @@ test('POST /api/cloud/disconnect enforces auth/CSRF/Zod/413 guards and stateless
 // ---------------------------------------------------------------------------
 // 4. GET /api/cloud/callback
 // ---------------------------------------------------------------------------
-test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cross-site OAuth nav, validates query, and blocks open redirects', async () => {
-  // Valid cross-site OAuth callback preserves 303 redirect, Location, Set-Cookie, and attaches Stripe headers.
-  cloudCallbackHandler = async () =>
-    new Response(null, {
-      status: 303,
-      headers: {
-        ...CLOUD_HEADERS,
-        Location: `${ORIGIN}/mikka/settings?section=account`,
-        'Set-Cookie': 'mikka_cloud_bound=1; HttpOnly; SameSite=Lax; Path=/',
-      },
-    })
+test('GET /api/cloud/callback binds the exact session and redirects to local account settings', async () => {
   const ok = await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_oauth_code_123`, {
     origin: null,
     headers: { 'sec-fetch-site': 'cross-site', [REQUEST_ID_HEADER]: 'req-cb-1' },
   }))
   assert.equal(ok.status, 303)
   assert.equal(ok.headers.get('location'), `${ORIGIN}/mikka/settings?section=account`)
-  assert.match(ok.headers.get('set-cookie') ?? '', /mikka_cloud_bound=1/)
+  assert.equal(ok.headers.has('set-cookie'), false)
   assert.equal(ok.headers.get('referrer-policy'), 'no-referrer')
   assert.equal(ok.headers.get('x-content-type-options'), 'nosniff')
   assertStripeHeaders(ok, 'req-cb-1')
-  assert.equal(cloudCallbackCalls, 1)
+  assert.equal(cloudClient.completeBinding.mock.callCount(), 1)
+
+  assert.deepEqual(cloudClient.completeBinding.mock.calls[0].arguments, ['user-1', 'sess-1', VALID_STATE, 'valid_oauth_code_123'])
+  assert.equal(settingsChanged.mock.calls[0].arguments[1], 'user-1')
+  assert.equal(sessionReads, 1)
 
   // Cloud edition & PAT bearer fail closed 403.
   process.env.MIKKA_EDITION = 'cloud'
@@ -825,10 +787,9 @@ test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cros
     'VALIDATION_ERROR',
     { param: 'code', forbidden: SECRET_CANARY },
   )
-  assert.equal(cloudCallbackCalls, 1)
+  assert.equal(cloudClient.completeBinding.mock.callCount(), 1)
 
   // Explicit OAuth error callback returns 403 cloud_access_denied without echoing error_description.
-  cloudCallbackHandler = async () => Response.json({ error: 'cloud_access_denied' }, { status: 403, headers: CLOUD_HEADERS })
   await assertAttachedContractError(
     await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?error=access_denied&error_description=${encodeURIComponent(SECRET_CANARY)}`)),
     403,
@@ -836,33 +797,17 @@ test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cros
     { forbidden: SECRET_CANARY },
   )
 
-  // Open redirect protection: foreign host, #hash, path outside basePath, missing BETTER_AUTH_URL, and production loopback http all fail closed 500.
-  for (const badLocation of [
-    `${EVIL_ORIGIN}/phish`,
-    `${ORIGIN}/mikka/settings?section=account#evil`,
-    `${ORIGIN}/outside-base-path`,
-    'javascript:alert(1)',
-  ]) {
-    cloudCallbackHandler = async () =>
-      new Response(null, { status: 303, headers: { Location: badLocation } })
-    await assertRouteError(
-      await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
-      500,
-      'INTERNAL_ERROR',
-    )
-  }
-
-  // Missing/invalid BETTER_AUTH_URL must fail closed (never fail open to arbitrary https redirects).
+  assert.equal(cloudClient.completeBinding.mock.callCount(), 1)
   const prevAuthUrl = process.env.BETTER_AUTH_URL
-  delete process.env.BETTER_AUTH_URL
   try {
-    cloudCallbackHandler = async () =>
-      new Response(null, { status: 303, headers: { Location: `${EVIL_ORIGIN}/mikka/settings?section=account` } })
-    await assertRouteError(
-      await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
-      500,
-      'INTERNAL_ERROR',
-    )
+    for (const invalid of ['', ORIGIN + '/outside-base-path', ORIGIN + '#frag', 'javascript:alert(1)']) {
+      process.env.BETTER_AUTH_URL = invalid
+      await assertAttachedContractError(
+        await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
+        400,
+        'cloud_invalid_request',
+      )
+    }
   } finally {
     process.env.BETTER_AUTH_URL = prevAuthUrl
   }
@@ -872,8 +817,6 @@ test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cros
   process.env.BETTER_AUTH_URL = 'http://127.0.0.1:3000'
   process.env.NODE_ENV = 'production'
   try {
-    cloudCallbackHandler = async () =>
-      new Response(null, { status: 303, headers: { Location: 'http://127.0.0.1:3000/mikka/settings?section=account' } })
     await assertRouteError(
       await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
       500,
@@ -885,16 +828,20 @@ test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cros
     else process.env.NODE_ENV = prevNodeEnv
   }
 
-  // Unexpected throw -> 500 INTERNAL_ERROR without leaking secrets.
-  cloudCallbackHandler = async () => {
-    throw new CloudServiceError('cloud_unavailable', 'network', new Error(SECRET_CANARY))
+  assert.equal(cloudClient.completeBinding.mock.callCount(), 1)
+  for (const [code, status] of [
+    ['cloud_not_connected', 401], ['cloud_server_revoked', 401],
+    ['cloud_scope_missing', 403], ['cloud_access_denied', 403],
+    ['cloud_invalid_request', 400], ['cloud_quota_exhausted', 402],
+    ['cloud_rate_limited', 429], ['cloud_unavailable', 503],
+  ] as const) {
+    cloudClient.completeBinding.mock.mockImplementationOnce(async () => {
+      throw new CloudServiceError(code, 'response', new Error(SECRET_CANARY))
+    })
+    const res = await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`))
+    await assertAttachedContractError(res, status, code, { forbidden: SECRET_CANARY })
   }
-  await assertRouteError(
-    await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
-    500,
-    'INTERNAL_ERROR',
-    { forbidden: SECRET_CANARY },
-  )
+  assert.equal(settingsChanged.mock.callCount(), 1)
 })
 
 // ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ type BlockReason = 'question' | 'quota' | 'run' | 'failed' | 'dependency' | 'fla
 /** The person's own say, kept in the task's metadata (`lib/issue-metadata.ts`). */
 export type BlockFlag = { blocked: boolean; runId: string | null }
 
-/** The task's newest thread as far as 受阻 needs it (`listTaskRuns`). */
+/** The task's newest thread as far as 受阻 needs it (`pollTaskRuns`). */
 export type BlockRun = { runId: string; status: string; outcome: ThreadOutcome | null }
 
 export type BlockIssue = {

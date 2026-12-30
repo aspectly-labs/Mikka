@@ -4,7 +4,8 @@ import { disconnectGitHub, githubConnectConfigured, githubConnection } from '@/l
 import { useCloudGitHub } from '@/lib/github/cloud'
 import { GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE } from '@/lib/github/personal-connection-contract'
 import { CloudServiceError, cloudErrorStatus } from '@/lib/cloud-services/errors'
-import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
+import { sameOriginMutationAllowed } from '@/lib/http-security'
+import { githubSessionRequired } from './repositories/request'
 import {
   DEFAULT_MAX_BODY_BYTES,
   defineRoute,
@@ -19,20 +20,20 @@ const optionalEmptyDeleteBodySchema = z.object({}).strict()
 export const GET = defineRoute(
   {
     route: '/api/integrations/github',
-    auth: 'session',
+    auth: 'human-session-only',
     origin: 'any',
     workspace: 'none',
+    onAuthFailure: (reason, { request }) => reason !== 'unauthenticated' && request.headers.get('accept') === GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE
+      ? routeJson({ error: 'sessionRequired' }, 403, { ...NO_STORE_PRIVATE_HEADERS, 'Content-Type': GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE })
+      : githubSessionRequired(reason),
   },
-  async ({ request, session, requestId }) => {
+  async ({ request, user, sessionHeaders, requestId }) => {
     const personalConnectionView = request.headers.get('accept') === GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE
     const viewHeaders = personalConnectionView
       ? { ...NO_STORE_PRIVATE_HEADERS, 'Content-Type': GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE }
       : NO_STORE_PRIVATE_HEADERS
-    let viewerId: string | null = null
+    const viewerId = user.id
     try {
-      if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-        return Response.json({ error: 'sessionRequired' }, { status: 403, headers: viewHeaders })
-      }
       if (request.url) {
         const unexpectedKey = new URL(request.url).searchParams.keys().next().value
         if (unexpectedKey !== undefined) {
@@ -42,9 +43,7 @@ export const GET = defineRoute(
           })
         }
       }
-      viewerId = session.user.id
-      const result = await listAuthorizedRepositories(request.headers)
-      if (result.userId !== viewerId) throw new GitHubAccessError('authRequired', 401)
+      const result = await listAuthorizedRepositories(viewerId, sessionHeaders)
       const connection = await githubConnection(viewerId)
       const cloud = await useCloudGitHub(viewerId)
       const personalConnectionAccountId = cloud || !connection
@@ -67,12 +66,12 @@ export const GET = defineRoute(
     } catch (error) {
       if (error instanceof CloudServiceError) {
         return Response.json(
-          { ...(viewerId ? { viewerId } : {}), error: error.code },
+          { viewerId, error: error.code },
           { status: cloudErrorStatus(error.code), headers: viewHeaders },
         )
       }
       if (error instanceof GitHubAccessError) {
-        if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) {
+        if (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured') {
           const connection = personalConnectionView ? await githubConnection(viewerId).catch(() => undefined) : undefined
           return Response.json(
             {
@@ -87,12 +86,12 @@ export const GET = defineRoute(
           )
         }
         return Response.json(
-          { ...(viewerId ? { viewerId } : {}), error: error.code },
+          { viewerId, error: error.code },
           { status: error.status, headers: viewHeaders },
         )
       }
       return Response.json(
-        { ...(viewerId ? { viewerId } : {}), error: 'githubUnavailable' },
+        { viewerId, error: 'githubUnavailable' },
         { status: 502, headers: viewHeaders },
       )
     }
@@ -100,21 +99,18 @@ export const GET = defineRoute(
 )
 
 /** Compatibility for shipped clients. The current UI confirms the account at /github/connection. */
-export const DELETE = defineRoute<'session', 'none', Record<string, string>, unknown, undefined, 'optional'>(
+export const DELETE = defineRoute<'human-session-only', 'none', Record<string, string>, unknown, undefined, 'optional'>(
   {
     route: '/api/integrations/github',
-    auth: 'session',
+    auth: 'human-session-only',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
     freshSession: true,
+    onAuthFailure: githubSessionRequired,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
   async ({ request, session, requestId }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-      return routeJson({ error: 'sessionRequired' }, 403)
-    }
     if (!sameOriginMutationAllowed(request)) {
       return routeJson({ error: 'originNotAllowed' }, 403)
     }

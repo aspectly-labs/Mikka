@@ -6,7 +6,7 @@ import { afterEach, expect, it } from 'vitest'
 import { mcpDeviceCheckReceiptSchema, type McpDeviceCheckCommand, type McpDeviceCheckReceipt } from '@mikka/protocol/mcp-check'
 import { checkStdioMcp } from '../src/mcp-check'
 import { Daemon } from '../src/main'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { createLogger } from '../src/log'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 
@@ -23,11 +23,8 @@ function fixture() {
 it('executes a real STDIO handshake on the daemon, reports only safe snapshots, and performs no tool calls', async () => {
   const { command, marker } = fixture()
   const server = new MemoryServer('fixture-device'), link = server.link(), receipts: McpDeviceCheckReceipt[] = []
-  const read = link.fetchCommands.bind(link), report = link.report.bind(link)
-  link.fetchCommands = async (id, wait, options) => {
-    options?.onMcpChecks?.([command])
-    return read(id, wait, options)
-  }
+  const report = link.report.bind(link)
+  link.fetchCommands = async () => ({ commands: [], mcpChecks: [command] })
   link.report = async (id, fields) => {
     receipts.push(...(fields.mcpChecks ?? []).map(value => mcpDeviceCheckReceiptSchema.parse(value)))
     return report(id, fields)

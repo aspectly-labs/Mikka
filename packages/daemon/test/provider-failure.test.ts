@@ -2,16 +2,18 @@ import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
 import { describe, expect, it } from "vitest"
 
 import { claudeProviderFailure } from "../src/adapters/claude"
-import { codexProviderFailure } from "../src/adapters/codex"
+import { codexTurnFailure } from "../src/adapters/codex-failure"
+
+const codexContext = { provider: "codex" }
 
 const result = (fields: Record<string, unknown>) => ({
   type: "result", subtype: "success", is_error: true, result: "", ...fields,
 }) as unknown as SDKResultMessage
 
 it.each(['badRequest', 'other'] as const)('Codex %s accepts only a structured model refusal at its native API boundary', codexErrorInfo => {
-  expect(codexProviderFailure({ codexErrorInfo, message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found","message":"PRIVATE_BODY"}}' }))
+  expect(codexTurnFailure({ codexErrorInfo, message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found","message":"PRIVATE_BODY"}}' }, codexContext).providerFailure)
     .toEqual({ kind: 'model', retryable: false, status: 400, code: 'model_not_found' })
-  expect(codexProviderFailure({ codexErrorInfo, message: 'unsupported model in ordinary tool output' })).toBeUndefined()
+  expect(codexTurnFailure({ codexErrorInfo, message: 'unsupported model in ordinary tool output' }, codexContext).providerFailure).toBeUndefined()
 })
 
 describe("Claude terminal provider failures", () => {
@@ -76,26 +78,35 @@ describe("Claude terminal provider failures", () => {
 
 describe("Codex terminal provider failures", () => {
   it.each([402, 429, 500, 502, 503, 504])("uses the app-server's provider HTTP %s", status => {
-    expect(codexProviderFailure({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, message: "private diagnostic" })).toMatchObject({
+    expect(codexTurnFailure({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, message: "private diagnostic" }, codexContext).providerFailure).toMatchObject({
       kind: status === 402 ? "balance" : "unavailable", retryable: status !== 402, status,
     })
   })
 
   it("retains billing precedence over a rate limit", () => {
-    expect(codexProviderFailure({ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, message: 'unexpected status 429 Too Many Requests: {"error":{"code":"billing_hard_limit_reached","message":"private diagnostic"}}' }))
+    expect(codexTurnFailure({ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, message: 'unexpected status 429 Too Many Requests: {"error":{"code":"billing_hard_limit_reached","message":"private diagnostic"}}' }, codexContext).providerFailure)
       .toEqual({ kind: "balance", retryable: false, status: 429, code: "billing_hard_limit" })
   })
 
   it("retains the terminal JSON-RPC diagnostic alongside its structured error data", () => {
-    expect(codexProviderFailure({
+    expect(codexTurnFailure({
       code: -32000,
       message: 'unexpected status 429: {"error":{"code":"insufficient_quota","message":"private diagnostic"}}',
       data: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } },
-    })).toEqual({ kind: "balance", retryable: false, status: 429, code: "insufficient_quota" })
+    }, codexContext).providerFailure).toEqual({ kind: "balance", retryable: false, status: 429, code: "insufficient_quota" })
+  })
+
+  it("uses a redirect's structured provider code without treating it as a run refusal", () => {
+    const { providerFailure, failureDetails } = codexTurnFailure({
+      message: 'HTTP status 302: {"error":{"code":"invalid_api_key"}}',
+    }, codexContext)
+    expect(providerFailure).toEqual({ kind: "auth", retryable: false, status: 302, code: "invalid_api_key" })
+    expect(failureDetails.category).toBe("internal")
+    expect(failureDetails.status).toBeUndefined()
   })
 
   it.each([undefined, "other"])("reads the native terminal HTTP status when codexErrorInfo is %s", codexErrorInfo => {
-    expect(codexProviderFailure({ codexErrorInfo, message: 'unexpected status 402 Payment Required: {"error":{"code":"insufficient_balance","message":"private diagnostic"}}' }))
+    expect(codexTurnFailure({ codexErrorInfo, message: 'unexpected status 402 Payment Required: {"error":{"code":"insufficient_balance","message":"private diagnostic"}}' }, codexContext).providerFailure)
       .toEqual({ kind: "balance", retryable: false, status: 402, code: "insufficient_balance" })
   })
 
@@ -105,7 +116,7 @@ describe("Codex terminal provider failures", () => {
     ["rateLimitExceeded", { kind: "unavailable", retryable: true, code: "rate_limit" }],
     [{ responseStreamDisconnected: {} }, { kind: "unavailable", retryable: true, code: "connection_error" }],
   ])("normalizes the CLI's fixed provider category: %j", (codexErrorInfo, failure) => {
-    expect(codexProviderFailure({ codexErrorInfo, message: "private diagnostic" })).toEqual(failure)
+    expect(codexTurnFailure({ codexErrorInfo, message: "private diagnostic" }, codexContext).providerFailure).toEqual(failure)
   })
 
   it.each([
@@ -117,6 +128,6 @@ describe("Codex terminal provider failures", () => {
     { codexErrorInfo: { privateCategory: { httpStatusCode: 503 } }, message: "private diagnostic" },
     { message: "Tool failed: HTTP 503; insufficient_balance" },
   ])("does not convert code failures or legacy quota into provider failures: %j", error => {
-    expect(codexProviderFailure(error)).toBeUndefined()
+    expect(codexTurnFailure(error, codexContext).providerFailure).toBeUndefined()
   })
 })

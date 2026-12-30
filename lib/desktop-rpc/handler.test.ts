@@ -242,13 +242,15 @@ test('the server rejects retired methods, other module exports and inherited pro
     'devices.updatePolicy', 'devices.upsertRepository', 'billing.saveAutoRechargePolicy', 'ops-metrics.getWorkspaceOpsMetrics',
     'onboarding.saveOnboardingStep', 'onboarding.setupChecklist', 'onboarding.onboardingDone',
     'agents.openThreadTerminal', 'agents.openThreadBrowser', 'agents.getThreadGitHistory', 'automations.automationRunAsChoices',
-    'agents.moveThreadToTarget',
+    'desktop-notifications.chooseDesktopNotifications',
     'settings.getSettings', 'settings.patchPersonalSettings', 'settings.getInstructionPreview',
     'review-settings.saveCodeReviewRepository', 'review-settings.deleteCodeReviewRepository',
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
-    'agents.pollTaskDetail', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
+    'collaboration.exchangeDocument', 'task-comments.getTaskCommentState',
+    'task-comments.editTaskComment', 'task-comments.deleteTaskComment', 'task-comments.setTaskCommentReaction',
+    'agents.pollTaskDetail', 'issues.setIssueScope', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
@@ -256,15 +258,38 @@ test('the server rejects retired methods, other module exports and inherited pro
   }
 })
 
-test('issue thread lists accept only a task ID and refuse the retired work and activity arguments', () => {
+test('machine moves accept the issued task and run tuple with a single device or cloud target', () => {
+  const move = desktopActionSchemas['agents.moveThreadToTarget']
+  assert.ok(move.safeParse([null, owner, { deviceId: 'cloud' }]).success)
+  assert.ok(move.safeParse([owner, peer, { deviceId: owner }]).success)
+  for (const args of [[owner, peer, { deviceId: 'local' }], [null, peer, { deviceId: owner, issueId: owner }], [peer, { deviceId: owner }]])
+    assert.equal(move.safeParse(args).success, false)
+})
+
+const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
+
+test('issue thread lists normalize the 2513 fallback and current requests to one task ID', () => {
   const schema = desktopActionSchemas['agents.pollIssueThreads']
+  const version = 'a'.repeat(32)
+  const position = { id: peer, version }
+  const positions = held(51)
   assert.deepEqual(schema.parse([owner]), [owner])
-  for (const args of [[], ['invalid'], [owner, true], [owner, false], [owner, true, { version: 'a'.repeat(32) }]]) {
-    assert.equal(schema.safeParse(args).success, false)
+  for (const cursor of [{}, { version: undefined, positions: undefined }, { positions: [] },
+    { version: undefined, positions: [position] }, { version, positions }]) {
+    assert.deepEqual(schema.parse([owner, true, cursor]), [owner])
   }
+  for (const args of [
+    [], ['invalid'], [owner, true], [owner, false], [owner, false, {}], ['invalid', true, {}],
+    [owner, true, null], [owner, true, undefined], [owner, true, {}, 1],
+    [owner, true, { version }], [owner, true, { version, positions: undefined }], [owner, true, { positions: [position, position] }],
+    [owner, true, { version: 'invalid', positions }], [owner, true, { positions: [...positions, position] }],
+    [owner, true, { positions: [{ id: 'invalid', version }] }], [owner, true, { positions: [{ id: peer, version: 'invalid' }] }],
+    [owner, true, { positions: [{ ...position, owner }] }], [owner, true, { positions, paged: true }],
+  ]) assert.equal(schema.safeParse(args).success, false)
 })
 
 test('collaboration normalizes invite addresses and bounds member IDs before dispatch', () => {
+  assert.deepEqual(desktopActionSchemas['collaboration.listMembers'].parse([owner]), [owner])
   assert.deepEqual(desktopActionSchemas['collaboration.inviteMember'].parse([owner, 'Name@EXAMPLE.COM']), [owner, 'name@example.com'])
   for (const [action, args] of [['removeMember', []], ['setMemberRole', ['owner']], ['setMemberSubscribed', [true]]] as const) {
     const member = desktopActionSchemas[`collaboration.${action}`]
@@ -341,7 +366,6 @@ test('Coordinator history keeps the current bounded page size and previous two-a
 })
 
 test('cached list cursors retain each reader limit, old calls and unique bounded row proofs', () => {
-  const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
   const readers = [
     ['issues.pollIssues', 100], ['issues.syncIssueList', 100],
     ['task-runs.pollThreads', 200], ['task-runs.syncThreadList', 200],
@@ -396,10 +420,14 @@ test('自动化 lists accept 我的 and 定时 and nothing wider', () => {
     assert.equal(list.safeParse([input, workspace]).success, false)
 })
 
-test('bundled desktop accepts merged threads and group mentions', () => {
-  const validate = desktopActionSchemas['desktop-notifications.chooseDesktopNotifications']
-  assert.ok(validate.safeParse([[{ id: 'merged:one', kind: 'merged', runId: 'one' }, { id: 'mentioned:two', kind: 'mentioned', messageId: peer }]]).success)
-  assert.equal(validate.safeParse([[{ id: 'mentioned:two', kind: 'mentioned', issueId: peer }]]).success, false)
+test('bundled desktop can continue one or all paused runs on a credits model', () => {
+  for (const [action, prefix] of [['agents.resumeQuotaPausedRunOnCredits', [owner]], ['agents.resumeAllQuotaPausedOnCredits', []]] as const) {
+    const { args } = desktopActions[action]
+    assert.ok(args.safeParse([...prefix, 'vendor/model']).success)
+    assert.equal(args.safeParse([...prefix, 'a'.repeat(129)]).success, false)
+    assert.equal(args.safeParse([...prefix, 'vendor/model', peer]).success, false)
+  }
+  assert.equal(desktopActionSchemas['agents.resumeQuotaPausedRunOnCredits'].safeParse(['invalid', 'vendor/model']).success, false)
 })
 
 test('retired model favorite RPCs are removed while model menu, route and option RPCs stay registered', () => {
@@ -409,6 +437,7 @@ test('retired model favorite RPCs are removed while model menu, route and option
     'execution-settings.removeModelFavorite',
     'execution-settings.reorderModelFavorites',
     'execution-settings.chooseModelFavorite',
+    'model-api-keys.updateApiKeyShare',
   ]
   for (const name of retired) {
     assert.equal(Object.hasOwn(desktopActionSchemas, name), false, `${name} must not have an RPC schema`)

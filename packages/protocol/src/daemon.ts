@@ -216,20 +216,6 @@ export const daemonRpc = {
     params: z.object({ runId: z.string() }),
     result: runSummarySchema,
   },
-  /**
-   * Dev only (`mikka daemon --dev --server memory`): queue and start a mock
-   * run on an allow-listed repo without a server. Refused otherwise.
-   */
-  "dev.mockRun": {
-    params: z.object({
-      repoId: z.string(),
-      fixture: z.string().optional(),
-      baseBranch: z.string().optional(),
-      /** Run after the mock submits; defaults to `git diff --check`. */
-      verifyCommand: z.string().optional(),
-    }),
-    result: runSummarySchema,
-  },
 } as const
 
 export type DaemonRpcMethod = keyof typeof daemonRpc

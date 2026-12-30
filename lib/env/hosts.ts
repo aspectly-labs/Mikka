@@ -6,7 +6,6 @@
  * (`https://product.internal`) so G5 (`no-hardcoded-hosts`) holds at `0`
  * everywhere outside `lib/env/**`, fixtures, and tests.
  */
-import { z } from 'zod'
 import { runtimeEnv, type EnvMap } from './runtime.mjs'
 import {
   DEFAULT_LOCAL_APP_ORIGIN,
@@ -38,8 +37,6 @@ export {
 
 const LOOPBACK_HOST_SET: ReadonlySet<string> = new Set<string>(LOOPBACK_HOSTS)
 
-const httpOriginSchema = z.url({ protocol: /^(?:http|https)$/, error: 'must be a valid http(s) origin URL' })
-
 const LOCALHOST_SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.localhost$/
 const MAX_HOSTNAME_LENGTH = 253
 
@@ -55,29 +52,6 @@ export function isLoopbackHost(hostname: string, options: { allowSubdomain?: boo
     return true
   }
   return false
-}
-
-/** True when `origin` is `http://<loopback>[:port]` (never arbitrary hosts). */
-export function isLoopbackHttpOrigin(origin: string): boolean {
-  const url = URL.parse(origin)
-  return url?.protocol === 'http:' && isLoopbackHost(url.hostname) && url.origin === origin
-}
-
-/** Normalizes any valid http(s) URL string to its `.origin` after Zod validation. */
-function parseHttpOrigin(raw: string): string {
-  return new URL(httpOriginSchema.parse(raw)).origin
-}
-
-/** Resolves the local app origin (`MIKKA_APP_ORIGIN` → `BETTER_AUTH_URL` → `http://127.0.0.1:3000`). */
-export function resolveLocalAppOrigin(env: EnvMap = runtimeEnv()): string {
-  const configured = env.MIKKA_APP_ORIGIN?.trim() || env.BETTER_AUTH_URL?.trim()
-  return configured ? parseHttpOrigin(configured) : DEFAULT_LOCAL_APP_ORIGIN
-}
-
-/** Resolves the development auth origin (`BETTER_AUTH_URL` → `MIKKA_APP_ORIGIN` → `http://localhost:3000`). */
-export function resolveLocalDevOrigin(env: EnvMap = runtimeEnv()): string {
-  const configured = env.BETTER_AUTH_URL?.trim() || env.MIKKA_APP_ORIGIN?.trim()
-  return configured ? parseHttpOrigin(configured) : DEFAULT_LOCAL_DEV_ORIGIN
 }
 
 /** Resolves the internal product RPC origin (hosted Workers service binding vs local HTTP). */

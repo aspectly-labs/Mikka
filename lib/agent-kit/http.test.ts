@@ -7,27 +7,25 @@ import { AgentKitError, type AgentKitStore } from './store'
 
 const origin='https://example.test'
 const botId=randomUUID()
-function fixture(options:{ owner?:string|null; enabled?:boolean; fail?:Error }={}) {
+function fixture(options:{ enabled?:boolean; fail?:Error }={}) {
   const calls:unknown[]=[]
   const store={
     active:async (...args:unknown[]) => { calls.push(['active',...args]);if(options.fail) throw options.fail;return { id:randomUUID(),version:1,definition:DEFAULT_AGENT_DEFINITION } },
     save:async (...args:unknown[]) => { calls.push(['save',...args]);if(options.fail) throw options.fail;return { version:2 } },
   } as unknown as AgentKitStore
-  const handler=createAgentDefinitionHandler({ enabled:() => options.enabled!==false,authenticate:async () => options.owner===undefined ? 'owner-a' : options.owner,scope:async (ownerId,bot) => { calls.push(['scope',ownerId,bot]);return {ownerId,botId:bot,workspaceId:bot ? 'workspace-a' : null} },store,defaults:DEFAULT_AGENT_DEFINITION,evaluate:async () => { calls.push(['evaluate']);return {status:'completed'} } })
+  const handler=createAgentDefinitionHandler({ enabled:() => options.enabled!==false,scope:async ({ user: { id: ownerId } },bot) => { calls.push(['scope',ownerId,bot]);return {ownerId,botId:bot,workspaceId:bot ? 'workspace-a' : null} },store,defaults:DEFAULT_AGENT_DEFINITION,evaluate:async () => { calls.push(['evaluate']);return {status:'completed'} } })
   const request=(body:unknown,headers:Record<string,string>={}) => new Request(`${origin}/api/bots/${botId}/definition`,{method:'POST',headers:{'Content-Type':'application/json',origin,...headers},body:JSON.stringify(body)})
-  return { handler,calls,request }
+  const session = { user: { id: 'owner-a', name: 'Owner', email: 'owner@example.test' }, session: { id: randomUUID() } }
+  return { handler: handler.bind(null, session),calls,request }
 }
 const save=() => ({action:'save',definition:DEFAULT_AGENT_DEFINITION,expectedVersion:1,requestId:randomUUID()})
 
-test('API is gated and does not touch data when disabled or unauthenticated',async () => {
-  for (const options of [{enabled:false},{owner:null}]) {
-    const f=fixture(options)
-    const response=await f.handler(new Request(`${origin}/api/bots/${botId}/definition`),botId)
-    assert.equal(response.status,options.enabled===false ? 404 : 401)
-    assert.equal(f.calls.length,0)
-  }
+test('a disabled definition endpoint does not touch data',async () => {
+  const f=fixture({ enabled: false })
+  assert.equal((await f.handler(new Request(`${origin}/api/bots/${botId}/definition`),botId)).status,404)
+  assert.equal(f.calls.length,0)
 })
-test('cross-origin writes are rejected before authentication or storage',async () => {
+test('cross-origin writes are rejected before scope or storage',async () => {
   const f=fixture()
   assert.equal((await f.handler(f.request(save(),{origin:'https://evil.test'}),botId)).status,403)
   assert.equal(f.calls.length,0)
@@ -80,26 +78,4 @@ test('conflicts are distinct from infrastructure errors, and diagnostics stay pr
   const response=await infra.handler(infra.request(save()),botId)
   assert.equal(response.status,500)
   assert.doesNotMatch(await response.text(),/secret-password|private-host/)
-})
-
-test('write policy settings use authenticated scope, gate, and strict request body', async () => {
-  const calls: unknown[] = []
-  const f = fixture()
-  const handler = createAgentDefinitionHandler({
-    enabled: () => true, authenticate: async () => 'owner-a', scope: async (ownerId, bot) => ({ ownerId, botId: bot, workspaceId: bot ? randomUUID() : null }),
-    store: {} as AgentKitStore, defaults: DEFAULT_AGENT_DEFINITION, evaluate: async () => null,
-    writePolicy: { enabled: () => true, settings: { readWorkspace: async scope => { calls.push(scope); return { permissions: {}, version: '0' } }, setWorkspace: async (scope, permissions) => { calls.push({ scope, permissions }); return { permissions: permissions as Record<string, 'allow' | 'deny'>, version: '1' } } } },
-  })
-  // The per-Bot command is retired; the strict body rejects it as invalid.
-  assert.equal((await handler(f.request({ action:'set_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0', ownerId:'other' }), botId)).status, 400)
-  assert.equal(calls.length, 0)
-  const result = await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0' }), botId)
-  assert.equal(result.status, 200)
-  assert.equal((calls[0] as {scope:{ownerId:string}}).scope.ownerId, 'owner-a')
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'permit'}, expectedVersion:'0' }), botId)).status, 400)
-  // Allow or deny only: there is no ask (ADR 2026-11-27-1615).
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'ask'}, expectedVersion:'0' }), botId)).status, 400)
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0' }, { origin:'https://evil.test' }), botId)).status, 403)
-  // The per-Bot view is retired too.
-  assert.equal((await handler(new Request(`${origin}/api/bots/${botId}/definition?view=write_policy`), botId)).status, 400)
 })

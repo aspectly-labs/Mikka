@@ -9,7 +9,6 @@ let completedWith: string | null = null
 let sessionUser: string | null = 'synthetic-user'
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, RouteResponse, after: () => {} } })
-stub('../../../../../lib/request-log.ts', { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../lib/auth.ts', { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser } } : null } }, authBaseURL: 'https://example.test' })
 stub('../../../../../lib/composio.ts', { getComposio: () => ({ connectedAccounts: { completeAuth: async ({ userId }: { userId: string }) => { completedWith = userId; return { connectedAccountId: 'new' } }, list: async () => ({ items: [] }) } }), readComposioAccountEmail: () => {}, renameComposioAccount: () => {}, retireComposioAccount: () => {} })
 stub('../../../../../lib/composio-connect-intent.ts', { composioConnectIntentByLink: async () => linkIntent })

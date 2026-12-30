@@ -1,5 +1,5 @@
 import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
-import { auth } from "@/lib/api-auth";
+import { getApiSession } from "@/lib/api-auth";
 import { readCapture } from "@/lib/captures/store";
 import { factoryApprovals } from "@/lib/factory/server";
 import { factoryBrowserSession } from "@/lib/factory/browser-human";
@@ -17,7 +17,7 @@ export const GET = defineRoute<'public','none',{ taskId: string; captureId: stri
   },
   async ({ request, params }) => {
     const session = await factoryBrowserSession(request, (headers) =>
-      auth.api.getSession({ headers, query: { disableCookieCache: true } }),
+      getApiSession({ headers, query: { disableCookieCache: true } }),
     );
     const actor = session ? { userId: session.user.id, sessionId: session.session.id } : null;
     return factoryHumanWorkspaceResponse(session?.user, async () => {

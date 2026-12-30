@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
+import { measured } from './helpers/read-metrics'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** Tokens pin a workspace; browser requests select an active workspace. Both
@@ -89,16 +90,25 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     assert.deepEqual(await origins(), before)
   })
 
-  await t.test('a personal suggestion cannot start in the currently selected team', async () => {
-    const { resolveSuggestionStartWorkspace, startSuggestion } = await import('../lib/cloud-computer/suggestions')
-    const { tokenWorkspace } = await import('../lib/tokens/principal')
+  await t.test('personal suggestions stay in their Inbox and the direct start and dismissal routes are retired', async () => {
+    const { createApiHandler } = await import('../apps/api/src/application')
+    const { routes } = await import('../apps/api/generated/routes')
+    const api = createApiHandler(routes)
     const id = randomUUID()
     const coordinator = await seedBoundBot(pool, personal.id, owner)
     await pool.query(`INSERT INTO suggestions(id,"userId","botId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
       VALUES ($1,$2,$3,'github',$4,'read','Workspace fixture',true,'rule',now())`, [id, owner, coordinator, id])
-    assert.equal(await resolveSuggestionStartWorkspace(pool, { id: owner }, id), personal.id)
-    await assert.rejects(resolveSuggestionStartWorkspace(pool, { id: owner, [tokenWorkspace]: ws.id }, id), { code: 'workspaceAccessDenied' })
-    await assert.rejects(startSuggestion(pool, { userId: owner, workspaceId: ws.id }, id), { status: 404 })
+    const reject = (workspaceId: string) => call(async request => api.fetch(request), '/mikka/api/inbox', {}, { workspaceId, type: 'suggestion', id, action: 'reject' })
+    assert.deepEqual(await reject(personal.id), { status: 403, body: { error: 'workspaceAccessDenied' } })
+    assert.deepEqual(await reject(ws.id), { status: 404, body: { error: 'inboxNotFound' } })
+
+    const headers = { origin, authorization: `Bearer ${personalToken.token}` }
+    const path = `${origin}/mikka/api/suggestions/${id}`
+    const start = await api.fetch(new Request(`${path}/start`, { method: 'POST', headers }))
+    const dismiss = await api.fetch(new Request(path, { method: 'DELETE', headers }))
+    assert.deepEqual([start.status, dismiss.status], [404, 404])
+    const inbox = await api.fetch(new Request(`${origin}/mikka/api/inbox?workspaceId=${personal.id}&count=1`, { headers }))
+    assert.equal((await inbox.json()).suggestionCount, 1)
     const executions = await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1', [id])
     assert.equal(executions.rowCount, 0)
   })
@@ -144,6 +154,31 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [[bare, personalTask, bound]])
       await pool.query('DELETE FROM issues WHERE id=$1', [personalIssue])
     }
+  })
+
+  await t.test('a browser selection checks MFA only for the requested workspace', async t => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { getApiSession } = await import('../lib/api-auth')
+    const { effectiveRequestWorkspace } = await import('../lib/request-workspace')
+    browser = true
+    t.after(async () => {
+      browser = false
+      await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=null WHERE id=$1', [other.id])
+    })
+    const session = await getApiSession({ headers: new Headers() })
+    assert.ok(session)
+    const resolve = (id: string) => {
+      const request = new Request(origin, { headers: { 'x-mikka-workspace-id': id } })
+      return measured(() => runRequestScope(createRequestScope(request), () => effectiveRequestWorkspace(session.user)))
+    }
+    await pool.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=now() WHERE id=$1', [other.id])
+    const selected = await resolve(personal.id.toUpperCase())
+    const missing = await resolve(randomUUID())
+    assert.equal(selected.value, personal.id)
+    assert.equal(missing.value, null)
+    assert.equal((await resolve(other.id)).value, null, 'active membership cannot bypass MFA')
+    assert.equal(selected.statements, 1, 'selecting a personal workspace must skip unrelated MFA checks')
+    assert.equal(missing.resultBytes, 0, 'an unknown selection must not load unrelated memberships')
   })
 
   await t.test('cookie-less browser evidence defaults to a freshly authorized personal workspace even when teams were created first', async () => {

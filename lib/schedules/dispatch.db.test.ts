@@ -6,7 +6,8 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import type { CancelledAutomationRun } from './automation-view'
 import { dbUrl, seedAgent, seedBot, seedProject, seedProjectTasks, seedRun, seedTeam, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
-import type { Command, Definition, GitHubEventTrigger } from './contract'
+import { ScheduleError, type Command, type Definition, type GitHubEventTrigger } from './contract'
+import type { RunNotice } from './store'
 import type { WebhookBatch, WebhookBatchClosure } from './automation-view'
 
 type Schedule = { id: string; version: number; status: string; owner_id?: string; bot_id?: string | null; source_event_id: string | null; next_at: Date | null }
@@ -571,19 +572,19 @@ test('dispatch_task automations run as their creator through the existing create
 
   await t.test('运行后发到 Slack: each finished run is posted once to its channel; a failed post never changes the run', async () => {
     const seenChannels = runtime.automationSeams.slackChannels, seenNotify = runtime.automationSeams.notify
-    const posted: Array<{ status: string; channel: string; locale: string; task: string | null }> = []
+    const posted: RunNotice[] = []
     let refuse = false
     runtime.automationSeams.slackChannels = async who => who === owner ? new Set(['C0RUNS']) : null
-    runtime.automationSeams.notify = async notice => { if (refuse) throw new Error('slackPostFailed:not_in_channel'); posted.push({ status: notice.status, channel: notice.channel, locale: notice.locale, task: notice.task?.identifier ?? notice.task?.id ?? null }) }
+    runtime.automationSeams.notify = async notice => { if (refuse) throw new Error('slackPostFailed:not_in_channel'); posted.push(notice) }
     try {
       await assert.rejects(create({ ...definition(builder), notify: { slack: { channel: 'C0ELSEWHERE', locale: 'zh-CN' } } }), /scheduleSlackUnavailable/)
       const { schedule } = await create({ ...definition(builder), maxConcurrent: 3, notify: { slack: { channel: 'C0RUNS', locale: 'en' } } })
       const { occurrence: first } = await runNow(schedule)
       await tick()
-      assert.equal((await occurrence(first.id)).status, 'succeeded')
+      const completed = await occurrence(first.id)
+      assert.equal(completed.status, 'succeeded')
       assert.equal(posted.length, 1)
-      assert.deepEqual({ ...posted[0], task: undefined }, { status: 'succeeded', channel: 'C0RUNS', locale: 'en', task: undefined })
-      assert.ok(posted[0]!.task, 'the post names the task')
+      assert.partialDeepStrictEqual(posted[0], { status: 'succeeded', channel: 'C0RUNS', locale: 'en', task: { id: completed.result!.id } })
       await tick()
       assert.equal(posted.length, 1, 'a run is posted once')
       refuse = true
@@ -591,6 +592,23 @@ test('dispatch_task automations run as their creator through the existing create
       await tick()
       assert.equal((await occurrence(second.id)).status, 'succeeded', 'a refused post never changes the run')
       assert.ok((await fixture.query('SELECT notified_at FROM schedule_occurrences WHERE id=$1', [second.id])).rows[0].notified_at, 'and is not tried into a second post')
+
+      refuse = false
+      const { occurrence: third } = await runNow(schedule)
+      const store = runtime.schedules()
+      const stale = await store.claim()
+      assert.equal(stale?.id, third.id)
+      await store.fail(stale!, new Error('transient dispatch failure'))
+      assert.equal((await occurrence(third.id)).status, 'pending')
+      await fixture.query('UPDATE schedule_occurrences SET next_retry_at=now() WHERE id=$1', [third.id])
+      const current = await store.claim()
+      assert.equal(current?.id, third.id)
+      const failure = new ScheduleError('scheduleBotUnavailable', 403)
+      await store.fail(stale!, failure)
+      assert.equal(posted.length, 1, 'neither a retry nor a stale worker posts a failure')
+      await store.fail(current!, failure)
+      assert.equal(posted.length, 2)
+      assert.partialDeepStrictEqual(posted[1], { status: 'failed', channel: 'C0RUNS', error: 'scheduleBotUnavailable', task: null })
     } finally {
       runtime.automationSeams.slackChannels = seenChannels
       runtime.automationSeams.notify = seenNotify

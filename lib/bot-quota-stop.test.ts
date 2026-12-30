@@ -14,17 +14,6 @@ mock.module(new URL("./abuse/resolve.ts", import.meta.url).href, {
     },
   },
 });
-mock.module(new URL("./model-admission/runtime.ts", import.meta.url).href, {
-  namedExports: {
-    assertSubscriptionModelTransport: async (scope: { ownerId: string; workspaceId: string }, model: string, route: string) => {
-      assert.equal(scope.ownerId, "alice");
-      assert.equal(scope.workspaceId, id(2));
-      assert.equal(model, "chosen-model");
-      assert.equal(route, "claude_cpa");
-    },
-  },
-});
-
 const scope = { ownerId: "alice", botId: id(1), workspaceId: id(2) };
 function fixture(reason = "quota_exhausted") {
   const binding = (key: string) => ({
@@ -46,8 +35,6 @@ function fixture(reason = "quota_exhausted") {
   });
   const service = {
     repository: {
-      binding: async (_owner: string, key: string) => binding(key),
-      connection: async (_owner: string, key: string) => connection(key),
       bindingConnection: async (_owner: string, key: string) => ({
         binding: binding(key),
         connection: connection(binding(key).connectionId),

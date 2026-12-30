@@ -11,7 +11,6 @@ import { localExecutionHarnesses } from '../device-agents'
 import { rethrowIdentityFailure, revalidateExecutionIdentity } from '../execution-identity'
 import { resolveModelDispatch } from '../model-dispatch'
 import { runCredentialSource } from '../run-credential-source'
-import { withRequestedEffort } from '../task-run-settings'
 import { admitStandaloneExecution, preferredThreadHarness, sealStandaloneRun, withStandaloneAdmission } from './queue-admission'
 import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
@@ -40,32 +39,32 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const { userId, workspaceId, model } = input, { harness, deviceId } = agent
   const scope = { ownerId: userId, workspaceId, botId: null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
-    'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
+    'local', deviceId, { harness, agentId: agent.id, requestedModel: model, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
-      (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')
+      (model && (target.matchedCatalogId ?? target.model) !== model.id)) throw new ActionFailureError('threadModelUnavailable')
   const source = target.entry.source
   const binding = target.subscriptionBindingId && byosEnabled()
     ? await nativeRunBinding(client, userId, agent.id, harness, workspaceId, target.subscriptionBindingId) : null
   if (source.kind === 'subscription' && (!binding || binding.id !== target.subscriptionBindingId ||
       binding.connectionId !== source.connectionId || binding.modelId !== target.model)) throw new ActionFailureError('executionAccountUnavailable')
   const keyId = source.kind === 'api_key' ? source.keyId : undefined
+  const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   const credential = await runCredentialSource(client, {
-    ...scope, harness, model: target.model, keyId, botWorkspaceId: null, choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
+    selection: { modelDispatch: dispatch, subscriptionBindingId: target.subscriptionBindingId },
+    ownerId: userId, workspaceId, harness, model: target.model, keyId, subscription: binding, localLogin: true,
   })
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
       (!credential.subscription && !credential.apiKey && !credential.credits)) throw new ActionFailureError('executionAccountUnavailable')
-  const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   return freezeWorkerDefinition({
     harness, instructions: agent.instructions, prompt: input.message, parent: null, executionId: null,
-    model: target.model, modelDispatch: withRequestedEffort(dispatch, { model }, target.model), pinnedDeviceId: deviceId, ...credential,
+    model: target.model, modelDispatch: dispatch, pinnedDeviceId: deviceId, ...credential,
   })
 }
 
 async function continueWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent, previous: WorkerDefinitionSnapshot) {
   const { userId, workspaceId } = input
-  if (previous.harness !== agent.harness || !previous.model || (input.model && input.model.id !== previous.model))
-    throw new ActionFailureError('threadCannotContinue')
+  if (previous.harness !== agent.harness || !previous.model) throw new ActionFailureError('threadCannotContinue')
   if (previous.subscription && (!byosEnabled() || !await nativeRunBinding(client, userId, agent.id,
     agent.harness, workspaceId, previous.subscription.bindingId))) throw new ActionFailureError('executionAccountUnavailable')
   const identity = await revalidateExecutionIdentity(client, { userId, botId: null, deviceId: agent.deviceId, agentDefinition: previous })

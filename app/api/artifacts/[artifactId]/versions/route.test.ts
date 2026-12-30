@@ -33,16 +33,6 @@ const state = {
 mock.module('@/lib/api-auth', {
   namedExports: {
     getApiSession: async () => (state.user ? { user: state.user, session: { id: 'sess-1' } } : null),
-    auth: { api: { getSession: async () => (state.user ? { user: state.user, session: { id: 'sess-1' } } : null) } },
-  },
-})
-
-mock.module('@/lib/mobile-api', {
-  namedExports: {
-    mobileUser: async () => state.user,
-    writeAllowed: () => true,
-    unauthorized: () => Response.json({ error: 'authRequired' }, { status: 401 }),
-    forbiddenOrigin: () => Response.json({ error: 'originNotAllowed' }, { status: 403 }),
   },
 })
 

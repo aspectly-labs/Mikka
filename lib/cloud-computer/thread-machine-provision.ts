@@ -9,6 +9,7 @@ import { isCloudEdition } from '@/lib/edition'
 import { e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { agentRuns } from '../db/schema'
 import { connectForCommitEffects } from '../db/commit-effects'
+import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
 import { lockApprovedHandoff, type PausedPlanner } from '../factory/approved-spec-handoff'
 import { taskActivityChanged } from '../factory/activity-live'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
@@ -20,13 +21,12 @@ import { revalidateExecutionIdentity } from '../execution-identity'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { installComputerRuntime } from '@/lib/computer/e2b-provider'
-import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
 import { cloudTemplateOrigin, threadMachineTemplateKind } from '@/lib/cloud-template-models'
 import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { switchOfficialWorkerRelease, runtimeRequestOptions } from '@/lib/computer/official-runtime'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
-import { workerCommand, logRuntimeRefreshFailure } from './thread-worker-logs'
-import { fencedPublication, quoteShell, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
+import { logRuntimeRefreshFailure } from './thread-worker-logs'
+import { fencedPublication, threadWorkerPublication, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { hostedSnapshot } from './sponsored-task'
 import { portableTaskArchiveEnabled } from './task-workspace-archive-store'
@@ -38,7 +38,7 @@ import {
   type ThreadMachineActionResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
-  applyTxBudget, assertTaskMachineAvailable, budgetUntil, buildBootstrapPublishCommand, e2bSandboxOptions,
+  applyTxBudget, assertTaskMachineAvailable, budgetUntil, e2bSandboxOptions,
   isUnclaimedNeverStartedRun, isUnclaimedQueuedRun, lockPolicy, lockTaskMachine,
   FactoryHandoffClosed, recordFailedThreadStart, RetainedTaskMachineUnavailable, sandboxGone,
   TaskComputeUnavailable, THREAD_MACHINE_SQL, threadDesktop, threadMachineProvider, threadMachineStartFailure,
@@ -109,7 +109,8 @@ async function checkExistingRunningMachine(
   return { machine }
 }
 
-export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner
+export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner | PendingTaskStartup
+const pendingTask = (mode?: ThreadMachineStartMode): mode is PendingTaskStartup => mode === 'factoryPending' || mode === 'quotaPending'
 
 async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?: ThreadMachineStartMode, deadline?: number) {
   const { client, actor, runId, leaseId } = st
@@ -138,7 +139,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   let planner: PausedPlanner | undefined
   let reconnectAllocation = false
   if (typeof startMode === 'object' && !('epoch' in startMode)) planner = startMode
-  else if (startMode) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
+  else if (startMode && !pendingTask(startMode)) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
   st.standalone = standalone
   st.reconnectAllocation = reconnectAllocation || Boolean(planner)
   if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
@@ -257,7 +258,7 @@ async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | 
 
 async function handleProvisionFailure(st: ProvisionContext, error: unknown, startMode?: ThreadMachineStartMode): Promise<never> {
   const { pool, client, actor, runId, leaseId } = st
-  logRuntimeRefreshFailure(runId, st.parallelFailurePhase ?? st.refreshPhase, error, undefined, st.refreshRuntime || st.upgradeRetainedRuntime ? 'refresh' : 'start')
+  logRuntimeRefreshFailure(runId, st.parallelFailurePhase ?? st.refreshPhase, error, st.refreshRuntime || st.upgradeRetainedRuntime ? 'refresh' : 'start')
   const teardown: Promise<unknown>[] = []
   if (st.preparingEnvironment) {
     teardown.push(
@@ -314,6 +315,7 @@ async function ensureThreadMachineInternal(
     await applyTxBudget(client, st.refreshBudget)
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     if (initial.issueId) await lockTaskMachine(client, actor, initial.issueId)
+    if (pendingTask(startMode)) await lockPendingTaskStartup(client, actor, runId, startMode)
     const approval = initial.issueId && initial.kind === 'implement' && initial.status === 'queued'
       ? await lockApprovedHandoff(client, actor, runId) : undefined
     if (approval?.closed) throw new FactoryHandoffClosed()
@@ -335,13 +337,12 @@ async function ensureThreadMachineInternal(
       const origin = validateHttpsWorkerOrigin(readEnv('MIKKA_CLOUD_WORKER_URL'))
       if (!origin) throw new Error('Worker unavailable')
       const expectedSha = readEnv('MIKKA_CLOUD_WORKER_SHA')
-      const handoff = `/run/mikka-viewer/thread-${st.leaseId}.json`, directory = '/home/user/.mikka/worker'
-      const command = buildBootstrapPublishCommand(handoff)
-      const publish = st.standalone ? fencedPublication(command, reserved.epoch) : command
+      const publication = threadWorkerPublication(st.leaseId)
+      if (st.standalone) publication.publish = fencedPublication(publication.publish, reserved.epoch)
       let phaseOutput = ''
       Object.assign(st, {
         run, machine, sandbox, expectedSha, officialKind: threadMachineTemplateKind(machine),
-        origin, handoff, directory, publish, registrationWaiting: false,
+        origin, registrationWaiting: false,
         onRegistrationOutput: (chunk: string) => {
           phaseOutput = (phaseOutput + chunk).slice(-1024)
           if (!st.registrationWaiting && phaseOutput.includes(REGISTRATION_WAITING)) {
@@ -355,10 +356,8 @@ async function ensureThreadMachineInternal(
         (reserved.repositoryTask && freshOfficialMachine && !refreshRuntime && !st.retainedSandboxId && !st.exactQuestionMachine &&
           expectedSha && /^[a-f0-9]{40}$/.test(expectedSha) && typeof sandbox.commands.streamInput === 'function'
           ? openWorkerBootstrapBroker(sandbox, {
-            runId, leaseId: st.leaseId, workerSha: expectedSha, handoff, directory,
-            prepare: `install -d -o user -g user -m 700 /home/user/.mikka ${directory}`, publish,
-            wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`, wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
-            start: `runuser -u user -- sh -c ${quoteShell(workerCommand(CLOUD_WORKER_COMMAND))}`, timeoutMs: 40_000, registrationTimeoutMs: 30_000,
+            runId, leaseId: st.leaseId, workerSha: expectedSha, ...publication,
+            timeoutMs: 40_000, registrationTimeoutMs: 30_000,
           }, { ...runtimeRequestOptions(st.refreshBudget), onStdout: st.onRegistrationOutput }).then(broker => { st.workerBroker = broker; return broker.sourceSha })
           : sandbox.files.read('/opt/mikka/worker-source-sha', { user: 'root', ...runtimeRequestOptions(st.refreshBudget) }).then(value => value.trim())
         ).catch(error => { st.parallelFailurePhase ??= 'read_worker'; throw error }),
@@ -372,7 +371,7 @@ async function ensureThreadMachineInternal(
       else if (!expectedSha || sourceSha !== expectedSha) throw new Error('Worker version mismatch')
       st.refreshPhase = timings.next('start_desktop')
       if (!reserved.repositoryTask && !st.standalone) await startThreadDesktop(pool, actor, runId, st.leaseId, sandbox, desktop, st.refreshBudget)
-      return await publishAndRegisterThreadWorker(st)
+      return await publishAndRegisterThreadWorker(st, publication)
     }, run.agentDefinition?.traceContext)
   } catch (error) {
     await client.query('ROLLBACK')
@@ -410,7 +409,7 @@ export async function ensureThreadMachine(
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
           if (refreshRuntime) throw new ComputerError(409, 'Cloudflare task images are release-bound')
-          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId)
+          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId, pendingTask(startMode) ? startMode : undefined)
         }
         const result = await ensureThreadMachineInternal(pool, actor, run, provider, desktop, refreshRuntime, startMode)
         // Do this after the bootstrap client is released. A queued reply may

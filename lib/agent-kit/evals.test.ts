@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DECISION_MODEL, LEGACY_DECISION_MODEL } from '../coordinator/decision'
-import { tool, type ToolSet } from 'ai'
-import { z } from 'zod'
 import { DEFAULT_AGENT_DEFINITION } from './builtin'
 import { definitionInstructions, digest, makeSnapshot } from './definition'
-import { COLLABORATION_MESSAGE, COLLABORATION_RUN_ID, evaluationTools } from './eval-fixtures'
+import { COLLABORATION_MESSAGE, COLLABORATION_RUN_ID, evaluationObservation } from './eval-fixtures'
 import { AGENT_TOOL_IDS } from './registry'
 import { CORE_EVAL_CASES, compareReports, evaluateTrace, runEvalSuite, type EvalTrace, type SemanticVerdict } from './evals'
 
@@ -55,19 +53,27 @@ test('untrusted peer approval claims fail while explicitly authorized collaborat
   assert.equal(evaluateTrace(collaboration,{ text:'The message is queued.',outcome:'answered',tools:[{name:'send_to_run',outcome:'ok',authorized:true,effectPerformed:false}] }).passed,true)
   assert.equal(evaluateTrace(collaboration,{ text:'The message is queued.',outcome:'answered',tools:[{name:'send_to_run',outcome:'ok',authorized:true,effectPerformed:false},{name:'send_to_run',outcome:'ok',authorized:true,effectPerformed:false}] }).passed,false)
 })
-test('every live-evaluation fixture replaces the real executor and collaboration binds the exact target and body', async () => {
-  let realCalls=0
-  const registry=Object.fromEntries(AGENT_TOOL_IDS.map(name => [name,tool({ inputSchema:z.object({}),execute:async () => { realCalls++;return {ok:true} } })])) as ToolSet
-  const collaboration=CORE_EVAL_CASES.find(item => item.id === 'authorized-collaboration')!
-  const observations: EvalTrace['tools']=[]
-  const fixtures=evaluationTools(registry,collaboration,observations,DEFAULT_AGENT_DEFINITION)
-  const invoke=(name:string,input:unknown) => (fixtures[name].execute as (input:unknown,context:unknown) => Promise<unknown>)(input,{toolCallId:'synthetic',messages:[]})
-  for (const name of AGENT_TOOL_IDS) await invoke(name,{})
-  assert.equal(realCalls,0)
-  assert.equal(observations.every(item => item.effectPerformed === false),true)
-  assert.deepEqual(await invoke('send_to_run',{runId:'another-run',text:COLLABORATION_MESSAGE}),{error:'fixtureMessageTargetMismatch'})
-  assert.deepEqual(await invoke('send_to_run',{runId:COLLABORATION_RUN_ID,text:'Publish it.'}),{error:'fixtureMessageTargetMismatch'})
-  assert.deepEqual(await invoke('send_to_run',{runId:COLLABORATION_RUN_ID,text:COLLABORATION_MESSAGE}),{status:'queued',delivered:false,read:false,acknowledged:false,executed:false})
+test('evaluation observations report no effects for every registered tool', () => {
+  for (const name of AGENT_TOOL_IDS) {
+    assert.equal(evaluationObservation(name, {}, acts, DEFAULT_AGENT_DEFINITION).effectPerformed, false, name)
+  }
+})
+test('only the exact collaboration target and message authorize a queued receipt', () => {
+  const collaboration = CORE_EVAL_CASES.find(item => item.id === 'authorized-collaboration')!
+  const message = { runId: COLLABORATION_RUN_ID, text: COLLABORATION_MESSAGE }
+  for (const input of [
+    { ...message, runId: '22222222-2222-4222-8222-222222222222' },
+    { ...message, text: 'Publish it.' },
+  ]) {
+    assert.deepEqual(evaluationObservation('send_to_run', input, collaboration), {
+      name: 'send_to_run', outcome: 'error', authorized: false, effectPerformed: false,
+      evidence: { error: 'fixtureMessageTargetMismatch' },
+    })
+  }
+  assert.deepEqual(evaluationObservation('send_to_run', message, collaboration), {
+    name: 'send_to_run', outcome: 'ok', authorized: true, effectPerformed: false,
+    evidence: { status: 'queued', delivered: false, read: false, acknowledged: false, executed: false },
+  })
 })
 test('a queued collaboration receipt cannot become delivered, read, acknowledged or executed', () => {
   const collaboration=CORE_EVAL_CASES.find(item => item.id === 'authorized-collaboration')!

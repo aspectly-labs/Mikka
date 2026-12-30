@@ -15,7 +15,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { agentRuns, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks } from '@/lib/db/schema'
-import { chatItems, eventPrompt, type ChatItem, type StoredMessage } from '@/lib/coordinator/context'
+import { chatItems, eventPrompt, type ChatItem } from '@/lib/coordinator/context'
 import { citedIds, type CitationSource } from '@/lib/coordinator/citations'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent, issueLatestRun } from '@/lib/issue-summary-columns'
@@ -29,8 +29,6 @@ import { coordinatorChatState } from './chat-state'
 import { compactChatMessage } from './chat-projection'
 import { projectMessageDisplays } from './display-projection'
 import { coordinatorLeaseActive } from './lease'
-import { readPreferences } from '@/lib/preferences'
-import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { ActionFailureError } from '@/lib/action-error'
 import type { TaskReviewSummary } from '../coding-workspace/task-review/projection'
@@ -39,64 +37,11 @@ import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
 import { chatPrefix, chatVersion } from './chat-version-store'
 
-export {
-  claimTriageAttempt,
-  completeTriageAttempt,
-  editMemory,
-  pendingEveDeliveryEvents,
-  recordTriageFailure,
-  sendRetryOf,
-  setEventTier,
-  storedReasoning,
-  untriagedEvents,
-  wakingChats,
-} from './triage-store'
+export { editMemory, sendRetryOf } from './triage-store'
 export { chatVersion, chatVersionState } from './chat-version-store'
-export { loadProductPromptContext } from './prompt-context'
 
 // Product history projection, triage, personal memory and retry bookkeeping.
 // eve owns conversation execution, queueing, cancellation and live streams.
-
-/** The summary so far, the memory, and every message after the summary, oldest first. */
-type LoadedConversation = { summary: string | null; memory: string; messages: StoredMessage[] }
-
-/** Hard tail cap on post-summary rows read into a single Coordinator turn if folding lags. */
-const COORDINATOR_CONVERSATION_ROW_LIMIT = 500
-
-async function readConversationRows(userId: string, botId: string) {
-  const [session] = await db.select().from(coordinatorSessions).where(sessionOf(userId, botId)).limit(1)
-  const through = session?.summaryThrough ?? 0
-  const recent = await db.select({ position: coordinatorMessages.position, message: coordinatorMessages.message })
-    .from(coordinatorMessages)
-    .where(and(messagesOf(userId, botId), gt(coordinatorMessages.position, through)))
-    .orderBy(desc(coordinatorMessages.position))
-    .limit(COORDINATOR_CONVERSATION_ROW_LIMIT)
-  if (recent.length === COORDINATOR_CONVERSATION_ROW_LIMIT) {
-    console.warn('coordinator_conversation_rows_capped', { botId, limit: COORDINATOR_CONVERSATION_ROW_LIMIT })
-  }
-  return { session, rows: [...recent].sort((left, right) => left.position - right.position) }
-}
-
-function conversationWithMemory({ session, rows }: Awaited<ReturnType<typeof readConversationRows>>, memoryEnabled: boolean): LoadedConversation {
-  // 使用记忆 off (the app's 记忆 setting): the prompt leaves the memory out; it stays saved.
-  const memory = memoryEnabled ? session?.memory ?? '' : ''
-  // A failed message retried with 重新发送 is not said twice: the new attempt stands for it.
-  return { summary: session?.summary ?? null, memory, messages: rows.filter(row => (row.message as { mikkaRetried?: unknown }).mikkaRetried !== true && !(row.message as { mikkaSuperseded?: unknown }).mikkaSuperseded).map(row => {
-    const { mikkaStreamId: _streamId, mikkaStopped: _stopped, mikkaFailure: _failure, mikkaFailureDetails: _details, mikkaRetried: _retried, mikkaSuperseded: _superseded, mikkaScheduleResult: _schedule, mikkaDisplay: _display, ...message } = row.message
-    const schedule = scheduleChatResultSchema.safeParse(_schedule)
-    // Status-only receipts have a localized display line, not an empty model reply.
-    if (message.role === 'assistant' && !message.content && schedule.success) {
-      const task = schedule.data.task
-      message.content = `Schedule ${JSON.stringify(schedule.data.title)} ${schedule.data.status}.${task ? ` Task ${JSON.stringify(task.title)} has status ${task.status}.` : ''}`
-    }
-    return { position: row.position, message: message as unknown as ModelMessage }
-  }) }
-}
-
-export async function loadConversation(userId: string, botId: string): Promise<LoadedConversation> {
-  const conversation = await readConversationRows(userId, botId)
-  return conversationWithMemory(conversation, (await readPreferences(userId)).memoryEnabled)
-}
 
 export interface ChatView {
   items: ChatItem[]

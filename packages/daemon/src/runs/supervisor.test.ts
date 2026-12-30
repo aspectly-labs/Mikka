@@ -7,7 +7,7 @@ import { RunSupervisor, type SupervisorDeps } from "./supervisor"
 import { RunJournal } from "./journal"
 import { WorktreeManager } from "../worktrees"
 import { Outbox } from "../outbox"
-import { MemoryServer } from "../server-link"
+import { MemoryServer } from "../../test/memory-server"
 import { createLogger } from "../log"
 import { cleanupTempDirs, makeRepo, tempDir } from "../../test/helpers"
 import { DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
@@ -39,7 +39,7 @@ async function fixture(exit: Omit<ExitEvent, "type">, overrides: Partial<Supervi
   const adapter: AgentAdapter = { harness: "mock", capabilities: { supportsInterject: false, supportsResume: true }, envAllow: [], start: vi.fn(async () => session), resume: vi.fn(async () => session) }
   const journal = new RunJournal(join(root, "runs.json")), outboxDir = join(root, "outbox")
   const outbox = new Outbox(outboxDir, link, log, 60_000), worktrees = new WorktreeManager(join(root, "worktrees"))
-  const supervisor = new RunSupervisor({ journal, outbox, worktrees, adapters: new Map([["mock", adapter]]), repository: () => repo, prepareRepository: async () => {}, baseRef: async () => "main", log, ...overrides })
+  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), journal, outbox, worktrees, adapters: new Map([["mock", adapter]]), repository: () => repo, prepareRepository: async () => {}, baseRef: async () => "main", log, ...overrides })
   resources.push({ supervisor, outbox })
   return { root, server, link, log, runId, assignment, supervisor, adapter, journal, outbox, outboxDir, worktrees }
 }
@@ -172,7 +172,7 @@ describe("supervisor structured terminal failures", () => {
     console.info("Revoked Run completion", { mode, terminalReason })
   })
   it("does not accept failure details from a model handoff", async () => {
-    const f = await fixture({ outcome: "failed", report: { summary: "Tool failed", failureDetails: failure } as unknown as ExitEvent["report"] })
+    const f = await fixture({ outcome: "failed", report: { summary: "Tool failed", failureDetails: failure } })
     f.supervisor.start(f.assignment)
     await f.supervisor.idle(); await f.outbox.flushAll()
     const completion = f.server.runs.get(f.runId)?.completion
@@ -189,7 +189,7 @@ describe("supervisor structured terminal failures", () => {
   it("drops malformed sharing declarations without automatically marking them safe", async () => {
     const f = await fixture({ outcome: "succeeded", stopReason: "submitted", report: {
       summary: "A private recording", visualEvidence: [{ captureId: "10000000-0000-4000-8000-000000000001", publicSafe: false }],
-    } as unknown as ExitEvent["report"] })
+    } })
     f.supervisor.start(f.assignment)
     await f.supervisor.idle(); await f.outbox.flushAll()
     expect(f.server.runs.get(f.runId)?.completion?.report).not.toHaveProperty("visualEvidence")

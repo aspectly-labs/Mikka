@@ -3,7 +3,7 @@ import { mock, test } from 'node:test'
 import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { SubscriptionWorkflowModel } from './subscription-workflow-model'
-import { cacheableInstructions, withCacheBreakpoints } from './prompt-cache'
+import { withCacheBreakpoints } from './prompt-cache'
 import type { ModelCallTiming, SubscriptionTransportLog, SubscriptionServiceTierLog } from './model-call-timing'
 const calls: {selection: unknown; signal: unknown; requestPolicy: unknown; options?: unknown}[] = []
 let resolverObservation: (() => Promise<void>) | undefined
@@ -25,6 +25,7 @@ test('Workflow serde carries only the fixed non-secret binding descriptor',()=>{
   assert.equal(restored.modelId,'saved-model')
   assert.deepEqual(SubscriptionWorkflowModel[WORKFLOW_SERIALIZE](restored),selection)
   assert.throws(()=>SubscriptionWorkflowModel[WORKFLOW_DESERIALIZE]({...selection,accessToken:'synthetic-canary'}))
+  assert.throws(()=>SubscriptionWorkflowModel[WORKFLOW_DESERIALIZE]({...selection,runOwnerId:'bob'}))
 })
 test('unsupported non-streaming invocation refuses rather than calling a default provider',async()=>{
   await assert.rejects(new SubscriptionWorkflowModel(selection).doGenerate({prompt:[]}),/subscription_stream_required/)
@@ -55,6 +56,12 @@ test('the same model marks Claude cache breakpoints and leaves a Codex request a
 })
 
 type StreamOptions = Parameters<SubscriptionWorkflowModel['doStream']>[0]
+const system = [
+  { role: 'system', content: 'RULES', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+  { role: 'system', content: 'context', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+  { role: 'system', content: 'tail' },
+] satisfies StreamOptions['prompt']
+
 async function compatibleWire(options: StreamOptions) {
   let body: { messages: Record<string, unknown>[]; [key: string]: unknown } | undefined
   let requests = 0
@@ -71,7 +78,6 @@ async function compatibleWire(options: StreamOptions) {
 }
 
 test('the Codex subscription SDK request keeps the dynamic system tail after history without cache fields', async () => {
-  const system = cacheableInstructions('RULEScontexttail', 12, 5) as StreamOptions['prompt']
   const user = { role: 'user' as const, content: [{ type: 'text' as const, text: 'fixture-request' }] }
   const assistant = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'fixture-reply 🦊' }] }
   const tools: StreamOptions['prompt'] = [
@@ -113,7 +119,7 @@ test('the Codex subscription SDK request keeps the dynamic system tail after his
 })
 
 test('only the supported Codex CPA route moves the prepared tail; Claude, API-key and native paths keep their contracts', async () => {
-  const prompt: StreamOptions['prompt'] = [...cacheableInstructions('RULEScontexttail', 12, 5) as StreamOptions['prompt'], { role: 'user', content: [{ type: 'text', text: 'fixture-request' }] }]
+  const prompt: StreamOptions['prompt'] = [...system, { role: 'user', content: [{ type: 'text', text: 'fixture-request' }] }]
   for (const frozen of [
     { ...selection, modelId: 'gpt-6-luna', route: 'openai_siwc' as const },
     { ...selection, modelId: 'gpt-5.5', route: 'codex_cpa' as const },
@@ -160,7 +166,7 @@ function timingPair(logs: TimingLog[], observeServiceTier = false) {
 test('timing reports whether the actual Codex layout was applied without changing other routes or unknown shapes', async t => {
   const logs: TimingLog[] = []
   t.mock.method(console, 'info', (line: string) => { logs.push(JSON.parse(line)) })
-  const supported: StreamOptions['prompt'] = [...cacheableInstructions('RULEScontexttail', 12, 5) as StreamOptions['prompt'], { role: 'user', content: [{ type: 'text', text: 'fixture' }] }]
+  const supported: StreamOptions['prompt'] = [...system, { role: 'user', content: [{ type: 'text', text: 'fixture' }] }]
   const cases = [
     { frozen: { ...selection, modelId: 'gpt-6-luna', route: 'codex_cpa' as const }, prompt: supported, expected: true },
     { frozen: { ...selection, modelId: 'gpt-6-luna', route: 'codex_cpa' as const }, prompt: [{ role: 'system' as const, content: 'legacy' }, supported.at(-1)!], expected: false },

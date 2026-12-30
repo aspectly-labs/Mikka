@@ -4,10 +4,10 @@ import { readGatewayUsage } from './usage'
 import { upstreamRequest } from './upstream'
 import { parseGatewayFeatures, withoutDisabledFeatures } from './features'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
-import { parseCreditsOption, creditsOptionId } from '../bot-model-menu-view'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import { liteLlmByokRoute } from '../model-api-key-providers'
 import { WorkerRefusal } from '../subscription-worker-client'
-import { forwardNativeSubscription, GatewayRefusal, handleModelGateway, type GatewayDependencies } from './handler'
+import { forwardNativeSubscription, GatewayRefusal, handleModelGateway, modelGatewayDependencies, type GatewayDependencies } from './handler'
 import type { GatewayGrant } from './token'
 import { PaidResourceError } from '@/lib/abuse/policy'
 
@@ -41,9 +41,6 @@ test('credits and BYOK reach only LiteLLM; credentials and routing come from the
   assert.equal(credits.headers['x-api-key'], undefined, 'the run token never leaves Mikka')
   assert.equal(credits.headers.authorization, undefined)
   assert.deepEqual(credits.body, { max_tokens: 10, messages: [], metadata: { user_id: 'cli-user' }, model: 'mikka-credits/anthropic/claude-small' })
-  const defaultChoice = parseCreditsOption(creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID))
-  assert.equal(defaultChoice, SELF_HOSTED_DEFAULT_CATALOG_ID)
-  assert.equal(upstreamRequest({ protocol: 'anthropic', operation: 'messages', model: defaultChoice, body, clientHeaders, upstream }).body.model, 'mikka-default')
   const credential = { key: 'person-key', provider: 'anthropic' as const, apiBase: 'https://provider.test/' }
   const counted = upstreamRequest({ protocol: 'anthropic', operation: 'count_tokens', model: 'claude-small', body, clientHeaders, upstream: { ...upstream, credential } })
   assert.equal(counted.url, 'http://litellm:4000/v1/messages/count_tokens')
@@ -95,6 +92,7 @@ test('LiteLLM is configured only with a clean URL and a master key', () => {
 })
 
 const grant = (over: Partial<GatewayGrant> = {}): GatewayGrant => ({ runId: '10000000-0000-4000-8000-000000000001', ownerId: 'alice', workspaceId: '10000000-0000-4000-8000-000000000002', harness: 'claude_code', model: 'anthropic/claude-sonnet-5.5', source: { kind: 'credits' }, ...over })
+const priced = { name: 'Paid fixture', contextWindow: null, maxTokens: null, pricing: { input: 3, output: 15 }, tags: ['tool-use'], reasoning: [] }
 function harness(over: Partial<GatewayDependencies> & { answer?: () => Response } = {}) {
   const calls = { reserved: [] as string[], settled: [] as [string, number | null, unknown][], generationIds: [] as (string | undefined)[], fetched: [] as { url: string; init: RequestInit }[] }
   const dependencies: GatewayDependencies = {
@@ -105,6 +103,7 @@ function harness(over: Partial<GatewayDependencies> & { answer?: () => Response 
     ]), { headers: { 'content-type': 'text/event-stream', 'x-litellm-call-id': 'call-fixture' } })))() }) as typeof fetch,
     verify: async token => token === 'mkg_valid' ? grant() : null,
     upstream: async () => ({ upstream: { url: 'http://litellm:4000', masterKey: 'internal' } }),
+    offer: async id => ({ ...priced, id, vendor: 'anthropic' }),
     reserve: async (_grant, id) => { calls.reserved.push(id) },
     settle: async (id, cost, usage, generationId) => { calls.settled.push([id, cost, usage]); calls.generationIds.push(generationId) },
     ...over,
@@ -178,7 +177,10 @@ for (const interruption of ['cancel', 'upstream error'] as const) test(`native s
 })
 
 test('Mikka 额度: the gateway holds credit, streams the answer through and reports the raw quantities', async () => {
+  let reads = 0
   const { calls, dependencies } = harness()
+  const { offer } = dependencies
+  dependencies.offer = async id => ++reads === 1 ? offer(id) : undefined
   const response = await handleModelGateway(post({ model: 'whatever', stream: true, messages: [] }), 'anthropic', 'messages', dependencies)
   assert.equal(response.status, 200)
   const text = await response.text()
@@ -187,6 +189,27 @@ test('Mikka 额度: the gateway holds credit, streams the answer through and rep
   assert.equal(JSON.parse(String(calls.fetched[0].init.body)).model, 'mikka-credits/anthropic/claude-sonnet-5.5')
   assert.deepEqual(calls.settled, [[calls.reserved[0], null, { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }]])
   assert.deepEqual(calls.generationIds, ['call-fixture'])
+  assert.equal(reads, 1)
+  assert.equal((await handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', dependencies)).status, 503)
+  assert.deepEqual([reads, calls.reserved.length, calls.fetched.length], [2, 1, 1])
+})
+
+test('the self-hosted alias requires a fresh quote before any credits are reserved', async t => {
+  const ids = [SELF_HOSTED_DEFAULT_CATALOG_ID]
+  gatewayCatalog(t, ids)
+  const { calls, dependencies } = harness({
+    verify: async () => grant({ model: SELF_HOSTED_DEFAULT_CATALOG_ID }),
+    offer: modelGatewayDependencies().offer,
+  })
+  const send = () => handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', dependencies)
+  assert.equal((await send()).status, 503, 'the alias is unavailable on Cloud')
+  process.env.MIKKA_EDITION = 'community'
+  await (await send()).text()
+  assert.equal(JSON.parse(String(calls.fetched[0].init.body)).model, 'mikka-default')
+  assert.deepEqual(calls.settled, [[calls.reserved[0], null, { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }]])
+  ids.length = 0
+  assert.equal((await send()).status, 503)
+  assert.deepEqual([calls.reserved.length, calls.fetched.length], [1, 1])
 })
 
 test('a request is refused without a valid token, on the wrong protocol, or when nothing can pay', async () => {
@@ -236,21 +259,32 @@ test('Codex streaming through LiteLLM retains usage and settles the same credit 
   assert.deepEqual(calls.settled, [[calls.reserved[0], null, { inputTokens: 20, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 }]])
 })
 
-test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fast speed + beta header', async () => {
-  const fastCodex = harness({ verify: async () => grant({ harness: 'codex', serviceTier: 'fast' }), answer: () => Response.json({ ok: true }) })
-  await handleModelGateway(post({ input: 'hi' }), 'openai', 'responses', fastCodex.dependencies)
-  assert.equal(JSON.parse(String(fastCodex.calls.fetched[0].init.body)).service_tier, 'priority')
+test('credits use the priced vendor for speed even across CLI protocols and refuse a withdrawn tier', async () => {
+  for (const [vendor, serviceTier, protocol] of [
+    ['openai', 'fast', 'openai'], ['openai', 'ultrafast', 'openai'], ['anthropic', 'fast', 'anthropic'],
+    ['openai', 'fast', 'anthropic'], ['anthropic', 'fast', 'openai'],
+  ] as const) {
+    const codex = protocol === 'openai'
+    const { calls, dependencies } = harness({
+      verify: async () => grant({ model: 'allocation/alias', harness: codex ? 'codex' : 'claude_code', serviceTier }),
+      offer: async id => ({ ...priced, id, vendor, speedModes: [serviceTier] }),
+    })
+    const request = codex ? { input: 'hi', service_tier: 'flex' } : { messages: [], speed: 'standard' }
+    const send = () => handleModelGateway(post(request), protocol, codex ? 'responses' : 'messages', dependencies)
+    assert.equal((await send()).status, 200)
+    const { body, headers } = calls.fetched[0].init
+    const { speed, service_tier } = JSON.parse(String(body))
+    assert.deepEqual([speed, service_tier, new Headers(headers).get('anthropic-beta')], vendor === 'anthropic'
+      ? ['fast', undefined, 'fast-mode-2026-02-01'] : [undefined, serviceTier === 'fast' ? 'priority' : 'ultrafast', null])
+    dependencies.offer = async id => ({ ...priced, id, vendor })
+    const withdrawn = await send()
+    assert.equal(withdrawn.status, 403)
+    assert.equal((await withdrawn.json()).error.message, 'model_service_tier_unavailable')
+    assert.deepEqual([calls.reserved.length, calls.fetched.length], [1, 1])
+  }
+})
 
-  const ultraCodex = harness({ verify: async () => grant({ harness: 'codex', serviceTier: 'ultrafast' }), answer: () => Response.json({ ok: true }) })
-  await handleModelGateway(post({ input: 'hi' }), 'openai', 'responses', ultraCodex.dependencies)
-  assert.equal(JSON.parse(String(ultraCodex.calls.fetched[0].init.body)).service_tier, 'ultrafast')
-
-  const fastClaude = harness({ verify: async () => grant({ harness: 'claude_code', serviceTier: 'fast' }), answer: () => Response.json({ ok: true }) })
-  await handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', fastClaude.dependencies)
-  const claudeReq = fastClaude.calls.fetched[0].init
-  assert.equal(JSON.parse(String(claudeReq.body)).speed, 'fast')
-  assert.match(String((claudeReq.headers as Record<string, string>)['anthropic-beta']), /fast-mode-2026-02-01/)
-
+test('a CLI cannot override speed fields or the BYOK protocol', async () => {
   // SEC: an unapproved Claude run cannot spoof speed: 'fast' or fast-mode-2026-02-01 header.
   const spoofed = harness({ verify: async () => grant({ harness: 'claude_code' }), answer: () => Response.json({ ok: true }) })
   await handleModelGateway(post({ messages: [], speed: 'fast', service_tier: 'auto' }, { 'x-api-key': 'mkg_valid', 'anthropic-beta': 'fast-mode-2026-02-01,interleaved-thinking-2025-05-14' }), 'anthropic', 'messages', spoofed.dependencies)
@@ -258,13 +292,10 @@ test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fas
   assert.equal(JSON.parse(String(spoofed.calls.fetched[0].init.body)).service_tier, undefined)
   assert.equal((spoofed.calls.fetched[0].init.headers as Record<string, string>)['anthropic-beta'], 'interleaved-thinking-2025-05-14')
 
-  // SEC: an unapproved Codex credits run cannot spoof OpenAI priority/flex; a frozen ultrafast grant overwrites a client value.
+  // SEC: an unapproved Codex credits run cannot spoof OpenAI priority.
   const spoofedCodex = harness({ verify: async () => grant({ harness: 'codex' }), answer: () => Response.json({ ok: true }) })
   await handleModelGateway(post({ input: 'hi', service_tier: 'priority' }), 'openai', 'responses', spoofedCodex.dependencies)
   assert.equal(JSON.parse(String(spoofedCodex.calls.fetched[0].init.body)).service_tier, undefined)
-  const overrideUltra = harness({ verify: async () => grant({ harness: 'codex', serviceTier: 'ultrafast' }), answer: () => Response.json({ ok: true }) })
-  await handleModelGateway(post({ input: 'hi', service_tier: 'flex' }), 'openai', 'responses', overrideUltra.dependencies)
-  assert.equal(JSON.parse(String(overrideUltra.calls.fetched[0].init.body)).service_tier, 'ultrafast')
 
   // Claude Code running an OpenAI-compatible BYOK key with verified Ultrafast encodes service_tier: 'ultrafast' without Anthropic fast beta.
   const claudeOnOpenAi = harness({
@@ -278,15 +309,17 @@ test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fas
   assert.equal((claudeOnOpenAi.calls.fetched[0].init.headers as Record<string, string>)['anthropic-beta'], undefined)
 })
 
-test('only a frozen Pro choice controls Responses reasoning mode; Pro omits effort and speed', async () => {
+test('a frozen Pro grant requires the priced offer to still advertise Pro before reserve', async () => {
+  const model = 'openai/remote'
+  const { calls, dependencies } = harness({ verify: async () => grant({ model, harness: 'codex', pro: true }) })
   for (const pro of [false, true]) {
-    const fixture = harness({ verify: async () => grant({ harness: 'codex', ...(pro ? { pro: true } : {}) }),
-      answer: () => Response.json({ ok: true }) })
-    await handleModelGateway(post({ input: 'hello', reasoning: { effort: 'high', mode: 'pro' } }), 'openai', 'responses', fixture.dependencies)
-    const body = JSON.parse(String(fixture.calls.fetched[0].init.body))
-    assert.deepEqual(body.reasoning, pro ? { mode: 'pro' } : { effort: 'high' })
-    assert.equal(body.service_tier, undefined)
+    dependencies.offer = async id => ({ ...priced, id, vendor: 'openai', pro })
+    const res = await handleModelGateway(post({ input: 'hello', reasoning: { effort: 'low' } }), 'openai', 'responses', dependencies)
+    assert.equal(res.status, pro ? 200 : 403)
+    assert.equal(calls.reserved.length, Number(pro))
+    assert.equal(calls.fetched.length, Number(pro))
   }
+  assert.deepEqual(JSON.parse(String(calls.fetched[0].init.body)).reasoning, { mode: 'pro' })
 })
 
 test('native gateway preserves safe upstream refusal status and protocol error type', async () => {
@@ -314,16 +347,16 @@ test('native gateway preserves safe upstream refusal status and protocol error t
 test('Daybreak access_programs.cyber is server-owned on OpenAI BYOK and Codex native Responses only', async () => {
   const openAiByok = { upstream: { url: 'http://litellm:4000', masterKey: 'internal', credential: { key: 'sk-test', provider: 'openai' as const, apiBase: 'https://api.openai.com/v1' } }, daybreakAllowed: true }
 
-  // OpenAI BYOK with verified Daybreak injects access_programs.cyber and combines with Pro/fast.
+  // OpenAI BYOK with verified Daybreak injects access_programs.cyber and preserves ordinary effort.
   const byokDaybreak = harness({
-    verify: async () => grant({ harness: 'codex', source: { kind: 'api_key', keyId: '10000000-0000-4000-8000-000000000003' }, model: 'gpt-6-cyber', pro: true, cyberAccessProgram: 'daybreak_blue' }),
+    verify: async () => grant({ harness: 'codex', source: { kind: 'api_key', keyId: '10000000-0000-4000-8000-000000000003' }, model: 'gpt-6-cyber', cyberAccessProgram: 'daybreak_blue' }),
     upstream: async () => openAiByok,
     answer: () => Response.json({ ok: true }),
   })
-  await handleModelGateway(post({ input: 'audit', access_programs: { cyber: 'daybreak_red' } }), 'openai', 'responses', byokDaybreak.dependencies)
+  await handleModelGateway(post({ input: 'audit', reasoning: { effort: 'high', mode: 'pro' }, access_programs: { cyber: 'daybreak_red' } }), 'openai', 'responses', byokDaybreak.dependencies)
   const byokBody = JSON.parse(String(byokDaybreak.calls.fetched[0].init.body))
   assert.deepEqual(byokBody.access_programs, { cyber: 'daybreak_blue' })
-  assert.deepEqual(byokBody.reasoning, { mode: 'pro' })
+  assert.deepEqual(byokBody.reasoning, { effort: 'high' })
 
   // Live revocation (daybreakAllowed: false) strips Daybreak and any spoofed client access_programs.
   const revoked = harness({
@@ -365,10 +398,11 @@ test('Daybreak access_programs.cyber is server-owned on OpenAI BYOK and Codex na
         },
       }),
     })
-    const res = await handleModelGateway(post({ input: 'audit', access_programs: { cyber: 'daybreak_blue' } }), 'openai', 'responses', fixture.dependencies)
+    const res = await handleModelGateway(post({ input: 'audit', reasoning: { effort: 'low', mode: 'pro' }, access_programs: { cyber: 'daybreak_blue' } }), 'openai', 'responses', fixture.dependencies)
     assert.equal(res.status, 200)
     await res.text()
   }
+  assert.deepEqual(seenNative[0].reasoning, { effort: 'low' })
   assert.deepEqual(seenNative[0].access_programs, { cyber: 'daybreak_red' })
   assert.equal(seenNative[1].access_programs, undefined)
 })

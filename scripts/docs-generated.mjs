@@ -1,6 +1,5 @@
 import { SETTINGS_SECTIONS } from '../lib/settings-sections.ts'
 import { readFileSync } from 'node:fs'
-import yaml from 'js-yaml'
 import { TASK_MACHINE_SIZES } from '@mikka/protocol/task-machine-grant'
 import { renderConfigContractsMarkdown } from './config-contract-sync.mjs'
 import { releaseFlagEntries } from './feature-flags-policy.mjs'
@@ -8,14 +7,6 @@ import { releaseFlagEntries } from './feature-flags-policy.mjs'
 export const GENERATED_RE = /<!-- generated:([a-z0-9-]+) -->\n[\s\S]*?<!-- \/generated:\1 -->/g
 
 function read(path) { return readFileSync(path, 'utf8') }
-
-export function hostedModels() {
-  const config = yaml.load(read('deploy/litellm/config.yaml'))
-  const rows = config.model_list
-    .filter(row => row.model_name?.startsWith('mikka-') && !row.model_name.includes('*'))
-    .map(row => `| \`${row.model_name}\` | \`${row.litellm_params.model}\` |`)
-  return ['Source: `deploy/litellm/config.yaml`.', '', '| Alias | Upstream model |', '| --- | --- |', ...rows].join('\n')
-}
 
 /** Markdown rows for release flags; `|`, `\\` and line breaks in a value are escaped so a row stays one row. */
 export function releaseFlagRows(release) {
@@ -77,7 +68,6 @@ export function settingsSections() {
 }
 
 export function generatedContent(name) {
-  if (name === 'hosted-models') return hostedModels()
   if (name === 'config-contracts') return renderConfigContractsMarkdown()
   if (name === 'feature-flags') return featureFlags()
   if (name === 'settings-sections') return settingsSections()

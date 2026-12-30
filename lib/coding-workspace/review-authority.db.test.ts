@@ -509,7 +509,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.equal(reviewJobs.length, 1, 'one exact-run wake follows the committed binding')
     await reviewJobs.shift()!()
   }
-  const checkerBinding = async (f: Fixture, stage: 'review' | 'verify' | 'monitor') => {
+  const checkerBinding = async (f: Fixture, stage: 'review' | 'verify') => {
     const taskId = randomUUID(), attemptId = randomUUID(), eventId = randomUUID(), client = await pool.connect()
     try {
       await client.query('BEGIN')
@@ -641,7 +641,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('a reader waiting on Run SHARE rechecks a committed late checker binding after the lock', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const binding = await checkerBinding(f, 'monitor'), writer = await pool.connect()
+    const binding = await checkerBinding(f, 'review'), writer = await pool.connect()
     let pending: Promise<PromiseSettledResult<Awaited<ReturnType<typeof read>>>[]> | undefined
     reviewJobs.length = 0
     try {

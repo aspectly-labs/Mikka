@@ -30,11 +30,16 @@ import {
 } from './model-order-plan'
 import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
-export { orderCandidates, readOrder }
-export { selectedOrderCandidates, personalRunDefaults, type ModelCandidateSnapshot, type OrderScope } from './model-order-candidates'
+export {
+  orderCandidates,
+  selectedOrderCandidates,
+  readOrder,
+  personalRunDefaults,
+  type ModelCandidateSnapshot,
+  type OrderScope,
+} from './model-order-candidates'
 export { changeOrder, type OrderChange } from './model-order-mutations'
 export { displayModelOrder } from './model-order-plan'
-export { creditsModelSpeedModes } from './credits-models'
 
 /**
  * 模型与订阅 › 优先使用的模型 and 运行位置 (decision 2026-11-02-1400), per
@@ -76,7 +81,7 @@ export interface OrderView {
   /** Connected subscriptions and usable API keys here: none means 优先使用的模型 says to connect one (C8). */
   credentials: number
   entries: OrderRow[]
-  candidates: (OrderCandidate & { provider: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
+  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
   /** Devices that take part (参与调度 on). */
   devices: number
   /** 云端: the person's own E2B cloud would take a run now. */
@@ -95,23 +100,21 @@ export interface OrderView {
 
 /** The prompt's display facts; never a model admission or dispatch authority. */
 export type OrderContextView = Pick<OrderView, 'location' | 'preferredHarness' | 'entries' | 'cloudReady' | 'cloudModels'> & {
-  candidates: Omit<OrderView['candidates'][number], 'capabilities'>[]
+  candidates: Omit<OrderView['candidates'][number], 'capabilities' | 'speedModes'>[]
 }
 
-export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>
+export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal) => Promise<void>
 const quotaRefreshes = new WeakMap<Query, Map<string, Promise<void>>>()
-const refreshOrderQuota = (_query: Query): RefreshOrderQuota => async (scope, connectionId, signal, credentialOwnerId = scope.ownerId) => {
+const refreshOrderQuota: RefreshOrderQuota = async (scope, connectionId, signal) => {
   const service = (await import('./subscription-runtime')).subscriptionRuntime()
-  await service.member(scope.ownerId, scope.workspaceId)
-  await service.workspace(credentialOwnerId, scope.workspaceId)
-  if (credentialOwnerId !== scope.ownerId) throw new ActionFailureError('executionAccountUnavailable')
-  await service.allowance(credentialOwnerId, connectionId, signal)
+  await service.workspace(scope.ownerId, scope.workspaceId)
+  await service.allowance(scope.ownerId, connectionId, signal)
 }
 
 /** Each entry's credential, read now. Dispatch refreshes missing/stale allowance
  * once per connection; a final cloud claim can require a fresh usage check.
  * Settings can request a projection only. */
-export async function credentialStates(query: Query, scope: OrderScope, entries: readonly OrderEntry[], candidates: readonly (OrderCandidate & { provider: string; credentialOwnerId?: string })[], now?: number, options: { probe?: boolean | 'always'; refresh?: RefreshOrderQuota; display?: boolean; deferStaleQuota?: true } = {}) {
+export async function credentialStates(query: Query, scope: OrderScope, entries: readonly OrderEntry[], candidates: readonly (OrderCandidate & { provider: string; keyOwnerId?: string })[], now?: number, options: { probe?: boolean | 'always'; refresh?: RefreshOrderQuota; display?: boolean; deferStaleQuota?: true } = {}) {
   let checkedAt = now ?? Date.now()
   const available = new Set(candidates.map(entryKey))
   // Subscriptions whose account catalogue lists anything: only those can say a model has gone away.
@@ -119,33 +122,29 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
   const wanted = new Set(entries.map(entryKey))
   const authorizedCandidates = candidates.filter(candidate => wanted.has(entryKey(candidate)))
   const connectionIds = [...new Set(entries.flatMap(entry => entry.source.kind === 'subscription' ? [entry.source.connectionId] : []))]
-  // Owners come only from the server's authorized candidates, never the
-  // browser's stored order/source. The database verifies each (id, owner) pair.
-  const owners = new Map(connectionIds.map(id => [id, scope.ownerId]))
-  for (const candidate of candidates) if (candidate.source.kind === 'subscription' && connectionIds.includes(candidate.source.connectionId)) owners.set(candidate.source.connectionId, candidate.credentialOwnerId ?? scope.ownerId)
   // Any authorized candidate of a listed key, not only the listed model's: a key whose /models dropped that model is
   // still read, so the row can say 账号已不提供 rather than 未连接或不可用.
   const entryKeys = new Set(entries.flatMap(entry => entry.source.kind === 'api_key' ? [entry.source.keyId] : []))
   const keyOwners = new Map(candidates.flatMap(candidate => candidate.source.kind === 'api_key' && entryKeys.has(candidate.source.keyId)
-    ? [[candidate.source.keyId, candidate.credentialOwnerId ?? scope.ownerId] as const] : []))
-  const readConnections = async () => {
-    const authorized = [] as [string, string][]
-    for (const [id, owner] of owners) if (owner === scope.ownerId) authorized.push([id, owner])
-    return new Map((authorized.length ? (await query.query<{ id: string; ownerId: string; state: string; paused: boolean; quota: unknown; provider: 'claude' | 'codex'; epoch: string; removed: boolean }>(
-      'SELECT c.id::text AS id,c."ownerId",c.state,c.paused,c.quota,c.provider,c.epoch::text AS epoch,c."removedAt" IS NOT NULL AS removed FROM byos_connections c JOIN unnest($1::text[],$2::text[]) AS authorized(id,owner) ON c.id::text=authorized.id AND c."ownerId"=authorized.owner', [authorized.map(([id]) => id), authorized.map(([, owner]) => owner)])).rows : []).map(row => [row.id, row]))
-  }
+    ? [[candidate.source.keyId, candidate.keyOwnerId ?? scope.ownerId] as const] : []))
+  const { memberCredentialsAllowedSql, runMayUseCredentialSql } = await import('./personal-policy')
+  const readConnections = async () => new Map((connectionIds.length ? (await query.query<{ id: string; state: string; paused: boolean; quota: unknown; provider: 'claude' | 'codex'; epoch: string; removed: boolean }>(
+    `SELECT c.id::text AS id,c.state,c.paused,c.quota,c.provider,c.epoch::text AS epoch,c."removedAt" IS NOT NULL AS removed
+      FROM byos_connections c WHERE c.id::text=ANY($1) AND ${runMayUseCredentialSql('c."ownerId"', '$2', '$3')}`,
+    [connectionIds, scope.ownerId, scope.workspaceId])).rows : []).map(row => [row.id, row]))
   let connections = await readConnections()
-  if (options.probe !== false) {
+  const probes = options.probe === false ? [] : [...connections.values()].filter(row => row.state === 'connected' && !row.paused && authorizedCandidates.some(entry =>
+    entry.source.kind === 'subscription' && entry.source.connectionId === row.id
+    && (options.probe === 'always' || subscriptionAvailability(row.quota, entry.model, row.provider, checkedAt).status === 'checking')))
+  if (probes.length) {
     const pending = quotaRefreshes.get(query) ?? new Map<string, Promise<void>>()
     quotaRefreshes.set(query, pending)
-    await Promise.all([...connections.values()].filter(row => row.state === 'connected' && !row.paused && entries.some(entry =>
-      entry.source.kind === 'subscription' && entry.source.connectionId === row.id && available.has(entryKey(entry))
-      && (options.probe === 'always' || subscriptionAvailability(row.quota, entry.model, row.provider, checkedAt).status === 'checking'))).map(row => {
-      const key = `${scope.ownerId}:${scope.workspaceId}:${row.ownerId}:${row.id}:${row.epoch}`
+    await Promise.all(probes.map(row => {
+      const key = `${scope.ownerId}:${scope.workspaceId}:${row.id}:${row.epoch}`
       let refresh = pending.get(key)
       if (!refresh) {
         // boundary-fallback: best-effort quota probe never blocks reading stored connection state
-        refresh = (options.refresh ?? refreshOrderQuota(query))(scope, row.id, AbortSignal.timeout(15_000), row.ownerId).catch(() => undefined).finally(() => { pending.delete(key) })
+        refresh = (options.refresh ?? refreshOrderQuota)(scope, row.id, AbortSignal.timeout(15_000)).catch(() => undefined).finally(() => { pending.delete(key) })
         pending.set(key, refresh)
       }
       return refresh
@@ -154,7 +153,6 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
     connections = await readConnections()
     checkedAt = now ?? Date.now()
   }
-  const { memberCredentialsAllowedSql } = await import('./personal-policy')
   const keys = new Map((keyOwners.size ? (await query.query<{ id: string; modelsError: string | null; provider: string }>(
     `SELECT k.id::text AS id,k."modelsError",k.provider FROM model_api_keys k
       JOIN unnest($1::text[],$2::text[]) AS authorized(id,owner) ON k.id::text=authorized.id AND COALESCE(k."ownerId",k."workspaceId"::text)=authorized.owner
@@ -233,7 +231,7 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
 export function orderView(query: Query, scope: OrderScope, readDevices: (() => Promise<PoolDevice[]>) | undefined, projection: 'context'): Promise<OrderContextView>
 export async function orderView(query: Query, scope: OrderScope, readDevices: () => Promise<PoolDevice[]> = () => poolDevices(query, scope.ownerId), projection?: 'context'): Promise<OrderView | OrderContextView> {
-  const candidates = await orderCandidates(query, scope)
+  const candidates = await orderCandidates(query, scope, { includeSubscriptionCapabilities: projection !== 'context' })
   const order = await readOrder(query, scope, candidates)
   const states = await credentialStates(query, scope, order.entries, candidates, Date.now(), { probe: false, display: true })
   const devices = await readDevices()
@@ -245,8 +243,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   if (projection !== 'context') {
     const { usableApiKeys } = await import('./model-api-keys')
     const { rows: connected } = await query.query<{ id: string }>(`SELECT id::text AS id FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
-    const subscriptions = new Set([...connected.map(row => row.id), ...candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])])
-    credentials = subscriptions.size + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
+    credentials = connected.length + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
   }
   // 会先用 and the ready devices follow single-Agent dispatch for the selected Agent (decision 2026-11-17-1800).
   const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
@@ -257,7 +254,17 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const cloudModels = Object.fromEntries(order.entries.map(entry => [entry.id, cloudModelSupport(entry)]))
   const plan = planDispatch({ entries: runnable, harness: viewHarness, location: order.location, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] })
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
-  const menuCandidates = candidates.map(candidate => ({ ...candidate, added: added.has(entryKey(candidate)) }))
+  const menuCandidates = candidates.map(candidate => {
+    const { capabilities: routeCapabilities, keyOwnerId, ...listed } = candidate
+    const capabilities = projection === 'context' ? undefined : routeCapabilities
+    return {
+      ...listed,
+      credentialOwnerId: keyOwnerId ?? scope.ownerId,
+      added: added.has(entryKey(candidate)),
+      ...(capabilities ? { capabilities } : {}),
+      ...(capabilities?.speedModes.length ? { speedModes: capabilities.speedModes } : {}),
+    }
+  })
   const context: OrderContextView = {
     location: order.location,
     preferredHarness: order.preferredHarness,
@@ -270,16 +277,10 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
         : !(ready && cloudModels[entry.id] === 'ready') && !devices.some(device => deviceModel(device, entry)) ? { reason: 'noDevice', device: whyNoDevice(devices, entry) } : null
       return { ...entry, provider: state.provider, agents: agents.get(offerKey(entry)) ?? [entry.harness], block }
     }),
-    candidates: projection === 'context' ? menuCandidates.map(({ capabilities: _controls, ...candidate }) => candidate) : menuCandidates,
+    candidates: menuCandidates,
   }
   if (projection === 'context') return context
   const usable = runnable.filter(entry => credential(entry).usable)
-  // Settings › Models adapts its level and speed controls to each model, from the same resolver the chat uses.
-  const subscription = await (await import('./model-capabilities-server')).subscriptionCapabilityReader(query,
-    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : []))
-  const settingsCandidates = menuCandidates.map(candidate => candidate.source.kind === 'subscription'
-    ? { ...candidate, capabilities: subscription(candidate.source.connectionId, candidate.provider, candidate.model) }
-    : candidate)
   return {
     dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
     location: order.location,
@@ -303,6 +304,6 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: firstDevice.name, server: firstDevice.server } : null,
     readyDeviceIds: devices.filter(device => planDispatch({ entries: runnable, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device').map(device => device.id),
     entries: context.entries,
-    candidates: settingsCandidates,
+    candidates: menuCandidates,
   }
 }

@@ -26,7 +26,7 @@ export const factoryAutomaticRuntime = {
   park: async (pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, nextRunId?: string, existing?: PoolClient) => {
     const { parkThreadMachine, retainThreadMachineForHandoff } = await import('@/lib/cloud-computer/thread-machines')
     if (nextRunId && await retainThreadMachineForHandoff(pool, actor, runId, nextRunId, existing)) return
-    await parkThreadMachine(pool, actor, runId, undefined, undefined, existing)
+    await parkThreadMachine(pool, actor, runId, undefined, existing)
   },
   // The durable Factory workflow owns its lifecycle; do not spawn a second,
   // non-idempotent child workflow from its retried handoff step.
@@ -186,7 +186,7 @@ export function automaticFactoryDispatch(pool: Pool) {
         deviceRepoId = (await ensureDeviceRepository(task.userId, target.deviceId, source.remoteUrl, tx)).id
         const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
         selection = { ...inheritedPolicy, model: target.model, agentProfile: profileChoice.agentProfile,
-          modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'local', profileEffort: profileChoice.agentProfile?.effort }),
+          modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'local' }),
           ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
           ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
       }
@@ -214,7 +214,7 @@ export function automaticFactoryDispatch(pool: Pool) {
       const { bindAgentToConnection } = await import('@/lib/model-dispatch')
       const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
       model = { model: target.model, agentProfile: profileChoice.agentProfile,
-        modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'cloud', profileEffort: profileChoice.agentProfile?.effort }),
+        modelDispatch: workerModelDispatchFromTarget(target, { mode: profileChoice.selectionMode ?? 'preference', location: 'cloud' }),
         ...(entry.kind === 'api_key' ? { apiKeyId: entry.keyId } : entry.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(tx,
           { ownerId: task.userId, workspaceId: source.workspaceId }, runtime.agentId, target.harness, entry.connectionId, target.model) }) }
     } else if (selectStageProfile && !checkStart) model = await chooseCloudRunModel(pool, { ownerId: task.userId, workspaceId: source.workspaceId, botId: task.botId }, runtime.agentId, source.harness, undefined, source.remoteUrl ? 'task' : 'desktop')

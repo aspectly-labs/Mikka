@@ -19,8 +19,6 @@ import { SubscriptionService } from '../lib/subscription-service.ts'
 import { subscriptionHTTP, subscriptionCallback, subscriptionList, subscriptionUsage } from '../lib/subscription-http.ts'
 import { subscriptionNativeHTTP } from '../lib/subscription-native-http.ts'
 import { SubscriptionWorkerClient } from '../lib/subscription-worker-client'
-import { resolveAgentSubscription } from '../lib/agent-subscription.ts'
-import { resolveAgentModel } from '../lib/agent-model.ts'
 import { startSubscriptionChatProcess } from './support/subscription-chat-process.mjs'
 import { authorizeSubscriptionUse } from '../lib/subscription-runtime.ts'
 import { authorizedAccessName } from '../lib/subscription-access-snapshot.ts'
@@ -190,9 +188,9 @@ test(scenario, { timeout: 90_000 }, async t => {
         }, snapshot)
     }
     return new SubscriptionWorkerClient({ binary, env: { SSL_CERT_FILE: certificate, MIKKA_BYOS_FIXTURE_UPSTREAM_ORIGIN: origin } }, { scope, databaseUrl, infisicalOrigin: origin, project: 'fixture-project', environment: 'test', path: '/byos-cpa', workloadToken: 'fixture-workload-token',accessPath:'/byos-cpa',accessToken:'fixture-workload-token' })
-  }, { ready: () => true, nativeIsolation: 'verified_runtime', oauth: { codex: true, claude: true } }, undefined, chatOnly ? authorizeSubscriptionUse : async (_owner, workspace) => assert.equal(workspace, workspaceId), undefined, undefined, undefined, chat.fixtureTransport)
+  }, { ready: () => true, nativeIsolation: 'verified_runtime', oauth: { codex: true, claude: true } }, undefined, chatOnly ? authorizeSubscriptionUse : async (_owner, workspace) => assert.equal(workspace, workspaceId), undefined, undefined, chat.fixtureTransport)
   const directService = new SubscriptionService(repository, service.worker, service.capabilities,
-    service.quota, service.workspace, service.admitModel, service.member)
+    service.quota, service.workspace, service.admitModel)
   const dependencies = {
     session: async request => {
       const value = request.headers.get('cookie')?.match(/fixture=([a-z-]+)/)?.[1]
@@ -274,10 +272,7 @@ test(scenario, { timeout: 90_000 }, async t => {
         [connectionId, 'mikka-byos-' + randomUUID(), '0'.repeat(64), name, createHash('sha256').update(value).digest('hex'), quota])
         const bindingId = await repository.bind(ownerId, workspaceId, consumerId, connectionId, 1, provider + '_cpa', 'fixture-model')
         const use = { ownerId, workspaceId, consumerId, bindingId, execution: 'model' }
-        const model = await resolveAgentModel({ type: 'subscription', bindingId }, {
-          defaultModel: () => { throw new Error('paid fallback invoked') },
-          subscriptionModel: id => resolveAgentSubscription(ownerId, consumerId, id, service, authorizeSubscriptionUse),
-        })
+        const model = await service.model(use)
         await assertChat(model, use)
         if (provider === 'codex') {
           assert.equal(await streamText({ model, prompt: 'HELLO_NO_USAGE', maxRetries: 0 }).text, 'subscription fixture')
@@ -345,9 +340,7 @@ test(scenario, { timeout: 90_000 }, async t => {
       const use = { ownerId: 'alice', workspaceId, consumerId, bindingId: bound.body.bindingId, execution: 'model' }
       const initialSecretCreates = secretMethods.filter(method => method === 'POST').length
       for (let task = 0; task < 2; task++) {
-        const remembered = await repository.defaultModelBinding('alice', consumerId)
-        assert.equal(remembered, bound.body.bindingId)
-        const model = await resolveAgentModel({ type: 'subscription', bindingId: remembered }, { defaultModel: () => { throw new Error('paid fallback invoked') }, subscriptionModel: bindingId => resolveAgentSubscription('alice', consumerId, bindingId, service, dependencies.workspace) })
+        const model = await service.model(use)
         await assertChat(model, use)
       }
       const beforeDirect = { callbacks: chat.captured.length, providerCalls }

@@ -4,10 +4,10 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { withChatFiles } from '@mikka/protocol/chat-attachments'
 import { Daemon } from '../src/main'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { makeRepo, tempDir, waitFor } from './helpers'
 
-it('the real daemon materializes initial and live-input files before handing their paths to the harness', async () => {
+it('the daemon downloads a continuation attachment once at launch and again for a live send', async () => {
   const server = new MemoryServer('files-device')
   server.addRepo('files-device', { repoId: 'files-repo', name: 'Files', path: await makeRepo() })
   const link = server.link(),
@@ -52,12 +52,16 @@ it('the real daemon materializes initial and live-input files before handing the
   }).start()
   try {
     await daemon.syncWithServer()
+    const followUp = withChatFiles('读取文档', [file])
     const runId = server.queueRun('files-device', {
       issueId: 'files-issue',
       repoId: 'files-repo',
       baseBranch: 'main',
       harness: 'mock',
-      prompt: withChatFiles('读取文档', [file]),
+      prompt: `完整任务\n\n${followUp}`,
+      followUp,
+      continuesRunId: 'missing-prior-run',
+      resumeSessionId: 'missing-prior-session',
       fixture: 'files',
     })
     await daemon.syncWithServer()
@@ -68,6 +72,8 @@ it('the real daemon materializes initial and live-input files before handing the
     const state = JSON.parse(
       readFileSync(join(dataDir, 'adapters', `mock-${running.sessionId}.json`), 'utf8'),
     )
+    expect(downloads).toEqual([runId])
+    expect(state.messages[0]).toContain('完整任务')
     expect(state.messages[0]).toContain('需求说明.md')
     expect(state.messages[0]).not.toContain('[mikka-file:')
     const original = join(dataDir, 'adapters', 'inputs', runId, `${file.id}.md`)

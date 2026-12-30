@@ -1,20 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { createIssueForTeam, getIssue, promoteIssueToTeam, previewIssuePersonalScope, confirmIssuePersonalScope } from '../app/actions/issues'
+import { createTaskOnly, getIssue, promoteIssueToTeam } from '../app/actions/issues'
 import { runAction } from '../lib/action-error'
 import { actAs } from '../lib/acting-user'
 import { agentActor } from '../lib/activity-actor'
 
+function teamTask() {
+  return { version: 1, intent: 'create_only', workspaceId: randomUUID(), requestId: randomUUID(), teamId: randomUUID(),
+    title: 'Task', content: { type: 'doc', content: [] }, status: 'todo', priority: 'normal' } satisfies Parameters<typeof createTaskOnly>[0]
+}
+
 // The loader supplies a null session. This exercises authentication before any
 // task or workspace query; it does not open a DB or mutate fixtures.
-test('team creation and personal preview/confirmation serialize missing authentication', async () => {
+test('team creation, promotion and task reads serialize missing authentication', async () => {
   const id=randomUUID()
   const results=await Promise.all([
-    createIssueForTeam({ requestId:randomUUID(), teamId:randomUUID(), title:'Task', content:{type:'doc',content:[]}, status:'todo', priority:'normal' }),
+    createTaskOnly(teamTask()),
     promoteIssueToTeam({ requestId:randomUUID(), issueId:id, revision:1, teamId:randomUUID(), expectedTeamId:null }),
-    previewIssuePersonalScope(id),
-    confirmIssuePersonalScope({ id, revision:1, confirmation:'a'.repeat(64) }),
     // Reading a task is an action result too: an unreadable link must not become an HTTP 500.
     getIssue(id),
   ])
@@ -26,9 +29,9 @@ test('unexpected failures still propagate through the action error boundary',asy
 })
 
 test('an internal acting context cannot impersonate a human team choice',async()=>{
-  const input={requestId:randomUUID(),teamId:randomUUID(),title:'Task',content:{type:'doc',content:[]},status:'todo',priority:'normal'}
-  assert.deepEqual(await actAs('synthetic-user',()=>createIssueForTeam(input)),{error:'teamIssueAccessDenied'})
-  assert.deepEqual(await actAs('synthetic-user',()=>createIssueForTeam(input),agentActor(randomUUID())),{error:'teamIssueAccessDenied'})
+  const input=teamTask()
+  assert.deepEqual(await actAs('synthetic-user',()=>createTaskOnly(input)),{error:'teamIssueAccessDenied',params:undefined})
+  assert.deepEqual(await actAs('synthetic-user',()=>createTaskOnly(input),agentActor(randomUUID())),{error:'teamIssueAccessDenied',params:undefined})
   const promotion={requestId:randomUUID(),issueId:randomUUID(),revision:1,teamId:input.teamId,expectedTeamId:null}
   assert.deepEqual(await actAs('synthetic-user',()=>promoteIssueToTeam(promotion)),{error:'teamIssueAccessDenied'})
   assert.deepEqual(await actAs('synthetic-user',()=>promoteIssueToTeam(promotion),agentActor(randomUUID())),{error:'teamIssueAccessDenied'})

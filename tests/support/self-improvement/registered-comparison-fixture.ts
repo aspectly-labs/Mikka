@@ -1,5 +1,6 @@
 import { createHash,randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { ComparisonEvidence } from '../../../lib/self-improvement/comparison-collector'
+import type { PublicationInput } from '../../../lib/factory/publication-operation'
 import { skillMarkdown,type SkillAssignmentReceipt } from '@mikka/protocol/skill'
 import { BASELINE_ARTIFACT,BASELINE_MARKDOWN,BASELINE_SKILL } from '../../../lib/self-improvement/builtin-skill'
 import { SKILL_PATH } from '../../../lib/self-improvement/regression'
@@ -31,7 +32,7 @@ export function registeredComparisonFixture(){
   }
   const runs=(['baseline','candidate'] as const).flatMap(arm=>REPORT_BENCHMARK.evaluationCaseIds.map(caseId=>{
     const runId=randomUUID(),sessionId=`synthetic-${runId}`,artifact=arm==='baseline'?BASELINE_ARTIFACT:candidateArtifact,assigned=receipt(runId,artifact)
-    return {runId,instanceId,evaluationId,caseId,arm,versionId:artifact.versionId,userId,enabled:true,harness:'codex',repoPath:'/synthetic/case',
+    return {runId,instanceId,evaluationId,caseId,arm,versionId:artifact.versionId,userId,
       run:{id:runId,userId,issueId,agentId,deviceId,deviceRepoId:repoId,status:'succeeded',sessionId,startedAt,finishedAt,stopRequestedAt:null,
         baseBranch:sourceCommit,prompt:buildTask(caseId,instance).prompt,report:{sourceCommit,summary:'Synthetic observed output; not a real quality result.',verify:{status:'passed',command:settings.verifyCommand,exitCode:0,timedOut:false,signal:null}}},
       mount:{runId,userId,deviceId,receiptId:assigned.id,versionId:artifact.versionId,sha256:artifact.sha256,sessionId,mountedAt,
@@ -43,23 +44,47 @@ export function registeredComparisonFixture(){
     }
   }))
   const objects=new Map<string,string>()
-  const documents=[{runId:runs[0].runId,kind:'markdown',text:'# Synthetic observation\nNo real quality claim.'},
-    {runId:runs.at(-1)!.runId,kind:'html',text:'<p>Synthetic observation</p><img src="https://untrusted.invalid/never-fetch.png">'}].map((item,index)=>{
+  const documents=([{runId:runs[0].runId,kind:'markdown',text:'# Synthetic observation\nNo real quality claim.'},
+    {runId:runs.at(-1)!.runId,kind:'html',text:'<p>Synthetic observation</p><img src="https://untrusted.invalid/never-fetch.png">'}] as const).map((item,index)=>{
     const artifactId=randomUUID(),sha256=hash(item.text),storageKey=`${userId}/${artifactId}/v1-${sha256.slice(0,12)}.${item.kind==='markdown'?'md':'html'}`
     objects.set(storageKey,item.text)
-    return {artifactId,runId:item.runId,kind:item.kind,version:1,storageKey,inlineContent:index?null:item.text,sha256,size:Buffer.byteLength(item.text),createdAt:recordedAt}
+    return {artifactId,runId:item.runId,kind:item.kind,version:1,storageKey,inlineContent:index?null:item.text,sha256,size:Buffer.byteLength(item.text),createdAt:new Date(recordedAt)}
   })
   const request={userId,issueId,proposalId,evaluationId}
-  let authorized=true
-  const queryCalls:{sql:string;values:unknown[]}[]=[]
-  const pool={async query(sql:string,values:unknown[]){
-    queryCalls.push({sql,values})
-    const rows=sql.includes('SELECT e.id AS')?[context]:sql.includes('SELECT b.*')?runs:sql.includes('SELECT a.id AS')?documents:[]
-    return {rows:structuredClone(rows)}
-  }} as unknown as Pick<Pool,'query'>
   const readKeys:string[]=[]
   const readObject=async(key:string)=>{readKeys.push(key);const text=objects.get(key);if(text===undefined)throw Error('Unknown fixture key');return text}
-  return {request,context,runs,documents,objects,pool,queryCalls,readObject,readKeys,
-    authorize:async(user:string,issue:string)=>authorized&&user===userId&&issue===issueId,
-    revoke:()=>{authorized=false}}
+  return {request,context,runs,documents,readObject,readKeys}
+}
+
+export function textComparisonFixture() {
+  const fixture = registeredComparisonFixture()
+  const { request: { userId, issueId, evaluationId, proposalId }, context, runs } = fixture
+  const { sourceCommit, settings, instanceDigest, definitionDigest, seed } = context.instance
+  const armRuns = (arm: 'baseline' | 'candidate') => runs.filter(row => row.arm === arm).map(({runId,caseId,run,mount,receipt}) => ({
+    caseId, arm, runId, sessionId:run.sessionId, deviceId:run.deviceId, sourceCommit, artifact:receipt.receipt.artifact,
+    mountReceiptId:mount.receiptId, startedAt:run.startedAt, finishedAt:run.finishedAt, mountedAt:mount.mountedAt, output:run.report.summary,
+  }))
+  const evidence: ComparisonEvidence = {
+    evaluationId, proposalId, issueId, instanceId:context.instanceId, sourceCommit, settings, instanceDigest, definitionDigest,
+    candidateCommitSha:context.metadata.commitSha, baseline:context.baselineVersion, candidate:context.candidateVersion,
+    documentDigests:{baseline:'1'.repeat(64),candidate:'2'.repeat(64)}, evidenceDigest:'3'.repeat(64),
+    tasks:REPORT_BENCHMARK.evaluationCaseIds.map(caseId=>buildTask(caseId,freezeBenchmarkInstance(seed))),
+    baselineRuns:armRuns('baseline'), candidateRuns:armRuns('candidate'),
+  }
+  return { ...fixture, userId, evidence }
+}
+
+export function activationInput(context: ReturnType<typeof registeredComparisonFixture>['context'],
+  environment: string): PublicationInput {
+  const { task, metadata } = context
+  return {
+    idempotencyKey: randomUUID(),
+    candidate: { repository: metadata.repository, sha: metadata.commitSha, environment: 'device:fixture', scope: 'Skill' },
+    authorization: {
+      approvalId: randomUUID(), ownerId: task.userId, humanSessionId: 'human',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), eventId: randomUUID(),
+      binding: { taskId: task.id, issueId: task.issueId, candidateId: task.candidateId, attemptId: task.attemptId, revision: 8 },
+      action: 'activate_skill', target: 'mikka-builtin:run-report', targetEnvironment: environment,
+    },
+  }
 }

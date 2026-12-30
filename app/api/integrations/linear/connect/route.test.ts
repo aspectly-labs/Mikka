@@ -13,7 +13,6 @@ mock.module('@/lib/linear-sync/oauth', { namedExports: {
 mock.module('@/lib/issue-access', { namedExports: { requireUser: async () => ({ id: 'alice' }) } })
 let storedState: string | undefined
 mock.module('@/lib/server-runtime/headers', { namedExports: { cookies: async () => ({ get: () => ({ value: storedState }) }) } })
-mock.module('@/lib/request-log', { namedExports: { withRequestLog: (_path: string, handle: unknown) => handle } })
 mock.module('@/lib/primitives/define-route', { namedExports: {
   defineRoute: (_spec: unknown, fn: (ctx: { request: Request; user: { id: string } }) => Response) => (request: Request) => fn({ request, user: { id: 'alice' } }),
 } })

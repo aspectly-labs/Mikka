@@ -22,6 +22,12 @@ docker run -d --name litellm-proof --network "$network" --cap-drop ALL --securit
   -e NO_PROXY=litellm-proof-provider,localhost,127.0.0.1 -e no_proxy=litellm-proof-provider,localhost,127.0.0.1 \
   -e LITELLM_LOCAL_MODEL_COST_MAP=True -e LITELLM_MASTER_KEY="$key" \
   -e AI_GATEWAY_API_KEY=sk-vercel-fixture -e VERCEL_AI_GATEWAY_API_BASE=http://litellm-proof-provider:9911/v1 \
+  -e MIKKA_LITELLM_MODELS='[
+    {"model_name":"mikka-title","litellm_params":{"model":"vercel_ai_gateway/fixture/title","api_key":"os.environ/AI_GATEWAY_API_KEY","reasoning_effort":"none"},
+     "model_info":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}},
+    {"model_name":"mikka-planning","litellm_params":{"model":"openai/fixture-planning","api_base":"os.environ/NEON_AI_GATEWAY_CHAT_URL","api_key":"os.environ/NEON_AI_GATEWAY_TOKEN"},
+     "model_info":{"input_cost_per_token":0.000002,"output_cost_per_token":0.000003}}
+  ]' \
   -e NEON_AI_GATEWAY_BASE_URL=http://litellm-proof-provider:9911 -e NEON_AI_GATEWAY_TOKEN=sk-neon-fixture "$image" > /dev/null
 for _ in $(seq 1 90); do
   curl -fsS --noproxy '*' http://127.0.0.1:4012/health/liveliness > /dev/null 2>&1 && break

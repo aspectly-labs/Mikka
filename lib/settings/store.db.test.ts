@@ -44,7 +44,6 @@ before(async () => {
   const testSession = async () => (currentUser ? { user: currentUser, session: { id: sessionId } } : null)
   mock.module('@/lib/session', { namedExports: { getSession: testSession } })
   mock.module('@/lib/api-auth', { namedExports: {
-    auth: { api: { getSession: testSession } },
     getApiSession: testSession,
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,

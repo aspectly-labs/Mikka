@@ -6,15 +6,11 @@ import { before, beforeEach, mock, test } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { planMigration } from '../scripts/migration-steps.mjs'
 import type { DecisionAnswer } from './coordinator/decision'
-import { tokenWorkspace } from './tokens/principal'
 
 const OWNER = 'perf-owner'
 const WORKSPACE = '11111111-1111-4111-8111-111111111111'
 const ROOT_RUN = '22222222-2222-4222-8222-222222222222'
-const ATTEMPT_2 = '22222222-2222-4222-8222-222222222223'
 const UNREADABLE_RUN = '22222222-2222-4222-8222-222222222299'
-const MSG_ID = '33333333-3333-4333-8333-333333333333'
-const DEVICE_ID = '44444444-4444-4444-8444-444444444444'
 const TASK_1 = '66666666-6666-4666-8666-666666666666'
 const TASK_2 = '77777777-7777-4777-8777-777777777777'
 const CHAT_1 = '88888888-8888-4888-8888-888888888888'
@@ -23,19 +19,14 @@ const MATTER_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const MATTER_3 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 interface LoggedSql {
-  via: 'pool' | 'client' | 'tx'
+  via: 'pool' | 'tx'
   sql: string
   params: unknown[]
 }
 
 let sqlLog: LoggedSql[] = []
-let failChunkCopy = false
-let existingByDispatchKey = new Map<string, Record<string, unknown>>()
-let notifiedDevices: string[] = []
-let liveInvalidations: string[] = []
 let citationCalls: Array<{ userId: string; citations: string[] }> = []
 let conversationQueryCalls: Array<{ chatIds: string[]; userId: string; workspaceId: string }> = []
-let authSession: { user: { id: string; [tokenWorkspace]?: string } } | null = null
 
 function compact(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -45,23 +36,6 @@ const mockClientPool = {
   async query(sqlText: string, params: unknown[] = []) {
     const q = compact(sqlText)
     sqlLog.push({ via: 'pool', sql: q, params })
-    if (q.startsWith('SELECT * FROM agent_runs WHERE id=$1')) {
-      const requestedId = String(params[0] ?? ROOT_RUN)
-      return {
-        rows: [{
-          id: requestedId, userId: OWNER, workspaceId: WORKSPACE, deviceId: DEVICE_ID, issueId: null,
-          title: requestedId === ATTEMPT_2 ? 'Second attempt' : 'Source thread',
-          prompt: requestedId === ATTEMPT_2 ? 'Retry prompt' : 'Initial prompt',
-          status: 'succeeded', deletedAt: null,
-        }],
-      }
-    }
-    if (q.includes('SELECT text FROM run_messages')) {
-      return { rows: [{ text: 'follow up' }] }
-    }
-    if (q.includes('SELECT id,"createdAt"::text AS at FROM run_messages')) {
-      return { rows: [{ id: MSG_ID, at: '2026-11-24T10:00:00.000Z' }] }
-    }
     if (q.includes('SELECT c.id, c.title FROM conversations c')) {
       conversationQueryCalls.push({
         chatIds: params[0] as string[],
@@ -75,67 +49,6 @@ const mockClientPool = {
       return { rows: ids.map(id => ({ id, userId: OWNER, workspaceId: WORKSPACE })) }
     }
     return { rows: [] }
-  },
-  async connect() {
-    let released = false
-    const stagedRuns = new Map<string, Record<string, unknown>>()
-    return {
-      async query(sqlText: string | { text: string }, params: unknown[] = []) {
-        const q = compact(typeof sqlText === 'string' ? sqlText : sqlText.text)
-        sqlLog.push({ via: 'client', sql: q, params })
-        if (q === 'BEGIN') return { rows: [] }
-        if (q === 'COMMIT') {
-          for (const [k, v] of stagedRuns) existingByDispatchKey.set(k, v)
-          return { rows: [] }
-        }
-        if (q === 'ROLLBACK') {
-          stagedRuns.clear()
-          return { rows: [] }
-        }
-        if (q.includes('FROM "agent_runs" WHERE id=$1') && q.endsWith('FOR SHARE'))
-          return { rows: [{ userId: OWNER, workspaceId: WORKSPACE, issueId: null, botId: null, deviceId: DEVICE_ID }] }
-        if (q.startsWith('insert into "threads"')) return { rows: [[params[0]]] }
-        if (q.startsWith('INSERT INTO "agent_runs"')) {
-          const [, thread_id, definition, prompt, threadRelation, sourceMessageId, dispatchKey, dispatchFingerprint, parentRunId] = params
-          if (typeof dispatchKey === 'string' && existingByDispatchKey.has(dispatchKey)) return { rows: [] }
-          const created = {
-            id: String(params[0]),
-            userId: OWNER,
-            workspaceId: WORKSPACE,
-            deviceId: DEVICE_ID,
-            status: 'queued',
-            thread_id, agentDefinition: JSON.parse(String(definition)), prompt, parentRunId, threadRelation, sourceMessageId,
-            dispatchKey,
-            dispatchFingerprint,
-            deletedAt: null,
-          }
-          if (typeof dispatchKey === 'string') stagedRuns.set(dispatchKey, created)
-          return { rows: [created] }
-        }
-        if (q.startsWith('SELECT * FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2')) {
-          const hit = existingByDispatchKey.get(String(params[1]))
-          return { rows: hit ? [hit] : [] }
-        }
-        if (q.startsWith('UPDATE agent_runs SET "dispatchKey"=NULL')) {
-          const key = String(params[2])
-          const hit = existingByDispatchKey.get(key)
-          if (hit && hit.id === String(params[0]) && hit.deletedAt) {
-            existingByDispatchKey.delete(key)
-            hit.dispatchKey = null
-            hit.dispatchFingerprint = null
-          }
-          return { rows: [] }
-        }
-        if (q.includes('INSERT INTO run_chunks') && failChunkCopy) {
-          throw new Error('simulated chunk copy failure')
-        }
-        return { rows: [] }
-      },
-      release() {
-        released = true
-      },
-      get released() { return released },
-    }
   },
 }
 
@@ -169,9 +82,6 @@ const capturedDb = drizzle({
   } as never,
 })
 
-let lifecycle: typeof import('./thread-lifecycle')
-let forkRoute: typeof import('../app/api/threads/[runId]/fork/route')
-let sideRoute: typeof import('../app/api/threads/[runId]/side-threads/route')
 let messageRefs: typeof import('./message-references')
 let queryVersionMod: typeof import('./db/query-version')
 let agentRunsMod: typeof import('./agent-runs-messages')
@@ -184,56 +94,6 @@ before(async () => {
       db: capturedDb,
       withDatabaseClient: async (_c: unknown, fn: () => unknown) => fn(),
       withDatabaseTransaction: async (_t: unknown, fn: () => unknown) => fn(),
-    },
-  })
-  mock.module('./threads/read.ts', {
-    namedExports: {
-      readRunChain: () => assert.fail('Lifecycle reads only the root or member IDs'),
-      readThreadRootRunId: async () => ROOT_RUN,
-      readThreadRunIds: () => assert.fail('Spawning a child needs only the root'),
-      resolveStopTargets: async () => [],
-    },
-  })
-  mock.module('./tokens/scope.ts', {
-    namedExports: { runOutsideToken: async () => false },
-  })
-  mock.module('./live/lists.ts', {
-    namedExports: {
-      ...await import('./live/lists'),
-      runListChanged: async (_db: unknown, id: string) => { liveInvalidations.push(`runList:${id}`) },
-    },
-  })
-  mock.module('./device-repositories.ts', {
-    namedExports: {
-      ensureDeviceRepository: async () => '',
-    },
-  })
-  mock.module('./schedules/runtime.ts', {
-    namedExports: {
-      schedules: () => ({
-        command: async (_actor: unknown, cmd: Record<string, unknown>) => {
-          const seen = scheduleCommands.some(prev => prev.requestId === cmd.requestId)
-          scheduleCommands.push(cmd)
-          return { schedule: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, ...(seen ? { replayed: true } : {}) }
-        },
-      }),
-    },
-  })
-  mock.module('./live/panels.ts', {
-    namedExports: {
-      runChanged: async (_db: unknown, id: string) => { liveInvalidations.push(`run:${id}`) },
-      issueThreadsChanged: async (_db: unknown, id: string) => { liveInvalidations.push(`issueThreads:${id}`) },
-    },
-  })
-  mock.module('./device-gateway-notify.ts', {
-    namedExports: {
-      notifyDeviceWork: (deviceId: string) => { notifiedDevices.push(deviceId) },
-      runControlChanged: () => {},
-    },
-  })
-  mock.module('./api-auth.ts', {
-    namedExports: {
-      auth: { api: { getSession: async () => authSession } },
     },
   })
   mock.module('./coordinator/store.ts', {
@@ -260,190 +120,17 @@ before(async () => {
     },
   })
 
-  lifecycle = await import('./thread-lifecycle')
-  forkRoute = await import('../app/api/threads/[runId]/fork/route')
-  sideRoute = await import('../app/api/threads/[runId]/side-threads/route')
   messageRefs = await import('./message-references')
   queryVersionMod = await import('./db/query-version')
   agentRunsMod = await import('./agent-runs-messages')
   attentionStore = await import('./attention/store')
 })
 
-let scheduleCommands: Array<Record<string, unknown>> = []
-
 beforeEach(() => {
   sqlLog = []
-  failChunkCopy = false
-  existingByDispatchKey = new Map()
-  notifiedDevices = []
-  liveInvalidations = []
   citationCalls = []
   conversationQueryCalls = []
-  scheduleCommands = []
-  authSession = { user: { id: OWNER, [tokenWorkspace]: WORKSPACE } }
   dbQueryHandler = null
-})
-
-test('P0 #4: spawnThread runs insert + bounded message/chunk copy inside one transaction and rolls back cleanly on copy failure', async () => {
-  const user = { id: OWNER, [tokenWorkspace]: WORKSPACE }
-  const spawned = await lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'full' })
-  assert.ok(spawned)
-  assert.ok(spawned.thread_id)
-  assert.notEqual(spawned.thread_id, spawned.id)
-
-  const clientQueries = sqlLog.filter(entry => entry.via === 'client')
-  assert.equal(clientQueries[0]?.sql, 'BEGIN')
-  assert.match(clientQueries[1]!.sql, /FROM "agent_runs" .* FOR SHARE$/)
-  assert.match(clientQueries[2]!.sql, /^insert into "threads"/)
-  assert.equal(clientQueries[2]!.params[0], spawned.thread_id)
-  assert.match(clientQueries[3]!.sql, /^INSERT INTO "agent_runs" \(id,thread_id/)
-  assert.match(clientQueries[4]!.sql, /INSERT INTO run_messages/)
-  assert.match(clientQueries[4]!.sql, /ORDER BY "createdAt" DESC LIMIT \$4/)
-  assert.equal(clientQueries[4]!.params[3], 500)
-  assert.match(clientQueries[5]!.sql, /INSERT INTO run_chunks/)
-  assert.match(clientQueries[5]!.sql, /ORDER BY "createdAt" DESC,seq DESC LIMIT \$4/)
-  assert.equal(clientQueries[5]!.params[3], 5_000)
-  assert.equal(clientQueries[6]?.sql, 'COMMIT')
-  assert.deepEqual(notifiedDevices, [DEVICE_ID])
-  assert.equal(liveInvalidations.length, 2)
-
-  // Copy failure must ROLLBACK and never wake the device or emit live invalidations.
-  sqlLog = []
-  notifiedDevices = []
-  liveInvalidations = []
-  failChunkCopy = true
-  await assert.rejects(
-    () => lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'full' }),
-    /simulated chunk copy failure/,
-  )
-  const failedTx = sqlLog.filter(entry => entry.via === 'client').map(entry => entry.sql)
-  assert.equal(failedTx[0], 'BEGIN')
-  assert.equal(failedTx.at(-1), 'ROLLBACK')
-  assert.ok(!failedTx.includes('COMMIT'))
-  assert.deepEqual(notifiedDevices, [])
-  assert.deepEqual(liveInvalidations, [])
-})
-
-test('Wave 2: threadToAutomation scopes Idempotency-Key per thread, skips source_run_id overwrite on replay, and standalone forks seal GitHub writes', async () => {
-  const user = { id: OWNER, [tokenWorkspace]: WORKSPACE }
-  const first = await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-1')
-  assert.ok(first && typeof first === 'object')
-  const second = await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-1')
-  assert.ok(second && typeof second === 'object')
-  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-2')
-  const explicitUuid = '99999999-9999-4999-8999-999999999999'
-  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, explicitUuid.toUpperCase())
-  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, explicitUuid.toUpperCase())
-
-  assert.equal(scheduleCommands.length, 5)
-  assert.equal(scheduleCommands[0]!.requestId, scheduleCommands[1]!.requestId)
-  assert.notEqual(scheduleCommands[0]!.requestId, scheduleCommands[2]!.requestId)
-  // Even UUID Idempotency-Keys are scoped via factoryEventId so they never collide with another thread or 'page' requests.
-  assert.notEqual(scheduleCommands[3]!.requestId, explicitUuid)
-  assert.equal(scheduleCommands[3]!.requestId, scheduleCommands[4]!.requestId)
-
-  // First creation links source_run_id only when NULL; replayed creations never touch user_schedules.source_run_id.
-  const sourceUpdates = sqlLog.filter(entry => entry.sql.includes('UPDATE user_schedules SET source_run_id=$1'))
-  assert.equal(sourceUpdates.length, 3, 'replayed schedule creations must not overwrite source_run_id')
-  for (const entry of sourceUpdates) {
-    assert.match(entry.sql, /AND source_run_id IS NULL/)
-  }
-
-  // Standalone run (device_repos."remoteUrl" IS NULL -> no row returned) cannot escalate fork to pull_request.
-  const forked = await lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'summary', outcome: 'pull_request' })
-  assert.ok(forked)
-  assert.equal(forked.agentDefinition?.factoryExecution?.outcome, 'deliverable')
-  assert.equal(forked.agentDefinition?.factoryExecution?.githubWriteAllowed, false)
-  assert.equal(forked.agentDefinition?.repositoryAdmission, undefined)
-})
-
-test('P0 #4: spawnThread + /fork & /side-threads honor Idempotency-Key replays and reject mismatched conflicts with 409', async () => {
-  const mkReq = (url: string, body: unknown, headers: Record<string, string> = {}) =>
-    new Request(url, {
-      method: 'POST',
-      headers: { origin: 'https://mikka.test', 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-    })
-
-  // First call creates the forked run.
-  const firstRes = await forkRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/fork`, { mode: 'full' }, { 'idempotency-key': 'fork-key-1' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(firstRes.status, 201)
-  const firstBody = await firstRes.json() as { run: { id: string } }
-  assert.equal(notifiedDevices.length, 1)
-
-  // Exact replay returns the same run without re-copying chunks or re-waking the device.
-  sqlLog = []
-  notifiedDevices = []
-  const replayRes = await forkRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/fork`, { mode: 'full' }, { 'idempotency-key': 'fork-key-1' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(replayRes.status, 201)
-  const replayBody = await replayRes.json() as { run: { id: string } }
-  assert.equal(replayBody.run.id, firstBody.run.id)
-  assert.equal(notifiedDevices.length, 0)
-  assert.equal(sqlLog.filter(entry => entry.sql.includes('INSERT INTO run_chunks') || entry.sql.startsWith('insert into "threads"')).length, 0)
-
-  // Reusing the same key with different mode returns 409 idempotencyKeyConflict.
-  const conflictRes = await forkRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/fork`, { mode: 'summary' }, { 'idempotency-key': 'fork-key-1' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(conflictRes.status, 409)
-  assert.deepEqual(await conflictRes.json(), { error: 'idempotencyKeyConflict' })
-
-  // Reusing the same key on a different source attempt in the same chain also returns 409.
-  const attemptConflictRes = await forkRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ATTEMPT_2}/fork`, { mode: 'full' }, { 'idempotency-key': 'fork-key-1' }),
-    { params: Promise.resolve({ runId: ATTEMPT_2 }) },
-  )
-  assert.equal(attemptConflictRes.status, 409)
-  assert.deepEqual(await attemptConflictRes.json(), { error: 'idempotencyKeyConflict' })
-
-  // Mismatched header and body idempotency keys return 400.
-  const mismatchRes = await forkRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/fork`, { mode: 'full', idempotencyKey: 'key-a' }, { 'idempotency-key': 'key-b' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(mismatchRes.status, 400)
-
-  // Side-threads also honor Idempotency-Key replays and 409 conflicts.
-  const sideFirst = await sideRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/side-threads`, { messageId: MSG_ID }, { 'idempotency-key': 'side-key-1' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(sideFirst.status, 201)
-  const sideConflict = await sideRoute.POST(
-    mkReq(`https://mikka.test/api/threads/${ROOT_RUN}/side-threads`, { messageId: null }, { 'idempotency-key': 'side-key-1' }),
-    { params: Promise.resolve({ runId: ROOT_RUN }) },
-  )
-  assert.equal(sideConflict.status, 409)
-})
-
-test('P0 #4: spawnThread mints a new child when the idempotency receipt is a soft-deleted tombstone', async () => {
-  const user = { id: OWNER, [tokenWorkspace]: WORKSPACE }
-  const key = 'fork-deleted-key'
-  const dispatchKey = `thread_spawn:fork:${key}`
-  existingByDispatchKey.set(dispatchKey, {
-    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-    userId: OWNER,
-    workspaceId: WORKSPACE,
-    deviceId: DEVICE_ID,
-    status: 'queued',
-    deletedAt: new Date('2026-11-25T00:00:00.000Z'),
-    dispatchKey,
-    dispatchFingerprint: 'stale',
-  })
-  notifiedDevices = []
-  const spawned = await lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'full', idempotencyKey: key })
-  assert.ok(spawned)
-  assert.notEqual(spawned.id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
-  assert.equal(spawned.deletedAt, null)
-  assert.equal(spawned.dispatchKey, dispatchKey)
-  assert.deepEqual(notifiedDevices, [DEVICE_ID])
 })
 
 test('P1 N+1: resolveMessageReferencesBatch batches multiple messages into O(1) DB/citation queries', async () => {

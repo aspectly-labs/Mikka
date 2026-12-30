@@ -74,10 +74,6 @@ export const RULE_ALLOWLISTS = Object.freeze({
     '**/*.spec.*',
   ]),
   'no-hardcoded-model-ids': Object.freeze([
-    'lib/model-catalog.ts',
-    'lib/model-catalog-metadata.ts',
-    'lib/model-catalog-server.ts',
-    'lib/model-display-name.ts',
     'scripts/**',
     'tests/**',
     '**/test/**',
@@ -145,7 +141,7 @@ export const DIRECT_LOW_LEVEL_CLIENT_PACKAGES = Object.freeze([
 ])
 
 export const CANONICAL_PRIMITIVE_SYMBOLS = Object.freeze(new Set([
-  'defineRoute', 'createRouteGuard', 'resolveApiAuthSession', 'workspaceErrorResponse', 'checkMobileWriteOrigin',
+  'defineRoute', 'createRouteGuard', 'workspaceErrorResponse',
   'toMikkaErrorContract', 'isMikkaErrorContract', 'attachErrorContract',
   'jsonbFlagIsTrue', 'jsonbFlagIsNotTrue', 'jsonbFlagIsNotFalse', 'jsonbSafeBool', 'jsonbUnsetOrFalse',
   'jsonbText', 'jsonbSafeInt', 'jsonbSafeBigInt', 'jsonbSafeNumeric', 'jsonbSafeDouble', 'jsonbSafeUuid',
@@ -970,10 +966,10 @@ const noHardcodedModelIdsRule = createRatchetedRule({
   allowlist: RULE_ALLOWLISTS['no-hardcoded-model-ids'],
   meta: {
     docs: {
-      description: 'Disallow hardcoded upstream model IDs (claude-*, gpt-*, gemini-*) in strings, templates, and regexes outside the model catalog.',
+      description: 'Disallow hardcoded upstream model IDs (claude-*, gpt-*, gemini-*) in strings, templates, and regexes in runtime code.',
     },
   },
-  createVisitors(record) {
+  createVisitors(record, _context, relPath) {
     const tracker = createModuleSpecifierTracker()
     return {
       ...tracker.visitors,
@@ -982,17 +978,20 @@ const noHardcodedModelIdsRule = createRatchetedRule({
           if (HARDCODED_MODEL_ID_REGEX_PATTERN.test(node.regex.pattern)) {
             record(
               node,
-              `Hardcoded model ID regex /${node.regex.pattern}/${node.regex.flags ?? ''} is disallowed outside the model catalog; use semantic aliases or lib/model-catalog*.ts instead.`,
+              `Hardcoded model ID regex /${node.regex.pattern}/${node.regex.flags ?? ''} is disallowed. Use a remote offer or a semantic alias.`,
             )
           }
           return
         }
         if (typeof node.value !== 'string') return
         if (tracker.specifiers.has(node)) return
+        // The persisted decision receipt can be read, but never selected for new calls.
+        if (relPath === 'lib/model-catalog-metadata.ts' && node.value === 'openai/gpt-6-luna-decisions'
+          && node.parent?.parent?.id?.name === 'LEGACY_DECISION_MODEL') return
         if (HARDCODED_MODEL_ID_PATTERN.test(node.value)) {
           record(
             node,
-            `Hardcoded model ID "${node.value}" is disallowed outside the model catalog; use semantic aliases or lib/model-catalog*.ts instead.`,
+            `Hardcoded model ID "${node.value}" is disallowed. Use a remote offer or a semantic alias.`,
           )
         }
       },
@@ -1001,7 +1000,7 @@ const noHardcodedModelIdsRule = createRatchetedRule({
         if (HARDCODED_MODEL_ID_PATTERN.test(text)) {
           record(
             node,
-            `Hardcoded model ID in template literal ("${text.trim()}") is disallowed outside the model catalog; use semantic aliases or lib/model-catalog*.ts instead.`,
+            `Hardcoded model ID in template literal ("${text.trim()}") is disallowed. Use a remote offer or a semantic alias.`,
           )
         }
       },

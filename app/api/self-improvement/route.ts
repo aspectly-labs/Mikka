@@ -20,6 +20,6 @@ export const GET = defineRoute<'session', 'none'>(
 )
 
 export const POST = defineRoute<'session', 'none'>(
-  { route: '/api/self-improvement', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', write: true },
+  { route: '/api/self-improvement', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none' },
   async ({ request, user }) => handle(request, user),
 )

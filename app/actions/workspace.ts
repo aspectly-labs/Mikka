@@ -2,8 +2,8 @@
 
 import { withFreshSession } from '@/lib/fresh-session'
 import { getLocale, getTranslations } from '@/lib/intl/i18n-server'
-import { createHash, randomBytes } from 'node:crypto'
-import { and, eq, ne } from 'drizzle-orm'
+import { hashInvitationToken } from '@/lib/invitation-preview-token'
+import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import { cookies, headers } from '@/lib/server-runtime/headers'
 import { auth, type DeviceSessionSummary } from '@/lib/auth'
 import { z } from 'zod'
@@ -15,7 +15,7 @@ import { slugIsReserved } from '@/lib/workspace-admin/general'
 import { isReservedWorkspaceSlug, WORKSPACE_SLUG_PATTERN } from '@/lib/workspace-slug'
 import { transferOnSuspend } from '@/lib/workspace-admin/members'
 import { auditRequestContext } from '@/lib/audit/record'
-import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
+import { enqueueWorkspaceAudit, enqueueWorkspaceAudits } from '@/lib/audit/delivery'
 import { ensurePersonalWorkspace } from '@/lib/personal-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { ownerWorkspaceListsChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '@/lib/live/lists'
@@ -31,12 +31,6 @@ import { envExact } from '@/lib/env/server'
 const roleSchema = z.enum(['admin', 'member'])
 const tokenSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const workspaceSlug = z.string().trim().min(3).max(64).regex(WORKSPACE_SLUG_PATTERN)
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-
-/** One address of an invitation batch: the link it got, or why it was skipped (ALE-28). */
-type InvitationOutcome =
-  | { email: string; created: true; path: string }
-  | { email: string; created: false; reason: 'alreadyMember' | 'duplicate' }
 
 const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
   'workspaceAccessDenied',
@@ -121,8 +115,8 @@ export async function createWorkspace(input: string | { name: string; slug: stri
   })
 }
 
-async function switchWorkspaceBody(input: string | { workspaceId?: string; accountId?: string }) {
-  return result(async () => {
+export async function switchWorkspace(input: string | { workspaceId?: string; accountId?: string }) {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     const parsed = typeof input === 'string'
       ? { workspaceId: z.uuid().parse(input), accountId: user.id }
@@ -144,69 +138,51 @@ async function switchWorkspaceBody(input: string | { workspaceId?: string; accou
       cookieStore.delete('mikka-workspace')
     }
     return { workspaceId: parsed.workspaceId }
-  })
+  }))
 }
 
-export async function switchWorkspace(...args: Parameters<typeof switchWorkspaceBody>) {
-  return withFreshSession(() => switchWorkspaceBody(...args))
-}
-
-/**
- * One outcome per address (ALE-28). A batch of up to 20 addresses reports which
- * ones got a link and which were skipped, instead of failing all of them for one
- * address that is already a member: the person can correct exactly those.
- */
-/** The links this action returns as `data`, and the per-address answer beside them. */
-type InvitationBatch = { links: { email: string; path: string }[]; outcomes: InvitationOutcome[] }
-
-async function createWorkspaceInvitationBody(input: { workspaceId: string; emails: string[]; role: string }): Promise<{ ok: true; data: InvitationBatch } | { ok: false; error: string }> {
-  return result(async () => {
+/** Inviting again renews a stale link. Only members and same-batch repeats are skipped (ALE-28). */
+export async function createWorkspaceInvitation(input: { workspaceId: string; emails: string[]; role: string }) {
+  const batch = await withFreshSession(() => result(async () => {
     const user = await requireUser()
     const role = roleSchema.parse(input.role)
     const emails = z.array(z.email().max(254)).min(1).max(20).parse(input.emails.map(email => email.trim().toLowerCase()))
     const request = auditRequestContext(await headers())
-    const outcomes = await workspaceDb.transaction(async tx => {
+    return workspaceDb.transaction(async tx => {
       const { workspace } = await requireWorkspace(tx, input.workspaceId, user.id, true)
       // A personal workspace has exactly one member (decision 2026-10-31-2130).
       if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonal')
-      const members = new Set((await tx.select({ email: workspaceMembers.email }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, input.workspaceId))).map(member => member.email.toLowerCase()))
-      const results: InvitationOutcome[] = []
-      for (const outcome of planInvitations(emails, members)) {
-        if (!outcome.used) { results.push({ email: outcome.item, created: false, reason: outcome.reason }); continue }
-        const email = outcome.item
-        const token = randomBytes(32).toString('hex')
-        const tokenHash = hashToken(token)
-        const expiresAt = new Date(Date.now() + 7 * 86400000)
-        await tx.insert(workspaceInvitations).values({ id: crypto.randomUUID(), workspaceId: input.workspaceId, userId: user.id, email, role, tokenHash, expiresAt })
-          .onConflictDoUpdate({ target: [workspaceInvitations.workspaceId, workspaceInvitations.email], set: { userId: user.id, role, tokenHash, status: 'pending', expiresAt, createdAt: new Date() } })
-        await enqueueWorkspaceAudit(tx, { workspaceId: input.workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.invited', target: { type: 'invitation', label: email }, metadata: { role }, ...request })
-        results.push({ email, created: true, path: `/invite/${token}` })
-      }
-      // A batch with nothing to create wrote nothing; its outcomes still say why,
-      // which is the answer the person needs, so it is not read as a failure.
-      if (results.some(result => result.created)) await workspaceListChanged(tx, input.workspaceId, ['workspace_settings'])
-      return results
-    })
-    return {
-      links: outcomes.flatMap(outcome => outcome.created ? [{ email: outcome.email, path: outcome.path }] : []),
-      outcomes,
-    }
-  })
-}
+      const workspaceId = workspace.id
+      const memberEmail = sql<string>`lower(${workspaceMembers.email} COLLATE "C")`
+      const members = await tx.selectDistinct({ email: memberEmail }).from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), inArray(memberEmail, emails)))
+      const { hashes, response } = planInvitations(emails, new Set(members.map(member => member.email)))
+      if (!hashes.size) return response
 
-/** Puts the per-address answers beside the links, in the shape callers already read. */
-async function invitationBatch(...args: Parameters<typeof createWorkspaceInvitationBody>) {
-  const body = await createWorkspaceInvitationBody(...args)
-  if (!body.ok) return body
-  return { ok: true as const, data: body.data.links, outcomes: body.data.outcomes }
+      const createdAt = new Date()
+      const invitation = { userId: user.id, role, createdAt, expiresAt: new Date(createdAt.getTime() + 7 * 86_400_000) }
+      const rows = Array.from(hashes, ([email, tokenHash]) => ({ id: crypto.randomUUID(), workspaceId, email, tokenHash, ...invitation }))
+      await tx.insert(workspaceInvitations).values(rows).onConflictDoUpdate({
+        target: [workspaceInvitations.workspaceId, workspaceInvitations.email],
+        set: { ...invitation, status: 'pending', tokenHash: sql`EXCLUDED."tokenHash"` },
+      })
+      await enqueueWorkspaceAudits(tx, rows.map(({ email }) => ({
+        workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.invited',
+        target: { type: 'invitation', label: email }, metadata: { role }, ...request,
+      })))
+      await workspaceListChanged(tx, workspaceId, ['workspace_settings'])
+      return response
+    })
+  }))
+  return batch.ok ? { ok: true as const, ...batch.data } : batch
 }
 
 /**
  * Role and status. When suspending, `transferTo` (optional, another active
  * member) takes over the suspended member's bots in this workspace.
  */
-async function updateWorkspaceMemberBody(input: { workspaceId: string; userId: string; role: string; status: string; transferTo?: string }) {
-  return result(async () => {
+export async function updateWorkspaceMember(input: { workspaceId: string; userId: string; role: string; status: string; transferTo?: string }) {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     const role = roleSchema.parse(input.role)
     const status = z.enum(['active', 'suspended']).parse(input.status)
@@ -241,11 +217,11 @@ async function updateWorkspaceMemberBody(input: { workspaceId: string; userId: s
       const { syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
       await syncPerSeatSubscriptionForWorkspace(input.workspaceId)
     }
-  })
+  }))
 }
 
-async function revokeWorkspaceInvitationBody(workspaceId: string, invitationId: string) {
-  return result(async () => {
+export async function revokeWorkspaceInvitation(workspaceId: string, invitationId: string) {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     z.uuid().parse(invitationId)
     const request = auditRequestContext(await headers())
@@ -255,17 +231,17 @@ async function revokeWorkspaceInvitationBody(workspaceId: string, invitationId: 
       if (revoked) await enqueueWorkspaceAudit(tx, { workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.invitation_revoked', target: { type: 'invitation', id: revoked.id }, ...request })
       if (revoked) await workspaceListChanged(tx, workspaceId, ['workspace_settings'])
     })
-  })
+  }))
 }
 
-async function acceptWorkspaceInvitationBody(token: string) {
-  return result(async () => {
+export async function acceptWorkspaceInvitation(token: string) {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     tokenSchema.parse(token)
     const request = auditRequestContext(await headers())
     await ensurePersonalFirst(user)
     const admitted = await workspaceDb.transaction(async tx => {
-      const admission = await acceptHumanInvitation(tx, user, hashToken(token))
+      const admission = await acceptHumanInvitation(tx, user, hashInvitationToken(token))
       if (admission.joined) await enqueueWorkspaceAudit(tx, { workspaceId: admission.workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.joined', target: { type: 'member', id: user.id }, metadata: { role: admission.role }, ...request })
       await workspaceListChanged(tx, admission.workspaceId, ['workspace_settings', 'issue_list'])
       await ownerWorkspaceListsChanged(tx, user.id, ['workspace_settings'])
@@ -277,15 +253,5 @@ async function acceptWorkspaceInvitationBody(token: string) {
       await syncPerSeatSubscriptionForWorkspace(admitted.workspaceId)
     }
     return { workspaceId: admitted.workspaceId }
-  })
+  }))
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-/// `data` keeps the array of links this action has always returned, so every
-/// existing caller and RPC consumer keeps working; `outcomes` sits beside it
-/// with one entry per address (ALE-28). The fresh-session wrapper stays the
-/// one-line shape `tests/session-cookie-cache.db.test.ts` pins for this action.
-export async function createWorkspaceInvitation(...args: Parameters<typeof createWorkspaceInvitationBody>) { return withFreshSession(() => invitationBatch(...args)) }
-export async function updateWorkspaceMember(...args: Parameters<typeof updateWorkspaceMemberBody>) { return withFreshSession(() => updateWorkspaceMemberBody(...args)) }
-export async function revokeWorkspaceInvitation(...args: Parameters<typeof revokeWorkspaceInvitationBody>) { return withFreshSession(() => revokeWorkspaceInvitationBody(...args)) }
-export async function acceptWorkspaceInvitation(...args: Parameters<typeof acceptWorkspaceInvitationBody>) { return withFreshSession(() => acceptWorkspaceInvitationBody(...args)) }

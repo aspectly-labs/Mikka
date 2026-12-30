@@ -47,24 +47,15 @@ export interface MikkaMcpAuthority {
   /** Synchronous, local-only check of the bound task's existing authority. */
   assertLive(): void
 }
-interface MikkaMcpHandler {
+export interface MikkaMcpBackend {
   handle(message: MikkaMcpRequest): Promise<MikkaMcpResponse>
   handle(message: Partial<MikkaMcpRequest>): Promise<MikkaMcpResponse | undefined>
-}
-export interface MikkaMcpBackend extends MikkaMcpHandler {
   tools(): Promise<MikkaMcpTool[]>
   /** EOF drains accepted calls; cancellation also aborts pending HTTP. */
   close(options?: { abort?: boolean }): Promise<void>
-}
-export interface PreparedMikkaMcpBackend extends MikkaMcpHandler {
-  tools(): MikkaMcpTool[]
-  /** Consumed once, including failure. No task call is admitted until this resolves. */
-  bind(context: MikkaMcpContext, authority: MikkaMcpAuthority): Promise<void>
-  close(): Promise<void>
 }
 export function createMikkaMcpBackend(
   context: MikkaMcpContext,
   options?: { signal?: AbortSignal; assertLive?: () => void },
 ): MikkaMcpBackend
 export function mikkaMcpToolCatalogue(profile?: MikkaMcpProfile): MikkaMcpTool[]
-export function prepareMikkaMcpBackend(profile?: MikkaMcpProfile): PreparedMikkaMcpBackend
