@@ -168,9 +168,9 @@ const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
  * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
- * @param {{ workspaceId?: string | null }} [options]
+ * @param {{ workspaceId?: string | null, heldBotIds?: Set<string> }} [options]
  */
-export async function backfillRunThreads(application, { workspaceId = null } = {}) {
+export async function backfillRunThreads(application, { workspaceId = null, heldBotIds = new Set() } = {}) {
   const { rows: [ready] } = await application.query(`
     SELECT
       EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'threads')
@@ -187,7 +187,7 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
   const scopeClause = workspaceId ? `r."workspaceId" = $2::uuid` : `r."workspaceId" IS NOT NULL`
-  const params = workspaceId ? [RUN_CHAIN_MAX_DEPTH, workspaceId] : [RUN_CHAIN_MAX_DEPTH]
+  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), [...heldBotIds]]
 
   const chainCte = `
     WITH RECURSIVE up AS (
@@ -229,12 +229,23 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
       WHERE tail.depth = $1
       LIMIT 1
     ),
-    resolved AS (
+    roots AS (
       SELECT DISTINCT ON (u.start_id)
         u.start_id AS run_id,
         u.node_id AS root_id
       FROM up u
       ORDER BY u.start_id, u.depth DESC, u."createdAt" ASC, u.node_id ASC
+    ),
+    -- Thread Environments are immutable. Defer the entire chain, even continuations
+    -- without a Bot, unless a concurrent writer already bound the root or its Bot.
+    resolved AS (
+      SELECT run_id, root_id FROM roots
+      WHERE NOT EXISTS (
+        SELECT 1 FROM agent_runs root
+        JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
+        WHERE root.id = roots.root_id AND root.thread_id IS NULL
+          AND b."environmentId" IS NULL AND b.id = ANY($${params.length}::uuid[])
+      )
     )`
 
   const client = await application.connect()

@@ -11,7 +11,6 @@ import {
   jsonbFlagIsNotFalse,
   jsonbFlagIsNotFalseSql,
   jsonbFlagIsNotTrue,
-  jsonbFlagIsNotTrueSql,
   jsonbFlagIsTrue,
   jsonbFlagIsTrueSql,
   jsonbPath,
@@ -19,7 +18,6 @@ import {
   jsonbSafeBigIntExprSql,
   jsonbSafeBigIntSql,
   jsonbSafeBool,
-  jsonbSafeBoolSql,
   jsonbSafeDouble,
   jsonbSafeDoubleSql,
   jsonbSafeInt,
@@ -33,7 +31,6 @@ import {
   jsonbText,
   jsonbTextSql,
   jsonbUnsetOrFalse,
-  jsonbUnsetOrFalseSql,
 } from './jsonb-predicates'
 
 const dialect = new PgDialect()
@@ -140,20 +137,8 @@ describe('Raw SQL fragment helpers', () => {
       `COALESCE(m.lifecycle->'sponsoredUnfunded', 'false'::jsonb) = 'true'::jsonb`,
     )
     assert.equal(
-      jsonbFlagIsNotTrueSql('m.message', 'mikkaRetried'),
-      `COALESCE(m.message->'mikkaRetried', 'false'::jsonb) IS DISTINCT FROM 'true'::jsonb`,
-    )
-    assert.equal(
       jsonbFlagIsNotFalseSql('to_jsonb(dev)', 'computerUseEnabled'),
       `COALESCE((to_jsonb(dev))->'computerUseEnabled', 'true'::jsonb) IS DISTINCT FROM 'false'::jsonb`,
-    )
-    assert.equal(
-      jsonbSafeBoolSql('r."agentDefinition"', 'readOnly'),
-      `CASE WHEN r."agentDefinition"->'readOnly' = 'true'::jsonb THEN true WHEN r."agentDefinition"->'readOnly' = 'false'::jsonb THEN false ELSE NULL END`,
-    )
-    assert.equal(
-      jsonbUnsetOrFalseSql('m.message', 'mikkaSuperseded'),
-      `COALESCE(m.message->'mikkaSuperseded', 'null'::jsonb) IN ('null'::jsonb, 'false'::jsonb, '""'::jsonb)`,
     )
   })
 

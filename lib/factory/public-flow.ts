@@ -7,7 +7,7 @@ import type { FactoryTaskRecord } from './store';
 import { directTurnOffline } from './direct-turn-sql';
 import { issueFactoryTurn, issueTurnState, type ISSUE_TURN_STATES } from './issue-subject-sql';
 import { FACTORY_STAGES, factoryOutcome, type FactoryOutcome } from './contract';
-import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
+import type { UserWorkStatus } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
 const dialect = new PgDialect();
@@ -119,11 +119,18 @@ export function factoryWorkStatus(
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
   turn?: 'queued' | 'running',
 ): UserWorkStatus {
-  const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
-  const runStatus = turn ?? (task.status === 'running' ? 'running' : task.status === 'pending' ? 'queued' : null);
-  const run: UserWorkStatusRun | null = terminal || !runStatus ? null : { status: runStatus, outcome: null };
-  const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
-  return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
+  if (flow.stage === 'completed' || flow.stage === 'cancelled') return 'done';
+  switch (flow.needsYou?.kind) {
+    case 'question':
+    case 'spec_review':
+    case 'pr_review':
+      return 'needs_you';
+    case 'blocked':
+    case 'failed':
+      return 'blocked';
+  }
+  if (flow.stage === 'handoff') return 'waiting';
+  return (turn ?? (task.status === 'running' ? 'running' : null)) === 'running' ? 'working' : 'waiting';
 }
 
 /** Publication stays in Handoff after the owner's decision. */
