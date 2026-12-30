@@ -40,13 +40,13 @@ async function placeRepository(client, workspaceId, key, bot, actor) {
   return { id, created: true }
 }
 
-// Only confirmed legacy fallbacks may create standalone Threads in this migration pass.
-export async function backfillBotEnvironments(application, workspace, { batch = 200, standaloneBotIds = new Set() } = {}) {
+// Keep xmin only for this pass so the Thread backfill can reject stale fallback decisions.
+export async function backfillBotEnvironments(application, workspace, { batch = 200, standaloneBots = new Map() } = {}) {
   const { rows: [ready] } = await application.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='bots' AND column_name='environmentId') AS ready`)
   if (!ready.ready) return { bound: 0, created: 0, skipped: 0 }
   let after = '00000000-0000-0000-0000-000000000000', bound = 0, created = 0, skipped = 0
   for (;;) {
-    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository,
+    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository,xmin::text AS "rowVersion",
       EXISTS (SELECT 1 FROM account_deletion_guards WHERE "subjectId"=bots."ownerId") AS frozen
       FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
     if (!rows.length) break
@@ -66,7 +66,7 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
           WHERE NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards WHERE "workspaceId"=$1)`, [bot.workspaceId])
         if (!unguarded || !exists || (bot.repository != null && !key)) {
           await client.query('ROLLBACK')
-          if (unguarded) standaloneBotIds.add(bot.id)
+          if (unguarded) standaloneBots.set(bot.id, bot.rowVersion)
           skipped++
           continue
         }

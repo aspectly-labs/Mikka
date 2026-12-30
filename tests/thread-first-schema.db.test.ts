@@ -480,22 +480,28 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
     assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [runs])).rowCount, 0)
   }
 
-  // Only the missing workspace is known to require a standalone Thread at the end of the scan.
+  const invalidRepositoryRun = async (workspaceId: string, botId: string) => {
+    await app.query('UPDATE bots SET repository=$2 WHERE id=$1', [botId, 'not a repository'])
+    return seedRun(app, { userId, agentId, workspaceId, botId })
+  }
+  // The scan finds three standalone candidates, but only the missing workspace stays eligible.
   const removed = randomUUID()
   const unbound = await seedCoordinator(app, removed, userId, null)
   const historical = await seedRun(app, { userId, agentId, workspaceId: removed, botId: unbound })
-  const firstStandalone = new Set<string>()
-  assert.deepEqual(await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBotIds: firstStandalone }),
-    { bound: 0, created: 0, skipped: 1 })
-  // An older service writes an unbound Bot and its chain between the two backfills.
   const botId = await seedCoordinator(app, workspaceId, userId, null)
-  const runId = await seedRun(app, { userId, agentId, workspaceId, botId })
-  const lateChild = await seedRun(app, { userId, agentId, workspaceId, continuesRunId: runId })
-  const firstThreads = await backfillRunThreads(app, { standaloneBotIds: firstStandalone })
-  await assertUnlinked([runId, lateChild])
-  assert.deepEqual(firstThreads, { threadsCreated: 1, runsLinked: 1 })
-
+  const runId = await invalidRepositoryRun(workspaceId, botId)
   const frozen = await seedUser(app, 'deletion-pending')
+  const invalidOwnerRun = await invalidRepositoryRun(workspaceId, await seedBot(app, workspaceId, frozen))
+  const firstStandalone = new Map<string, string>()
+  assert.deepEqual(await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBots: firstStandalone }),
+    { bound: 0, created: 0, skipped: 3 })
+
+  // After the scan a repair clears a malformed repository and an older service writes a new Bot and chain.
+  await app.query('UPDATE bots SET repository=NULL WHERE id=$1', [botId])
+  const lateBot = await seedBot(app, workspaceId, userId)
+  const lateRoot = await seedRun(app, { userId, agentId, workspaceId, botId: lateBot })
+  const lateChild = await seedRun(app, { userId, agentId, workspaceId, continuesRunId: lateRoot })
+
   const solo = await seedWorkspace(workspace, frozen, [{ userId: frozen, role: 'admin' }])
   // Only the Bot owner is frozen in the shared workspace. Only the workspace is frozen for the other Bot.
   const ownerBot = await seedBot(app, workspaceId, frozen)
@@ -504,23 +510,16 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
   const retry = await seedRun(app, { userId, agentId, workspaceId, retryOf: ownerRoot })
   const workspaceRoot = await seedRun(app, { userId, agentId, workspaceId: solo.id, botId: workspaceBot })
   const continuation = await seedRun(app, { userId, agentId, workspaceId: solo.id, continuesRunId: workspaceRoot })
-  // A malformed repository permits standalone fallback only after the guard is lifted.
-  const invalidRepositoryRun = async (workspaceId: string, ownerId: string) => {
-    const botId = await seedBot(app, workspaceId, ownerId)
-    await app.query('UPDATE bots SET repository=$2 WHERE id=$1', [botId, 'not a repository'])
-    return seedRun(app, { userId, agentId, workspaceId, botId })
-  }
-  const invalidOwnerRun = await invalidRepositoryRun(workspaceId, frozen)
-  const invalidWorkspaceRun = await invalidRepositoryRun(solo.id, userId)
+  const invalidWorkspaceRun = await invalidRepositoryRun(solo.id, await seedBot(app, solo.id, userId))
   const heldRuns = [ownerRoot, retry, workspaceRoot, continuation, invalidOwnerRun, invalidWorkspaceRun]
   const job = randomUUID()
   await app.query('INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)', [frozen, job])
   await workspace.query('INSERT INTO account_deletion_workspace_guards ("workspaceId","jobId") VALUES ($1,$2)', [solo.id, job])
 
   const migrate = async () => {
-    const standaloneBotIds = new Set<string>()
-    const environments = await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBotIds })
-    const threads = await backfillRunThreads(app, { standaloneBotIds })
+    const standaloneBots = new Map<string, string>()
+    const environments = await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBots })
+    const threads = await backfillRunThreads(app, { standaloneBots })
     return { ...environments, ...threads }
   }
   const assertHeld = async () => {
@@ -546,11 +545,17 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
   }
 
   await assertHeld()
-  assert.deepEqual(await migrate(), { bound: 1, created: 1, skipped: 5, threadsCreated: 1, runsLinked: 2 })
+  const firstThreads = await backfillRunThreads(app, { standaloneBots: firstStandalone })
+  await assertUnlinked([runId, lateRoot, lateChild])
+  await assertHeld()
+  assert.deepEqual(firstThreads, { threadsCreated: 1, runsLinked: 1 })
+  await assertChain([historical], removed, null, null)
+
+  assert.deepEqual(await migrate(), { bound: 2, created: 1, skipped: 5, threadsCreated: 2, runsLinked: 3 })
   await assertHeld()
   const sharedEnv = await defaultEnvironment(workspaceId)
-  await assertChain([runId, lateChild], workspaceId, botId, sharedEnv)
-  await assertChain([historical], removed, null, null)
+  await assertChain([runId], workspaceId, botId, sharedEnv)
+  await assertChain([lateRoot, lateChild], workspaceId, lateBot, sharedEnv)
   assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 5, threadsCreated: 0, runsLinked: 0 })
   await assertHeld()
 

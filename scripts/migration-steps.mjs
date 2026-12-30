@@ -168,9 +168,9 @@ const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
  * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
- * @param {{ workspaceId?: string | null, standaloneBotIds?: Set<string> }} [options]
+ * @param {{ workspaceId?: string | null, standaloneBots?: Map<string, string> }} [options]
  */
-export async function backfillRunThreads(application, { workspaceId = null, standaloneBotIds = new Set() } = {}) {
+export async function backfillRunThreads(application, { workspaceId = null, standaloneBots = new Map() } = {}) {
   const { rows: [ready] } = await application.query(`
     SELECT
       EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'threads')
@@ -187,7 +187,7 @@ export async function backfillRunThreads(application, { workspaceId = null, stan
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
   const scopeClause = workspaceId ? `r."workspaceId" = $2::uuid` : `r."workspaceId" IS NOT NULL`
-  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), [...standaloneBotIds]]
+  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), Object.fromEntries(standaloneBots)]
 
   const chainCte = `
     WITH RECURSIVE up AS (
@@ -236,16 +236,18 @@ export async function backfillRunThreads(application, { workspaceId = null, stan
       FROM up u
       ORDER BY u.start_id, u.depth DESC, u."createdAt" ASC, u.node_id ASC
     ),
-    -- A Bot can be guarded or inserted behind the preceding scan's cursor.
-    -- Thread Environments are immutable, so defer the whole unbound chain
-    -- unless that scan confirmed a standalone fallback.
+    -- A Bot can be inserted behind the cursor, edited or frozen after the scan.
+    -- Thread Environments are immutable. Defer the whole chain unless this Bot
+    -- version qualified for standalone fallback and its owner is still unguarded.
     resolved AS (
       SELECT run_id, root_id FROM roots
       WHERE NOT EXISTS (
         SELECT 1 FROM agent_runs root
         JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
         WHERE root.id = roots.root_id AND root.thread_id IS NULL
-          AND b."environmentId" IS NULL AND b.id <> ALL($${params.length}::uuid[])
+          AND b."environmentId" IS NULL
+          AND (($${params.length}::jsonb ->> b.id::text) IS DISTINCT FROM b.xmin::text
+            OR EXISTS (SELECT 1 FROM account_deletion_guards g WHERE g."subjectId" = b."ownerId"))
       )
     )`
 
