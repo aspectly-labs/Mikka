@@ -88,15 +88,6 @@ export const EXECUTION_ROUTES = [
 const routeProviderSchema = z.string().trim().min(1).max(128)
   .regex(/^[a-z0-9][a-z0-9_.:/-]*$/i)
 
-/** An explicit selection a host adapter can ask the resolver to admit. */
-export const executionRouteSelectionSchema = z.strictObject({
-  place: z.enum(['cloud', 'device']),
-  harness: z.enum(ROUTE_HARNESSES).optional(),
-  provider: routeProviderSchema.optional(),
-}).refine(value => Boolean(value.harness) !== Boolean(value.provider), {
-  message: 'exactly one of harness or provider',
-})
-
 /** The frozen receipt shape persisted on `factory_attempts.output.executionRoute`. */
 export const executionRouteSchema = z.strictObject({
   version: z.literal(EXECUTION_ROUTE_VERSION),
