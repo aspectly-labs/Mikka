@@ -161,20 +161,28 @@ dbTest('personal and workspace routes resolve creation policy from their own def
   })
 })
 
-dbTest('typed values persist, inherit, reset, and mirror existing actions without separate field migrations', async () => {
+async function titleView() {
+  const { getThreadTitleSettings } = await import('@/app/actions/thread-title-settings')
+  const view = await getThreadTitleSettings(workspaceId)
+  assert.equal(view.error, undefined)
+  return view
+}
+
+dbTest('typed settings back both the legacy reads and PATCH, including explicit zero and resets', async () => {
   as(owner)
   const response = await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ archiveIdleAfterDays: 7, subagentMaxConcurrent: 9, threadTitleInstructions: 'team title' })), context())
   assert.equal(response.status, 200)
   assert.deepEqual((await response.json()).values.subagentMaxConcurrent, { value: 9, source: 'workspace' })
   assert.equal((await pool.query('SELECT "integerValue" FROM workspace_setting_values WHERE "workspaceId"=$1 AND key=\'subagentMaxConcurrent\'', [workspaceId])).rows[0].integerValue, 9)
-  assert.equal((await pool.query('SELECT instructions FROM thread_title_settings WHERE "workspaceId"=$1 AND "userId"=\'\'', [workspaceId])).rows[0].instructions, 'team title')
+  const { readPreferences } = await import('@/lib/preferences')
+  assert.deepEqual((await titleView()).workspace, { instructions: 'team title', triggers: 'either' })
   as(member)
   assert.deepEqual((await (await personal.GET(request(`personal?workspaceId=${workspaceId}`))).json()).values.archiveIdleAfterDays, { value: 7, source: 'workspace' })
   let saved = await personal.PATCH(request(`personal?workspaceId=${workspaceId}`, 'PATCH', patch({ archiveIdleAfterDays: 0, threadTitleInstructions: '' })))
   assert.equal(saved.status, 200)
   let view = await saved.json()
   assert.deepEqual(view.values.archiveIdleAfterDays, { value: 0, source: 'personal' })
-  assert.equal((await pool.query('SELECT "archiveIdleAfterDays" FROM user_preferences WHERE "userId"=$1', [member])).rows[0].archiveIdleAfterDays, 0)
+  assert.equal((await readPreferences(member)).archiveIdleAfterDays, 0)
   assert.deepEqual(view.values.threadTitleInstructions, { value: '', source: 'personal' })
   saved = await personal.PATCH(request(`personal?workspaceId=${workspaceId}`, 'PATCH', patch({ archiveIdleAfterDays: null })))
   assert.deepEqual((await saved.json()).values.archiveIdleAfterDays, { value: 7, source: 'workspace' })
@@ -182,19 +190,19 @@ dbTest('typed values persist, inherit, reset, and mirror existing actions withou
   assert.equal((await updatePreferences({ archiveIdleAfterDays: 14 })).error, undefined)
   view = await (await personal.GET(request(`personal?workspaceId=${workspaceId}`))).json()
   assert.deepEqual(view.values.archiveIdleAfterDays, { value: 14, source: 'personal' })
-  const { saveThreadTitleSettings } = await import('@/app/actions/thread-title-settings')
-  assert.equal((await saveThreadTitleSettings({ workspaceId, scope: 'mine', triggers: 'pull_opened' })).error, undefined)
+  assert.equal((await personal.PATCH(request(`personal?workspaceId=${workspaceId}`, 'PATCH', patch({ threadTitleTriggers: 'pull_opened' })))).status, 200)
+  assert.deepEqual((await titleView()).mine, { instructions: '', triggers: 'pull_opened' })
   assert.deepEqual((await (await personal.GET(request(`personal?workspaceId=${workspaceId}`))).json()).values.threadTitleTriggers, { value: 'pull_opened', source: 'personal' })
   const values = await readRuntimeSettings(pool, ['threadTitleTriggers'], { userId: member, workspaceId: workspaceId.replaceAll('-', '') })
   assert.deepEqual(values.threadTitleTriggers, { value: 'pull_opened', source: 'personal' })
   const reset = await personalReset.POST(request(`personal/reset?workspaceId=${workspaceId}`, 'POST', { group: 'threads' }))
   assert.deepEqual((await reset.json()).values.archiveIdleAfterDays, { value: 7, source: 'workspace' })
-  assert.equal((await pool.query('SELECT "archiveIdleAfterDays" FROM user_preferences WHERE "userId"=$1', [member])).rows[0].archiveIdleAfterDays, SETTINGS_REGISTRY.archiveIdleAfterDays.defaultValue)
-  assert.equal((await pool.query('SELECT triggers FROM thread_title_settings WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, member])).rows[0].triggers, null)
+  assert.equal((await readPreferences(member)).archiveIdleAfterDays, SETTINGS_REGISTRY.archiveIdleAfterDays.defaultValue)
+  assert.deepEqual((await titleView()).mine, { instructions: '', triggers: null })
   as(owner)
   const resetWorkspace = await workspaceReset.POST(request(`workspace/${workspaceId}/reset`, 'POST', { group: 'threads' }), context())
   assert.deepEqual((await resetWorkspace.json()).values.archiveIdleAfterDays, { value: 30, source: 'default' })
-  assert.deepEqual((await pool.query('SELECT instructions, triggers FROM thread_title_settings WHERE "workspaceId"=$1 AND "userId"=\'\'', [workspaceId])).rows[0], {
+  assert.deepEqual((await titleView()).workspace, {
     instructions: SETTINGS_REGISTRY.threadTitleInstructions.defaultValue, triggers: SETTINGS_REGISTRY.threadTitleTriggers.defaultValue,
   })
 })
@@ -212,6 +220,9 @@ dbTest('migration upgrade preserves zero and scoped title overrides; replay pres
   await personalReset.POST(request(`personal/reset?workspaceId=${workspaceId}`, 'POST', { group: 'threads' }))
   await pool.query(migration)
   view = await (await personal.GET(request(`personal?workspaceId=${workspaceId}`))).json()
+  const { readPreferences } = await import('@/lib/preferences')
+  assert.deepEqual((await titleView()).mine, { instructions: '', triggers: null })
+  assert.equal((await readPreferences(member)).archiveIdleAfterDays, 30)
   assert.equal(view.values.archiveIdleAfterDays.source, 'default')
   await assert.rejects(pool.query('INSERT INTO workspace_setting_values ("workspaceId",key,"integerValue","booleanValue") VALUES ($1,\'invalid\',1,true)', [workspaceId]), { code: '23514' })
 })

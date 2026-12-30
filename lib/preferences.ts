@@ -1,18 +1,19 @@
 import 'server-only'
 import { eq, sql } from 'drizzle-orm'
-import { z } from 'zod'
-import { archiveIdleDays } from './conversation-directory-input'
+import type { z } from 'zod'
+import type { rpcSchemaHelpers } from './desktop-rpc/schema-primitives'
 import { db } from '@/lib/db'
 import { attentionSettings, PUSH_WHEN, userPreferences, users } from '@/lib/db/schema'
 import { SEND_KEYS } from '@/lib/send-key'
 import { ActionFailureError } from '@/lib/action-error'
 import { setAttentionEnabled } from '@/lib/attention/store'
-import { writePersonalArchiveSetting } from '@/lib/settings/archive-preferences'
+import { personalSettingValues } from '@/lib/settings/schema'
+import { writePersonalSetting } from '@/lib/settings/runtime'
 
 /**
  * The app's 通知, 偏好 and 记忆 settings (docs/design/mobile.md, "Settings";
  * docs/settings-backend/prefs.md). `proactive` (主动消息) is lib/attention's
- * switch, kept in attention_settings; the rest live in user_preferences.
+ * switch. Archive days are a typed setting and the rest live in user_preferences.
  * Only suggestion ingestion and bootstrap apply historical source opt-outs.
  */
 export interface Preferences {
@@ -36,31 +37,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   organizationInvitationEmails: true, sendKey: 'enter', personalInstructions: '', dailySuggestions: true,
 }
 
-/** Longest the personal instructions may be, in characters (code points). */
-const PERSONAL_INSTRUCTIONS_MAX = 2000
-
-const personalInstructionsSchema = z.string().transform(text => text.trim())
-  .refine(text => [...text].length <= PERSONAL_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
-
-const preferencesPatch = z.object({
-  archiveIdleAfterDays: z.literal(archiveIdleDays),
-  proactive: z.boolean(), pushDecide: z.boolean(), pushReview: z.boolean(), pushFinished: z.boolean(), pushBriefing: z.boolean(),
-  organizationInvitationEmails: z.boolean(), pushWhen: z.enum(PUSH_WHEN), memoryEnabled: z.boolean(),
-  sendKey: z.enum(SEND_KEYS), personalInstructions: personalInstructionsSchema, dailySuggestions: z.boolean(),
-}).partial().strict()
-
-export type PreferencesPatch = z.infer<typeof preferencesPatch>
-
-/**
- * Parses a patch from a client. A failure is an ActionFailureError:
- * personalInstructionsTooLong for long instructions, validationGeneric for anything else.
- */
-export function parsePreferencesPatch(input: unknown): PreferencesPatch {
-  const parsed = preferencesPatch.safeParse(input)
-  if (parsed.success) return parsed.data
-  const tooLong = parsed.error.issues.some(issue => issue.path[0] === 'personalInstructions' && issue.message === 'personalInstructionsTooLong')
-  throw new ActionFailureError(tooLong ? 'personalInstructionsTooLong' : 'validationGeneric')
-}
+export type PreferencesPatch = z.output<typeof rpcSchemaHelpers.preferences>
 
 export type CoordinatorPromptPreferences = Pick<Preferences, 'memoryEnabled' | 'personalInstructions'>
 
@@ -78,17 +55,19 @@ export async function readCoordinatorPromptPreferences(userId: string): Promise<
 
 /** The person's settings; the defaults when they never changed one. */
 export async function readPreferences(userId: string, executor: Pick<typeof db, 'select'> = db): Promise<Preferences> {
-  // Anchor both optional rows to the same owner without reading the user table.
-  // LEFT JOIN retains each table's defaults when only the other row exists.
-  const [settings] = await executor.select({ preferences: userPreferences, proactive: attentionSettings.enabled })
+  // The archive preference belongs to the account. Only directory reads inherit a workspace default.
+  const [settings] = await executor.select({ preferences: userPreferences, proactive: attentionSettings.enabled, days: personalSettingValues.integerValue })
     .from(sql`(values (${userId}::text)) as preference_owner("userId")`)
     .leftJoin(userPreferences, sql`${userPreferences.userId} = preference_owner."userId"`)
     .leftJoin(attentionSettings, sql`${attentionSettings.userId} = preference_owner."userId"`)
+    .leftJoin(personalSettingValues, sql`${personalSettingValues.userId} = preference_owner."userId"
+      AND ${personalSettingValues.workspaceId} IS NULL AND ${personalSettingValues.key} = 'archiveIdleAfterDays'`)
   const row = settings?.preferences
+  const archiveIdleAfterDays = settings?.days ?? DEFAULT_PREFERENCES.archiveIdleAfterDays
   const proactive = settings?.proactive ?? true
-  if (!row) return { ...DEFAULT_PREFERENCES, proactive }
+  if (!row) return { ...DEFAULT_PREFERENCES, archiveIdleAfterDays, proactive }
   const { userId: _user, updatedAt: _at, suggestionSources: _sources, ...stored } = row
-  return { ...stored, dailySuggestions: stored.dailySuggestions && stored.memoryEnabled, proactive }
+  return { ...stored, archiveIdleAfterDays, dailySuggestions: stored.dailySuggestions && stored.memoryEnabled, proactive }
 }
 
 /**
@@ -97,7 +76,6 @@ export async function readPreferences(userId: string, executor: Pick<typeof db, 
  * dailySuggestionsNeedMemory.
  */
 export async function savePreferences(userId: string, patch: PreferencesPatch): Promise<Preferences> {
-  patch = parsePreferencesPatch(patch)
   return db.transaction(async tx => {
     // An owner exists even before their first preference row. Serialize read/merge/write
     // for that owner so simultaneous patches cannot replace each other's fields.
@@ -107,12 +85,12 @@ export async function savePreferences(userId: string, patch: PreferencesPatch): 
     const memoryEnabled = rest.memoryEnabled ?? current.memoryEnabled
     if (rest.dailySuggestions && !memoryEnabled) throw new ActionFailureError('dailySuggestionsNeedMemory')
     if (proactive !== undefined) await setAttentionEnabled(userId, proactive, tx)
-    const { proactive: _proactive, ...merged } = { ...current, ...rest }
+    const { proactive: _proactive, archiveIdleAfterDays: _days, ...merged } = { ...current, ...rest }
     const stored = { ...merged, dailySuggestions: merged.dailySuggestions && memoryEnabled }
     await tx.insert(userPreferences).values({ userId, ...stored, updatedAt: new Date() })
       .onConflictDoUpdate({ target: userPreferences.userId, set: { ...stored, updatedAt: new Date() } })
     if (rest.archiveIdleAfterDays !== undefined) {
-      await writePersonalArchiveSetting(tx, userId, rest.archiveIdleAfterDays)
+      await writePersonalSetting(tx, userId, null, 'archiveIdleAfterDays', rest.archiveIdleAfterDays)
     }
     if (rest.archiveIdleAfterDays !== undefined && current.archiveIdleAfterDays !== rest.archiveIdleAfterDays) {
       await (await import('./live/lists')).archivePreferenceChanged(tx, userId)

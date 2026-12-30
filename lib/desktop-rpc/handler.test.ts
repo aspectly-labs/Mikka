@@ -168,7 +168,6 @@ test('registry schemas reject forged authority, malformed nested input and extra
     ['artifacts.listArtifacts', ['unwanted']],
     ['artifacts.listRunArtifacts', ['invalid']],
     ['artifacts.listTaskArtifacts', ['invalid']],
-    ['thread-title-settings.saveThreadTitleSettings', [{ scope: 'mine', instructions: 'x'.repeat(1001) }]],
     ['usage.getUsage', ['2026-13']],
     ['teams.deleteTeam', ['not-a-team', 'Design']],
     ['teams.deleteTeam', [owner]],

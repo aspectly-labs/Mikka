@@ -82,8 +82,8 @@ dbTest('dedicated instructions persist, apply to the next prompt read and stay s
   const saved = await patch({ workspaceInstructions: '  Team checklist  ', threadTitleInstructions: 'Title only' })
   assert.equal(saved.status, 200)
   assert.deepEqual((await saved.json()).values.workspaceInstructions, { value: 'Team checklist', source: 'workspace' })
-  assert.equal((await pool.query('SELECT instructions FROM workspace_instructions WHERE "workspaceId"=$1', [workspaceId])).rows[0].instructions, 'Team checklist')
-  assert.equal((await pool.query('SELECT instructions FROM thread_title_settings WHERE "workspaceId"=$1 AND "userId"=\'\'', [workspaceId])).rows[0].instructions, 'Title only')
+  assert.deepEqual((await pool.query('SELECT key FROM workspace_setting_values WHERE "workspaceId"=$1 AND key=ANY($2) ORDER BY key',
+    [workspaceId, ['workspaceInstructions', 'threadTitleInstructions']])).rows, [{ key: 'threadTitleInstructions' }, { key: 'workspaceInstructions' }])
   assert.equal(await readForBot(owner, ownerBot), 'Team checklist')
   assert.equal(await readForBot(member, memberBot), 'Team checklist')
   assert.equal(await readForBot(outsider, otherBot), '')
