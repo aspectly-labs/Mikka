@@ -424,8 +424,6 @@
     "export::lib/factory/execution-route.ts::EXECUTION_ROUTES",
     "export::lib/factory/execution-route.ts::executionRouteSelectionSchema",
     "export::lib/factory/execution-route.ts::resolveExecutionRoute",
-    "export::lib/factory/execution-view.ts::FACTORY_EXECUTION_VIEW_VERSION",
-    "export::lib/factory/execution-view.ts::projectFactoryExecution",
     "export::lib/factory/http.ts::factoryListStatus",
     "export::lib/factory/intake.ts::intakeRequest",
     "export::lib/factory/intake.ts::intakeSchema",
