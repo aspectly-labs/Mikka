@@ -141,9 +141,9 @@ export async function createHostedBotRunner(host: {
       let computerGrant: ReturnType<ComputerBroker['spec']>
       let closing: Promise<void> | undefined
       let offRevoke = () => {}
-      const assertOpen = () => { if (closing || gate.revoked || preparation?.signal.aborted) throw unavailable('run_closed') }
+      const assertOpen = () => { if (closing !== undefined || gate.revoked || preparation?.signal.aborted) throw unavailable('run_closed') }
       const close = () => {
-        if (closing) return closing
+        if (closing !== undefined) return closing
         // Publish before revoking grants and aborting in-flight credential work.
         closing = stopChildren().finally(async () => {
           await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
