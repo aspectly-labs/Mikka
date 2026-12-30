@@ -102,11 +102,12 @@ export async function completeTriageAttempt(event: TriageEventRecord & { observe
   return applied.length === 1
 }
 
-export async function recordTriageFailure(event: TriageEventRecord, scope: { userId: string; botId: string }, attemptedAt: Date, reason: DecisionFailureReason): Promise<void> {
-  await db.update(coordinatorEvents).set({ triageDecision: sql`coalesce(${coordinatorEvents.triageDecision}, '{}'::jsonb) || ${JSON.stringify({ lastErrorReason: reason, lastErrorAt: attemptedAt.toISOString() })}::jsonb` })
+export async function recordTriageFailure(event: TriageEventRecord, scope: { userId: string; botId: string }, attemptedAt: Date, reason: DecisionFailureReason): Promise<boolean> {
+  const result = await db.update(coordinatorEvents).set({ triageDecision: sql`coalesce(${coordinatorEvents.triageDecision}, '{}'::jsonb) || ${JSON.stringify({ lastErrorReason: reason, lastErrorAt: attemptedAt.toISOString() })}::jsonb` })
     .where(and(eventsOf(scope.userId, scope.botId), eq(coordinatorEvents.id, event.id),
       eq(coordinatorEvents.lastTriageAttemptAt, attemptedAt), eq(coordinatorEvents.payload, event.payload),
       isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier)))
+  return result.rowCount === 1
 }
 
 /**

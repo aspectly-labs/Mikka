@@ -40,7 +40,7 @@ export interface TriageBatchDependencies<T extends TriageBatchEvent> {
   deliverCiSuite?(event: T): Promise<boolean>
   classify(event: T, signal: AbortSignal): Promise<TriageJudgment>
   complete(event: T, attemptedAt: Date, judgment: TriageCompletion): Promise<boolean>
-  recordFailure?(event: T, attemptedAt: Date, reason: DecisionFailureReason): Promise<void>
+  recordFailure?(event: T, attemptedAt: Date, reason: DecisionFailureReason): Promise<boolean>
   observe?(event: T, judgment: TriageJudgment, application: 'received' | 'applied' | 'stale' | 'write-unknown'): void
 }
 export interface TriageBatchOutcome {
@@ -92,6 +92,7 @@ export async function runTriageBatch<T extends TriageBatchEvent>(
     const attemptedAt = await dependencies.claim(event)
     if (!attemptedAt) { outcome.stale.push(event.id); continue }
     let judgment: TriageJudgment = { tier: null, execution: null }
+    let recordedReason: DecisionFailureReason | undefined
     let attempted = false
     const failedCompletion = completionDelivered === false && event.observedRun?.id === event.runId
       && event.observedRun?.status === 'failed' && event.observedRun.finishedAt != null
@@ -102,8 +103,11 @@ export async function runTriageBatch<T extends TriageBatchEvent>(
       catch { judgment = { tier: null, execution: null, errorReason: 'classification_failed' } }
       if (hasReceipt(judgment)) dependencies.observe?.(event, judgment, 'received')
       if (hasObservation(judgment)) break
-      await dependencies.recordFailure?.(event, attemptedAt, judgment.errorReason ?? 'decision_unavailable')
-      if (judgment.errorReason && SCOPE_REFUSALS.has(judgment.errorReason)) scopeRefused = true
+      const reason = judgment.errorReason ?? 'decision_unavailable'
+      if (reason !== recordedReason && await dependencies.recordFailure?.(event, attemptedAt, reason)) {
+        recordedReason = reason
+      }
+      if (SCOPE_REFUSALS.has(reason)) scopeRefused = true
       if (failedCompletion || scopeRefused) break
     }
     let completion: TriageCompletion
