@@ -5,6 +5,8 @@ import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
 import { firstWorkerAnchor } from '@/lib/tenant-data/foreman-work'
 import { foremanFlowSubquery, publicForemanFlow } from '@/lib/factory/foreman'
+import { historyModelLabel } from '@/lib/history-model'
+import { jsonbPath } from '@/lib/primitives/jsonb-predicates'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { displayedForemanModel } from '@/lib/threads/foreman-model'
 import type { HostedRuntimeSnapshot } from '@/lib/hosted-model-selection'
@@ -14,10 +16,12 @@ type Turn = {
   id: string
   message: string
   response: string | null
+  modelLabel?: string
   outcome: 'answer' | 'question' | 'execution' | 'failed' | 'cancelled' | null
   at: string
   finishedAt: string | null
 }
+type StoredTurn = Omit<Turn, 'modelLabel'> & { model: unknown }
 const pageSize = 100
 
 // Compare at database precision and use the attempt as a tie breaker. The
@@ -25,6 +29,7 @@ const pageSize = 100
 function turnHistory(older: boolean) {
   return sql`JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(
         'id',turns.attempt_id,'message',turns.message,'response',turns.response,'outcome',turns.outcome,
+        'model',${jsonbPath(sql`turns.runtime`, 'model')},
         'at',turns.created_at,'finishedAt',turns.finished_at) ORDER BY turns.created_at,turns.attempt_id) AS turns
       FROM (SELECT * FROM factory_thread_turns f WHERE f.thread_id=t.id AND f.owner_id=t.owner_id
         AND f.workspace_id=t.workspace_id AND f.bot_id=t.bot_id AND f.environment_id=t.environment_id
@@ -32,15 +37,18 @@ function turnHistory(older: boolean) {
         ORDER BY f.created_at DESC,f.attempt_id DESC LIMIT ${pageSize+1}) turns) history ON true`
 }
 
-function pageOf(turns: Turn[]) {
-  const page = turns.slice(-pageSize)
+function pageOf(turns: StoredTurn[]) {
+  const page = turns.slice(-pageSize).map(({ model, ...turn }): Turn => {
+    const modelLabel = turn.outcome === 'answer' || turn.outcome === 'question' ? historyModelLabel(model) : undefined
+    return modelLabel ? { ...turn, modelLabel } : turn
+  })
   return { turns: page, before: turns.length > pageSize ? page[0].id : null }
 }
 
 type Reader = Awaited<ReturnType<typeof import('./agents-auth').getWorkspaceReader>>
 export async function readEarlierTurns(reader: Reader, workspaceId: string, threadId: string, turnId: string) {
   await requireTaskWorkspace(reader, workspaceId)
-  const { rows: [record] } = await db.execute<{turns: Turn[] | null}>(sql`
+  const { rows: [record] } = await db.execute<{turns: StoredTurn[] | null}>(sql`
     SELECT history.turns FROM threads t
     JOIN bots b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
       AND b."archivedAt" IS NULL AND b."environmentId"=t.environment_id
@@ -65,7 +73,7 @@ type Snapshot = {
   stopping: boolean
   hasWorker: boolean
   workerFirst: boolean
-  turns: Turn[]
+  turns: StoredTurn[]
   flow: Parameters<typeof publicForemanFlow>[0]
 }
 

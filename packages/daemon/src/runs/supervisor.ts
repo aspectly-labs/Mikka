@@ -59,6 +59,7 @@ import { withRunGitCredentials } from '../agents/github-runtime'
 
 import {
   hasBlueprintWorker,
+  hasRequiredModelCredential,
   isTerminalRunState,
   runCheckpointReceiptFor,
   type HandoffReport,
@@ -656,6 +657,10 @@ export class RunSupervisor {
         this.deps.journal.update(entry.assignment.runId, { error: 'Skill resume blocked: interrupted finishing requires explicit reconciliation.' })
         continue
       }
+      if (entry.assignment.requireSessionResume && entry.questionResumeState === 'starting') {
+        this.finish(entry.assignment.runId, 'error', 'Question continuation delivery is uncertain after interruption. Explicit recovery is required.')
+        continue
+      }
       // Revalidating a Skill refreshes its lease, never the model credential.
       if (entry.credentialWithheld && !entry.assignment.modelCredential) {
         this.finish(entry.assignment.runId, 'error', 'The model credential was cleared when the daemon stopped. Retry the thread.')
@@ -1234,6 +1239,7 @@ export class RunSupervisor {
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
     if (!hasBlueprintWorker(assignment)) throw new Error('Native worker requires a matching Blueprint execution grant')
+    if (!hasRequiredModelCredential(assignment)) throw new Error('Native worker requires a matching model gateway credential')
     if (assignment.continuesRunId) {
       const source = this.deps.journal.get(assignment.continuesRunId)
       if (source || !assignment.resumeFrom) checkThreadSource(assignment, source)
@@ -1307,13 +1313,6 @@ export class RunSupervisor {
       assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
       throw new Error('The original Codex Goal session is unavailable')
     }
-    if (
-      assignment.requireSessionResume &&
-      entry.questionResumeState === "starting"
-    )
-      throw new Error(
-        "Question continuation delivery is uncertain after interruption; explicit recovery is required",
-      )
     if (
       assignment.requireSessionResume &&
       (!assignment.resumeSessionId ||

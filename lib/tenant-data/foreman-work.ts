@@ -76,6 +76,25 @@ export async function bindEmptyWorkThread(client: PoolClient, scope: Scope, issu
     if (linked.rowCount !== 1) throw new ActionFailureError('threadReplaced')
 }
 
+/** The latest visible run may be a read-only review. It is never the payer
+ * of the owner's next implementation. Only the current candidate links them. */
+export function candidateProducer(threadId: string, latestRunId: string) {
+  return sql`SELECT c."runId"
+    FROM factory_candidates c
+    JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id
+    JOIN factory_attempts a ON a."taskId"=t.id AND a."runId"=${latestRunId}
+    JOIN factory_attempts executor ON executor."runId"=c."runId" AND executor."taskId"=t.id AND executor.stage='execute'
+    JOIN ${agentRuns} visible ON visible.id=a."runId" AND visible."userId"=t."userId" AND visible."botId"=t."botId"
+      AND visible."workspaceId"=t."workspaceId" AND visible."issueId"=t."issueId" AND visible.thread_id=${threadId}
+    JOIN ${agentRuns} producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."botId"=t."botId"
+      AND producer."workspaceId"=t."workspaceId" AND producer."issueId"=t."issueId" AND producer.thread_id=visible.thread_id
+    WHERE t.stage IN ('review','approval') AND t.status NOT IN ('revoked','cancelled')
+      AND (a.id=executor.id OR (a.stage='review' AND a."candidateId"=c.id))
+      AND a.output->>'requestEpoch'=t."sourceEventId"::text AND executor.output->>'requestEpoch'=t."sourceEventId"::text
+      AND visible."finishedAt" IS NOT NULL AND visible."deletedAt" IS NULL AND visible."threadReplacedBy" IS NULL
+      AND producer."finishedAt" IS NOT NULL AND producer."deletedAt" IS NULL AND producer."threadReplacedBy" IS NULL`
+}
+
 export async function boundWorkerContext(client:PoolClient,scope:Scope,runId:string) {
   const { ownerId, workspaceId, botId, threadId }=scope
   // A standalone thread shares its task with subsequent Foreman turns. An
@@ -84,13 +103,15 @@ export async function boundWorkerContext(client:PoolClient,scope:Scope,runId:str
           COALESCE(a.output->'delegation',a.output->'blueprint') AS path, t.stage AS "currentStage",
           t."attemptId" AS "currentAttemptId", t."issueId",
           CASE WHEN t."issueId" IS NULL AND a.status='cancelled' THEN 'cancelled' ELSE t.status END AS status,
-          t.route,t.revision,t."candidateId",
+          t.route,t.revision,t."candidateId",producer."runId" AS "producerRunId",
           EXISTS (SELECT 1 FROM factory_deliverable_acceptances receipt
             WHERE receipt."taskId"=t.id AND receipt."candidateId"=t."candidateId"
               AND receipt."userId"=t."userId") AS accepted
           FROM ${agentRuns} r JOIN factory_attempts a ON a."runId"=r.id
           JOIN factory_tasks t ON t.id=a."taskId" AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId"
             AND t."issueId" IS NOT DISTINCT FROM r."issueId" AND t."botId"=r."botId"
+          LEFT JOIN factory_candidates producer ON a.stage='review' AND producer.id=t."candidateId"
+            AND producer.id=a."candidateId" AND producer."taskId"=t.id
           WHERE r.id=${runId} AND r.thread_id=${threadId}
           AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId} AND r."botId"=${botId}
           AND t.status <> 'revoked'
@@ -99,8 +120,8 @@ export async function boundWorkerContext(client:PoolClient,scope:Scope,runId:str
           AND NOT EXISTS (SELECT 1 FROM factory_questions q WHERE q."userId"=r."userId"
             AND q."originRunId"=r.id AND q.status IN ('open','waiting_user','blocked','resuming')) FOR SHARE OF r`))
         if (latestRun.rowCount !== 1) throw new ActionFailureError('threadCannotContinue')
-  const {route,...bound} = latestRun.rows[0]!
-  return { ...bound, ...(bound.issueId ? {outcome:factoryOutcome({route})} : {}) } as {outcome?:FactoryOutcome;revision:number;candidateId:string|null;accepted:boolean;runId:string;taskId:string;attemptId:string;stage:string;path:unknown;currentStage:string;currentAttemptId:string;issueId:string|null;status:string}
+  const {route,producerRunId,...bound} = latestRun.rows[0]!
+  return { ...bound, ...(producerRunId ? {producerRunId} : {}), ...(bound.issueId ? {outcome:factoryOutcome({route})} : {}) } as {producerRunId?:string;outcome?:FactoryOutcome;revision:number;candidateId:string|null;accepted:boolean;runId:string;taskId:string;attemptId:string;stage:string;path:unknown;currentStage:string;currentAttemptId:string;issueId:string|null;status:string}
 }
 
 /** Only the attempt's frozen predecessor may provide context. Never expose a
@@ -122,7 +143,11 @@ export async function previousWorkerReport(client: Pick<PoolClient,'query'>, sco
 
 export async function continuingRequest(tx:PoolClient, task: Pick<FactoryTask,'userId'|'issueId'|'botId'|'sourceEventId'|'id'|'attemptId'>, sourceEventId:string) {
   const { rows: [source] } = await tx.query(...pgStatement(sql`SELECT e.payload, previous_work.output->'delegation' AS delegation,
-      a.id=${task.attemptId} AND a.stage='execute' AND r."finishedAt" IS NOT NULL AS "canSelectModel"
+      a.id=${task.attemptId} AND a.stage='execute' AND r."finishedAt" IS NOT NULL AS "canSelectModel",
+      ft.settings->'workerModel' AS "workerModel", ft.request_id AS "requestId",
+      a.stage='execute' AND r."finishedAt" IS NOT NULL AND a.output->>'requestEpoch'=${task.sourceEventId}::text
+        AND EXISTS (SELECT 1 FROM factory_candidates c WHERE c."taskId"=a."taskId" AND c."runId"=a."runId"
+          AND c.id::text=previous_work.output#>>'{delegation,continuation,candidateId}') AS "isProducer"
     FROM coordinator_events e
     JOIN coordinator_events previous ON previous.id=${task.sourceEventId}
     JOIN factory_attempts a ON a."taskId"=${task.id}

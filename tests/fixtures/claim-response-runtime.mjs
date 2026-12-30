@@ -428,8 +428,14 @@ const sources = new Map([
       assert.equal(keyId,p.run.agentDefinition.apiKey.keyId)
     }`],
   ['/lib/model-gateway/token.ts', `import assert from 'node:assert/strict'
+    export function hashGatewayToken(){return 'c'.repeat(64)}
     export async function mintGatewayToken(_query,grant,options){
       const p=globalThis.claimResponseProbe
+      if (p.run.agentDefinition.credits) {
+        assert.deepEqual(grant.source,{kind:'credits'})
+        assert.equal(grant.model,p.run.agentDefinition.credits.model)
+        return {token:'mkg_'+'c'.repeat(43),expiresAt:new Date('2030-01-01T00:00:00.000Z')}
+      }
       if (p.boundApiKey) {
         assert.deepEqual(grant.source,{kind:'api_key',keyId:p.run.agentDefinition.apiKey.keyId})
         assert.equal(grant.model,p.run.agentDefinition.apiKey.model)

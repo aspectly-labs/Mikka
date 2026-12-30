@@ -33,8 +33,9 @@ export async function beginAgentExecution(userId: string, botId: string, executi
     agentKitDefaults(), client => personalPlugins.snapshotForBot(userId, scope.botId, scope.workspaceId, client)))
 }
 /** Durable model selection also applies when versioned definitions are disabled. */
-export async function botRuntime(userId:string,botId:string|null,expectedModelId?:string) {
+export async function botRuntime(userId:string,botId:string|null,expectedModelId?:string|null) {
   'use step'
+  if (expectedModelId === null) throw new FatalError('executionModelUnknown')
   return refusalIsFinal(freezeBotModel({ownerId:userId,botId,workspaceId:null},{service:()=>subscriptionRuntime(),workspace:authorizeSubscriptionWorkspace},expectedModelId ? { id: expectedModelId } : undefined))
 }
 export async function beforeAgentTool(userId: string, botId: string, executionId: string, callId: string, name: string, nativeScope?: NativeToolScope) {

@@ -1,4 +1,5 @@
 import { continuingRequest } from '../tenant-data/foreman-work'
+import { threadModelChoice, threadModelKey } from '../thread-model-choice'
 import { verifiedDelegation } from './foreman-decision'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from './background-workspace'
@@ -79,17 +80,27 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   const source = await continuingRequest(tx,task,sourceEventId)
   if (typeof source?.payload?.text !== 'string' || !source.payload.text.trim() || source.payload.text.length > 10000)
     throw new FactoryError('factorySourceMismatch')
-  // The task is locked. A stale model selection cannot supersede an approval
-  // or a later attempt even when the displayed thread has not changed.
-  if (source.payload.threadSubmission?.modelKey && (task.stage !== 'execute' || !source.canSelectModel))
-    throw new ActionFailureError('threadCannotContinue')
   const decision = source.payload.foremanAttemptId ? verifiedDelegation(source.delegation) : undefined
   if (decision && (!decision.continuation || decision.continuation.taskId !== task.id ||
       decision.continuation.currentStage !== task.stage || decision.continuation.currentAttemptId !== task.attemptId ||
-      decision.continuation.runId !== source.payload.previousRunId || decision.continuation.issueId !== task.issueId ||
+      (decision.continuation.producerRunId ?? decision.continuation.runId) !== source.payload.previousRunId ||
+      decision.continuation.issueId !== task.issueId ||
       decision.continuation.revision !== task.revision || decision.continuation.candidateId !== task.candidateId ||
       decision.continuation.status !== task.status || decision.outcome !== factoryOutcome(task)))
     throw new FactoryError('factoryStale')
+  // Never turn a read-only review or a stale selection into a new payer.
+  // A repair needs the exact owner choice for the producer just verified.
+  const submission = source.payload.threadSubmission
+  if (decision && (source.workerModel || submission?.modelKey)) {
+    const choice = threadModelChoice.safeParse(source.workerModel)
+    if (!choice.success || submission?.modelActor !== 'human' || submission.mode !== 'continuation' ||
+        submission.requestId !== source.requestId || submission.requestedRunId !== source.payload.previousRunId ||
+        submission.modelKey !== threadModelKey(choice.data) || submission.modelEffort !== choice.data.effort)
+      throw new ActionFailureError('threadCannotContinue')
+  }
+  if (submission?.modelKey && !(task.stage === 'execute' && source.canSelectModel) &&
+      !(decision?.stage === 'execute' && source.isProducer && (task.stage === 'review' || task.stage === 'approval')))
+    throw new ActionFailureError('threadCannotContinue')
   const previousEpoch = task.sourceEventId
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.

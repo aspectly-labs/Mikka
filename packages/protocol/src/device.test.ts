@@ -22,12 +22,22 @@ import { scrubMcpCheckTools } from './mcp-check'
 import { runSummarySchema } from './daemon'
 import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
 
-it.each(['codex', 'claude_code'])('only admits %s for a matching Blueprint worker attempt', harness => {
+it.each([
+  ['codex', 'openai', 'openai/v1'],
+  ['claude_code', 'anthropic', 'anthropic'],
+])('only admits %s for a matching Blueprint worker attempt and gateway credential', (harness, protocol, path) => {
+  const modelCredential = { kind: 'provider', protocol, baseUrl: `https://mikka.test/api/model-gateway/${path}`, key: 'mkg_' + 'g'.repeat(43) }
   const run = { runId: crypto.randomUUID(), issueId: crypto.randomUUID(), deviceId: crypto.randomUUID(),
-    repoId: crypto.randomUUID(), prompt: 'Implement a change', harness, kind: 'implement' }
+    repoId: crypto.randomUUID(), prompt: 'Implement a change', harness, kind: 'implement', modelCredential }
   const blueprint = { taskId: crypto.randomUUID(), attemptId: crypto.randomUUID(), stage: 'execute',
     workerId: 'implementer', digest: 'a'.repeat(64) }
   expect(deviceClaimSchema.safeParse(run).success).toBe(false)
+  for (const invalid of [
+    undefined, { kind: 'api_key', key: 'fixture-key' }, { ...modelCredential, key: 'fixture-key' },
+    { ...modelCredential, baseUrl: 'https://mikka.test/other' },
+    { ...modelCredential, protocol: protocol === 'openai' ? 'anthropic' : 'openai' },
+  ]) expect(deviceClaimSchema.safeParse({ ...run, blueprint, modelCredential: invalid }).success).toBe(false)
+  expect(runAssignmentSchema.safeParse({ ...run, blueprint, modelCredential: undefined }).success).toBe(true)
   for (const invalid of [
     { stage: 'clarify' }, { stage: 'approval' }, { stage: 'execute', workerId: '' }, { stage: 'review' },
     { taskId: 'invalid' }, { attemptId: undefined }, { workerId: 'a'.repeat(65) }, { digest: 'a'.repeat(63) },

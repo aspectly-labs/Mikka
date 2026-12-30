@@ -201,7 +201,7 @@ async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, cho
     'SELECT issue_id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 AND archived_at IS NULL',
     [threadId,owner.ownerId,owner.workspaceId])
   if (!source) throw new ActionFailureError('threadCannotContinue')
-  const menu = await threadModelMenu(owner.ownerId,owner.workspaceId,source.issue_id,runId)
+  const menu = await threadModelMenu(owner.ownerId,owner.workspaceId,source.issue_id,chain)
   const offered = menu?.options.find(option => threadModelKey(option) === threadModelKey(choice))
   if (!offered || (choice.effort && !offered.efforts.includes(choice.effort)))
     throw new ActionFailureError('threadModelUnavailable')

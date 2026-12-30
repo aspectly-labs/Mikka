@@ -10,7 +10,9 @@ import { z } from 'zod'
 import { deviceForemanExchange, deviceForemanJob, foremanPath, foremanResultSchema,
   type ThreadForemanInput, type ThreadForemanResult } from '@mikka/protocol/eve-foreman'
 import { signInternalEveAuthorization } from '@mikka/protocol/eve-host-authorization'
+import { deviceForemanModel } from '@mikka/protocol'
 import { writeJsonAtomic } from './fs-util'
+import { localModelPort, localModelURL } from './local-model'
 
 type Job = z.infer<typeof deviceForemanJob>
 type Model = { model: string; baseURL: string }
@@ -162,10 +164,8 @@ export async function runDeviceForeman(job: Job, model: Model, options: Options)
   if (options.signal.aborted) return cancelled
   try {
     const input = deviceForemanJob.parse(job)
-    const url = URL.parse(model.baseURL)
     if (!isAbsolute(options.resources) || !isAbsolute(options.dataDir) ||
-        !url || url.hostname !== '127.0.0.1' || url.protocol !== 'http:' || model.baseURL !== url.origin + '/v1' ||
-        Number(url.port) < 1024 || [3000, 43178].includes(Number(url.port)) || !/^[\w][\w.:/-]{0,127}$/.test(model.model)) return failed
+        localModelURL(localModelPort(model.baseURL)) !== model.baseURL || !deviceForemanModel.safeParse(model.model).success) return failed
     const directory = join(options.dataDir, hash([input.ownerId, input.workspaceId, input.botId, input.threadId]))
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const lost = new AbortController()

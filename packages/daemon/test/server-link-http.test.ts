@@ -24,7 +24,7 @@ import { readJson, writeJsonAtomic } from "../src/fs-util"
 import { createLogger } from "../src/log"
 import { Outbox } from "../src/outbox"
 import { DAEMON_VERSION } from "../src/paths"
-import { blueprintGrant, cleanupTempDirs, tempDir } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, tempDir } from "./helpers"
 
 afterEach(cleanupTempDirs)
 
@@ -218,7 +218,7 @@ describe("HttpServerLink", () => {
     const grant = { name: 'VENDOR_KEY', capability: 'synthetic-opaque-initial', expiresAt: SOON(), origin: 'https://api.example.com' }
     const access = { version: 1, endpoint: 'http://server.test/v1/task-secrets/run-1', grants: [grant], unavailable: ['SIGNING_KEY'] }
     const github = { endpoint: 'http://server.test/api/runs/github-token', repository: 'owner/repo', token: 'synthetic-native-github', expiresAt: null }
-    const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', key: 'synthetic-native-model' }
+    const modelCredential = gatewayCredential('openai')
     const { fetch, calls } = scripted(call => {
       if (call.path.endsWith('/register')) return json({ deviceId: 'dev-1', workspaceId: crypto.randomUUID() }, 201)
       expect(call.auth).toBe('Bearer fixture-task-device-session')

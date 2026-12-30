@@ -127,6 +127,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   const answered=await chat()
   assert.equal(answered.working,false)
   assert.equal(answered.items.at(-1)?.text,'Which user?')
+  assert.equal(answered.items.at(-1)?.modelLabel,'qwen')
   assert.equal((await bot('For new users')).threadId,home.threadId)
   await complete((await next())!,'answer','Start with sign-in.')
   assert.equal((await chat()).items.at(-1)?.text,'Start with sign-in.')
@@ -176,6 +177,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(result.outcome,'execution',JSON.stringify(result))
   assert.ok(result.worker_run_id)
   assert.deepEqual((await chat()).items.at(-1)?.threads,[result.worker_run_id])
+  assert.equal((await chat()).items.at(-1)?.modelLabel,undefined)
   const {rows:[work]}=await pool.query('SELECT thread_id,"deviceId" FROM agent_runs WHERE id=$1',[result.worker_run_id])
   assert.equal(work.deviceId,p.deviceId)
   assert.notEqual(work.thread_id,home.threadId)
@@ -304,6 +306,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(picked.model,'llama')
   assert.equal(picked.threadId,explicit.threadId)
   await complete(picked,'answer','Done')
+  assert.deepEqual((await chat()).items.filter(item => item.modelLabel).map(item => [item.text,item.modelLabel]),
+    [['Which user?','qwen'],['Start with sign-in.','qwen'],['Done','llama']])
 
   await t.test('page earlier answers by their real Factory turns, including the opening exchange', async () => {
     const { threadActionSession } = await import('./support/thread-action-request')
@@ -313,12 +317,13 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     const answer = async (n: number) => {
       const turn = await next()
       assert.ok(turn && turn.threadId === opened.threadId)
-      assert.deepEqual(await complete(turn,'answer','A'+n),{accepted:true})
+      assert.deepEqual(await complete(turn,n===1?'question':'answer','A'+n),{accepted:true})
       return turn.attemptId
     }
     let expectedTurnId = await answer(0)
     for (let n=1;n<=100;n++) {
-      await replyFactoryThread(owner,{...identity,threadId:opened.threadId,expectedTurnId,requestId:randomUUID(),text:'Q'+n})
+      await replyFactoryThread(owner,{...identity,threadId:opened.threadId,expectedTurnId,requestId:randomUUID(),text:'Q'+n,
+        ...(n===1?{foremanModel:{id}}:{})})
       expectedTurnId = await answer(n)
     }
     const detail = await session.run(() => getIssueThread(null,opened.threadId,{kind:'history'}))
@@ -326,6 +331,8 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     const { turns, before } = detail.foreman
     assert.equal(turns.length,100)
     assert.equal(turns[0].message,'Q1')
+    assert.deepEqual([turns[0].outcome,turns[0].modelLabel],['question','qwen'])
+    assert.equal(turns.at(-1)?.modelLabel,'qwen')
     assert.equal(turns.at(-1)?.response,'A100')
     assert.equal(before,turns[0].id)
     const older = (id:string) => session.run(() => getOlderIssueThread(null,id,{turnId:before}))
@@ -333,7 +340,10 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.ok('turns' in first)
     assert.equal(first.before,null)
     assert.equal(first.threadId,opened.threadId)
-    assert.deepEqual(first.turns.map(turn=>[turn.message,turn.response]),[['Q0','A0']])
+    assert.deepEqual(first.turns.map(turn=>[turn.message,turn.response,turn.modelLabel]),[['Q0','A0','llama']])
+    const cancelled = await session.run(() => getIssueThread(null,threadId,{kind:'history'}))
+    assert.ok('foreman' in cancelled && cancelled.foreman)
+    assert.deepEqual(cancelled.foreman.turns.map(turn=>[turn.outcome,turn.modelLabel]),[['answer','qwen'],['cancelled',undefined]])
     await assert.rejects(older(threadId),{code:'runNotFound'})
     const peer = await threadActionSession(other.id,other.workspaceId)
     await assert.rejects(peer.run(() => getOlderIssueThread(null,opened.threadId,{turnId:before})),{code:'runNotFound'})

@@ -5,6 +5,8 @@ import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/bluepr
 import 'server-only'
 import { withRunWorkspace } from '@/lib/run-completion'
 import { assertLockedRunProfileClaim, refreshCloudRunProfileClaim } from '@/lib/factory/profile-admission'
+import { hasClaimExecutionAccount } from '@/lib/factory/profile-native-session'
+import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { executionIdentityForRun, ExecutionIdentityError } from '../execution-identity'
 import type { Pool, PoolClient } from 'pg'
 import { computerPermission, type ComputerPermission } from './permission'
@@ -55,7 +57,7 @@ export async function requeueLocalClaim(pool: Pool, claim: { runId: string; user
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
-type BeforeClaim = (tx: PoolClient, blueprint: BlueprintGrant) => Promise<boolean | void>
+type BeforeClaim = (tx: PoolClient, blueprint: BlueprintGrant) => Promise<boolean | void | { definition: WorkerDefinitionSnapshot }>
 type AfterClaim = (tx: PoolClient) => Promise<void>
 type Actor = { userId: string; workspaceId: string }
 type Computer = { botId: string; ownerId: string; display: string; policyVersion: number; permission: ComputerPermission }
@@ -112,9 +114,12 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       const blueprint = await authorizeBlueprintWorker(client, { ...actor, runId, deviceId })
       if (!blueprint) { await client.query('ROLLBACK'); return null }
       await executionIdentityForRun(client, runId)
-      if (beforeClaim && (await beforeClaim(client, blueprint)) === false) { await client.query('ROLLBACK'); return null }
+      const admission = await beforeClaim?.(client, blueprint)
+      if (admission === false) { await client.query('ROLLBACK'); return null }
       const run = await lockQueuedWorker(client, { ...actor, runId, deviceId })
       if (!run || await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return null }
+      const prepared = typeof admission === 'object' ? admission.definition : undefined
+      if (!hasClaimExecutionAccount(run.agentDefinition, prepared)) { await client.query('ROLLBACK'); return null }
       await assertLockedRunProfileClaim(client, run, blueprint)
       let computer: Computer | undefined
       if (cloud) {

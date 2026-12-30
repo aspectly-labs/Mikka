@@ -33,7 +33,7 @@ test('Bot chat rejects form commands before writing and accepts a natural reques
     await assert.rejects(acceptEveMessage(scope, text + '!', context, request()), /submissionConflict/)
     await assert.rejects(acceptEveMessage(scope, text, { expectedWorkspaceId: randomUUID() }, request()), /workspaceAccessDenied/)
     const events = await pool.query('SELECT "issueId",payload FROM coordinator_events WHERE "userId"=$1', [user])
-    assert.deepEqual(events.rows, [{ issueId: null, payload: { text, source: 'person', submissionId: requestId } }])
+    assert.deepEqual(events.rows, [{ issueId: null, payload: { text, source: 'person', submissionId: requestId, expectedModelId: null } }])
     assert.equal((await pool.query('SELECT 1 FROM coordinator_messages WHERE "userId"=$1', [user])).rowCount, 1)
     assert.deepEqual((await pool.query(`SELECT th.kind,t."issueId",t.stage,t.status,a."runId",a.id
       FROM factory_tasks t JOIN threads th ON th.id=t."threadId" JOIN factory_attempts a ON a."taskId"=t.id

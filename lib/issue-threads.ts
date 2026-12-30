@@ -63,6 +63,7 @@ export interface IssueThread {
 }
 
 interface IssueThreadAttempt {
+  modelLabel?: string
   pauseReason?: ThreadRunAttempt['pauseReason']
   /** The Factory stage this run works on, shown where the conversation reaches it (2026-11-04-2200). */
   stage?: ThreadRunAttempt['stage']
@@ -80,7 +81,11 @@ interface IssueThreadAttempt {
 type ThreadQuestion = 'waiting' | 'resuming' | null
 
 export function withRunChain(thread: IssueThread, chain: RunChain): IssueThread {
-  const attempts = chain.attempts.map(attempt => ({ ...(attempt.pauseReason ? { pauseReason: attempt.pauseReason } : {}), ...(attempt.failureDetails ? { failureDetails: readCompactRunFailure(attempt.failureDetails) } : {}), ...(attempt.stage ? { stage: attempt.stage } : {}), runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, outcome: attempt.outcome ?? null,
+  const attempts = chain.attempts.map(attempt => ({
+    ...(thread.ownedByCurrentUser && attempt.modelLabel ? { modelLabel: attempt.modelLabel } : {}),
+    ...(attempt.pauseReason ? { pauseReason: attempt.pauseReason } : {}),
+    ...(attempt.failureDetails ? { failureDetails: readCompactRunFailure(attempt.failureDetails) } : {}),
+    ...(attempt.stage ? { stage: attempt.stage } : {}), runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, outcome: attempt.outcome ?? null,
     stopping: runIsActive(attempt.status) && !!attempt.stopRequestedAt, createdAt: attempt.createdAt, finishedAt: attempt.finishedAt }))
   const latest = attempts.find(attempt => attempt.runId === chain.latestRunId)
   return {

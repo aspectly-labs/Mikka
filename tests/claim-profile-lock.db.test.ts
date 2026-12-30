@@ -184,6 +184,17 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
     assert.equal(measured.sample.phases.claim.repeatedRunReads, 0, 'the complete already-locked row is used without a second run read')
     assert.equal(externalRequests, 0)
   })
+  for (const change of ['removed', 'replaced'] as const) await t.test(`an account ${change} before the worker lock cannot lease the earlier subscription`, async () => {
+    const f = await fixture(), run = await f.prepare()
+    const claimed = await claims.claimCloudRun(pool, f.actor, run.runId, run.threadDevice, new Date(Date.now() + 60_000), run.bindingId, async tx => {
+      const replacement = change === 'replaced' ? { credits: { model: 'fixture/model' } } : {}
+      await tx.query(`UPDATE agent_runs SET "agentDefinition"=("agentDefinition"-'subscription'-'agentProfile') || $2::jsonb WHERE id=$1`, [run.runId, replacement])
+      if (change === 'replaced') return { definition: run.definition }
+    }, undefined, false)
+    assert.equal(claimed, null)
+    await unchanged(run.runId)
+    assert.deepEqual((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [run.runId])).rows[0].agentDefinition, run.definition)
+  })
   await t.test('a beforeClaim write is observed and rolled back on Profile denial', async () => {
     const f = await fixture(), run = await f.prepare()
     await assert.rejects(claim(f, run, new Date(Date.now() + 60_000), async tx => {

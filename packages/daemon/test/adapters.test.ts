@@ -13,7 +13,7 @@ import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
 import { MemoryServer } from "./memory-server"
-import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, makeRepo, tempDir, waitFor } from "./helpers"
 import { resolveAgentSettings, type RunPolicy } from "@mikka/protocol/agent-policy"
 
 /** A policy as a server sends it: the daemon's own push is the host's flag. */
@@ -78,6 +78,11 @@ async function setup(repoPushApproved = true) {
   return { repo, origin, server, dataDir, daemon: await boot(server, dataDir) }
 }
 
+function modelCredential(harness: Harness) {
+  if (harness === "codex") return gatewayCredential("openai")
+  if (harness === "claude_code") return gatewayCredential("anthropic")
+}
+
 function queue(
   server: MemoryServer,
   harness: Harness,
@@ -88,7 +93,7 @@ function queue(
     issueId: `issue-${harness}`, blueprint: blueprintGrant(),
     repoId: "repo",
     baseBranch: "main",
-    harness,
+    harness, modelCredential: modelCredential(harness),
     prompt,
     verifyCommand,
     // The server admitted this run's push (the GitHub App grant) and sends allow.
@@ -203,7 +208,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
         issueId: `issue-model-${harness}`, blueprint: blueprintGrant(),
         repoId: "repo",
         baseBranch: "main",
-        harness,
+        harness, modelCredential: modelCredential(harness),
         prompt: "MODEL",
         model: "test-model-1",
         verifyCommand: "test -f NOTES.md",
@@ -251,7 +256,7 @@ describe("the issue branch", () => {
     const { origin, server, daemon } = await setup(false)
     const runId = server.queueRun(DEVICE, {
       issueId: "issue-unverified", blueprint: blueprintGrant(), repoId: "repo", baseBranch: "main",
-      harness: "claude_code", prompt: "Please SUBMIT", pushBranch: "mikka/orv-4",
+      harness: "claude_code", modelCredential: gatewayCredential("anthropic"), prompt: "Please SUBMIT", pushBranch: "mikka/orv-4",
       policy: sentPolicy("allow"),
     })
     await started(daemon, runId)
@@ -265,7 +270,7 @@ describe("the issue branch", () => {
       issueId: "issue-orv-1", blueprint: blueprintGrant(),
       repoId: "repo",
       baseBranch: "main",
-      harness: "claude_code",
+      harness: "claude_code", modelCredential: gatewayCredential("anthropic"),
       prompt: "Please SUBMIT",
       verifyCommand: "test -f NOTES.md",
       pushBranch,
@@ -364,7 +369,7 @@ describe("workspace agent policy (ADR 0028)", () => {
       issueId: "issue-policy", blueprint: blueprintGrant(),
       repoId: "repo",
       baseBranch: "main",
-      harness: "claude_code",
+      harness: "claude_code", modelCredential: gatewayCredential("anthropic"),
       prompt: "Please SUBMIT",
       verifyCommand: "test -f NOTES.md",
       policy: sentPolicy("deny"),
@@ -390,7 +395,7 @@ describe("workspace agent policy (ADR 0028)", () => {
       issueId: "issue-check", blueprint: blueprintGrant("review"),
       repoId: "repo",
       baseBranch: "main",
-      harness: "claude_code",
+      harness: "claude_code", modelCredential: gatewayCredential("anthropic"),
       prompt: "Please SUBMIT",
       verifyCommand: "test -f NOTES.md",
       kind: "acceptance",
@@ -501,7 +506,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
         issueId: `issue-${harness}`, blueprint: blueprintGrant(),
         repoId: "repo",
         baseBranch: "main",
-        harness,
+        harness, modelCredential: modelCredential(harness),
         prompt: BRIEF,
         followUp: FOLLOW_UP,
         continuesRunId,
@@ -604,33 +609,40 @@ describe("resume after a daemon restart", () => {
     },
   )
 
-  it.each(["claude_code", "cursor"] as const)(
-    "%s: the next daemon reopens the same session",
+  it.each(["claude_code", "codex", "cursor"] as const)(
+    "%s: a restart reopens the session only when it needs no cleared credential",
     async (harness) => {
       const { server, dataDir, daemon } = await setup()
-      const runId = queue(server, harness, "HANG please")
+      const runId = queue(server, harness, harness === "codex" ? "WAIT please" : "HANG please")
       await started(daemon, runId)
       const sessionId = daemon.supervisor.get(runId).sessionId
       await waitFor(() => texts(server.chunksFor(runId)) !== "")
       await daemon.stop()
       daemons.splice(daemons.indexOf(daemon), 1)
 
+      const before = texts(server.chunksFor(runId))
       const second = await boot(server, dataDir)
       const run = await ended(second, runId)
       expect(run.sessionId).toBe(sessionId)
+      if (harness !== "cursor") {
+        const saved = new RunJournal(join(dataDir, "runs.json")).get(runId)!
+        expect(saved.credentialWithheld).toBe(true)
+        expect(saved.assignment.modelCredential).toBeUndefined()
+        expect(run.state).toBe("failed")
+        expect(run.error).toContain("model credential")
+        expect(texts(server.chunksFor(runId))).toBe(before)
+        return
+      }
       // The resume message carries no hand-in: the turn just ends.
       expect(run).toMatchObject({ state: "stopped", stopReason: "turn_ended" })
       const shown = texts(server.chunksFor(runId))
-      if (harness === "claude_code")
-        expect(shown).toContain(`resumed ${sessionId}`)
-      else
-        expect(shown).toContain("heard: Mikka was restarted while you were working.")
+      expect(shown).toContain("heard: Mikka was restarted while you were working.")
       // ACP replays history on load; it must not be shown twice.
       expect(shown).not.toContain("REPLAYED HISTORY")
     },
   )
 
-  it.each(["claude_code", "cursor"] as const)("%s: an existing hand-in survives restart without a CLI", async harness => {
+  it.each(["claude_code", "cursor"] as const)("%s: a saved hand-in cannot bypass a cleared credential on restart", async harness => {
     const { server, dataDir, daemon } = await setup()
     const runId = queue(server, harness, "HANG please")
     await started(daemon, runId)
@@ -648,10 +660,13 @@ describe("resume after a daemon restart", () => {
 
     const second = await boot(server, dataDir, { ...BINARIES, [harness]: join(dataDir, "no-such-cli") })
     const run = await ended(second, runId)
-    expect(run).toMatchObject({ state: "succeeded", stopReason: "submitted" })
-    expect(server.runs.get(runId)?.completion?.report.summary).toBe(
-      "Done before the crash",
-    )
+    if (harness === "claude_code") {
+      expect(run.state).toBe("failed")
+      expect(run.error).toContain("model credential")
+    } else {
+      expect(run).toMatchObject({ state: "succeeded", stopReason: "submitted" })
+      expect(server.runs.get(runId)?.completion?.report.summary).toBe("Done before the crash")
+    }
     expect(run.sessionId).toBe(sessionId)
     expect(texts(server.chunksFor(runId))).toBe(before)
   })

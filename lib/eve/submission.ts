@@ -14,7 +14,7 @@ import { taskDestinationSchema } from '../task-destination'
 import { storedRunSettings } from '../task-run-settings'
 import { taskTitleInputSchema } from '../task-title-input'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
-import { personalSubmissionInput, recordPersonalSubmission, personalSubmissionEventId, SubmissionConflictError } from '../coordinator/record-submission'
+import { personalSubmissionInput, recordPersonalSubmission, personalSubmissionReceipt, SubmissionConflictError, type PersonalSubmissionOptions } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 import { goalObjectiveSchema } from '@mikka/protocol/run'
 import { eveGoalBlocksPlan, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
@@ -111,12 +111,7 @@ export async function admitHostedBotMessage(tx: Pick<NodePgDatabase, 'select' | 
   await admitForemanTurn(tx, { ...scope, threadId: home.id }, eventId)
 }
 
-export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
-  sessionId?: string, isGoalSession?: () => Promise<boolean>) {
-  const parsed = eveProductContext.safeParse(context ?? {})
-  if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const product = parsed.data
-  const retry = product.retryOf ? await (await import('./retry-source')).loadEveRetrySource(scope, product.retryOf) : null
+async function validateHostedSender(scope: EveScope, product: ProductContext) {
   if ((product.expectedOwnerId && product.expectedOwnerId !== scope.ownerId) ||
     (product.expectedWorkspaceId && product.expectedWorkspaceId !== scope.workspaceId) ||
     (product.botId && product.botId !== scope.botId)) throw new Error('workspaceAccessDenied')
@@ -124,6 +119,15 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   // response to stale renderer state or a replay of the old chat endpoint.
   if (scope.surface === 'web' && await (await import('../threads/device-models')).hasDeviceForeman(scope.ownerId, scope.botId))
     throw new ActionFailureError('threadModelUnavailable')
+}
+
+export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
+  sessionId?: string, isGoalSession?: () => Promise<boolean>) {
+  const parsed = eveProductContext.safeParse(context ?? {})
+  if (!parsed.success) throw new ActionFailureError('validationGeneric')
+  const product = parsed.data
+  await validateHostedSender(scope, product)
+  const retry = product.retryOf ? await (await import('./retry-source')).loadEveRetrySource(scope, product.retryOf) : null
   const rawText = typeof message === 'string' ? message : message.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   const images = typeof message === 'string' ? [] : message.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.data.startsWith('data:image/') ? [{ dataUrl: part.data }] : [])
   const input = personalSubmissionInput.parse({ text: rawText, images: images.length ? images : undefined, submissionId: request.headers.get('x-mikka-submission-id') ?? undefined })
@@ -150,7 +154,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const withNotes = withBrowserNotes(input.text, product.notes)
   if (withNotes === null) throw new Error('messageTooLong')
   const text = withQuote(withNotes, product.quote)
-  const [{ db, withDatabaseTransaction }, { assertCredentialSafeChat }] = await Promise.all([import('../db'), import('../credentials/chat-guard')])
+  const [{ db, pool, withDatabaseClient, withDatabaseTransaction }, { assertCredentialSafeChat }] = await Promise.all([import('../db'), import('../credentials/chat-guard')])
   await assertCredentialSafeChat(scope.ownerId, text)
   // A typed reference the sender cannot read (deleted, another workspace, no access) never reaches the Bot (#2941).
   if ((await import('../composer-references')).messageReferences(input.text).length &&
@@ -163,7 +167,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
   const expectedModelId = product.expectedModelId ?? (typeof retry?.payload.expectedModelId === 'string' ? retry.payload.expectedModelId : undefined)
   const retryModel = retry && storedRunSettings(retry.payload.threadRunSettings, retry.id).model
-  const options = {
+  const options: PersonalSubmissionOptions = {
     turnPolicy, botId: scope.botId, submissionId: input.submissionId, images: input.images,
     expectedModelId,
     taskDestination: product.taskDestination, profileId: product.profileId, taskTitle: product.taskTitle, taskCommand,
@@ -178,10 +182,21 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     executor, scope.ownerId, text, options, (_botId, ids) => validateEveChatAttachments(scope, sessionId, ids, request.signal),
   )
   async function recordMessage() {
+    // Serialize receipt recovery and first reservation on the same Bot lock.
+    // A replay never consults a later preference or reclaims a retry marker.
+    const prior = input.submissionId && await personalSubmissionReceipt(db, scope.ownerId, scope.botId, input.submissionId)
+    if (prior) {
+      if (scope.surface === 'web') options.expectedModelId ??= prior.expectedModelId
+      return record(db)
+    }
+    if (scope.surface === 'web' && product.retryOf && !expectedModelId) {
+      options.expectedModelId = null
+    } else if (scope.surface === 'web' || expectedModelId) {
+      const [{ confirmBotModel }, { ExecutionSettings }] = await Promise.all([import('../bot-model-choice'), import('../execution-settings')])
+      options.expectedModelId = await confirmBotModel(new ExecutionSettings(pool), scope, expectedModelId)
+    }
     if (!product.retryOf) return record(db)
     if (product.retryLatest) {
-      // Accepted receipts may replay even after a later message arrives.
-      if (input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) return record(db)
       // Check admitted events under the same lock as a normal submission.
       // The next message can be accepted before its transcript row exists.
       const { rows: [latest] } = await db.execute(sql`SELECT latest.id
@@ -195,19 +210,13 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
       if (latest?.id !== retry?.id) throw new ActionFailureError('submissionConflict')
     }
     const retried = await (await import('../coordinator/store')).sendRetryOf(scope.ownerId, scope.botId, product.retryOf, record)
-    if (retried) return retried
-    if (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) throw new SubmissionConflictError()
-    return record(db)
+    if (!retried) throw new SubmissionConflictError()
+    return retried
   }
-  // Validate the originating tab before acquiring a chat transaction.
-  // Delivery uses the persisted option even if a later submission changes it.
-  if (expectedModelId && (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId))) {
-    const [{ confirmBotModel }, { ExecutionSettings }, { pool }] = await Promise.all([
-      import('../bot-model-choice'), import('../execution-settings'), import('../db'),
-    ])
-    await confirmBotModel(new ExecutionSettings(pool), scope, expectedModelId)
-  }
-  const { eventId, goalStart, planReceipt } = await db.transaction(async tx => {
+  // ExecutionSettings uses pool.query. Bind it to the chat transaction so
+  // concurrent sends never need a second connection while holding the lock.
+  const client = await pool.connect()
+  const { eventId, goalStart, planReceipt } = await withDatabaseClient(client, () => db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     return withDatabaseTransaction(tx, async () => {
       const { eventId, duplicate } = await recordMessage()
@@ -221,11 +230,11 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
         ? await recordEveGoalStart(tx, scope, { sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data }) : null
       return { eventId, goalStart }
     })
-  })
-  if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
+  })).finally(() => client.release())
+  if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined, expectedModelId: options.expectedModelId }
   ingress.set(request, { scope, eventId, goalStart, planMode })
   const contextual = await buildSubmissionContext(scope, input.text, text, product, Boolean(retry))
-  return { eventId, context: contextual, planMode, expectedModelId, ...(goalStart ? { goalStart } : {}) }
+  return { eventId, context: contextual, planMode, expectedModelId: options.expectedModelId, ...(goalStart ? { goalStart } : {}) }
 }
 
 /**
@@ -365,7 +374,7 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
   const { event, planMode, submissionId } = claimed
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
-  const expectedModelId = typeof event.payload.expectedModelId === 'string' ? event.payload.expectedModelId : undefined
+  const expectedModelId = event.payload.expectedModelId === null || typeof event.payload.expectedModelId === 'string' ? event.payload.expectedModelId : undefined
   const delivery = await session.send(eventPrompt(event), {
     auth: goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, planMode, expectedModelId),
     ...(context.length ? { context } : {}),

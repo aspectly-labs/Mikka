@@ -136,7 +136,7 @@ function stepDetail(input: unknown): string | null {
  * idempotent. A chunk with no id of its own (a stage, an error, a data part) gets `<runId>:#<seq>`, which also tells
  * the fold which run it belongs to.
  */
-export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[]): { chunk: Record<string, unknown>; at: T['at'] }[] {
+export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[]): { chunk: Record<string, unknown>; at: T['at']; copied?: true }[] {
   const seen = new Map<string, number>()
   return rows.map(({ runId, chunk, at, seq }) => {
     const index = seen.get(runId) ?? 0
@@ -145,7 +145,9 @@ export function chainChunks<T extends { runId: string; chunk: Record<string, unk
     if (chunk.toolCallId !== undefined) scoped.toolCallId = runScoped(runId, String(chunk.toolCallId))
     if (chunk.id !== undefined) scoped.id = runScoped(runId, String(chunk.id))
     else if (chunk.toolCallId === undefined) scoped.id = runScoped(runId, `#${seq ?? index}`)
-    return { at, chunk: scoped }
+    // A fork scopes inherited chunks to its new run, but its model did not
+    // write that text. Only the host-assigned sequence establishes the copy.
+    return { at, chunk: scoped, ...(seq !== undefined && seq < 0 ? { copied: true as const } : {}) }
   })
 }
 

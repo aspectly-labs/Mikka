@@ -184,6 +184,8 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       // Only the detached negative fixtures represent a journal with no live grant.
       const assignment = pending ? deviceClaimSchema : runAssignmentSchema
       const entry: JournalEntry = { assignment: assignment.parse({ runId, threadId, issueId, repoId, deviceId, blueprint: blueprint ?? undefined,
+        ...(pending && { modelCredential: { kind: 'provider', protocol: 'openai',
+          baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1', key: 'mkg_' + 'a'.repeat(43) } }),
         remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind }),
       state: 'running', sessionId: null, worktree, baseCommit: baseSha, lastSeq: 0, error: null, updatedAt: new Date().toISOString() }
       const source: Source = { identity, entry, repository, reads: 0 }

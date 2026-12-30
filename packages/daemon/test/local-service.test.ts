@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli'
 import { runDeviceForeman } from '../src/device-foreman-runner'
 import { disconnectDeviceProfile, runLocalCli, type LocalCliProfile } from '../src/local-cli'
-import { localModelPort } from '../src/local-model'
+import { localModelPort, localModelURL } from '../src/local-model'
 import { foremanDirectory } from '../src/local-service'
 import { createLogger } from '../src/log'
 import { Daemon } from '../src/main'
@@ -111,6 +111,8 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
 
 it('rejects off-device, credential-bearing and non-model URLs', () => {
   expect(localModelPort('http://localhost:11434/v1/')).toBe(11434)
+  for (const port of [1024, 3000, 43178, 65535])
+    expect(localModelURL(localModelPort('http://localhost:' + port + '/v1'))).toBe('http://127.0.0.1:' + port + '/v1')
   for (const url of ['https://example.org/v1', 'http://localhost:80/v1', 'http://user@localhost:8080/v1',
     'http://host.docker.internal:11434/v1', 'http://localhost:1234/v1?key=x', 'http://localhost:11434/admin'])
     expect(() => localModelPort(url)).toThrow()

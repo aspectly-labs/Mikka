@@ -223,7 +223,7 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       [owner.userId, accepted.eventId])).rows, [{ workspaceId: alpha, botId: source.rows[0].botId, runId: null }])
       const session = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${owner.token}` }), query: { disableCookieCache: true } })
       assert.ok(session); assert.equal(session.user.id, owner.userId)
-      assert.deepEqual(source.rows[0].payload, { text, source: 'person', submissionId, humanSessionId: session.session.id })
+      assert.deepEqual(source.rows[0].payload, { text, source: 'person', submissionId, humanSessionId: session.session.id, expectedModelId: null })
       const recorded = await stored()
       assert.equal(await submit(beta, alpha), null)
       assert.equal((await submit(alpha, alpha))?.eventId, accepted.eventId)

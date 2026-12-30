@@ -137,25 +137,35 @@ export async function reserveBotModelChoice(settings: ExecutionSettings, scope: 
   return { chat: preference.chat, choice: await resolveBotModelChoice(pool, settings, scope, botId, preference) }
 }
 
-/** Verify the originating tab's display before accepting a shared Bot
- * message. A subscription option may have a separate per-Bot binding. */
-export async function confirmBotModel(settings: ExecutionSettings, scope: ExecutionSettingsScope & { botId: string }, expectedId: string) {
+/** Bind the actual account at admission, checking the originating tab when
+ * supplied. Only a genuinely unconfigured Bot can record a no-model turn. */
+export async function confirmBotModel(settings: ExecutionSettings, scope: ExecutionSettingsScope & { botId: string }, expectedId?: string) {
   const { choice } = await reserveBotModelChoice(settings, scope, expectedId).catch(error => {
     if (error instanceof SubscriptionRefusal) throw new ActionFailureError('threadModelUnavailable')
     throw error
   })
-  await assertBotChoice(settings, scope, choice, expectedId)
+  if (!expectedId && choice.kind === 'none' && !choice.chosen) return null
+  return assertBotChoice(settings, scope, choice, expectedId)
 }
 
-async function assertBotChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope, choice: BotModelChoice, expectedId: string) {
-  if (choice.kind === 'subscription' && !choice.quota && z.uuid().safeParse(expectedId).success) {
-    if (choice.binding.bindingId === expectedId) return
-    const expected = await settings.chatBinding(scope, expectedId)
-    if (expected && choice.binding.connectionId === expected.connectionId && choice.binding.modelId === expected.modelId) return
+async function assertBotChoice(settings: ExecutionSettings, scope: ExecutionSettingsScope, choice: BotModelChoice, expectedId?: string) {
+  if (choice.kind === 'subscription' && !choice.quota) {
+    if (!expectedId || choice.binding.bindingId === expectedId) return choice.binding.bindingId
+    // A subscription option may have a separate per-Bot binding.
+    if (z.uuid().safeParse(expectedId).success) {
+      const expected = await settings.chatBinding(scope, expectedId)
+      if (expected && choice.binding.connectionId === expected.connectionId && choice.binding.modelId === expected.modelId) return expectedId
+    }
   }
-  if (choice.kind === 'apiKey' && apiKeyOptionId(choice.key.id, choice.model) === expectedId) return
-  if (choice.kind === 'hosted' && creditsOptionId(choice.model.id) === expectedId
-      && (!isCloudEdition() || !await (await import('./points-fallback')).hostedPointsRefusal(scope.workspaceId))) return
+  if (choice.kind === 'apiKey') {
+    const id = apiKeyOptionId(choice.key.id, choice.model)
+    if (!expectedId || id === expectedId) return id
+  }
+  if (choice.kind === 'hosted') {
+    const id = creditsOptionId(choice.model.id)
+    if ((!expectedId || id === expectedId) &&
+        (!isCloudEdition() || !await (await import('./points-fallback')).hostedPointsRefusal(scope.workspaceId))) return id
+  }
   throw new ActionFailureError('threadModelUnavailable')
 }
 

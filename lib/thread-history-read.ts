@@ -64,7 +64,7 @@ const resultColumns = `,
 
 export type ThreadDelivery = { turnRunId: string; fileCount: number; files: string[] } & (TurnCounts | { state: 'reported' | 'tooLarge' })
 type TurnDocument = { id: string; title: string; version: number }
-export type HistoryChunk = { chunk: Record<string, unknown>; at: Date; delivery?: ThreadDelivery; documents?: TurnDocument[] }
+export type HistoryChunk = { chunk: Record<string, unknown>; at: Date; copied?: true; delivery?: ThreadDelivery; documents?: TurnDocument[] }
 
 function historyChunks(page: Row[]): HistoryChunk[] {
   const rows = page.filter(row => row.lane === 0)

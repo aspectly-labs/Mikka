@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { entryKey } from '@/lib/model-order-plan'
 
@@ -11,6 +12,17 @@ export function hasNativeExecutionAccount(definition: NativeDefinition): boolean
   if ([apiKey, subscription, credits].filter(Boolean).length !== 1) return false
   const account = apiKey?.keyId ?? subscription?.bindingId ?? credits?.model
   return typeof account === 'string' && account.trim().length > 0
+}
+
+/** A claim must retain its exact model source through credential preparation.
+ * Credits and an unbound local CLI can share the same billing identity. */
+export function hasClaimExecutionAccount(current: NativeDefinition, prepared?: NativeDefinition): boolean {
+  const harness = prepared?.harness ?? current?.harness
+  if (harness !== 'codex' && harness !== 'claude_code') return true
+  if (current?.harness !== harness || !hasNativeExecutionAccount(current)) return false
+  return !prepared || (current.model === prepared.model &&
+    isDeepStrictEqual(current.apiKey, prepared.apiKey) && isDeepStrictEqual(current.credits, prepared.credits) &&
+    isDeepStrictEqual(current.subscription, prepared.subscription))
 }
 
 /** A new run can retain files and ancestry while starting a new native session.

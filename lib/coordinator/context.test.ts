@@ -129,6 +129,11 @@ test('image budgeting applies only to actual message parts, never arbitrary tool
   assert.ok(estimateTokens(actual)<17000)
 })
 
+test('assistant attribution stays out of subsequent prompts', () => {
+  const message = { role: 'assistant' as const, content: 'A reply.', mikkaModel: 'lab/model' }
+  assert.deepEqual(promptMessages(null, stored([message])), [{ role: 'assistant', content: 'A reply.' }])
+})
+
 test('the summary leads the prompt', () => {
   const prompt = promptMessages('they prefer Codex', stored([{ role: 'user', content: 'hi' }]))
   assert.equal(prompt[0].role, 'user')

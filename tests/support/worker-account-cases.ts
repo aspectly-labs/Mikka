@@ -114,12 +114,21 @@ async function stoppedThread(pool: Pool, owner: Owner, first: Source, second: So
   assert.deepEqual(resumed.agentDefinition?.executionIdentity, original.agentDefinition?.executionIdentity)
   assert.equal((await readClaimContinuation({ run: resumed, harness: 'codex', standalone: true })).resumeSessionId, sessionId)
   await stop(resumed.id)
+  if (first.kind === 'api_key' && second.kind === 'api_key') {
+    await pool.query(`UPDATE model_api_keys SET name='Project' WHERE id=ANY($1::uuid[]) AND "ownerId"=$2`,
+      [[first.keyId, second.keyId],ownerId])
+    const before = await menuFor(resumed.id)
+    assert.deepEqual(before?.current.source, first)
+    for (const id of [first.keyId,second.keyId]) assert.ok(before?.options.some(option =>
+      option.source.kind === 'api_key' && option.source.keyId === id && option.label === 'Project ····test …' + id.slice(-6)))
+  }
   await disable(pool, owner, first)
   await assert.rejects(resumeNativeWorker(ownerId, resumed.id, 'Try again.'), { code: 'executionAccountUnavailable' })
   assert.equal((await db.select({ id: agentRuns.id }).from(agentRuns).where(owned)).length, 2)
   const choice = { model: 'gpt-5', source: second }
   const menu = await menuFor(resumed.id)
   assert.deepEqual(menu?.current.source, first)
+  assert.ok(menu?.options.every(option => threadModelKey(option) !== threadModelKey({ model: 'gpt-5', source: first })))
   assert.ok(menu?.options.some(option => threadModelKey(option) === threadModelKey(choice)))
   assert.equal(await menuFor(runId), null)
   assert.equal(await threadModelMenu(ownerId, workspaceId, null, runId), null)

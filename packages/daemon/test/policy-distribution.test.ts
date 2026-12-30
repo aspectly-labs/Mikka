@@ -15,7 +15,7 @@ import { daemonPaths } from '../src/paths'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { createLogger } from '../src/log'
-import { blueprintGrant, cleanupTempDirs, tempDir, makeRepo, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, tempDir, makeRepo, waitFor } from './helpers'
 
 const issuer = 'http://127.0.0.1:19723/mikka'
 const {privateKey,publicKey} = generateKeyPairSync('ed25519')
@@ -88,7 +88,7 @@ describe('signed policy distribution',()=>{
 })
 
 it.each([false,true])('rejects an invalid snapshot before repository, setup or adapter effects (resume=%s)',async resumed=>{
-  const root=tempDir(),run=fixture(),journal=new RunJournal(join(root,'runs.json'))
+  const root=tempDir(),run={...fixture(),modelCredential:gatewayCredential('openai')},journal=new RunJournal(join(root,'runs.json'))
   const prepareRepository=vi.fn(),create=vi.fn(),bootstrap=vi.fn(),start=vi.fn(),resume=vi.fn()
   const deps={journal,adapterStateDir:join(root,'adapters'),log:createLogger({level:'silent'}),
     adapters:new Map([['codex',{harness:'codex',capabilities:{supportsResume:true,supportsInterject:false},envAllow:[],start,resume}]]),

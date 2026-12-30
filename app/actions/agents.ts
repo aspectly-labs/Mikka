@@ -330,10 +330,8 @@ export async function getThreadModelMenu({ threadId, expectedLatestRunId }: { th
   const { row, issue } = await readableThread(null, chain.latestRunId, threadIdentityColumns)
   if (row.userId !== reader.id || row.workspaceId !== reader[tokenWorkspace]) return null
   const issueId = issue?.id ?? null
-  const target = await readHumanControlTarget(db, reader.id, row.id, chain.rootRunId, issueId)
-  if (!target || isReadOnlyForHuman(target)) return null
   const { threadModelMenu } = await import('@/lib/thread-model-menu')
-  return threadModelMenu(reader, reader[tokenWorkspace], issueId, row.id)
+  return threadModelMenu(reader, reader[tokenWorkspace], issueId, chain)
 }
 
 export async function startThread(input: import('@/lib/threads/foreman-input').FactoryThreadStart) {

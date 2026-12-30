@@ -163,6 +163,8 @@ test('only an authorized thread owner sees the runtime-observed model in the tas
   assert.equal(projectIssueThreads([{ ...row, observedModel: null }], 'issue', 'owner', members)[0].detail?.observedModel, null)
   const [peer] = projectIssueThreads([row], 'issue', 'peer', members)
   assert.equal(peer.detail, null)
-  assert.equal(JSON.stringify(peer).includes('served-v2'), false)
+  const chain: RunChain = { threadId: 'work', rootRunId: 'root', latestRunId: 'root',
+    attempts: [{ ...peer.attempts[0], stopRequestedAt: null, modelLabel: 'served-v2' }] }
+  assert.equal(JSON.stringify(withRunChain(peer, chain)).includes('served-v2'), false)
   assert.deepEqual(projectIssueThreads([row], 'issue', 'owner', new Set(['peer'])), [])
 })

@@ -527,6 +527,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     })
 
     await writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'planner', { ...route, harness: 'claude_code', model: claude.model, source: { kind: 'subscription', connectionId: claude.connection } }))
+    const foremanModel = { id: 'device:' + deviceId + ':device-eve' }
     await t.test('a Bot-dispatched thread admits its first private follow-up from the real worker', async () => {
       const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
       const { relayForeman } = await import('../lib/threads/device-relay')
@@ -540,11 +541,13 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
       assert.deepEqual(anchor?.settings.machine,{kind:'device',deviceId})
       assert.equal(await firstWorkerAnchor(pool,ownerId,threadId,result.output.runId),undefined)
       const request = {expectedOwnerId:ownerId,expectedWorkspaceId:workspaceId,expectedLatestRunId:runId,
-        threadId,requestId:randomUUID(),expectedTurnId:null,text:'Why did you make that change?'}
+        threadId,requestId:randomUUID(),expectedTurnId:null,foremanModel,text:'Why did you make that change?'}
       const prior = async () => (await pool.query(`SELECT t.id,t.route,t."sourceEventId",t."attemptId",t."candidateId"
         FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1`,[runId])).rows[0]
       await relayForeman(actor,{action:'configure',model:'device-eve'})
       try {
+        await assert.rejects(admit(), { code: 'threadModelUnavailable' })
+        await assert.rejects(replyFactoryThread(scope, { ...request, foremanModel: undefined }), { code: 'threadModelUnavailable' })
         await assert.rejects(replyFactoryThread(scope,request),{code:'threadCannotContinue'})
         await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now()-interval '2 seconds' WHERE id=$1`,[runId,randomUUID()])
         await persistRunCompletion(ownerId,runId,{stopReason:'submitted',report:{
@@ -590,7 +593,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
       try {
         const { threadId } = await startFactoryThread(scope, {
           expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(), botId,
-          delivery: 'plan', repositoryKey: 'v2/github.com/' + repo, environmentId, message: 'Plan this change before implementation.',
+          delivery: 'plan', repositoryKey: 'v2/github.com/' + repo, environmentId, foremanModel, message: 'Plan this change before implementation.',
         })
         const next = await relayForeman(device, { action: 'next' })
         assert.ok('job' in next && next.job)

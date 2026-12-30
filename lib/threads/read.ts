@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from '@/lib/db/schema'
+import { historyModelLabel } from '../history-model'
+import { observedRunModel } from '../issue-thread-list-projection'
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
 import { isFactoryStage, type FactoryStage } from '../factory/contract'
 import { publicThreadTurn, type ThreadFactoryFlow, type ThreadTurnEvidence } from '../factory/thread-turn'
@@ -51,6 +53,7 @@ interface RunAttempt {
   pauseReason?: import('../task-state').TaskStateRun['pauseReason']
   failureDetails?: RunFailure | CompactRunFailure | null
   runId: string
+  modelLabel?: string
   nativeGoal?: true
   /** 1-based, in chain order: the root is attempt 1. */
   attempt: number
@@ -82,6 +85,7 @@ const selectAttempts = (ownerDetail = false) => dialect.sqlToQuery(sql`
   a.thread_id AS "threadId", ${agentRuns.stopRequestedAt}, ${agentRuns.createdAt}, ${agentRuns.finishedAt},
   ${ownerDetail ? agentRuns.failureDetails : runFailureBrief} AS "failureDetails",
   (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId"=${agentRuns.id}) AS "factoryStage"${ownerDetail ? sql`,
+  ${observedRunModel} AS "observedModel",
   jsonb_build_object('harness', ${jsonbPath(agentRuns.agentDefinition, 'harness')},
     'followUpControl', ${jsonbPath(agentRuns.agentDefinition, 'followUpControl')},
     'codexGoal', ${jsonbText(agentRuns.agentDefinition, 'codexGoal')} IS NOT NULL) AS "goalDefinition"` : sql``}`).sql
@@ -135,7 +139,14 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     const pauseReason = row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null
     const stage = isFactoryStage(row.factoryStage) ? row.factoryStage : null
     const nativeGoal = hasNativeThreadGoal(row.goalDefinition as ThreadGoalDefinition | undefined)
-    chain.attempts.push({ attempt: chain.attempts.length + 1, ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}), ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}), runId, status: String(row.status), outcome: (row.outcome as string | null) ?? null, stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null })
+    const modelLabel = historyModelLabel(row.observedModel)
+    chain.attempts.push({
+      attempt: chain.attempts.length + 1, ...(modelLabel ? { modelLabel } : {}),
+      ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}),
+      ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}),
+      runId, status: String(row.status), outcome: (row.outcome as string | null) ?? null,
+      stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null,
+    })
   }
   return chains
 }

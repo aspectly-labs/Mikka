@@ -18,7 +18,7 @@ import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { HttpServerLink } from '../src/server-link-http'
 import { WorktreeManager } from '../src/worktrees'
-import { blueprintGrant, cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -48,7 +48,7 @@ async function fixture(options: { remote?: string; environment?: Record<string, 
     revision: context.revision, scope: context.scope, policy, policyHash: policySnapshotHash(policy),
     issuedAt: now, expiresAt: now + POLICY_SNAPSHOT_TTL_MS }
   const assignment: RunAssignment = { runId, deviceId: 'device', issueId: 'issue', repoId: 'repo', blueprint: blueprintGrant('spec'), harness: 'codex',
-    prompt: 'Inspect the fixture', remoteUrl: remote, baseBranch: 'main', kind: 'plan', policy,
+    modelCredential: gatewayCredential('openai'), prompt: 'Inspect the fixture', remoteUrl: remote, baseBranch: 'main', kind: 'plan', policy,
     leaseExpiresAt: new Date(now + 600_000).toISOString(), policyRevision: context.revision, policySnapshotRequired: true,
     policySnapshot: { algorithm: 'Ed25519', keyId: context.keyId, payload, signature: sign(null, policySnapshotMessage(payload), privateKey).toString('base64url') },
     ...(options.legacy || options.environment ? { github: { endpoint: `${issuer}/api/runs/github-token`, repository: 'fixture/repository',

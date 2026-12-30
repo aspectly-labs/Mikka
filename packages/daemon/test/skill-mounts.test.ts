@@ -27,8 +27,10 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     deviceId: randomUUID(), assignedAt: new Date().toISOString(), leaseExpiresAt: new Date(Date.now() + 60000).toISOString(), artifact: team ? {...BASELINE_ARTIFACT,registryId:'mikka-team'} : BASELINE_ARTIFACT }
   const benchmarkPolicy = { ...defaultRunPolicy(), readOnly: true }
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim()
+  // Only Cursor can resume from disk without a fresh gateway credential.
+  const harness = resumed === true || mode === 'delayed-handoff' ? 'cursor' as const : 'codex' as const
   const assignment = { runId, issueId: receipt.issueId, repoId: receipt.repoId, deviceId: receipt.deviceId,
-    baseBranch: 'main', blueprint: blueprintGrant(), harness: 'codex' as const, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
+    baseBranch: 'main', blueprint: blueprintGrant(), harness, modelCredential: harness === 'codex' ? gateway : undefined, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
       mode === 'old-server' ? {} : { skills: [BASELINE_SKILL], skillReceipt: receipt }),
     leaseExpiresAt: receipt.leaseExpiresAt,
     ...(benchmark ? { policy: benchmarkPolicy, model: 'requested-model', verifyCommand: 'node verify-report.mjs', benchmark: {
@@ -42,7 +44,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
   let journal = new RunJournal(journalFile), cancelled = false
   const priorMount = { receiptId: receipt.id, versionId: receipt.artifact.versionId, sha256: receipt.artifact.sha256,
     sessionId: 'actual-session', mountedAt: receipt.assignedAt }
-  const priorExecution = assignment.benchmark ? { ...assignment.benchmark, harness: 'codex' as const,
+  const priorExecution = assignment.benchmark ? { ...assignment.benchmark, harness,
     requestedModel: assignment.model!, observedModel: 'durably-observed-model', verifyCommand: assignment.verifyCommand! } : undefined
   const parentRunId = randomUUID(), parentReceipt = { ...receipt, id: randomUUID(), runId: parentRunId }
   let firstMounted: JournalEntry | undefined, runningPatch: unknown
@@ -80,7 +82,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     // The base was durably recorded before any adapter/model execution.
     expect(journal.get(runId)?.baseCommit).toMatch(/^[a-f0-9]{40}$/)
     if (mode !== 'missing' && mode !== 'ordinary' && mode !== 'old-server') {
-      const context = new RunContext({ harness: 'codex', worktree, runDir: runPaths(adapterStateDir, runId).runDir,
+      const context = new RunContext({ harness, worktree, runDir: runPaths(adapterStateDir, runId).runDir,
         privateDir: root, skills: [BASELINE_SKILL], skillReceipt: receipt })
       if (mode === 'tampered') writeFileSync(join(context.skillsDir, 'run-report', 'SKILL.md'), 'changed')
       const runDir = runPaths(adapterStateDir, runId).runDir
@@ -111,11 +113,11 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
         report: { summary: 'test', execution: { observedModel: 'model-fake' }, sourceCommit: 'f'.repeat(40), skillMount: { ...priorMount, sessionId: 'model-lie' } } } } }
   }
   let startOptions: StartOptions | undefined, revalidations=0
-  const adapter: AgentAdapter = { harness: 'codex', capabilities: { supportsResume: true, supportsInterject: false }, envAllow: [],
+  const adapter: AgentAdapter = { harness, capabilities: { supportsResume: true, supportsInterject: false }, envAllow: [],
     start: options => { startOptions = options; return open(options) }, resume: (_id, options) => open(options) }
   const completions: RunCompletion[] = []
   const models: string[] = []
-  const deps = { journal, adapterStateDir, adapters: new Map([['codex', adapter]]), log: createLogger(),
+  const deps = { journal, adapterStateDir, adapters: new Map([[harness, adapter]]), log: createLogger(),
     repository: () => ({ repoId: receipt.repoId, name: 'test', path: repo }),
     prepareRepository: async () => {},
     baseRef: async () => {

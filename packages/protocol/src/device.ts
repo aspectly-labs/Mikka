@@ -28,7 +28,7 @@ import { workspaceReadCommand } from './coding-workspace'
 
 import { isNoLooserThan, modelNameSchema, readOnlyRunPolicy, runPolicySchema } from "./agent-policy"
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
-import { harnessInfoSchema, harnessSchema } from "./harness"
+import { harnessInfoSchema, harnessSchema, type Harness } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
 import { RUN_KINDS, codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
 import { runRecoveryCheckpointSchema } from "./run-checkpoint"
@@ -396,7 +396,7 @@ export const runModelCredentialSchema = z.discriminatedUnion("kind", [
 ])
 export type RunModelCredential = z.infer<typeof runModelCredentialSchema>
 
-/** Native subscriptions and standalone CLI runs use a scoped model gateway credential. */
+/** Native CLIs use a scoped model gateway credential for every account source. */
 export function isSubscriptionGatewayCredential(credential: RunModelCredential | undefined, protocol: 'anthropic' | 'openai'): credential is Extract<RunModelCredential, { kind: 'provider' }> {
   if (credential?.kind !== 'provider' || credential.protocol !== protocol ||
       !/^mkg_[A-Za-z0-9_-]{43}$/.test(credential.key) || !runModelCredentialSchema.safeParse(credential).success) return false
@@ -404,6 +404,11 @@ export function isSubscriptionGatewayCredential(credential: RunModelCredential |
   return URL.parse(credential.baseUrl)?.pathname.endsWith(path) === true
 }
 
+export function hasRequiredModelCredential({ harness, modelCredential }: { harness: Harness; modelCredential?: RunModelCredential }) {
+  if (harness === 'codex') return isSubscriptionGatewayCredential(modelCredential, 'openai')
+  if (harness === 'claude_code') return isSubscriptionGatewayCredential(modelCredential, 'anthropic')
+  return true
+}
 
 const hasGitIdentityForbiddenChar = (value: string) =>
   [...value].some(char => {
@@ -711,8 +716,7 @@ export const runAssignmentSchema = z.object({
   .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
     { message: 'A standalone CLI requires a frozen model', path: ['model'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' ||
-    (value.harness === 'codex' && isSubscriptionGatewayCredential(value.modelCredential, 'openai')) ||
-    (value.harness === 'claude_code' && isSubscriptionGatewayCredential(value.modelCredential, 'anthropic')),
+    ((value.harness === 'codex' || value.harness === 'claude_code') && hasRequiredModelCredential(value)),
   { message: 'A standalone CLI requires its matching gateway credential', path: ['modelCredential'] })
   .refine(value => value.issueId !== null || (
     (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
@@ -732,24 +736,21 @@ export const runAssignmentSchema = z.object({
   { message: 'A standalone subscription requires a bound model', path: ['subscriptionContext'] })
 export type RunAssignment = z.infer<typeof runAssignmentSchema>
 
+const workerStage = { plan: 'spec', acceptance: 'review', implement: 'execute', fix: 'execute' } as const
+
 /** The supervisor also checks restored assignments, which do not go through
  * the wire decoder and omit their original credentials. */
 export function hasBlueprintWorker(assignment: Pick<RunAssignment, 'harness' | 'kind' | 'blueprint'>) {
   if (assignment.harness !== 'codex' && assignment.harness !== 'claude_code') return true
   const grant = blueprintWorkerGrantSchema.safeParse(assignment.blueprint)
-  if (!grant.success) return false
-  switch (assignment.kind) {
-    case 'plan': return grant.data.stage === 'spec'
-    case 'acceptance': return grant.data.stage === 'review'
-    case 'implement':
-    case 'fix':
-    case undefined: return grant.data.stage === 'execute'
-    default: return false
-  }
+  const kind = assignment.kind === undefined ? 'implement' : assignment.kind
+  return grant.success && grant.data.stage === workerStage[kind]
 }
 
 export const deviceClaimSchema = runAssignmentSchema.refine(hasBlueprintWorker, {
   path: ['blueprint'], message: 'A native worker requires a matching Blueprint execution grant',
+}).refine(value => value.issueId === null || hasRequiredModelCredential(value), {
+  path: ['modelCredential'], message: 'A native worker requires a matching model gateway credential',
 })
 
 /**

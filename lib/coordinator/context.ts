@@ -6,6 +6,7 @@ import { splitQuote, type ArtifactQuote } from '@/lib/artifacts/quote'
 import { splitBrowserNotes, type BrowserNote } from '@/lib/browser/note'
 import { splitSuggestion, type SuggestionCard } from '@/lib/suggestions/card'
 import { chatFailure, type ChatFailure } from '@/lib/chat-failure'
+import { historyModelLabel } from '@/lib/history-model'
 import { eventLine, type EventLine } from './event-line'
 import { projectedToolResult, toolCallMetadata, type ProjectedToolMetadata } from './tool-metadata'
 import { quotePreview } from './tool-quote'
@@ -131,6 +132,7 @@ export interface ChatItem {
   id?: string
   position: number
   from: 'person' | 'coordinator' | 'event'
+  modelLabel?: string
   text: string
   /** Tools the Coordinator used for this reply, in order. */
   tools: string[]
@@ -252,7 +254,7 @@ function appendUserMessageItem(
 
 function appendAssistantMessageItem(
   state: ChatProjectionState,
-  row: { id?: string; position: number; createdAt: Date },
+  row: StoredMessage & { createdAt: Date },
   message: Extract<ModelMessage, { role: 'assistant' }>,
   display: MessageDisplay | null,
 ) {
@@ -287,6 +289,7 @@ function appendAssistantMessageItem(
   // The stream that first showed this reply: its first text, tool or thinking.
   const stream = (message as { mikkaStreamId?: unknown }).mikkaStreamId
   const streamId = typeof stream === 'string' ? stream : undefined
+  const modelLabel = row.message.role === 'assistant' ? historyModelLabel((row.message as SourcedMessage).mikkaModel) : undefined
   const handoff = (message as { mikkaFactoryRunId?: unknown }).mikkaFactoryRunId
   const runs = typeof handoff === 'string' && /^[0-9a-f-]{36}$/i.test(handoff) ? [handoff] : []
   const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
@@ -294,7 +297,7 @@ function appendAssistantMessageItem(
   const nextEveTurn = streamId?.startsWith('eve:') && last?.streamId?.startsWith('eve:') && last.streamId !== streamId
   // A stopped-only round must keep its own identity and position, even after an older reply.
   const merges = last?.from === 'coordinator' && !state.waiting.ids.length && !state.briefingBoundary
-    && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
+    && last.modelLabel === modelLabel && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
   // A step's tools run after its words: they sit after the reply's text so far, this step's included.
   const at = (merges ? [last.text, cited.text].filter(Boolean).join('\n\n') : cited.text).length
   for (const step of steps) step.at = at
@@ -308,7 +311,10 @@ function appendAssistantMessageItem(
     last.artifacts = [...new Set([...last.artifacts, ...cited.ids])]
     if (stopped) last.stopped = true
   } else if (shows || shown.length) {
-    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text, tools, threads: runs, createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)], ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}), ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
+    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text,
+      ...(modelLabel ? { modelLabel } : {}), tools, threads: runs, createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)],
+      ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}),
+      ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
     state.waiting.ids = []
     // Only a reply that shows ends the boundary; hidden tool-only steps do not.
     state.briefingBoundary = false

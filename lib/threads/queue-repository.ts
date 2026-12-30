@@ -76,17 +76,17 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
 
   // A team Task may be shared while its thread is private. Keep the person's
   // words in the authenticated source and run note, including on later stages.
-  const previous = input.previousRunId
-  const issue = previous ? await existingIssue(client, input) : await factoryDispatchDatabase(client).transaction(tx => createIssueForUserInTransaction(
+  const issue = input.previousRunId ? await existingIssue(client, input) : await factoryDispatchDatabase(client).transaction(tx => createIssueForUserInTransaction(
     tx, userId, backlogTaskDraft('Pull request', ''), activityActor(userId), { workspaceId },
   ))
   if (!issue) throw new ActionFailureError('runInvalid')
   const issueId = issue.id
-  if (!previous) {
+  if (!input.previousRunId) {
     await bindEmptyWorkThread(client,{...scope,environmentId,threadId:input.threadId},issueId)
   }
   const sourceEventId = factoryEventId('thread-start', userId + ':' + key)
   const continuation = await repositoryWorkerChoice(client, input, issueId, decision)
+  const previous = continuation?.previousRunId ?? input.previousRunId
   const defaults = continuation ? undefined : await readOwnedBotSettings(client, scope, botId)
   const factoryExecution = buildFactoryExecutionEnvelope({
     entrypoint: 'thread', issueId, requestedOutcome: decision.outcome, hasRepository: true,

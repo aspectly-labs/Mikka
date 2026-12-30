@@ -1,7 +1,7 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { normalizeUserImages, userImageInputsSchema, type UserImageInput } from './user-attachments'
 import { coordinatorEvents } from '../db/schema'
@@ -50,7 +50,8 @@ export async function personalSubmissionRecorded(executor: Pick<typeof db, 'sele
  */
 export type PersonalSubmissionOptions = {
   submissionId?: string
-  expectedModelId?: string
+  /** An explicit null keeps a no-model admission from acquiring a payer later. */
+  expectedModelId?: string | null
   botId: string | null
   images?: readonly UserImageInput[]
   taskDestination?: TaskDestination
@@ -107,7 +108,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`
   const planSessionId = options.planMode ? options.planSessionId : undefined
-  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.expectedModelId ? { expectedModelId: options.expectedModelId } : {}), ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(factoryExecution?{factoryExecution}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
+  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.expectedModelId !== undefined ? { expectedModelId: options.expectedModelId } : {}), ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(factoryExecution?{factoryExecution}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
   const [inserted] = await executor.insert(coordinatorEvents).values({ id: randomUUID(), ...event })
     .onConflictDoNothing({ target: coordinatorEvents.dedupeKey }).returning({ id: coordinatorEvents.id })
   if (inserted) return { duplicate: false, eventId: inserted.id }
@@ -121,11 +122,16 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   return { duplicate: true, eventId: prior.id }
 }
 
-/** An already-marked resend may recover only its existing immutable receipt. */
-export async function personalSubmissionEventId(executor:Pick<typeof db,'select'>,userId:string,botId:string,submissionId:string) {
-  const id=personalSubmissionInput.shape.submissionId.parse(submissionId)!
-  const [prior]=await executor.select({id:coordinatorEvents.id,userId:coordinatorEvents.userId,botId:coordinatorEvents.botId,kind:coordinatorEvents.kind}).from(coordinatorEvents).where(eq(coordinatorEvents.dedupeKey,submissionKey(userId,botId,id))).limit(1)
-  return prior?.userId===userId&&prior.botId===botId&&prior.kind==='user_message'?prior.id:null
+/** A replay checks its full body in recordPersonalSubmission, using the
+ * originally admitted payer when no option was supplied by the sender. */
+export async function personalSubmissionReceipt(executor: Pick<typeof db, 'select'>, userId: string, botId: string, submissionId: string) {
+  const [receipt] = await executor.select({
+    expectedModelId: sql<string | null>`${coordinatorEvents.payload}->>'expectedModelId'`,
+  }).from(coordinatorEvents).where(and(
+    eq(coordinatorEvents.dedupeKey, submissionKey(userId, botId, submissionId)),
+    eq(coordinatorEvents.userId, userId), eq(coordinatorEvents.botId, botId), eq(coordinatorEvents.kind, 'user_message'),
+  )).limit(1)
+  return receipt
 }
 
 // Replays keep the first immutable provenance. A later session cannot upgrade

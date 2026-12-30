@@ -35,6 +35,7 @@ import { claimBenchmarkAssignment, skillAssignments } from '@/lib/self-improveme
 import { ImprovementError } from '@/lib/self-improvement/contract'
 import { claimCloudRun, claimLocalRun } from '@/lib/computer/claim'
 import { AgentProfileAdmissionError, refreshProfileQuota } from '@/lib/factory/profile-admission'
+import { hasClaimExecutionAccount } from '@/lib/factory/profile-native-session'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import { FactoryError } from '@/lib/factory/contract'
 import { subscriptionRuntime } from '@/lib/subscription-runtime'
@@ -88,7 +89,7 @@ async function acquireRunLease(ctx: AdmittedClaim) {
         portableTaskWorkspace = portableTaskWorkspaceReceiptSchema.parse(machine.receipt)
       }
     }
-    return true
+    return { definition: ctx.definition }
   }
   const afterClaim = async (tx: import('pg').PoolClient) => {
     await tx.query('UPDATE agent_runs SET "deviceTokenId"=$2,"machineAuthority"=$4 WHERE id=$1 AND "userId"=$3', [runId, caller.tokenId, caller.userId, policy.receivesRunCredentials])
@@ -316,6 +317,7 @@ async function verifyClaimFence(current: PreparedClaim['run'], tx: ClaimFenceTx,
   const { caller, deviceId, run, repo, taskWorkspaceId, taskRepository, threadScopeRunId, goal, claudeGoal,
     earlier, resumeSessionId, projectEnvironment, mcpAuthority, mcp, mcpToolFilters, taskInjection } = ctx
   const definition = current.agentDefinition
+  if (!hasClaimExecutionAccount(definition, ctx.definition)) return refuse('revoked')
   const currentClaudeGoal = isClaudeGoalControl(definition?.harness, definition?.followUpControl)
   if (!isDeepStrictEqual(definition?.codexGoal, goal) || currentClaudeGoal !== claudeGoal) return refuse('requeue')
   if ((goal || claudeGoal) && (current.retryOf || current.questionContinuation || current.kind !== run.kind

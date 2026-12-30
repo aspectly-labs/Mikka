@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, deviceClaimSchema, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
@@ -31,7 +31,8 @@ import type { TaskSecretInjection } from '../lib/secrets/runtime'
 import type { ExecutionIdentity } from '../lib/execution-identity'
 
 const workspaceId = '53100000-0000-4000-8000-000000000002'
-const claimRequestURL = 'http://127.0.0.1/mikka/v1/devices/device/runs/run/claim'
+const credits = { model: 'fixture/model' }
+const claimRequestURL = 'https://127.0.0.1/mikka/v1/devices/device/runs/run/claim'
 const preparedClaim = ['skill-preflight', 'policy', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
 const preparedLocalSubscription = ['skill-preflight', 'policy', 'model-admission', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
 const preparedCloudClaim = preparedLocalSubscription.filter(step => step !== 'publication')
@@ -84,7 +85,7 @@ function fixture() {
     endedRuns: [] as {ownerId:string;runId:string}[],
     issueAccessError: undefined as Error | undefined,
     credentialCapability: false,
-    modelCredentialCapability: false,
+    loopback: false,
     boundApiKey: false,
     goalCapability: false,
     goalResumeCapability: false,
@@ -132,7 +133,7 @@ function fixture() {
       calls: [] as { input: ProjectExecutionInput; frozen: ProjectExecutionSnapshot | undefined }[], active: false, operations: 0, releases: 0 },
   }
   Object.assign(probe.run, { agentDefinition: freezeWorkerDefinition({
-    harness: 'codex', instructions: 'Work on this task', prompt: probe.run.prompt, parent: null, executionId: null,
+    harness: 'codex', credits, instructions: 'Work on this task', prompt: probe.run.prompt, parent: null, executionId: null,
   }) })
   Object.assign(globalThis,{claimResponseProbe:probe})
   return probe
@@ -141,8 +142,8 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = preparedCl
   const diagnostics: unknown[][] = []
   const errors = mock.method(console, 'error', (...args: unknown[]) => { diagnostics.push(args) })
   const subscription = Boolean(probe.cloud?.subscription)
-  const url = probe.device.kind === 'cloud' || probe.boundApiKey ? claimRequestURL.replace('http:', 'https:')
-    : subscription ? new URL(new URL(claimRequestURL).pathname, resolveAppOrigin(process.env) || claimRequestURL).href
+  const url = probe.loopback ? claimRequestURL.replace('https:', 'http:')
+    : subscription && probe.device.kind === 'local' ? new URL(new URL(claimRequestURL).pathname, resolveAppOrigin(process.env) || claimRequestURL).href
     : claimRequestURL
   const headers = {
     [REPO_ORIGIN_HEADER]: '1',
@@ -155,7 +156,7 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = preparedCl
     ...(probe.strictRecovery && { [RECOVERY_WORKTREE_HEADER]: '1' }),
     ...(probe.policyCapability && { [POLICY_SNAPSHOT_HEADER]: probe.policyCapability }),
     ...((probe.credentialCapability || (subscription && !probe.withoutSubscriptionCredentialCapability)) && { [RUN_CREDENTIALS_HEADER]: '1' }),
-    ...(probe.modelCredentialCapability && { [MODEL_CREDENTIAL_HEADER]: '1' }),
+    [MODEL_CREDENTIAL_HEADER]: '1',
     ...(probe.subscriptionGatewayCapability && { [SUBSCRIPTION_GATEWAY_HEADER]: '1' }),
     ...(probe.portableWorkspaceCapability && { [PORTABLE_TASK_WORKSPACE_HEADER]: '1' }),
     ...(probe.environmentCapability && { [PROJECT_ENVIRONMENT_HEADER]: probe.environmentCapability }),
@@ -205,7 +206,7 @@ function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' |
   }
   const subscription = runtime === 'cloud'
     ? { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' } : undefined
-  const definition = { harness: 'claude_code' as const, projectExecution: snapshot, subscription }
+  const definition = { harness: 'claude_code' as const, projectExecution: snapshot, subscription, credits: subscription ? undefined : credits }
   if (subscription) bindCloud(probe, subscription)
   else probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true }]
   Object.assign(probe.run, { baseBranch: snapshot.baseBranch, agentDefinition: definition })
@@ -233,6 +234,58 @@ test('claims without a saved worker never discover a current login or issue cred
     }
   }
 })
+
+for (const harness of ['codex', 'claude_code'] as const) {
+  test(`a bound ${harness} worker receives its matching gateway for credits and API keys`, async () => {
+    for (const kind of ['credits', 'api_key']) {
+      const probe = fixture()
+      probe.device.harnesses = [{ harness, installed: true, toolApproval: true }]
+      const source = kind === 'credits' ? { credits } : { apiKey: boundKey(probe) }
+      Object.assign(probe.run, { agentDefinition: freezeWorkerDefinition({
+        ...source, harness, instructions: '', prompt: probe.run.prompt, parent: null, executionId: null,
+      }) })
+      const response = await claim(probe)
+      assert.equal(response.status, 200)
+      const body = deviceClaimSchema.parse(await response.json())
+      assert.equal(body.modelCredential?.kind, 'provider')
+      assert.equal(body.modelCredential.protocol, harness === 'codex' ? 'openai' : 'anthropic')
+      assert.equal(body.model, kind === 'credits' ? credits.model : 'fixture-model')
+      assert.deepEqual(probe.localBindingLookups, [])
+    }
+  })
+
+  test(`a ${harness} account change during preparation withholds the prepared credential`, async () => {
+    for (const changed of [{}, { credits: { model: 'fixture/replacement' } }]) {
+      const probe = fixture()
+      probe.device.harnesses = [{ harness, installed: true, toolApproval: true }]
+      const definition = { harness, model: credits.model, executionIdentity: localExecutionIdentity(workspaceId) }
+      Object.assign(probe.run, { agentDefinition: { ...definition, credits } })
+      probe.beforeToken = async () => { Object.assign(probe.run, { agentDefinition: { ...definition, ...changed } }) }
+      const response = await claim(probe)
+      assert.equal(response.status, 409)
+      assert.doesNotMatch(await response.text(), /modelCredential|mkg_|private claim instructions/)
+      assert.equal(probe.run.status, 'failed')
+    }
+  })
+
+  test(`a Blueprint cannot authorize an unbound ${harness} account`, async () => {
+    for (const source of [{}, { executionIdentity: localExecutionIdentity(workspaceId) },
+      { apiKey: { keyId: ' ', model: 'fixture-model' } }, { apiKey: { keyId: randomUUID(), model: 'fixture-model' }, credits: { model: 'fixture/model' } }]) {
+      const probe = fixture()
+      probe.device.harnesses = [{ harness, installed: true, toolApproval: true }]
+      Object.assign(probe.run, { agentDefinition: { harness, model: 'fixture-model', ...source } })
+      const response = await claim(probe, [])
+      assert.equal(response.status, 409)
+      assert.equal((await response.json()).code, 'executionAccountUnavailable')
+      assert.deepEqual(probe.blueprintChecks, ['preflight'])
+      assert.deepEqual(probe.localBindingLookups, [])
+      assert.deepEqual(probe.subscriptionGatewayGrants, [])
+      assert.equal(probe.run.leaseExpiresAt, null)
+      assert.equal(probe.run.status, 'failed')
+      assert.equal(probe.run.stopReason, 'blocked')
+    }
+  })
+}
 
 test('a device without an open session claims nothing and is told to open it, before any preparation', async () => {
   for (const session of [{ sessionOpenedAt: null, sessionClosedAt: null }, { sessionOpenedAt: new Date(Date.now() - 60_000), sessionClosedAt: new Date() }]) {
@@ -289,7 +342,7 @@ test('a claim hands the Codex Goal only to a capable daemon and only on its admi
   }
   const admitted = fixture()
   admitted.goalCapability = true
-  Object.assign(admitted.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  Object.assign(admitted.run, { agentDefinition: { harness: 'codex', credits, codexGoal: goal } })
   const response = await claim(admitted)
   assert.equal(response.status, 200)
   const assignment = await response.json()
@@ -298,7 +351,7 @@ test('a claim hands the Codex Goal only to a capable daemon and only on its admi
   assert.equal(runAssignmentSchema.safeParse({ ...assignment, harness: 'claude_code' }).success, false)
 
   const older = fixture()
-  Object.assign(older.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  Object.assign(older.run, { agentDefinition: { harness: 'codex', credits, codexGoal: goal } })
   const before = claimHistory(older)
   const upgrade = await claim(older, [], false)
   assert.equal(upgrade.status, 409)
@@ -314,7 +367,6 @@ test('a claim hands the Codex Goal only to a capable daemon and only on its admi
 })
 
 function boundKey(probe: ReturnType<typeof fixture>) {
-  probe.modelCredentialCapability = true
   probe.boundApiKey = true
   return { keyId: '53100000-0000-4000-8000-000000000004', model: 'fixture-model' }
 }
@@ -575,7 +627,7 @@ test('task access database errors are not misclassified as a permission denial',
 
 test('a daemon without tool filters gets an upgrade notice before leasing an MCP-enabled run', async () => {
   const probe = fixture()
-  Object.assign(probe.run, { agentDefinition: { harness: 'codex', customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
   probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: ['write_docs'] }]
   const response = await claim(probe, ['skill-preflight', 'policy', 'secrets', 'daemon-upgrade'])
   assert.equal(response.status, 409)
@@ -586,7 +638,7 @@ test('a daemon without tool filters gets an upgrade notice before leasing an MCP
 
 test('a preview daemon advertising MCP version 2 receives its filtered connection', async () => {
   const probe = fixture()
-  Object.assign(probe.run, { agentDefinition: { harness: 'codex', customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
   probe.taskMcpVersion = '2'
   probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: ['write_docs'] }]
   const response = await claim(probe)
@@ -596,7 +648,7 @@ test('a preview daemon advertising MCP version 2 receives its filtered connectio
 
 test('an unavailable MCP assignment records the MCP diagnostic without taking a lease', async () => {
   const probe = fixture()
-  Object.assign(probe.run, { agentDefinition: { harness: 'codex', customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
   probe.taskMcpToolFilter = true
   probe.nativeMcpServers = []
   probe.mcpAssignmentError = Object.assign(new Error('mcpUnavailable'), { status: 403 })
@@ -611,7 +663,7 @@ test('an unavailable MCP assignment records the MCP diagnostic without taking a 
 test('the current daemon receives filtered MCP, unless the grant is revoked before response', async () => {
   for (const revoke of [false, true]) {
     const probe = fixture()
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, customMcp: { servers: [{ id: 'fixture-mcp' }] } } })
     probe.taskMcpToolFilter = true
     probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: ['write_docs'] }]
     probe.beforeToken = async () => { probe.mcpRevoked = revoke }
@@ -634,7 +686,7 @@ test('a frozen MCP execution identity refuses revoked authority before the final
     const server = { id: 'fixture-mcp', ownerId: 'member', revision: 7, grantId: null }
     const executionIdentity = localExecutionIdentity(workspaceId)
     executionIdentity.resourceBindings.push({ kind: 'mcp', id: server.id, ownerId: server.ownerId, access: 'owner', revision: '7', workspaceId })
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity, customMcp: { workspaceId, servers: [server] } } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity, customMcp: { workspaceId, servers: [server] } } })
     probe.taskMcpToolFilter = true
     probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: [] }]
     probe.beforeToken = async () => { probe.mcpRevoked = revoke }
@@ -655,7 +707,7 @@ test('a final MCP database failure ends the preparing claim with the native assi
     const server = { id: 'fixture-mcp', ownerId: 'member', revision: 7, grantId: null }
     const executionIdentity = localExecutionIdentity(workspaceId)
     executionIdentity.resourceBindings.push({ kind: 'mcp', id: server.id, ownerId: server.ownerId, access: 'owner', revision: '7', workspaceId })
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity, customMcp: { workspaceId, servers: [server] } } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity, customMcp: { workspaceId, servers: [server] } } })
     probe.taskMcpToolFilter = true
     probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: [] }]
     probe.mcpErrors[stage].push(
@@ -683,7 +735,7 @@ test('a tool switched during the claim is delivered as the fence read it, on the
     const server = { id: 'fixture-mcp', ownerId: 'member', revision: 7, grantId: null }
     const executionIdentity = localExecutionIdentity(workspaceId)
     executionIdentity.resourceBindings.push({ kind: 'mcp', id: server.id, ownerId: server.ownerId, access: 'owner', revision: '7', workspaceId })
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity, customMcp: { workspaceId, servers: [server] } } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity, customMcp: { workspaceId, servers: [server] } } })
     probe.taskMcpToolFilter = true
     probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {}, disabledTools: [...exported] }]
     ;(probe as typeof probe & { lockedSwitches?: Record<string, string[]> }).lockedSwitches = { [server.id]: [...locked] }
@@ -706,7 +758,7 @@ test('a tool disabled during the claim for a daemon that cannot filter tools end
   const server = { id: 'fixture-mcp', ownerId: 'member', revision: 7, grantId: null }
   const executionIdentity = localExecutionIdentity(workspaceId)
   executionIdentity.resourceBindings.push({ kind: 'mcp', id: server.id, ownerId: server.ownerId, access: 'owner', revision: '7', workspaceId })
-  Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity, customMcp: { workspaceId, servers: [server] } } })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity, customMcp: { workspaceId, servers: [server] } } })
   probe.nativeMcpServers = [{ name: 'mcp_fixturemcp', transport: 'http', url: 'https://mcp.example.invalid', headers: {} }]
   ;(probe as typeof probe & { lockedSwitches?: Record<string, string[]> }).lockedSwitches = { [server.id]: ['delete_docs'] }
   const response = await claim(probe)
@@ -730,8 +782,10 @@ test('historical question retries stop before publication, leases or worker cred
   for(const field of ['prompt','mcp','skills','skillReceipt'])assert.equal(Object.hasOwn(body,field),false)
 })
 
-test('native claims check both stored Bot and task workspace model limits before leases or credentials',async()=>{
+test('unmanaged claims check both stored Bot and task workspace model limits before leases or credentials',async()=>{
   const probe=fixture()
+  probe.device.harnesses = [{ harness: 'cursor', installed: true, toolApproval: false }]
+  Object.assign(probe.run, { agentDefinition: { harness: 'cursor' } })
   probe.cliPolicy.workspaceIds=['bot-workspace','task-workspace']
   Object.assign(probe,{modelAdmissionDeniedWorkspace:'task-workspace'})
   const response=await claim(probe,['skill-preflight','policy','model-admission','model-admission'])
@@ -750,7 +804,6 @@ test('native claims check both stored Bot and task workspace model limits before
 for (const source of ['apiKey', 'credits'] as const) test(`a frozen ${source} claim checks its LiteLLM route in every affected workspace before leasing`, async t => {
   claimEnvironment(t, { MIKKA_LITELLM_URL: 'https://models.example.test/v1', MIKKA_LITELLM_MASTER_KEY: 'synthetic-claim-only' })
   const probe = fixture()
-  probe.modelCredentialCapability = true
   probe.cliPolicy.workspaceIds = ['bot-workspace', 'task-workspace']
   Object.assign(probe, { modelAdmissionDeniedWorkspace: 'task-workspace' })
   Object.assign(probe.run, { agentDefinition: { harness: 'codex', model: 'stale-model',
@@ -778,7 +831,7 @@ test('ordinary retries retain the normal claim path after question lineage valid
 test('a local HTTP gateway claim tells an older daemon to upgrade before leasing the run', async () => {
   const probe = fixture(), savedOrigin = process.env.BETTER_AUTH_URL
   Object.assign(probe.run, { agentDefinition: { harness: 'codex', apiKey: { keyId: '53100000-0000-4000-8000-000000000004', model: 'key-model' } } })
-  probe.modelCredentialCapability = true
+  probe.loopback = true
   try {
     process.env.BETTER_AUTH_URL = 'http://127.0.0.1'
     const response = await claim(probe, ['skill-preflight'])
@@ -798,7 +851,7 @@ test('every github.com run of a connected owner gets the owner credential endpoi
     Object.assign(probe.publication, { pushBranch: 'team/changes/mik-42', defaultDraft: variant === 'draft' })
     probe.publication.policy.permissions.git_push = 'allow'
     if (variant === 'plan') { probe.run.kind = 'plan'; probe.assignment = assignment(true) }
-    if (variant === 'readOnly') Object.assign(probe.run, { agentDefinition: { harness: 'codex', readOnly: true } })
+    if (variant === 'readOnly') Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, readOnly: true } })
     Object.assign(probe.cliPolicy.policy.permissions, { git_push: 'deny', network: 'deny', install_dependency: 'deny' })
     probe.cliPolicy.policy.networkAllow = ['cli-policy.invalid']
     const response = await claim(probe, variant === 'readOnly' ? ['skill-preflight','policy','secrets','claim','skill-claim','benchmark-claim','token','settings'] : undefined)
@@ -865,7 +918,7 @@ test('a read-only local claim delivers the connected GitHub credential without a
   for (const connected of [false, true]) {
     const probe = fixture()
     probe.credentialCapability = true
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', readOnly: true } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, readOnly: true } })
     if (!connected) Object.assign(probe, { githubAccountId: null })
     const response = await claim(probe, preparedClaim.filter(step => step !== 'publication'))
     assert.equal(response.status, 200)
@@ -1325,7 +1378,7 @@ test('capable workers receive the signed final composed policy, not the earlier 
     const probe=fixture();probe.policyCapability='1';probe.cliPolicy.policySnapshotRequired=true
     probe.publication.policy.permissions.git_push='deny'
     const response=await claim(probe),body=await response.json();assert.equal(response.status,200)
-    const context=policyDistributionContext('http://127.0.0.1/mikka','member','device','run',probe.cliPolicy)
+    const context=policyDistributionContext('https://127.0.0.1/mikka','member','device','run',probe.cliPolicy)
     const verified=verifyPolicySnapshot(body.policySnapshot,context,{runId:'run',deviceId:'device',revision:body.policyRevision,policy:body.policy})
     assert.equal(verified.payload.policy.permissions.git_push,'deny')
     assert.equal(probe.cliPolicy.policy.permissions.git_push,'allow','the CLI layer is unchanged by the claim')
@@ -1459,9 +1512,9 @@ test('the actual claim response carries an opaque sealed task grant bound to the
   for (const form of [canary, Buffer.from(canary).toString('base64')]) assert.equal(wire.includes(form), false)
   assert.deepEqual(body.taskEnv, { TASK_REGION: 'fixture' })
   assert.equal(body.taskSecretNames, undefined)
-  assert.equal(body.modelCredential, undefined)
+  assert.equal(body.modelCredential.kind, 'provider')
   assert.equal(body.subscriptionLease, undefined)
-  assert.equal(body.taskSecrets.endpoint, 'http://127.0.0.1/v1/task-secrets/run')
+  assert.equal(body.taskSecrets.endpoint, 'https://127.0.0.1/v1/task-secrets/run')
   assert.deepEqual(body.taskSecrets.unavailable, [])
   assert.equal(body.taskSecrets.grants.length, 1)
   const grant = body.taskSecrets.grants[0]
@@ -1576,9 +1629,9 @@ test('a changed valid frozen workspace identity cannot release a grant prepared 
   claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   for (const changed of [false, true]) {
     const { probe, canary } = protectedFixture()
-    Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(workspaceId) } })
+    Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity(workspaceId) } })
     probe.beforeToken = async () => {
-      if (changed) Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity('53100000-0000-4000-8000-000000000099') } })
+      if (changed) Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity('53100000-0000-4000-8000-000000000099') } })
     }
     const response = await claim(probe, [...preparedClaim, ...(changed ? [] : ['secret-snapshot'])])
     assert.equal(response.status, changed ? 409 : 200)
@@ -1741,7 +1794,7 @@ test('persisted Task and Run ownership reject missing or conflicting scope befor
     if (mismatch === 'missing-run-workspace') Object.assign(probe.run, { workspaceId: null })
     if (mismatch === 'foreign-task-workspace') probe.issue.workspaceId = '53100000-0000-4000-8000-000000000003'
     if (mismatch === 'frozen-null' || mismatch === 'frozen-workspace') Object.assign(probe.run, {
-      agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(mismatch === 'frozen-null' ? null : 'other-workspace') },
+      agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity(mismatch === 'frozen-null' ? null : 'other-workspace') },
     })
     if (mismatch === 'claim-workspace') Object.assign(probe, { caller: { userId: 'member', scopeWorkspaceId: 'other-workspace' } })
     const response = await claim(probe, [], mismatch !== 'missing-run-workspace')
@@ -1761,10 +1814,10 @@ for (const changed of ['frozen identity', 'thread binding'] as const) test(`chan
   claimEnvironment(t, { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { probe, canary } = protectedFixture()
   probe.credentialCapability = true
-  Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(workspaceId) } })
+  Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits, executionIdentity: localExecutionIdentity(workspaceId) } })
   probe.beforeToken = async () => {
     if (changed === 'thread binding') probe.run.threadId = 'other-thread'
-    else Object.assign(probe.run, { agentDefinition: { harness: 'codex' } })
+    else Object.assign(probe.run, { agentDefinition: { harness: 'codex', credits } })
   }
   const response = await claim(probe, preparedClaim)
   assert.equal(response.status, 409)

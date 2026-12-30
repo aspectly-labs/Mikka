@@ -7,6 +7,7 @@ import { agentRuns } from '../db/schema'
 import { AgentProfileError, assertFrozenModelTarget, assertProfileSelection, type AgentProfileDispatchResult } from '../factory/agent-profile'
 import type { Delegation } from '../factory/foreman-decision'
 import { registerFactoryProfile } from '../factory/transaction'
+import { candidateProducer } from '../tenant-data/foreman-work'
 import { pgStatement } from '../tenant-data/pg-statement'
 import { resolveContinuationRunModel } from '../thread-continue-runs'
 import { readTaskThreadRun } from '../thread-dispatch'
@@ -19,18 +20,19 @@ type Continuation = Pick<StandaloneAdmission, 'userId' | 'workspaceId' | 'botId'
   workerModel?: ThreadModelChoice
 }
 
-/** Only an owner's completed execution can change its own next offer. Pin
- * both the handoff and the previous worker to this request, before binding
- * any account. A planner, repair or fresh stage uses ordinary Worker routing. */
+/** A repair resumes the producer even if the last visible turn was a review.
+ * A different account needs the pending owner choice for this candidate. */
 export async function repositoryWorkerChoice(client: PoolClient, input: Continuation, issueId: string, decision: Delegation) {
-  const { userId, workspaceId, botId, threadId, machine, previousRunId, foremanAttemptId, workerModel } = input
+  const { userId, workspaceId, botId, threadId, machine, foremanAttemptId, workerModel } = input
   const prior = decision.continuation
-  if (!previousRunId || decision.stage !== 'execute' ||
-    !prior || prior.runId !== previousRunId || prior.issueId !== issueId || prior.stage !== 'execute' ||
-    prior.currentStage !== 'execute' || prior.currentAttemptId !== prior.attemptId) {
+  if (!prior || decision.stage !== 'execute') {
     if (workerModel) throw new ActionFailureError('threadCannotContinue')
     return
   }
+  const direct = prior.currentStage === 'execute' && prior.currentAttemptId === prior.attemptId
+  const previousRunId = prior.stage === 'review' ? prior.producerRunId : prior.runId
+  if (!previousRunId || prior.stage === 'spec' || prior.issueId !== issueId)
+    throw new ActionFailureError('threadCannotContinue')
 
   // existingIssue holds the task and run locks. Accept the exact pending
   // owner choice, including absence, only after Eve committed to execution.
@@ -39,9 +41,15 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
     FROM factory_thread_turns f JOIN factory_attempts h ON h.id=f.attempt_id AND h.status='passed'
       AND h.output->>'foremanOutcome'='execution' AND h.output->'delegation'=${JSON.stringify(decision)}::jsonb
     JOIN factory_tasks t ON t.id=${prior.taskId} AND t."userId"=f.owner_id AND t."workspaceId"=f.workspace_id
-      AND t."botId"=f.bot_id AND t."issueId"=${issueId} AND t.stage='execute' AND t.status=${prior.status}
-    JOIN factory_attempts a ON a."taskId"=t.id AND a.id=t."attemptId" AND a.id=${prior.attemptId}
-      AND a."runId"=${previousRunId} AND a.stage='execute'
+      AND t."botId"=f.bot_id AND t."issueId"=${issueId} AND t.stage=${prior.currentStage} AND t.status=${prior.status}
+      AND t."attemptId"=${prior.currentAttemptId} AND t.revision=${prior.revision}
+      AND t."candidateId" IS NOT DISTINCT FROM ${prior.candidateId}::uuid
+    JOIN factory_attempts a ON a."taskId"=t.id AND a.id=${prior.attemptId}
+      AND a."runId"=${prior.runId} AND a.stage=${prior.stage}
+    JOIN factory_attempts executor ON executor."taskId"=t.id AND executor.stage='execute'
+      AND executor."runId"=${previousRunId}
+      AND executor.output->>'requestEpoch'=t."sourceEventId"::text
+      AND ${direct ? sql`executor.id=a.id` : sql`executor."runId" IN (${candidateProducer(threadId,prior.runId)})`}
     WHERE f.attempt_id=${foremanAttemptId} AND f.thread_id=${threadId} AND f.owner_id=${userId}
       AND f.workspace_id=${workspaceId} AND f.bot_id=${botId} AND f.outcome IS NULL
       AND f.settings->'workerModel' IS NOT DISTINCT FROM ${workerModel ? JSON.stringify(workerModel) : null}::jsonb`))
@@ -77,7 +85,7 @@ export async function repositoryWorkerChoice(client: PoolClient, input: Continua
     ? { kind: 'device' as const, model, entry, deviceId: machine.deviceId, agentId: run.agentId, subscriptionBindingId }
     : { kind: 'cloud' as const, model, entry, harness: entry.harness, apiKey: entry.source.kind === 'api_key' }
   const dispatch: AgentProfileDispatchResult = { target, selectionMode: modelDispatch.mode, agentProfile }
-  return { dispatch, modelDispatch, agentId: run.agentId, readOnly: previous.readOnly, subscriptionBindingId,
+  return { previousRunId, dispatch, modelDispatch, agentId: run.agentId, readOnly: previous.readOnly, subscriptionBindingId,
     threadSubmission: workerModel && {
       mode: 'continuation', requestedRunId: previousRunId, requestId: receipt.requestId,
       modelKey: threadModelKey(workerModel), modelEffort: workerModel.effort, modelActor: 'human',

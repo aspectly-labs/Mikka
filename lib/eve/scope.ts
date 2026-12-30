@@ -18,7 +18,8 @@ export function evePlanIssuer(sourceEventId: string) {
 
 /** Queued deliveries may share one Eve turn only when they selected the
  * same account and model. Keep the route id out of delivery metadata. */
-export function eveModelIssuer(expectedModelId?: string) {
+export function eveModelIssuer(expectedModelId?: string | null) {
+  if (expectedModelId === null) return 'urn:mikka:bot:no-model'
   return expectedModelId ? 'urn:mikka:bot:model:' + createHash('sha256').update(expectedModelId).digest('base64url') : undefined
 }
 
@@ -27,7 +28,7 @@ export function scopeAuth(scope: EveScope): AuthResult {
     attributes: { botId: scope.botId, workspaceId: scope.workspaceId, surface: scope.surface } }
 }
 
-export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = false, expectedModelId?: string): AuthResult {
+export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = false, expectedModelId?: string | null): AuthResult {
   const auth = scopeAuth(scope)
   const issuer = planMode ? evePlanIssuer(sourceEventId) : eveModelIssuer(expectedModelId)
   return {

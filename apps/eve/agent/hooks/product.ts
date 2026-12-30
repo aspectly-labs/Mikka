@@ -88,7 +88,7 @@ export default defineHook({events:{
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
       ? (await pool.query<{source_event_id:string}>('SELECT source_event_id FROM eve_turn_sources WHERE session_id=$1 AND turn_id=$2',[ctx.session.parent.sessionId,ctx.session.parent.turn.id])).rows[0]?.source_event_id : undefined
-    let expectedModelId: string | undefined
+    let expectedModelId: string | null | undefined
     let planMode = false
     if (originalSource) {
       await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
@@ -98,6 +98,13 @@ export default defineHook({events:{
       planMode = bound.planMode
       const expected = bound.source?.payload.expectedModelId
       if (typeof expected === 'string') expectedModelId = expected
+      else if (expected === null || goal) expectedModelId = null
+    } else if (scope.surface === 'web' && (goal || ctx.session.parent)) {
+      const { eveGoalModelId } = await import('../../../../lib/eve/goal-store')
+      const parent = ctx.session.parent
+      expectedModelId = await eveGoalModelId(scope, parent
+        ? { sessionId: parent.sessionId, turnId: parent.turn.id }
+        : { sessionId: ctx.session.id, turnId: event.data.turnId })
     }
     const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource)
       : typeof source === 'string' ? eveModelIssuer(expectedModelId) : undefined
@@ -194,7 +201,7 @@ export default defineHook({events:{
     const factory = eveFactorySessionAuth(ctx.session.auth.current)
     const messages = ctx.session.parent ? undefined
       : factory ? eveFactoryProjectTurn(ctx.view, ctx.session.id, event.data.turnId)
-      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText)
+      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText,webChat ? turnModel.get()?.model : undefined)
     await productRpc(scope,{
       operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),

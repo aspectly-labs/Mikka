@@ -8,6 +8,7 @@ import { botChatLockSql, projectEventMessage } from '../eve/submission'
 import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import type { Delegation } from '../factory/foreman-decision'
 import { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
+import { historyModelLabel } from '../history-model'
 import { botChatChanged } from '../live/chats'
 import { coordinatorSessionChanged } from '../live/coordinator-session'
 import { credentialMasker, maskDeep } from '../secrets/mask'
@@ -70,12 +71,14 @@ export async function admitChildThread(client:PoolClient,scope:ThreadForemanInpu
 }
 
 export async function projectHomeResult(client:PoolClient, input:ThreadForemanInput,
-  result: ThreadForemanResult, runId?:string, failure?:string) {
+  result: ThreadForemanResult, model:string|null, runId?:string, failure?:string) {
   await lockChat(client,input)
   if(result.kind==='failed'){
     await client.query(...markHomeFailure(input, failure ?? 'coordinatorUnavailable'))
   } else {
+    const mikkaModel = result.kind === 'answer' || result.kind === 'question' ? historyModelLabel(model) : undefined
     const reply = maskDeep({role:'assistant',content:result.kind==='execution' ? '' : result.text,
+      ...(mikkaModel ? { mikkaModel } : {}),
       ...(result.kind==='cancelled'?{mikkaStopped:true}:{}),...(runId?{mikkaFactoryRunId:runId}:{})},credentialMasker)
     await client.query(...appendHomeReply(input, randomUUID(), reply))
   }

@@ -18,7 +18,7 @@ export interface EventSource {
   payload: Record<string, unknown>
 }
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null }
-export type SourcedMessage = ModelMessage & { mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
+export type SourcedMessage = ModelMessage & { mikkaModel?: string; mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
 const asTime = (value: Date | string | null | undefined) => value instanceof Date ? value.toISOString() : value ?? null
 
 /** Called with the stored server event, never with JSON decoded from its body. */
@@ -44,7 +44,7 @@ export function sourcedEventMessage(event: EventSource, projection: string): Sou
   } }
 }
 export function modelMessage(message: ModelMessage): ModelMessage {
-  const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, ...plain } = message as SourcedMessage
+  const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, mikkaModel: _model, ...plain } = message as SourcedMessage
   if (mikkaUserEvent) {
     if (!mikkaUserEvent.taskDestination && !mikkaUserEvent.profileId && !mikkaUserEvent.taskTitle && !mikkaUserEvent.taskAgent) return plain
     const selection = [mikkaUserEvent.taskDestination ? taskDestinationPrompt(mikkaUserEvent.taskDestination) : '', mikkaUserEvent.profileId ? `The person explicitly selected Factory Agent Profile ${mikkaUserEvent.profileId}. Pass this exact profileId to task dispatch; do not replace it with another one.` : '', mikkaUserEvent.taskAgent ? `The person picked the Agent ${mikkaUserEvent.taskAgent}. Pass model.harness ${mikkaUserEvent.taskAgent} to task dispatch; the host runs the task on it even if you pass another.` : '', mikkaUserEvent.taskTitle ? `The request specifies this task title: ${JSON.stringify(mikkaUserEvent.taskTitle)}. Use this exact title if the task needs to be created.` : ''].filter(Boolean).join('\n')

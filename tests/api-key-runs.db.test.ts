@@ -974,14 +974,15 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [p.issueId])).rowCount, 1)
   })
 
-  await t.test('explicit repository threads use the selected Factory on a device and in the cloud', async t => {
+  for (const switchKey of [false, true]) await t.test('explicit repository threads use the selected Factory and '+
+    (switchKey ? 'start fresh on an owner-selected repair account' : 'retain the producer across independent review'), async t => {
     const { startFactoryThread } = await import('../lib/threads/foreman-intake')
     const { readForemanTurn, bindForemanSession, finishForemanTurn } = await import('../lib/threads/foreman-runtime')
     const { apiKeyOptionId } = await import('../lib/bot-model-menu-view')
     const driver = mock.module('../lib/eve/foreman/driver', { namedExports: { driveThreadForeman: async () => {} } })
     t.after(() => driver.restore())
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
-    const p = await person('repository-thread')
+    const p = await person('repository-thread-' + switchKey)
     const key = await keys.addApiKey(pool, p.id, { provider: 'anthropic', apiKey: `sk-ant-${randomBytes(16).toString('hex')}` }, {
       env: process.env, fetch: models(['key-model-a', { id: 'key-model-b', capabilities: { effort: { supported: true, high: { supported: true } } } }]),
     })
@@ -1018,7 +1019,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       const receipt = await submit({ ...overrides, requestId: randomUUID() })
       assert.deepEqual(await dispatch(receipt.threadId), { outcome: 'failed', failure_code: code })
     }
-    const rows = async () => (await pool.query(`SELECT r.id,r.thread_id,r."issueId",r."botId",r."deviceId",r."agentId",r."agentDefinition" AS worker,
+    const rows = async () => (await pool.query(`SELECT r.id,r.thread_id,r."issueId",r."botId",r."deviceId",r."agentId",r."agentDefinition" AS worker,r."continuesRunId",
       r.kind,substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") AS opening,
       r.origin,t.route,t.stage,t.status,e.payload,e.tier,e."deliveredAt",i.title,i.content,p."remoteKey",m.state AS machine
       FROM agent_runs r JOIN issues i ON i.id=r."issueId"
@@ -1115,7 +1116,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(offer?.source, { kind: 'api_key', keyId: key.id })
     const selection = { model: offer!.model, source: offer!.source, effort: 'high' as const }
     const { replyFactoryThread } = await import('../lib/threads/foreman-intake')
-    const followRepo = async (source: typeof cloud, text: string, kind: 'answer' | 'execution', workerModel?: typeof selection) => {
+    const followRepo = async (source: typeof cloud, text: string, kind: 'answer' | 'execution', workerModel?: import('../lib/thread-model-choice').ThreadModelChoice) => {
       const threadId = source.thread_id
       const active = async () => (await pool.query(`SELECT attempt_id,outcome,failure_code,worker_run_id FROM factory_thread_turns
         WHERE thread_id=$1 AND owner_id=$2 ORDER BY created_at DESC,attempt_id DESC LIMIT 1`,[threadId,p.id])).rows[0]
@@ -1163,6 +1164,80 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual([resumedRun.thread_id,resumedRun.issueId,resumedRun.deviceId], [threadId,run.issueId,p.deviceId])
     assert.equal(resumedRun.payload.previousRunId,run.id)
     assert.equal(resumedRun.payload.text,'Add a regression test.')
+
+    // Model choices for a repair belong to the producer. The reviewer has
+    // its own account and its report stays read-only, even if it spoke last.
+    const { addFactoryVisualEvidence, addFactoryPublicationEvidence } = await import('./helpers/factory-visual-evidence')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { DEFAULT_WORKER_ROUTING } = await import('../lib/factory/worker-contract')
+    const { saveWorkerRoute, stageWorkerId } = await import('../lib/factory/worker-route')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const model = resumedRun.worker.model
+    const alternate = await addKey(p.id,'anthropic','sk-ant-'+randomBytes(16).toString('hex'),[model])
+    const source = { kind:'api_key' as const, keyId:alternate.id }
+    await writeTransaction(pool, tx => saveWorkerRoute(tx, owner, stageWorkerId('review')!, {
+      ...DEFAULT_WORKER_ROUTING, harness:'claude_code', model, source,
+    }))
+    const { store, reconcile } = factoryRuntimeForBot(p.botId)
+    const { getThreadModelMenu } = await import('../app/actions/agents')
+    const { threadActionSession } = await import('./support/thread-action-request')
+    const session = await threadActionSession(p.id,p.workspaceId)
+    const menuFor = (expectedLatestRunId:string) => session.run(() => getThreadModelMenu({threadId,expectedLatestRunId}))
+    const resumedClaim = await claim(p.deviceId, resumed, p.token)
+    assert.equal(resumedClaim.status, 200)
+    const grant = (await resumedClaim.json()).blueprint
+    const sessionId = randomUUID()
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=coalesce("startedAt",now()),"finishedAt"=now(),
+      "leaseExpiresAt"=NULL,"sessionId"=$2,"worktreePath"='/synthetic/repair',"stopReason"='submitted',report=$3 WHERE id=$1`,
+      [resumed, sessionId, { sourceCommit:'1'.repeat(40),publish:{commit:'2'.repeat(40),pushed:true},
+        verify:{status:'passed'},summary:'Check these changes.',runtime:{observedModel:model} }])
+    await addFactoryVisualEvidence(pool, resumed)
+    await reconcile.run(p.id, resumed)
+    const { task: reviewing, attempts } = await store.read(p.id, grant.taskId)
+    assert.deepEqual([reviewing.stage, reviewing.status], ['review', 'running'], reviewing.reason)
+    const checker = attempts.find(attempt => attempt.id === reviewing.attemptId)!
+    assert.equal(checker.candidateId, reviewing.candidateId)
+    const review = (await rows()).find(item => item.id === checker.runId)
+    assert.deepEqual([review.thread_id, review.kind, review.worker.apiKey.keyId], [threadId, 'acceptance', alternate.id])
+    const reviewClaim = await claim(p.deviceId, review.id, p.token)
+    assert.equal(reviewClaim.status, 200)
+    const reviewAssignment = await reviewClaim.json()
+    assert.equal(await recorded(review.id), alternate.id)
+    assert.equal(reviewAssignment.factoryCheck.stage, 'review')
+    assert.equal(reviewAssignment.resumeSessionId, undefined)
+    await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [review.id, randomUUID()])
+    const publication = await addFactoryPublicationEvidence(pool, grant.taskId)
+    assert.ok(publication)
+    await persistRunCompletion(p.id, review.id, {
+      stopReason:'submitted', report:{...emptyRunReport('Reviewed candidate.'),
+        check:{sha:reviewAssignment.baseBranch,readOnly:true},reviewVerdict:'passed',
+        criteria:[{text:'Rounding',passed:true,evidence:'Inspected the candidate.'}]},
+    }, p.deviceId)
+    await reconcile.run(p.id, review.id)
+    const { task: pending } = await store.read(p.id, grant.taskId)
+    assert.deepEqual([pending.stage,pending.status,pending.candidateId], ['approval','pending',reviewing.candidateId],pending.reason)
+    assert.equal(await menuFor(resumed), null)
+    const menu = await menuFor(review.id)
+    assert.deepEqual(menu?.current.source,{kind:'api_key',keyId:key.id})
+    assert.ok(menu?.options.some(option=>option.source.kind==='api_key' && option.source.keyId===alternate.id))
+    const { changeOrder } = await import('../lib/model-order')
+    await changeOrder(pool,owner,{kind:'add',at:0,entries:[{harness:'claude_code',model,source}]})
+    const repairId = await followRepo(review,'Address the rounding edge case.', 'execution',
+      switchKey ? {model,source} : undefined)
+    const repair = (await rows()).find(item => item.id === repairId)
+    const expected = switchKey ? alternate.id : key.id
+    assert.deepEqual([repair.thread_id,repair.stage,repair.worker.apiKey.keyId],[threadId,'execute',expected])
+    assert.equal(repair.worker.model,model)
+    assert.equal(repair.payload.previousRunId,resumed)
+    assert.equal(repair.continuesRunId,resumed)
+    if (switchKey) assert.equal(repair.worker.profileOriginRunId,undefined)
+    const repairClaim = await claim(p.deviceId,repair.id,p.token)
+    assert.equal(repairClaim.status,200)
+    const repairAssignment = await repairClaim.json()
+    assert.equal(repairAssignment.resumeSessionId,switchKey ? undefined : sessionId)
+    assert.equal(await recorded(repair.id),expected)
+    assert.equal((await store.read(p.id,grant.taskId)).task.stage,'execute')
 
     // Merely selecting a repository never authorizes a publication.
     const requestId = randomUUID()

@@ -8,7 +8,7 @@ import { FactoryError, FACTORY_OUTCOMES } from './contract'
 // Server-only predecessor binding. An owner reply is evaluated in the context
 // of the work it addresses. No client or model can supply one of these fields.
 const continuation = z.object({
-  taskId:z.uuid(), attemptId:z.uuid(), runId:z.uuid(), stage:z.enum(['spec','execute','review']),
+  taskId:z.uuid(), attemptId:z.uuid(), runId:z.uuid(), producerRunId:z.uuid().optional(), stage:z.enum(['spec','execute','review']),
   outcome:z.enum(FACTORY_OUTCOMES).optional(), revision:z.number().int(), candidateId:z.uuid().nullable(),
   accepted:z.boolean(), currentStage:z.string(), currentAttemptId:z.uuid(), issueId:z.uuid().nullable(), status:z.string(),
   path:z.object({digest:z.string(),transitionIds:z.array(z.string()),resumedVia:z.string().optional()}),

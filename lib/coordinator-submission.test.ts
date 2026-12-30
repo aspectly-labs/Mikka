@@ -33,6 +33,14 @@ function fixture() {
   const state: { insertError?: Error; selectError?: Error; arbitrate?: (event: Stored) => Promise<void>; missingRead?: boolean } = {}
   const executor = {
     session: { client },
+    async execute(statement: SQL) {
+      const query = dialect.sqlToQuery(statement)
+      if (query.sql.includes('pg_advisory_xact_lock')) return { rows: [] }
+      assert.match(query.sql, /FROM bots/)
+      const [botId, ownerId] = query.params
+      const bot = botRows.get(String(botId))
+      return { rows: bot?.ownerId === ownerId ? [bot] : [] }
+    },
     insert(table: unknown) {
       assert.equal(table, coordinatorEvents)
       return { values(event: Stored) { return { onConflictDoNothing(options: { target: unknown }) {
@@ -232,6 +240,18 @@ type SuggestionRow = { id: string; botId: string | null; source: 'gmail'; action
 let suggestion: SuggestionRow | null = null
 const dismissed: string[] = []
 let dismissError: Error | null = null
+const deviceTurn = { threadId: 'a4000000-0000-4000-8000-000000000002', attemptId: 'a4000000-0000-4000-8000-000000000003' }
+const deviceReads = {
+  async query(statement: string, values: string[]) {
+    if (statement.includes('FROM device_foremen')) {
+      assert.deepEqual(values, ['owner', COORDINATOR_BOT])
+      return { rowCount: 0 }
+    }
+    assert.match(statement, /FROM factory_thread_turns/)
+    assert.deepEqual(values, ['owner', COORDINATOR_BOT, PROFILE_WORKSPACE])
+    return { rows: [deviceTurn] }
+  },
+}
 let transactionTail: Promise<unknown> = Promise.resolve()
 async function transaction(run: (tx: unknown) => Promise<unknown>) {
   const state = current, rows = structuredClone([...state.rows]), dismissedBefore = [...dismissed]
@@ -254,7 +274,16 @@ before(async () => {
   } } })
   // Match the real transaction: a readiness refusal after claiming the actual
   // suggestion bot rolls back both the dismissal and any inserted message.
-  mock.module('@/lib/db', { namedExports: { pool: { query() { assert.fail('Unexpected PostgreSQL query') } }, db: new Proxy({}, { get(_target, key) { return key === 'transaction' ? (run: (tx: unknown) => Promise<unknown>) => { const result = transactionTail.then(() => transaction(run)); transactionTail = result.catch(() => {}); return result } : Reflect.get(current.executor, key) } }) } })
+  mock.module('@/lib/db', { namedExports: { pool: deviceReads, db: new Proxy({}, { get(_target, key) { return key === 'transaction' ? (run: (tx: unknown) => Promise<unknown>) => { const result = transactionTail.then(() => transaction(run)); transactionTail = result.catch(() => {}); return result } : Reflect.get(current.executor, key) } }) } })
+  const { botChatLockSql } = await import('./eve/submission')
+  mock.module('@/lib/eve/submission', { namedExports: {
+    botChatLockSql,
+    async admitHostedBotMessage(tx: unknown, scope: unknown, eventId: string) {
+      assert.equal(tx, current.executor)
+      assert.deepEqual(scope, { ownerId: 'owner', workspaceId: PROFILE_WORKSPACE, botId: COORDINATOR_BOT })
+      assert.equal([...current.rows.values()][0].id, eventId)
+    },
+  } })
   mock.module('@/lib/suggestions/store', { namedExports: {
     readClaimedSuggestion: async (owner: string, id: string) => owner === 'owner' && suggestion?.id === id ? suggestion : null,
     claimSuggestion: async (owner: string, id: string) => {
@@ -311,6 +340,7 @@ test('full and unchanged polls keep the owner live scope and an observed lease w
   assert.deepEqual(chatReadTrace, ['version', 'live', 'update'])
   assert.ok('items' in full)
   assert.equal(full.working, true)
+  assert.deepEqual(full.deviceTurn, deviceTurn)
   assert.equal(full.live?.ownerId, 'owner')
   assert.equal(full.live?.workspaceId, CHAT_HOME)
   assert.deepEqual(full.live?.deadline, { at: chatExpiry.toISOString(), afterMs: 30_000 })

@@ -136,7 +136,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     [input.attemptId,work.attemptId,work.threadId,worker.runId])
   }
   if(row.home_event_id) await projectHomeResult(client,input,
-    kind==='cancelled'?{kind,text:''}:result, worker?.runId, failureCode)
+    kind==='cancelled'?{kind,text:''}:result, row.runtime.model, worker?.runId, failureCode)
   await client.query('UPDATE threads SET updated_at=clock_timestamp() WHERE id=$1', [input.threadId])
   await threadReadChanged(client, input.ownerId, input.workspaceId)
   if (row.previous_run_id) {

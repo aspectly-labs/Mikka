@@ -229,6 +229,24 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
   }))
 }
 
+/** Only the authenticated owner's settings and model pickers get labels.
+ * The names and suffixes are display text, never credential selectors. */
+export async function modelAccountLabels(query: Query, scope: OrderScope) {
+  const { usableApiKeys } = await import('./model-api-keys')
+  const { rows } = await query.query<{ id: string; accountLabel: string | null }>(
+    `SELECT id::text AS id,"accountLabel" FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
+  const keys = await usableApiKeys(query, scope.ownerId, scope.workspaceId)
+  const labels = new Map<string, string>()
+  for (const row of rows) labels.set('subscription:' + row.id, row.accountLabel?.trim() || '…' + row.id.slice(-6))
+  for (const key of keys) labels.set('api_key:' + key.id,
+    [key.name, key.last4 && '····' + key.last4].filter(Boolean).join(' ') || '…' + key.id.slice(-6))
+  const groups = Map.groupBy(labels, ([, label]) => label)
+  for (const group of groups.values()) {
+    if (group.length > 1) for (const [id, label] of group) labels.set(id, label + ' …' + id.slice(-6))
+  }
+  return labels
+}
+
 /** The page: credentials' candidates, the list with each entry's status, and 运行位置.
  * A display caller may share its own device read; execution/dispatch never consumes this projection. */
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
@@ -240,20 +258,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const devices = await readDevices()
   const added = new Set(order.entries.map(entryKey))
   const agents = agentsByOffer(candidates)
-  const accountLabels = new Map<string, string>()
-  let credentials: number | undefined
-  // Only Settings consumes this count. Prompt facts already derive their
-  // credential kinds from the freshly authorized candidates above.
-  if (projection !== 'context') {
-    const { usableApiKeys } = await import('./model-api-keys')
-    const { rows: connected } = await query.query<{ id: string; accountLabel: string | null }>(
-      `SELECT id::text AS id,"accountLabel" FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
-    const keys = await usableApiKeys(query, scope.ownerId, scope.workspaceId)
-    for (const row of connected) accountLabels.set('subscription:' + row.id, row.accountLabel?.trim() || '…' + row.id.slice(-6))
-    for (const key of keys) accountLabels.set('api_key:' + key.id,
-      [key.name, key.last4 && '····' + key.last4].filter(Boolean).join(' ') || '…' + key.id.slice(-6))
-    credentials = connected.length + keys.length
-  }
+  const accountLabels = projection === 'context' ? undefined : await modelAccountLabels(query, scope)
   // Automatic dispatch keeps its single-Agent policy. The thread picker can also select another Agent explicitly.
   const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
   const runnable = entriesForAgent(order.entries, viewHarness)
@@ -266,7 +271,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const menuCandidates = candidates.map(candidate => {
     const { capabilities: routeCapabilities, keyOwnerId, ...listed } = candidate
     const { source } = listed
-    const accountLabel = accountLabels.get(source.kind === 'subscription' ? 'subscription:' + source.connectionId : 'api_key:' + source.keyId)
+    const accountLabel = accountLabels?.get(providerSourceKey(source))
     const capabilities = projection === 'context' ? undefined : routeCapabilities
     return {
       ...listed,
@@ -301,7 +306,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     preferredHarness: order.preferredHarness,
     defaultEffort: order.defaultEffort,
     defaultServiceTier: order.defaultServiceTier,
-    credentials: credentials!,
+    credentials: accountLabels!.size,
     devices: devices.filter(device => device.enabled).length,
     cloudReady: ready,
     cloudModels,
