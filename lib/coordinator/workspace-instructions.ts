@@ -5,12 +5,10 @@ import { bots } from '@/lib/db/schema'
 import { workspaceEnvironments } from '@/lib/db/workspace-schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { withTaskWorkspace, type TaskWorkspace } from '@/lib/task-workspace'
-import { workspaceInstructions } from '@/lib/settings/schema'
+import { readRuntimeSettings } from '@/lib/settings/runtime'
 
 async function workspaceText(workspace: TaskWorkspace) {
-  const [row] = await db.select({ instructions: workspaceInstructions.instructions }).from(workspaceInstructions)
-    .where(eq(workspaceInstructions.workspaceId, workspace.id)).limit(1)
-  return row?.instructions ?? ''
+  return (await readRuntimeSettings(db, ['workspaceInstructions'], { workspaceId: workspace.id })).workspaceInstructions.value
 }
 
 /** Slack receives workspace rules only. Do not load private Bot or Environment instructions. */
