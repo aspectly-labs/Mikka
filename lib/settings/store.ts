@@ -7,12 +7,11 @@ import { workspaces } from '@/lib/db/workspace-schema'
 import { workspaceDb } from '@/lib/workspace-db'
 import { invalidateTaskWorkspaceOrganization } from '@/lib/task-workspace'
 import { requireWorkspace } from '@/lib/workspace-access'
-import { threadDirectorySettingsChanged, workspaceListChanged } from '@/lib/live/lists'
+import { archivePreferenceChanged, threadDirectorySettingsChanged, workspaceListChanged } from '@/lib/live/lists'
 import { wakeTokens, wakeWorkflowAfterCommit } from '@/lib/workflow-wake'
-import { mirrorLegacySetting } from './legacy-mirrors'
 import { SETTINGS_REGISTRY, parseSettingsPatch, personalSettingWorkspace, settingDefinition, settingsResetInput, type SettingDefinition, type SettingKey } from './registry'
-import { readRuntimeSettings, type StoredSettingValue } from './runtime'
-import { personalSettingValues, workspaceSettingValues } from './schema'
+import { readRuntimeSettings, storedValue, writePersonalSetting } from './runtime'
+import { workspaceSettingValues } from './schema'
 import { validateAndMirrorKeyboardShortcuts } from './keyboard-shortcuts'
 import { mirrorCodeReviewSetting } from '@/lib/code-review/settings-storage'
 import { workCreationView } from './work-creation-policy'
@@ -20,18 +19,6 @@ import { workCreationView } from './work-creation-policy'
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Reader = Pick<typeof db, 'execute'>
 export interface SettingsContext { userId: string; workspaceId: string }
-
-function pack(field: SettingDefinition, raw: SettingValue | null): StoredSettingValue {
-  const row: StoredSettingValue = { booleanValue: null, integerValue: null, textValue: null, textArrayValue: null }
-  if (raw === null) return row
-  const value = field.guard.parse(raw)
-  if (typeof value === 'boolean') row.booleanValue = value
-  else if (typeof value === 'number') row.integerValue = value
-  else if (typeof value === 'string') row.textValue = value
-  else row.textArrayValue = value
-  return row
-}
-
 
 async function readValues(context: SettingsContext, workspace: { kind: 'personal' | 'team'; requireTwoFactor: boolean | null }, database: Reader = db, scope: SettingScope = 'personal'): Promise<SettingsView> {
   const keys = Object.values(SETTINGS_REGISTRY).filter(field => scope === 'personal' || field.scope.includes(scope)).map(field => field.key as SettingKey)
@@ -57,18 +44,16 @@ async function writeRows(tx: Transaction, scope: SettingScope, context: Settings
   for (const [key, value] of Object.entries(values)) {
     if (key === 'requireTwoFactor') continue
     const field = settingDefinition(key)
-    const changed = { ...pack(field, value), updatedAt: new Date() }
     if (scope === 'personal') {
-      await tx.insert(personalSettingValues).values({ userId: context.userId,
-        workspaceId: personalSettingWorkspace(field, context.workspaceId), key, ...changed })
-        .onConflictDoUpdate({ target: [personalSettingValues.userId, personalSettingValues.workspaceId, personalSettingValues.key], set: changed })
+      await writePersonalSetting(tx, context.userId, personalSettingWorkspace(field, context.workspaceId), key, value)
     } else {
+      const changed = storedValue(value)
       await tx.insert(workspaceSettingValues).values({ workspaceId: context.workspaceId, key, ...changed })
         .onConflictDoUpdate({ target: [workspaceSettingValues.workspaceId, workspaceSettingValues.key], set: changed })
     }
     if (field.mirror) await mirrorCodeReviewSetting(tx, scope, context, field.mirror, value)
-    await mirrorLegacySetting(key)?.(tx, scope, context, value)
   }
+  if (scope === 'personal' && Object.hasOwn(values, 'archiveIdleAfterDays')) await archivePreferenceChanged(tx, context.userId)
   if (Object.hasOwn(values, 'keepPinnedThreadsActive') || scope === 'workspace' && Object.hasOwn(values, 'archiveIdleAfterDays')) {
     await threadDirectorySettingsChanged(tx, context.workspaceId, scope === 'personal' ? context.userId : undefined)
   }
