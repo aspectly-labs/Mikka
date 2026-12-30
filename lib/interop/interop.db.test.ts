@@ -417,10 +417,23 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(await oversized.value.json(), { error: 'interop_drive_unavailable', detail: 'file_too_large' })
     assert.ok(oversized.resultBytes > 0 && oversized.resultBytes < MCP_DRIVE_LIMITS.readBytes, 'oversized inline bytes stay in PostgreSQL')
 
+    const meRoute = await import('../../app/api/v1/me/route')
+    const patMe = await meRoute.GET(new Request('http://localhost/mikka/api/v1/me', { headers: { authorization: `Bearer ${scoped.token}` } }))
+    assert.equal(patMe.status, 200)
+    assert.deepEqual(await patMe.json(), {
+      principalKind: 'account', workspaceId: team.id, userId: teammate, scopes: ['threads:read'], apiVersion: 1,
+    })
+    assert.equal((await meRoute.GET(new Request('http://localhost/mikka/api/v1/me'))).status, 401)
+
     const token = `mksvc_${randomBytes(32).toString('base64url')}`
     const serviceId = randomUUID()
     await pool.query(`INSERT INTO mikka_workspace_service_identities(id,"workspaceId",name,"createdBy","requestId","initialName","credentialHash")
       VALUES($1,$2,'Interop service',$3,$4,'Interop service',$5)`, [serviceId, team.id, owner, randomUUID(), createHash('sha256').update(token).digest('hex')])
+    const svcMe = await meRoute.GET(new Request('http://localhost/mikka/api/v1/me', { headers: { authorization: `Bearer ${token}` } }))
+    assert.equal(svcMe.status, 200)
+    assert.deepEqual(await svcMe.json(), {
+      principalKind: 'service', workspaceId: team.id, serviceIdentityId: serviceId, scopes: [], apiVersion: 1,
+    })
     const read = () => artifactRoute.GET(new Request(`http://localhost/mikka/api/v1/artifacts/${artifact}`, { headers: { authorization: `Bearer ${token}` } }), { params: Promise.resolve({ artifactId: artifact }) })
     assert.equal((await read()).status, 404)
     // A service needs its own grant on every ancestor, the shared task included.
@@ -432,6 +445,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.equal(((await served.json()) as { content: string }).content, '# Design')
     await pool.query('UPDATE mikka_workspace_service_identities SET enabled=false WHERE id=$1', [serviceId])
     assert.equal((await read()).status, 401)
+    assert.equal((await meRoute.GET(new Request('http://localhost/mikka/api/v1/me', { headers: { authorization: `Bearer ${token}` } }))).status, 401)
   })
 
   await t.test('a service still needs its own grant on every ancestor; a Bot passes a shared one', async () => {

@@ -8,6 +8,7 @@ import { McpOAuthStore } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
 import { saveToolSnapshot } from './tool-snapshot'
 import { withPoolTransaction } from '../db/pool-transaction'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 const pageSchema = z.object({ tools: z.array(z.object({ name: mcpToolName, description: z.string().max(100_000).optional() })), nextCursor: z.string().max(2048).nullable() })
 
@@ -101,6 +102,7 @@ export class McpConnectionStore {
       if (options.expectedEnabled !== undefined && tool.enabled !== options.expectedEnabled) throw new PluginError('mcpConnectionChanged', 409)
       if (tool.enabled !== enabled) await client.query('UPDATE mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
     })
+    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId)
   }
 
@@ -118,6 +120,7 @@ export class McpConnectionStore {
       await client.query('DELETE FROM mcp_server_environments WHERE server_id=$1 AND workspace_id=$2', [serverId, input.workspaceId])
       for (const environmentId of input.environmentIds) await client.query(`INSERT INTO mcp_server_environments(server_id,workspace_id,environment_id) VALUES($1,$2,$3)`, [serverId, input.workspaceId, environmentId])
     })
+    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId, input.workspaceId)
   }
 
@@ -157,6 +160,7 @@ export class McpConnectionStore {
       if (!current || current.revision !== installation.revision) throw new PluginError('mcpConnectionChanged', 409)
       await saveToolSnapshot(client, serverId, status, failureReason, tools)
     })
+    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     const checked = await this.detail(userId, serverId)
     if (checked.status !== 'needs_connect' || !authorize) return checked
     const authorized = await this.oauth.start(userId, serverId).catch(error => { if (!(error instanceof PluginError)) throw error })

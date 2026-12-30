@@ -14,6 +14,7 @@ import { isComposioCallbackVerifierConfigured } from '@/lib/composio-config'
 import { COMPOSIO_AUTH_CALLBACK_PATH } from '@/lib/auth-return'
 import { bootstrapSuggestions } from '@/lib/suggestions/sources'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 const SESSION_COOKIE = 'mikka_composio_session_uri'
 const noStore = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
@@ -111,6 +112,7 @@ async function handleGET(request: RouteRequest) {
     } catch (error) {
       console.error('Composio connect follow-up failed', { step: 'list', error: error instanceof Error ? error.name : 'unknown' })
     }
+    await ownerIntegrationSettingsChanged(pool, userId)
     // Subscribe the new account's triggers and write the first briefing from what is there now.
     const timeZone = request.headers.get('x-vercel-ip-timezone')
     afterJob('after:suggestions-bootstrap', () => bootstrapSuggestions(userId, timeZone))
