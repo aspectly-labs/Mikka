@@ -466,7 +466,7 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
 
 test('APP/WS backfill preserves historical Bot chains across late writes and account deletion holds', { skip: !dbUrl }, async t => {
   const fixture = await createBillingDualDatabase()
-  const app = new Pool({ connectionString: fixture.appDatabaseUrl })
+  const app = new Pool({ connectionString: fixture.appDatabaseUrl, options: '-c lock_timeout=5000' })
   const workspace = new Pool({ connectionString: fixture.workspaceDatabaseUrl })
   t.after(async () => {
     try { await Promise.all([app.end(), workspace.end()]) }
@@ -479,9 +479,13 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
     assert.equal((await app.query('SELECT 1 FROM agent_runs WHERE id=ANY($1) AND thread_id IS NULL', [runs])).rowCount, runs.length)
     assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [runs])).rowCount, 0)
   }
-  const migrate = async () => {
+  const scan = async () => {
     const standaloneBots = new Map<string, { workspaceId: string; workspaceMissing: boolean; rowVersion: string }>()
     const environments = await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBots })
+    return { environments, standaloneBots }
+  }
+  const migrate = async () => {
+    const { environments, standaloneBots } = await scan()
     const threads = await backfillRunThreads(app, { standaloneBots, workspace })
     return { ...environments, ...threads }
   }
@@ -534,6 +538,25 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
     await app.query('UPDATE bots SET repository=$2 WHERE id=$1', [botId, 'not a repository'])
     return seedRun(app, { userId, agentId, workspaceId, botId })
   }
+
+  await t.test('a concurrent first binding wins over standalone fallback for the whole chain', async () => {
+    const { id: workspaceId } = await seedWorkspace(workspace, userId, [])
+    const existing = await seedBoundBot(app, workspaceId, userId, { workspacePool: workspace })
+    const { rows: [{ environmentId }] } = await app.query('SELECT "environmentId" FROM bots WHERE id=$1', [existing])
+    const botId = await seedBot(app, workspaceId, userId)
+    const root = await invalidRepositoryRun(workspaceId, botId)
+    const child = await seedRun(app, { userId, agentId, workspaceId, retryOf: root })
+    const { standaloneBots } = await scan()
+    const threads = await withPoolTransaction(app, async writer => {
+      await writer.query('UPDATE bots SET "environmentId"=$2 WHERE id=$1', [botId, environmentId])
+      return backfillRunThreads(app, { standaloneBots, workspace })
+    })
+    assert.deepEqual(threads, { threadsCreated: 0, runsLinked: 0 })
+    await assertUnlinked([root, child])
+    assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 0, threadsCreated: 1, runsLinked: 2 })
+    await assertChain([root, child], workspaceId, botId, environmentId)
+  })
+
   // Of four standalone candidates, only the Bot with a missing workspace stays eligible.
   const removed = randomUUID()
   const unbound = await seedCoordinator(app, removed, userId, null)
@@ -544,9 +567,8 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
   const solo = await seedWorkspace(workspace, frozen, [{ userId: frozen, role: 'admin' }])
   const invalidOwnerRun = await invalidRepositoryRun(workspaceId, await seedBot(app, workspaceId, frozen))
   const invalidWorkspaceRun = await invalidRepositoryRun(solo.id, await seedBot(app, solo.id, userId))
-  const firstStandalone = new Map<string, { workspaceId: string; workspaceMissing: boolean; rowVersion: string }>()
-  assert.deepEqual(await backfillBotEnvironments(app, workspace, { batch: 1, standaloneBots: firstStandalone }),
-    { bound: 0, created: 0, skipped: 4 })
+  const { standaloneBots: firstStandalone, environments: firstEnvironments } = await scan()
+  assert.deepEqual(firstEnvironments, { bound: 0, created: 0, skipped: 4 })
 
   // After the scan a repair clears a malformed repository and an older service writes a new Bot and chain.
   await app.query('UPDATE bots SET repository=NULL WHERE id=$1', [botId])
@@ -597,4 +619,28 @@ test('APP/WS backfill preserves historical Bot chains across late writes and acc
   await assertChain([invalidOwnerRun], workspaceId, null, null)
   await assertChain([invalidWorkspaceRun], solo.id, null, null)
   assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 3, threadsCreated: 0, runsLinked: 0 })
+
+  await t.test('standalone fallback observes an owner guard committed while it waits', async t => {
+    const owner = await seedUser(app, 'pending-owner')
+    const root = await invalidRepositoryRun(workspaceId, await seedBot(app, workspaceId, owner))
+    const { standaloneBots } = await scan()
+    const job = randomUUID()
+    const writer = await app.connect()
+    try {
+      await writer.query('BEGIN')
+      await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`mikka-account-write:${owner}`])
+      await writer.query('INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)', [owner, job])
+      const commit = t.waitFor(async () => {
+        const waiting = await writer.query(`SELECT 1 FROM pg_locks
+          WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
+        assert.ok(waiting.rowCount)
+      }, { timeout: 3000 }).then(() => writer.query('COMMIT'))
+      const [threads] = await Promise.all([backfillRunThreads(app, { standaloneBots, workspace }), commit])
+      assert.deepEqual(threads, { threadsCreated: 0, runsLinked: 0 })
+    } finally { writer.release(true) }
+    await assertUnlinked([root])
+    await app.query('DELETE FROM account_deletion_guards WHERE "subjectId"=$1 AND "jobId"=$2', [owner, job])
+    assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 4, threadsCreated: 1, runsLinked: 1 })
+    await assertChain([root], workspaceId, null, null)
+  })
 })

@@ -182,13 +182,20 @@ export async function lockUnguardedWorkspaces(client, workspaceIds, skipLocked =
 const RUN_CHAIN_MAX_DEPTH = 64
 const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
 
-async function standaloneVersions(client, bots, samePool) {
-  const unguarded = await lockUnguardedWorkspaces(client, Array.from(bots.values(), bot => bot.workspaceId), samePool)
-  const versions = {}
+async function standaloneVersions(client, workspaceClient, bots) {
+  const workspaceIds = Array.from(bots.values(), bot => bot.workspaceId)
+  const unguarded = await lockUnguardedWorkspaces(workspaceClient ?? client, workspaceIds, !workspaceClient)
+  const eligible = []
   for (const [id, bot] of bots) {
-    if (unguarded.get(bot.workspaceId) === bot.workspaceMissing) versions[id] = bot.rowVersion
+    if (unguarded.get(bot.workspaceId) === bot.workspaceMissing) eligible.push(id)
   }
-  return versions
+  if (!eligible.length) return {}
+  // A concurrent first binding wins. Hold the remaining unbound rows through COMMIT.
+  const { rows } = await client.query(`
+    SELECT id FROM bots WHERE id = ANY($1::uuid[]) AND "environmentId" IS NULL
+    ORDER BY id FOR SHARE SKIP LOCKED
+  `, [eligible])
+  return Object.fromEntries(rows.map(({ id }) => [id, bots.get(id).rowVersion]))
 }
 
 /**
@@ -281,18 +288,24 @@ export async function backfillRunThreads(application, { workspaceId = null, work
       )
     )`
 
-  const samePool = workspace === application
+  const lockOwners = standaloneBots.size > 0
   const client = await application.connect()
   let workspaceClient
   try {
+    // Wait for deletion before taking the snapshot so it sees any newly committed guard.
+    if (lockOwners) await client.query(`
+      SELECT pg_advisory_lock_shared(hashtextextended('mikka-account-write:' || owner_id, 0))
+      FROM (
+        SELECT DISTINCT "ownerId" AS owner_id FROM bots
+        WHERE id = ANY($1::uuid[]) AND "ownerId" IS NOT NULL ORDER BY owner_id
+      ) owners
+    `, [[...standaloneBots.keys()]])
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-    if (standaloneBots.size && !samePool) {
+    if (lockOwners && workspace !== application) {
       workspaceClient = await workspace.connect()
       await workspaceClient.query('BEGIN ISOLATION LEVEL READ COMMITTED')
     }
-    params.push(standaloneBots.size
-      ? await standaloneVersions(workspaceClient ?? client, standaloneBots, samePool)
-      : {})
+    params.push(lockOwners ? await standaloneVersions(client, workspaceClient, standaloneBots) : {})
 
     // Abort on depth > 64 or cyclic chains (matching lib/threads/history-sql.ts).
     const { rows: overflowRows } = await client.query(`${chainCte} SELECT exceeded FROM overflow`, params)
@@ -353,7 +366,8 @@ export async function backfillRunThreads(application, { workspaceId = null, work
     await Promise.allSettled([client.query('ROLLBACK'), workspaceClient?.query('ROLLBACK')])
     throw new Error('thread-first backfill failed', { cause: error })
   } finally {
+    // Discard the session even if acquiring its advisory locks failed partway.
+    client.release(lockOwners)
     workspaceClient?.release()
-    client.release()
   }
 }
