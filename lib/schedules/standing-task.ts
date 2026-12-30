@@ -1,11 +1,10 @@
 import 'server-only'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
 import { threads } from '@/lib/db/schema'
 import { factoryEventId } from '@/lib/factory/event-id'
-import { projects, projectTasks } from '@/lib/db/projects'
 import { lockResourceAccess } from '@/lib/resource-access/store'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { factoryReplyTarget } from '@/lib/tenant-data/standalone-replies'
@@ -17,29 +16,14 @@ import { threadTitle } from '@/lib/threads/foreman-home'
 import { ScheduleError } from './contract'
 import type { DispatchInput } from './store-types'
 
-/** Reusing a private thread must retain the original Task and Project ACL
- * through admission, even if it was moved after the schedule was saved. */
+/** Reusing a private thread must retain its Workspace and Task steering authority through admission. */
 function withSteering<T>(ownerId: string, workspaceId: string, taskId: string, send: () => Promise<T>) {
-  return withTaskWorkspace(ownerId, workspaceId, async (_workspace, directory) => {
-    const relation = async () => (await directory.select({ id: projectTasks.projectId, workspaceId: projectTasks.workspaceId })
-      .from(projectTasks).where(eq(projectTasks.issueId, taskId)))[0]
-    const before = await relation()
-    if (before) {
-      if (before.workspaceId !== workspaceId) throw new ScheduleError('scheduleStandingTaskUnavailable', 403)
-      const [project] = await directory.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.id, before.id), eq(projects.workspaceId, workspaceId), isNull(projects.archivedAt))).for('share')
-      if (!project) throw new ScheduleError('scheduleStandingTaskUnavailable', 403)
-    }
-    return db.transaction(async app => {
-      const policy = await lockResourceAccess(app, ownerId, { kind: 'task', id: taskId, workspaceId }, 'canSteer')
-      const current = await relation()
-      if (before?.id !== current?.id || current && current.workspaceId !== workspaceId ||
-          (policy.parentKind === 'project' ? policy.parentId : null) !== (current?.id ?? null)) {
-        throw new ScheduleError('scheduleStandingTaskUnavailable', 403)
-      }
+  return withTaskWorkspace(ownerId, workspaceId, async () =>
+    db.transaction(async app => {
+      await lockResourceAccess(app, ownerId, { kind: 'task', id: taskId, workspaceId }, 'canSteer')
       return send()
-    })
-  })
+    }),
+  )
 }
 
 /** No worker, account or execution authority comes from a schedule. Use

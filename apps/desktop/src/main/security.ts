@@ -61,11 +61,18 @@ export function externalUrl(candidate: string): string | null {
   return url.protocol === 'https:' || url.protocol === 'http:' || url.protocol === 'mailto:' ? url.href : null
 }
 
+/** Linear-time replacement for trailing repeated-character regexes (avoids ReDoS). */
+export function trimTrailingChar(value: string, char: string): string {
+  let end = value.length
+  while (end > 0 && value[end - 1] === char) end--
+  return end === value.length ? value : value.slice(0, end)
+}
+
 /** The app-origin URL handed to `shell.openExternal` for OAuth, or null. */
 export function appExternalUrl(candidate: string, appUrl: string): string | null {
   const url = sameAppUrl(candidate, appUrl)
   if (!url || !['http:', 'https:'].includes(url.protocol)) return null
-  const path = new URL(appUrl).pathname.replace(/\/+$/, '')
+  const path = trimTrailingChar(new URL(appUrl).pathname, '/')
   return url.pathname === path || url.pathname.startsWith(`${path}/`) ? url.href : null
 }
 
@@ -76,35 +83,7 @@ const officialDomain = new URL(OFFICIAL_SERVER).hostname.replace(/^app\./, '')
 export function activatedExternalUrl(candidate: unknown, server: string, signedIn: boolean): string | null {
   const target = typeof candidate === 'string' && externalUrl(candidate)
   if (!target || (!signedIn && target !== `${server}/forgot-password`)) return null
-  const host = new URL(target).hostname.replace(/\.+$/, '')
+  const host = trimTrailingChar(new URL(target).hostname, '.')
   if (server !== OFFICIAL_SERVER && (host === officialDomain || host.endsWith(`.${officialDomain}`))) return null
   return host === new URL(server).hostname ? appExternalUrl(target, server) : target
-}
-
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,512}$/
-const STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
-
-/** The nonce the renderer stored before asking for a loopback listener. */
-export function desktopAuthState(value: unknown): string | null {
-  return typeof value === 'string' && value.length <= 128 && STATE_PATTERN.test(value) ? value : null
-}
-
-/**
- * Builds the in-app page that exchanges a one-time token for the web session.
- * The token/state/next come from the loopback callback, never from a custom
- * URL scheme; only a bounded token/state and an in-app `next` path are
- * accepted.
- */
-export function desktopAuthFinishUrl(token: unknown, state: unknown, next: unknown, appUrl: string): string | null {
-  if (typeof token !== 'string' || token.length > 512 || !TOKEN_PATTERN.test(token)) return null
-  const nonce = desktopAuthState(state)
-  if (!nonce) return null
-  const target = typeof next === 'string' ? next : '/'
-  if (target.length > 2_048 || !target.startsWith('/') || target.startsWith('//') || target.includes('\\') || target.includes('#')) return null
-  const app = URL.parse(appUrl)
-  if (!app || URL.parse(target, app)?.origin !== app.origin) return null
-  const finish = new URL(`${appUrl.replace(/\/$/, '')}/api/desktop/finish`)
-  // The value is the one-time exchange code, not a sign-in token.
-  finish.hash = new URLSearchParams({ code: token, state: nonce, next: target }).toString()
-  return finish.href
 }

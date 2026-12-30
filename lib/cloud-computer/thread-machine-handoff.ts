@@ -41,7 +41,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
-        AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session'='exited'
+        AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session' IN ('exited','idle')
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
@@ -226,6 +226,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   const lost = sql`r.status='failed' AND r."stopReason"='device_lost'`
   const exhausted = sql`r.status='failed' AND r."stopReason" IN ('quota_exhausted','provider_failure')`
   const exited = sql`r.report->'safePoint'->>'session'='exited'`
+  const settled = sql`r.report->'safePoint'->>'session' IN ('exited','idle')`
   let eligible = terminal
   if (request === 'quota') {
     eligible = sql`r."stopRequestedAt" IS NULL AND ${exited}
@@ -261,7 +262,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   // successful exit lets the successor supersede observation/parking only.
   // Park takes the same run and machine locks before issuing a provider pause.
   const completedTurn = sql`${explicit} AND r.status='succeeded' AND r."stopRequestedAt" IS NULL
-    AND r."leaseExpiresAt" IS NULL AND ${exited} AND m."workerLeaseId" IS NULL
+    AND r."leaseExpiresAt" IS NULL AND ${settled} AND m."workerLeaseId" IS NULL
     AND m.state IN ('running','paused') AND m."snapshotState" IS DISTINCT FROM 'creating'
     AND m.lifecycle->>'owner'='run-recovery'`
   const stoppedUnclaimed = sql`${explicit} AND r.status='stopped' AND r."stopRequestedAt" IS NOT NULL
@@ -302,7 +303,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
           OR ((${completedTurn}) AND m.lifecycle->>'phase'='pause_requested')
           OR (m.state='error' AND ${retained}))
         AND ((${retained}) OR (${explicit} AND ${cancelledBeforeLaunch('r')})
-          OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
+          OR (${settled} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
           AND NOT ${sql.raw(THREAD_MACHINE_SQL.unconfirmedNativeExitSql)})))
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
     ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)

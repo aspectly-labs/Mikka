@@ -14,13 +14,29 @@
 //
 // Protocol: MCP over stdio, newline-delimited JSON-RPC 2.0.
 import { connect } from 'node:net'
+import { isAbsolute, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { createMikkaMcpBackend } from './mikka-mcp-backend.mjs'
+
+const WINDOWS_NAMED_PIPE = /^\\\\\.\\pipe\\[A-Za-z0-9._-]+$/
+
+function parseIpcSocketPath(raw) {
+  if (typeof raw !== 'string' || !raw || raw.includes('\0')) return null
+  if (WINDOWS_NAMED_PIPE.test(raw)) return raw
+  if (!isAbsolute(raw) || raw.split(/[\\/]/).includes('..')) return null
+  const normalized = resolve(raw)
+  return isAbsolute(normalized) && !normalized.split(/[\\/]/).includes('..') ? normalized : null
+}
 
 // A device-native session may outlive a turn. Its stdio endpoint forwards
 // the unmodified MCP stream to that turn's ordinary server.
 if (process.argv[2] === '--pipe') {
-  const pipe = connect(process.argv[3])
+  const socketPath = parseIpcSocketPath(process.argv[3])
+  if (!socketPath) {
+    process.stderr.write('mikka-mcp: invalid --pipe socket path\n')
+    process.exit(2)
+  }
+  const pipe = connect({ path: socketPath })
   pipe.once('error', () => process.exit(1))
   pipe.once('close', () => process.exit(0))
   process.stdin.pipe(pipe).pipe(process.stdout)

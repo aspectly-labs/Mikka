@@ -119,6 +119,7 @@ export class Updates {
     this.required = true
     this.announce = false
     this.interactive = false
+    this.updater.autoDownload = true
     this.updater.autoInstallOnAppQuit = false
     const cached = this.ready
     this.ready = null

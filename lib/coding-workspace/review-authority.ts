@@ -81,7 +81,7 @@ const RUN_COLUMNS = `r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r
   r."agentDefinition"#>>'{repositoryAdmission,issueId}' AS "admissionTask",
   r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
   b."workspaceId" AS "botWorkspace",c."workspaceId" AS "bindingWorkspace",c."ownerId" AS "bindingOwner",
-  COALESCE(r.report->'safePoint'->>'session'='exited',false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
+  COALESCE(r.report->'safePoint'->>'session' IN ('exited','idle'),false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
 const RUN_JOINS = `LEFT JOIN bots b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id`
 const MACHINE_COLUMNS = '"runId","ownerId","workspaceId","issueId","deviceId","repoId","sandboxId","snapshotId",epoch,"operationId",state,lifecycle'
 

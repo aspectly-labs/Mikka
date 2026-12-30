@@ -9,6 +9,7 @@ const routes = [
   { routeId: 'cloud.codex', place: 'cloud', executor: 'cf_task_machine', harness: 'codex' },
   { routeId: 'device.claude_code', place: 'device', executor: 'local_daemon', harness: 'claude_code' },
   { routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex' },
+  { routeId: 'device.cursor', place: 'device', executor: 'local_daemon', harness: 'cursor' },
 ] as const
 
 /** The frozen receipt in factory_attempts.output.executionRoute. */
@@ -17,7 +18,7 @@ export const executionRouteSchema = z.strictObject({
   routeId: z.string(),
   place: z.enum(['cloud', 'device']),
   executor: z.enum(['cf_task_machine', 'local_daemon']),
-  harness: z.enum(['claude_code', 'codex']),
+  harness: z.enum(['claude_code', 'codex', 'cursor']),
   provider: z.null(),
 }).refine(receipt => routes.some(route =>
   route.routeId === receipt.routeId && route.place === receipt.place &&

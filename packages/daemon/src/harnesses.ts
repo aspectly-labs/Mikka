@@ -8,6 +8,7 @@ import type { DeviceRunnerCapability, Harness, HarnessInfo } from "@mikka/protoc
 import { daemonTestMode } from "@mikka/protocol/repository"
 import { execa } from "execa"
 
+import { installedCursorBinary } from "./adapters/cursor"
 import { reusableHostedModels, type HostedModelProbe } from "./cloud-model-probe"
 import { harnessInstallState, managedHarnessReport, type HarnessStore, type ManagedHarness } from "./harness-install"
 import type { Logger } from "./log"
@@ -131,7 +132,7 @@ export class HarnessInventory {
     const docker = startupDocker ?? await dockerAvailable()
     const detected = this.localOffers(installs, injected)
     const native = this.host.nativeContext && this.host.toolApproval && !injected && this.options.modelProbe !== false
-    const offers = await Promise.all(detected.map(async info => {
+    const offers: HarnessInfo[] = await Promise.all(detected.map(async info => {
       const { harness } = info
       if (!native || (harness !== "codex" && harness !== "claude_code")) return info
       const binary = installedBinary(harness, this.options.harnessBinaries?.[harness])
@@ -139,6 +140,15 @@ export class HarnessInventory {
       const models = await probeHarnessModels(harness, binary, { scratchDir: this.options.dataDir, localCli: true })
       return models ? { ...info, installed: true, localCli: true as const, ...models } : info
     }))
+    if (!injected && this.host.adapters.has("cursor") && !offers.some(info => info.harness === "cursor")) {
+      const cursorBinary = installedCursorBinary(this.options.harnessBinaries?.cursor)
+      if (cursorBinary) {
+        const models = native
+          ? await probeHarnessModels("cursor", cursorBinary, { scratchDir: this.options.dataDir, localCli: true })
+          : null
+        offers.push({ harness: "cursor", installed: true, localCli: true as const, version: null, ...models })
+      }
+    }
     // A manual refresh can finish while an older scan waits for a CLI.
     if (this.installs && this.installs !== installs) return false
     this.docker = docker

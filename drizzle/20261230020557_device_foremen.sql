@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #5171 Creates additive device_foremen and bot_device_models tables; modifies zero existing rows.
 -- A paired device advertises model names only. Connection details and
 -- credentials never leave the enrolled daemon.
 CREATE TABLE device_foremen (

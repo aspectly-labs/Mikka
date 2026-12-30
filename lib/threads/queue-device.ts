@@ -21,7 +21,7 @@ async function deviceAgent(input: StandaloneAdmission, deviceId: string, agentId
   const installed = localExecutionHarnesses(device.harnesses)
   const [agent] = await db.select({ id: agents.id, harness: agents.harness, instructions: agents.instructions })
     .from(agents).where(and(eq(agents.userId, input.userId), eq(agents.deviceId, deviceId), eq(agents.id, agentId))).for('share')
-  if (!agent || !installed.includes(agent.harness) || (agent.harness !== 'codex' && agent.harness !== 'claude_code'))
+  if (!agent || !installed.includes(agent.harness) || (agent.harness !== 'codex' && agent.harness !== 'claude_code' && agent.harness !== 'cursor'))
     throw new ActionFailureError('agentHarnessMissing')
   return { id: agent.id, harness: agent.harness, instructions: agent.instructions, deviceId } as const
 }
@@ -35,6 +35,8 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto')
     throw new ActionFailureError('threadModelUnavailable')
   const source = target.entry.source
+  if (harness === 'cursor' && source.kind !== 'local_cli')
+    throw new ActionFailureError('executionAccountUnavailable')
   if (source.kind === 'local_cli' && (target.entry.id !== agent.id || target.subscriptionBindingId))
     throw new ActionFailureError('executionAccountUnavailable')
   const binding = target.subscriptionBindingId && byosEnabled()

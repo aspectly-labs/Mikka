@@ -50,7 +50,6 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       serverUrl: bundled ? String(ipcRenderer.sendSync(BUNDLED_IPC.serverUrl) ?? '') : __MIKKA_APP_URL__,
       zeroUrl: '',
       openExternal: (url: unknown) => ipcRenderer.invoke(IPC.appOpenExternal, url),
-      prepareAuth: (state: unknown) => ipcRenderer.invoke(IPC.appPrepareAuth, state),
       updateReady: () => ipcRenderer.invoke(IPC.appUpdateReady),
       onUpdateReady: listener => subscribe(IPC.appUpdateReady, listener),
       installUpdate: () => ipcRenderer.invoke(IPC.appInstallUpdate),

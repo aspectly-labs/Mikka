@@ -1,8 +1,8 @@
 import 'server-only'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { LOOPBACK_IPV4 } from '../env/hosts'
 import { isCloudEdition } from '../edition'
 import { runtimeEnv, type EnvMap } from '../env/server'
+import { createLoopbackDeviceChatModel } from './litellm-client'
 
 // Only the disposable, authenticated Eve child has these parameters.
 // A server process cannot substitute its model or credentials for the device.
@@ -21,10 +21,5 @@ export function deviceProvider(env: EnvMap = runtimeEnv()) {
 export function createDeviceModel(model: string) {
   const device = deviceProvider()
   if (!device || model !== device.model) throw new Error('device_model_route_unavailable')
-  return createOpenAICompatible({
-    name: 'device', baseURL: device.baseURL, includeUsage: true, supportsStructuredOutputs: true,
-    fetch: (url, init) => fetch(url, {
-      ...init, redirect: 'error', credentials: 'omit', headers: { 'content-type': 'application/json' },
-    }),
-  }).chatModel(model)
+  return createLoopbackDeviceChatModel(device.baseURL, model)
 }

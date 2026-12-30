@@ -5,8 +5,11 @@ import { FactoryError } from './contract'
 import { executionRouteForRun, executionRouteSchema } from './execution-route'
 
 test('only the admitted device and native harness determine the recorded route', () => {
-  for (const [kind, place, executor] of [['cloud', 'cloud', 'cf_task_machine'], ['local', 'device', 'local_daemon']]) {
-    for (const harness of ['codex', 'claude_code']) {
+  for (const [kind, place, executor, harnesses] of [
+    ['cloud', 'cloud', 'cf_task_machine', ['codex', 'claude_code']],
+    ['local', 'device', 'local_daemon', ['codex', 'claude_code', 'cursor']],
+  ] as const) {
+    for (const harness of harnesses) {
       const actual = executionRouteForRun(kind, { harness })
       const expected = { version: 1, routeId: `${place}.${harness}`, place, executor, harness, provider: null }
       assert.deepEqual(actual, expected)
@@ -19,8 +22,9 @@ test('unsupported devices, harnesses and provider overrides cannot fall back to 
   const unavailable = (error: unknown) => error instanceof FactoryError && error.code === 'factoryRouteUnavailable'
   for (const deviceKind of ['device', 'serverless', null, undefined])
     assert.throws(() => executionRouteForRun(deviceKind, { harness: 'codex' }), unavailable)
+  assert.throws(() => executionRouteForRun('cloud', { harness: 'cursor' }), unavailable)
   for (const kind of ['cloud', 'local']) {
-    for (const definition of [null, {}, { harness: null }, { harness: 'mock' }, { harness: 'cursor' },
+    for (const definition of [null, {}, { harness: null }, { harness: 'mock' },
       { harness: 'eve_factory' }, { provider: 'custom' }, { harness: 'codex', provider: 'custom' },
       { harness: 'claude_code', executor: 'eve_factory' }])
       assert.throws(() => executionRouteForRun(kind, definition), unavailable)

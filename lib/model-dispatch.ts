@@ -119,6 +119,35 @@ function namedDeviceUnavailable(devices: readonly PoolDevice[], wanted: OrderEnt
   return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { ...named, device }) }
 }
 
+async function resolveCodexPreferenceOverrides(
+  pool: Pool,
+  scope: OrderScope & { botId: string | null },
+  entry: OrderEntry,
+  model: string,
+): Promise<{ pro: boolean; cyberProgram?: CyberAccessProgram }> {
+  if (entry.source.kind !== 'subscription') {
+    const keyId = entry.source.kind === 'api_key' ? entry.source.keyId : null
+    const { rows: [row] } = await pool.query<{ pro: boolean; daybreak: unknown }>(
+      `SELECT c.pro, CASE WHEN k.provider='openai' AND k."responsesApi" AND c.daybreak THEN k.daybreak END AS daybreak
+         FROM bot_model_choices c LEFT JOIN model_api_keys k ON k.id=c."apiKeyId" AND k.id=$4
+        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3
+          AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND c."apiKeyModel"=$5))`,
+      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, model])
+    const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), model)
+    return { pro: row?.pro === true, ...(tier ? { cyberProgram: cyberAccessProgram(tier) } : {}) }
+  }
+  const { rows: [row] } = await pool.query<{ epoch: string; modelCatalog: unknown }>(
+    `SELECT conn.epoch::text AS epoch, conn."modelCatalog" FROM bot_model_choices c
+      JOIN byos_bindings b ON b.id=c."bindingId"
+      JOIN byos_connections conn ON conn.id=b."connectionId"
+      WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
+        AND conn.id=$4 AND conn.provider='codex' AND conn.state='connected' AND b."modelId"=$5`,
+    [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', entry.source.connectionId, model])
+  const tiers = row ? codexDaybreakSupport(row.modelCatalog, Number(row.epoch), model) : []
+  const tier = tiers.includes('blue') ? 'blue' : tiers.includes('red') ? 'red' : undefined
+  return { pro: false, ...(tier ? { cyberProgram: cyberAccessProgram(tier) } : {}) }
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   const exact = dependencies.exactEntry
   if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
@@ -216,32 +245,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
   const selected = byKey.get(entryKey(plan.entry))
   let capabilities = offer ? creditsCapabilities(offer) : selected?.capabilities
-  let pro = false
-  let cyberProgram: CyberAccessProgram | undefined
-  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription') {
-    const keyId = plan.entry.source.kind === 'api_key' ? plan.entry.source.keyId : null
-    const { rows: [row] } = await pool.query<{ pro: boolean; daybreak: unknown }>(
-      `SELECT c.pro, CASE WHEN k.provider='openai' AND k."responsesApi" AND c.daybreak THEN k.daybreak END AS daybreak
-         FROM bot_model_choices c LEFT JOIN model_api_keys k ON k.id=c."apiKeyId" AND k.id=$4
-        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3
-          AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND c."apiKeyModel"=$5))`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, plan.model])
-    pro = row?.pro === true
-    // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
-    if (!supports(capabilities, pro)) return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
-    const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), plan.model)
-    if (tier) cyberProgram = cyberAccessProgram(tier)
-  } else if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'subscription') {
-    const { rows: [row] } = await pool.query<{ epoch: string; modelCatalog: unknown }>(
-      `SELECT conn.epoch::text AS epoch, conn."modelCatalog" FROM bot_model_choices c
-        JOIN byos_bindings b ON b.id=c."bindingId"
-        JOIN byos_connections conn ON conn.id=b."connectionId"
-        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
-          AND conn.id=$4 AND conn.provider='codex' AND conn.state='connected' AND b."modelId"=$5`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', plan.entry.source.connectionId, plan.model])
-    const tiers = row ? codexDaybreakSupport(row.modelCatalog, Number(row.epoch), plan.model) : []
-    const tier = tiers.includes('blue') ? 'blue' : tiers.includes('red') ? 'red' : undefined
-    if (tier) cyberProgram = cyberAccessProgram(tier)
+  const codexOverrides = plan.entry.harness === 'codex'
+    ? await resolveCodexPreferenceOverrides(pool, scope, plan.entry, plan.model) : { pro: false, cyberProgram: undefined }
+  const { pro, cyberProgram } = codexOverrides
+  // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
+  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' && !supports(capabilities, pro)) {
+    return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
   const matchedCatalogId = match && match.model !== model ? model : undefined

@@ -1,15 +1,16 @@
 // `mikka daemon | daemon login | daemon status` (ADR 0004). The desktop app
 // runs the same entry with `daemon --data-dir <userData>`.
 import { parseArgs } from "node:util"
-import { watch, type FSWatcher } from 'node:fs'
+import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { Flavor } from "@mikka/protocol"
 
 import { lockDaemonProfile } from "./daemon-startup"
-import { readBoundDevice, writeDeviceStatusSnapshot } from "./device-file"
-import { writeJsonAtomic } from "./fs-util"
+import { loadDeviceFile, readBoundDevice, writeDeviceStatusSnapshot } from "./device-file"
+import { disconnectDeviceProfile } from "./disconnect-profile"
+import { readJson, writeJsonAtomic } from "./fs-util"
 import { DaemonAlreadyRunningError, daemonProcessAlive, LOCK_TAKEOVER_MS } from "./lock"
 import { createLogger } from "./log"
 import { trackDaemonLifecycle } from "./lifecycle-record"
@@ -31,6 +32,7 @@ const USAGE = `Usage:
 ${LOCAL_USAGE}
   mikka daemon [--dev] [--no-auto-update] [--data-dir <dir>] [--server <url>] [--owner-id <id>] [--local-resources <dir>] [--mock-speed <n>] [--fixtures-dir <dir>] [--stall-minutes <n>] [--hosted-subscriptions]
   mikka daemon login [--server <url>] [--owner-id <id>] [--token <device-token>] [--dev] [--data-dir <dir>]
+  mikka daemon logout [--server <url>] [--owner-id <id>] [--dev] [--data-dir <dir>]
   mikka daemon status [--dev] [--data-dir <dir>] [--server <url>] [--owner-id <id>]`
 
 const SERVER_URLS: Record<Flavor, string> = {
@@ -210,6 +212,69 @@ async function logInDaemon(
   return 0
 }
 
+async function logOutDaemon(
+  io: CliIO,
+  server: string,
+  ownerId: string | undefined,
+  dataDir: string,
+) {
+  let resolvedOwner = ownerId
+  let hasSavedCredential = false
+  let running = false
+  if (!resolvedOwner) {
+    try {
+      const client = await connectDaemonInDataDir(dataDir, CLIENT)
+      running = true
+      try {
+        const status = await client.request("daemon.status")
+        if (status.serverUrl && status.serverUrl !== server) {
+          io.err('The active device does not match this server and account.')
+          return 1
+        }
+        resolvedOwner = status.ownerId ?? status.profileOwnerId
+      } finally { client.close() }
+    } catch (error) {
+      if (!isNoDaemon(error)) throw error
+    }
+  }
+  if (!resolvedOwner) {
+    const paths = daemonPaths(dataDir)
+    if (existsSync(paths.device)) {
+      const raw = readJson(paths.device)
+      if (!raw) {
+        io.err('Device configuration is invalid.')
+        return 1
+      }
+      const saved = loadDeviceFile(raw)
+      if (saved.serverUrl && saved.serverUrl !== server) {
+        io.err('The active device does not match this server and account.')
+        return 1
+      }
+      hasSavedCredential = Boolean(saved.credential)
+      resolvedOwner = saved.ownerId
+    }
+  }
+  if (!resolvedOwner) {
+    if (!running && !hasSavedCredential) {
+      io.out('Already signed out.')
+      return 0
+    }
+    io.err('Could not determine the device account. Pass --owner-id <id> to sign out.')
+    return 1
+  }
+  try {
+    await disconnectDeviceProfile({ dataDir, serverUrl: server, ownerId: resolvedOwner })
+  } catch (error) {
+    if (error instanceof Error && error.message === 'localDeviceMismatch') {
+      io.err('The active device does not match this server and account.')
+      return 1
+    }
+    throw error
+  }
+  io.out('Signed out.')
+  return 0
+}
+
 /** Returns an exit code, or `null` while the daemon keeps running. */
 export async function runCli(
   argv: string[],
@@ -276,6 +341,7 @@ export async function runCli(
 
   if (sub === "status") return showDaemonStatus(dataDir, io, selectedServer || !values['data-dir'] ? server : undefined, ownerId)
   if (sub === "login") return logInDaemon(values, io, server, ownerId, dataDir)
+  if (sub === "logout") return logOutDaemon(io, server, ownerId, dataDir)
 
   if (sub !== undefined) {
     io.out(USAGE)

@@ -1,9 +1,8 @@
-import { taskMcpSecretValues } from '@mikka/protocol'
 import { LocalSessions } from '../agents/local-sessions'
 import { checkThreadSource, threadContinuation } from './thread-continuation'
 import type { RepositoryGitTiming, RepositoryTimingObserver } from '../repository-git-timing'
 import { toolDuration } from '../tool-duration'
-import { captureRunFailure, failureFrom, type RunFailure } from "@mikka/protocol/run-failure"
+import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
 import { DAEMON_VERSION } from "../paths"
 // Run supervisor: owns the run state machine
 //   queued -> preparing -> running <-> waiting_input -> finishing -> succeeded
@@ -49,7 +48,6 @@ import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 import { runPaths, type ComputerSpecProvider } from "../agents/run-context"
 import { removeRunCredentials } from "../run-scratch"
 import { createRunMasker, type RunMasker } from "../secret-mask"
-import { stdSerializers } from 'pino'
 import { SKILLS_DIR, SKILL_BODY_FILE, skillSlug } from "@mikka/protocol/skill"
 import { runSkillMount, runExecution, runRuntime } from "@mikka/protocol/run"
 import { ProviderFailureError, type ProviderFailure } from "@mikka/protocol/provider-failure"
@@ -121,12 +119,17 @@ import { daemonTracer, runIdHash, type DaemonStartupTiming, type SpanHandle } fr
 import { runDiagnosticsEnabled, runRuntimeTimings, type RunRuntimeObservation, type RunRuntimeTiming } from '../run-runtime-timing'
 
 import { baseReport, finishRun, verifyAndPublish, type PublicationDeps } from './publication'
+import { createAssignmentMasker, planCardChunks, redactRunLogError } from './run-output'
 import { WorkspaceWaitCancelledError, type WorkspaceControl } from './workspace-control'
 import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 
 export interface SupervisorDeps extends PublicationDeps {
   computerProvider?: ComputerSpecProvider
   runActivityChanged?(active: boolean): void
+  /** Invoked once a run opens its native session and enters `running`. */
+  onSessionReady?(runId: string): void
+  /** Closes kept-warm idle sessions owned by the hosted runner. */
+  closeHostedIdleSessions?(): Promise<void>
   acquireWorkspaceControl?(assignment: RunAssignment, signal: AbortSignal, onLost: () => void): Promise<WorkspaceControl>
   /** Trusted candidate launcher opt-in, shared with the official CLI collector. */
   collectCliTiming?: boolean
@@ -206,6 +209,8 @@ interface ActiveRun {
   sessionEnded?: boolean
   /** An actual adapter exit, never an exhausted stream or forced detachment. */
   sessionExited?: boolean
+  /** Clean turn settlement on a kept-warm persistent native session. */
+  sessionIdle?: boolean
   /** Constructed by this supervisor after finishing work and the final upload. */
   safePoint?: HandoffReport['safePoint']
   cancelRequested: boolean
@@ -391,10 +396,14 @@ export class RunSupervisor {
       : { checkpoint: 'unavailable' as const }
     // The synthetic cancelled/error exits used to detach a stuck adapter
     // cannot establish that the native process stopped writing its workspace.
-    if (finishingComplete && run.sessionExited && !this.stopping)
-      // Native exit precedes the final upload. Its server acknowledgement
-      // establishes that order even when the device's clock is ahead or behind.
-      run.safePoint = { session: 'exited', observedAt: receipt?.takenAt ?? new Date().toISOString(), ...checkpoint }
+    if (finishingComplete && (run.sessionExited || run.sessionIdle) && !this.stopping)
+      // Native exit or clean idle turn settlement precedes the final upload.
+      // Its server acknowledgement establishes that order even across clock skew.
+      run.safePoint = {
+        session: run.sessionExited ? 'exited' : 'idle',
+        observedAt: receipt?.takenAt ?? new Date().toISOString(),
+        ...checkpoint,
+      }
     return checkpoint
   }
 
@@ -580,15 +589,7 @@ export class RunSupervisor {
     const existing = this.deps.journal.get(assignment.runId)
     if (existing) return this.summary(existing)
     // 4e3: mask the task's injected secrets (names from the server, values from taskEnv) before upload.
-    const masker = createRunMasker([...(assignment.taskSecretNames ?? []).flatMap(name => {
-      const value = assignment.taskEnv?.[name]
-      return typeof value === "string" ? [{ name, value }] : []
-    }), ...(assignment.modelCredential ? [{ name: "MODEL_API_KEY", value: assignment.modelCredential.key }] : []),
-      ...(assignment.subscriptionLease ? [{ name: "SUBSCRIPTION_ACCESS_TOKEN", value: assignment.subscriptionLease.accessToken }] : []),
-      ...(assignment.github?.token ? [{ name: "GITHUB_TOKEN", value: assignment.github.token }] : []),
-      ...taskMcpSecretValues(assignment.mcp?.servers).map(value => ({name:'MCP_CREDENTIAL',value})),
-      ...(assignment.taskSecrets?.grants.map(grant => ({ name: 'TASK_SECRET_CAPABILITY', value: grant.capability })) ?? []),
-    ])
+    const masker = createAssignmentMasker(assignment)
     if (masker) this.maskers.set(assignment.runId, masker)
     let repo: DeviceRepo
     try { repo = this.deps.repository(assignment) } catch (error) {
@@ -766,9 +767,11 @@ export class RunSupervisor {
     }
     // The agent's answer to this goes in a new message, after the person's.
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
-    const source = this.chatFileSource(run, this.deps.journal.get(runId)?.assignment)
-    const [message] = await materializeChatFiles([splitChatFiles(text)], source)
-    await run.session.send(message!, options)
+    const prompt = splitChatFiles(text)
+    const message = prompt.files.length
+      ? (await materializeChatFiles([prompt], this.chatFileSource(run, this.deps.journal.get(runId)?.assignment)))[0]!
+      : text
+    await run.session.send(message, options)
   }
 
   async compact(runId: string, instructions?: string) {
@@ -820,8 +823,20 @@ export class RunSupervisor {
         this.deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
       )
     })
-    await Promise.race([Promise.all([this.localSessions.stop(), ...runs.map((run) => run.done)]), grace])
+    await Promise.race([Promise.all([
+      this.localSessions.stop(),
+      this.deps.closeHostedIdleSessions?.(),
+      ...runs.map((run) => run.done),
+    ]), grace])
     clearTimeout(timer)
+  }
+
+  /** Closes all kept-warm idle sessions (e.g. before sandbox park/pause or workspace close). */
+  async closeIdleSessions() {
+    await Promise.all([
+      this.localSessions.closeIdle(),
+      this.deps.closeHostedIdleSessions?.(),
+    ])
   }
 
   /** Resolves when every active run has reached a terminal state (tests). */
@@ -868,42 +883,12 @@ export class RunSupervisor {
     this.append(runId, chunk)
   }
 
-  /**
-   * The two cards a planning hand-in leaves in the conversation: the spec,
-   * and the split that follows it. The split is a proposal — a person
-   * approves it before any issue exists (ADR ORV-205).
-   */
   private emitPlanCards(
     runId: string,
     report: HandoffReport,
     planning: boolean,
   ) {
-    const plan = planning ? report.plan : undefined
-    if (!plan) return
-    this.emit(runId, {
-      type: "data-spec",
-      data: {
-        specId: plan.specId,
-        title: plan.spec.title,
-        summary: plan.spec.summary,
-        sections: plan.spec.sections,
-      },
-    })
-    this.emit(runId, {
-      type: "data-split",
-      data: {
-        specId: plan.specId,
-        summary: plan.split.summary,
-        issues: plan.split.issues.map((issue) => ({
-          key: issue.key,
-          title: issue.title,
-          note: issue.goal ?? "",
-          criteria: issue.criteria.map((criterion) => criterion.body),
-          blockedBy: issue.blockedBy,
-          ...(issue.parentKey ? { parentKey: issue.parentKey } : {}),
-        })),
-      },
-    })
+    for (const chunk of planCardChunks(report, planning)) this.emit(runId, chunk)
   }
 
   /** Closes the run's message in progress, if any. */
@@ -953,27 +938,8 @@ export class RunSupervisor {
     }
   }
 
-  /** Serialize Errors before masking so non-enumerable message/stack/cause
-   * fields cannot bypass the same dynamic credential set as run output. */
   private logError(runId: string, error: unknown) {
-    // Captured provider exceptions can retain raw SDK causes in memory. Log
-    // only their registered identity and bounded cause fields, never messages.
-    const failure = failureFrom(error)
-    if (failure) return { code: failure.code, ...(failure.detail ? { detail: failure.detail } : {}), causes: failure.causes }
-    const masker = this.maskers.get(runId)
-    if (!masker) return error
-    const seen = new WeakSet<object>()
-    const plain = (value: unknown): unknown => {
-      if (!value || typeof value !== 'object') return value
-      if (seen.has(value)) return '[Circular]'
-      seen.add(value)
-      // Pino's serialized Errors have a custom prototype; normalize nested
-      // errors too so the JSON-value masker sees message, stack and causes.
-      const serialized = value instanceof Error ? stdSerializers.err(value) : value
-      return Array.isArray(serialized) ? serialized.map(plain)
-        : Object.fromEntries(Object.entries(serialized).map(([key, item]) => [key, plain(item)]))
-    }
-    return masker.deep(plain(error))
+    return redactRunLogError(this.maskers.get(runId), error)
   }
 
   /**
@@ -1006,8 +972,9 @@ export class RunSupervisor {
     if (active) void this.closeMailbox(active).catch(() => this.deps.log.warn('Run mailbox shutdown failed'))
     this.leases.delete(runId)
     // A finished turn keeps no credential on the machine (decision 2026-10-31-2225);
-    // a resumed session writes its own again.
-    if (active?.safePoint?.session !== 'not_started') {
+    // a resumed session writes its own again, and an idle persistent session cleans
+    // up when LocalTurns closes.
+    if (active?.safePoint?.session !== 'not_started' && !active?.sessionIdle) {
       try { removeRunCredentials(this.deps.adapterStateDir, runId) }
       catch (err) { this.deps.log.warn({ run_id: runId, err }, "run credential cleanup failed") }
     }
@@ -1178,7 +1145,12 @@ export class RunSupervisor {
     catch { failed('Secret bridge cleanup failed') }
     try { run.github?.close() }
     catch { failed('GitHub credential cleanup failed') }
-    try { await run.workspaceControl?.release(Boolean(run.sessionExited && !this.stopping)) }
+    try {
+      const idle = Boolean(run.sessionIdle && !this.stopping)
+      await (idle
+        ? run.workspaceControl?.release(false, { sessionIdle: true })
+        : run.workspaceControl?.release(Boolean(run.sessionExited && !this.stopping)))
+    }
     catch { failed('Workspace control cleanup failed') }
     if (run.prelaunch && run.cancelRequested) {
       try { removeRunCredentials(this.deps.adapterStateDir, runId) }
@@ -1759,6 +1731,7 @@ export class RunSupervisor {
         this.setState(runId, "running", { ...evidence, sessionId: session.sessionId, worktree })
       else if (receipt || assignment.requireSessionResume)
         this.deps.journal.update(runId, evidence)
+      this.deps.onSessionReady?.(runId)
     } catch (error) {
       if (assignment.skillReceipt) this.deps.journal.update(runId, { skillMount: undefined, execution: undefined, runtime: undefined })
       if (session) await session.cancel()
@@ -1833,6 +1806,8 @@ export class RunSupervisor {
         }
         run.sessionEnded = true
         run.sessionExited = next !== ABORTED && !next.done && event.sessionExited !== false
+        run.sessionIdle = next !== ABORTED && !next.done && event.sessionExited === false &&
+          event.sessionIdle === true && event.outcome === 'succeeded' && !run.cancelRequested && !run.forcedStop
         clearTimeout(run.cancelTimer)
         if (run.cancelRequested) run.abort.abort()
         const finishingSignal = AbortSignal.any([this.stopController.signal, run.abort.signal])
@@ -1855,9 +1830,9 @@ export class RunSupervisor {
         if (!publication) return
         let { report } = publication
         // Captures go up before the run reports its end; a stopping daemon does not wait for them.
-        // Once a standalone CLI has actually exited, Stop has done its job.
+        // Once a standalone CLI has actually exited or settled cleanly idle, Stop has done its job.
         // Drain captures under the daemon shutdown signal and upload deadline.
-        const captureSignal = assignment.issueId === null && run.sessionExited && !run.forcedStop
+        const captureSignal = assignment.issueId === null && (run.sessionExited || run.sessionIdle) && !run.forcedStop
           ? this.stopController.signal : finishingSignal
         const capturesSaved = !this.stopping && await this.flushCaptures(runId, captureSignal)
         const { stopReason } = publication

@@ -144,7 +144,7 @@ async function lockMachineForPark(
   if (expectedFence?.revokeReview) await (await import('../coding-workspace/review-sessions'))
     .fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
   else if ((run?.status === 'succeeded' || run?.status === 'failed') && !run.stopRequestedAt && run.stopReason !== 'device_lost'
-    && run.report?.safePoint?.session === 'exited') {
+    && (run.report?.safePoint?.session === 'exited' || run.report?.safePoint?.session === 'idle')) {
     const held = (await client.query<{ until: Date | null }>(THREAD_MACHINE_SQL.activeReviewHold,
       [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
     if (held) return { reviewHeldUntil: held.getTime() }
@@ -162,7 +162,7 @@ async function lockMachineForPark(
   // Forced suspension freezes the whole VM, including an unacknowledged
   // native process. A host-only terminal transition must never unfreeze it.
   const hostEndedNative = run?.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null)
-  return { ...machine, workspaceReady: run?.report?.safePoint?.session === 'exited' && run?.startedAt != null && !run?.agentDefinition?.readOnly,
+  return { ...machine, workspaceReady: (run?.report?.safePoint?.session === 'exited' || run?.report?.safePoint?.session === 'idle') && run?.startedAt != null && !run?.agentDefinition?.readOnly,
     requiresNativeExit: Boolean(stopExpired || (run?.stopRequestedAt && !machine.lifecycle?.stoppedBeforeClaim) || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
 }
 

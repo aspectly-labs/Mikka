@@ -166,8 +166,6 @@ export interface MikkaBridge {
      * must not run in an embedded Electron window. Main rejects other origins.
      */
     openExternal(url: string): Promise<void>
-    /** Start a one-shot loopback listener and return its callback URL. */
-    prepareAuth(state: string): Promise<string>
     /**
      * The version of an update already downloaded in the background, or null.
      * Only a downloaded update is surfaced. Absent on older desktop builds.

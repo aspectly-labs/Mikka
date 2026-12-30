@@ -308,6 +308,67 @@ function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunC
   ]
 }
 
+function handleCodexItemNotification(
+  method: string,
+  params: unknown,
+  context: {
+    sessionId: string | null
+    activeTurn: string | null
+    worktree: string
+    streamed: Set<string>
+    queue: EventQueue
+    observe: (phase: "started" | "completed", event: ItemNotification) => void
+  },
+): boolean {
+  switch (method) {
+    case "item/commandExecution/outputDelta": {
+      const progress = params as { threadId?: string; turnId?: string; delta?: string }
+      if (progress.threadId === context.sessionId && progress.turnId === context.activeTurn && typeof progress.delta === "string" && progress.delta.length > 0)
+        context.queue.progress()
+      return true
+    }
+    // Codex may revise a proposed plan on completion. Its draft must
+    // never enter the answer, exports or the next turn's input.
+    case "item/plan/delta": {
+      const { threadId, itemId, delta } = params as DeltaNotification
+      if (threadId === context.sessionId && typeof delta === "string" && delta)
+        context.queue.chunk({ type: "data-plan-delta", id: itemId, data: delta, transient: true })
+      return true
+    }
+    case "item/agentMessage/delta": {
+      const { itemId, delta } = params as DeltaNotification
+      // An empty delta must not hide the completed item's full message.
+      if (typeof delta !== "string" || delta.length === 0) return true
+      if (!context.streamed.has(itemId)) {
+        context.streamed.add(itemId)
+        context.queue.chunk({ type: "text-start", id: itemId })
+      }
+      context.queue.chunk({ type: "text-delta", id: itemId, delta })
+      return true
+    }
+    case "item/reasoning/summaryTextDelta": {
+      const { itemId, delta } = params as DeltaNotification
+      if (!context.streamed.has(itemId)) {
+        context.streamed.add(itemId)
+        context.queue.chunk({ type: "reasoning-start", id: itemId })
+      }
+      context.queue.chunk({ type: "reasoning-delta", id: itemId, delta })
+      return true
+    }
+    case "item/started":
+    case "item/completed": {
+      const phase = method === "item/started" ? "started" : "completed"
+      const event = params as ItemNotification
+      context.observe(phase, event)
+      for (const chunk of codexItemChunks(phase, event.item, context.streamed, context.worktree))
+        context.queue.chunk(chunk)
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 export class CodexAdapter implements AgentAdapter {
   readonly harness = "codex" as const
   readonly capabilities = { supportsInterject: true, supportsResume: true }
@@ -408,14 +469,19 @@ export class CodexAdapter implements AgentAdapter {
     const earlier = mode === "restart" ? ctx.readHandoff(log) : null
     if (threadId && earlier) return endedSession(threadId, earlier)
     ctx.clearHandoff()
-    const mcp = options.localTurns?.bind(ctx) ?? ctx.mcpServer()
+    const mcp = options.localTurns?.bind(ctx, handInTools) ?? ctx.mcpServer()
     const traceContext = options.traceContext ?? daemonTracer.capture()
+    const currentContext = () => options.localTurns?.context ?? ctx
+    const currentLog = () => options.localTurns?.log ?? log
+    const currentMailbox = () => options.localTurns ? options.localTurns.mailbox : options.mailbox
+    const currentTraceContext = () => options.localTurns?.traceContext ?? traceContext
+    const currentHandInTools = () => options.localTurns?.handInTools ?? handInTools
     let nativeGenerations: Awaited<ReturnType<typeof startCodexGenerationCollector>> | undefined
     let nativeUnavailableReason: GenerationMetrics['nativeUnavailableReason']
     const closeNativeGenerations = (cliExitObserved: boolean) => {
       if (!nativeGenerations) return
       const drain = nativeGenerations.close(cliExitObserved).then(receipt =>
-        daemonTracer.span('daemon.ai.collection', { 'mikka.harness': 'codex', ...codexGenerationReceiptAttributes(receipt) }, async () => {}, { traceContext }))
+        daemonTracer.span('daemon.ai.collection', { 'mikka.harness': 'codex', ...codexGenerationReceiptAttributes(receipt) }, async () => {}, { traceContext: currentTraceContext() }))
       daemonTracer.registerGenerationDrain(drain)
       void drain.then(() => daemonTracer.flush()).catch(() => {})
     }
@@ -475,7 +541,7 @@ export class CodexAdapter implements AgentAdapter {
           async () => {}, { traceContext }).catch(() => {})
       } else {
         try {
-          nativeGenerations = await startCodexGenerationCollector(metrics => daemonTracer.generation(metrics, traceContext))
+          nativeGenerations = await startCodexGenerationCollector(metrics => daemonTracer.generation(metrics, currentTraceContext()))
           argv.push(...nativeGenerations.args)
           Object.assign(spawnOptions.env, nativeGenerations.env, bypass)
         } catch (error) {
@@ -507,7 +573,7 @@ export class CodexAdapter implements AgentAdapter {
     const streamed = new Set<string>()
     let plans = 0
     let activeTurn: string | null = null
-    let pendingTurnStart: Promise<void> | null = null
+    let pendingTurnStart: Promise<void> | undefined
     let goalStarted = false
     let goalRestoredPaused = false
     let goalProgress: CodexGoalProgress | null = null
@@ -525,7 +591,7 @@ export class CodexAdapter implements AgentAdapter {
     let providerFailure: ProviderFailure | undefined
     let turnStartFailure: string | undefined
     const subscriptionFailure = (phase: CodexFailurePhase, info: CodexFailureInfo) => {
-      try { log.warn({ event: 'codex_subscription_turn_failed', phase, ...info }, 'Codex subscription turn failed') }
+      try { currentLog().warn({ event: 'codex_subscription_turn_failed', phase, ...info }, 'Codex subscription turn failed') }
       catch { /* Diagnostics never replace the original terminal outcome. */ }
       return codexFailureMessage(phase, info)
     }
@@ -540,10 +606,10 @@ export class CodexAdapter implements AgentAdapter {
         outputTokens: (turnUsage?.outputTokens ?? 0) + (metrics.outputTokens ?? 0),
       }
       if (nativeGenerations) nativeGenerations.collector.observeFallback(metrics, sessionId)
-      else daemonTracer.generation({ ...metrics, nativeUnavailableReason }, traceContext)
+      else daemonTracer.generation({ ...metrics, nativeUnavailableReason }, currentTraceContext())
     })
     const registeredMcpTool = (server: string, tool: string) =>
-      (server === MCP_SERVER_NAME && handInTools.has(tool)) ||
+      (server === MCP_SERVER_NAME && currentHandInTools().has(tool)) ||
       (Boolean(computerMcp) && server === COMPUTER_MCP_SERVER_NAME && ['get_desktop_state','click','type_text','press_key','scroll'].includes(tool)) ||
       registeredRunAppServer(options.apps,server)
 
@@ -555,7 +621,7 @@ export class CodexAdapter implements AgentAdapter {
     /** A native local turn may finish while its App Server stays subscribed. */
     let ended: Promise<void> | undefined
     const finish = (event: Parameters<EventQueue["exit"]>[0] | null) => {
-      if (ended) return ended
+      if (ended !== undefined) return ended
       if (event && !ending && !cancelling && options.localTurns?.idle(queue, event)) return Promise.resolve()
       ending = true
       // Publish before close revokes the gate: an owner revocation listener
@@ -581,9 +647,9 @@ export class CodexAdapter implements AgentAdapter {
       if (method === 'mcpServer/elicitation/request')
         return planTask ? { action: 'decline' } : callbacks.elicit(params)
       if (method === 'item/tool/call') {
-        if (pendingTurnStart) await pendingTurnStart
+        if (pendingTurnStart !== undefined) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; namespace?: unknown; tool?: unknown; arguments?: unknown }
-        const mailbox = options.localTurns ? options.localTurns.mailbox : options.mailbox
+        const mailbox = currentMailbox()
         const valid = mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
         const result = valid ? mailboxToolResult(await mailbox.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
@@ -594,7 +660,7 @@ export class CodexAdapter implements AgentAdapter {
       }
       if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
         if (!options.toolApproval) return { decision: "decline" }
-        if (pendingTurnStart) await pendingTurnStart
+        if (pendingTurnStart !== undefined) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; itemId?: unknown; approvalId?: unknown; grantRoot?: unknown; availableDecisions?: unknown } | null
         if (!call || ending || call.threadId !== sessionId || call.turnId !== activeTurn || typeof call.itemId !== 'string' || !activeTurn) return { decision: "decline" }
         // A grantRoot can widen writes for a session; this bridge grants only
@@ -607,7 +673,7 @@ export class CodexAdapter implements AgentAdapter {
         return { decision: !planTask && await options.toolApproval.checkLive() && !options.toolApproval.revoked && !ending && call.turnId === activeTurn ? 'accept' : 'decline' }
       }
       if (method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" }
-      log.warn({ method }, "unhandled codex request; declining")
+      currentLog().warn({ method }, "unhandled codex request; declining")
       return { decision: "decline" }
     })
     let pauseRequested = false
@@ -634,9 +700,12 @@ export class CodexAdapter implements AgentAdapter {
     rpc.onNotification((method: string, params: unknown) => {
       // A subagent/late foreign thread cannot rewrite the authority of this
       // host-bound run. Turn authority comes from our turn/start response.
-      if (options.mailbox && (method.startsWith('item/') || method.startsWith('turn/') || method === 'thread/tokenUsage/updated') && (params as { threadId?: unknown } | null)?.threadId !== sessionId) return
+      if (currentMailbox() && (method.startsWith('item/') || method.startsWith('turn/') || method === 'thread/tokenUsage/updated') && (params as { threadId?: unknown } | null)?.threadId !== sessionId) return
       if (goal && (method.startsWith('item/') || method.startsWith('turn/')) &&
           (!goalStarted || (params as { threadId?: unknown } | null)?.threadId !== sessionId)) return
+      if (handleCodexItemNotification(method, params, {
+        sessionId, activeTurn, worktree: ctx.worktree, streamed, queue, observe: callbacks.observe,
+      })) return
       switch (method) {
         case 'serverRequest/resolved':
           return callbacks.resolved(params)
@@ -645,53 +714,6 @@ export class CodexAdapter implements AgentAdapter {
           if (update?.threadId !== sessionId) return
           observeGoal(update.goal)
           if (goalStarted && !activeTurn) void finishGoal()
-          return
-        }
-        case 'item/commandExecution/outputDelta': {
-          const progress = params as { threadId?: string; turnId?: string; delta?: string }
-          if (progress.threadId === sessionId && progress.turnId === activeTurn && typeof progress.delta === 'string' && progress.delta.length > 0) queue.progress()
-          return
-        }
-        // Codex may revise a proposed plan on completion. Its draft must
-        // never enter the answer, exports or the next turn's input.
-        case "item/plan/delta": {
-          const { threadId, itemId, delta } = params as DeltaNotification
-          if (threadId === sessionId && typeof delta === "string" && delta)
-            queue.chunk({ type: "data-plan-delta", id: itemId, data: delta, transient: true })
-          return
-        }
-        case "item/agentMessage/delta": {
-          const { itemId, delta } = params as DeltaNotification
-          // An empty delta must not hide the completed item's full message.
-          if (typeof delta !== "string" || delta.length === 0) return
-          if (!streamed.has(itemId)) {
-            streamed.add(itemId)
-            queue.chunk({ type: "text-start", id: itemId })
-          }
-          queue.chunk({ type: "text-delta", id: itemId, delta })
-          return
-        }
-        case "item/reasoning/summaryTextDelta": {
-          const { itemId, delta } = params as DeltaNotification
-          if (!streamed.has(itemId)) {
-            streamed.add(itemId)
-            queue.chunk({ type: "reasoning-start", id: itemId })
-          }
-          queue.chunk({ type: "reasoning-delta", id: itemId, delta })
-          return
-        }
-        case "item/started":
-        case "item/completed": {
-          const phase = method === "item/started" ? "started" : "completed"
-          const event = params as ItemNotification
-          callbacks.observe(phase, event)
-          for (const chunk of codexItemChunks(
-            phase,
-            event.item,
-            streamed,
-            ctx.worktree,
-          ))
-            queue.chunk(chunk)
           return
         }
         case "turn/plan/updated": {
@@ -708,7 +730,7 @@ export class CodexAdapter implements AgentAdapter {
             if (ending || activeTurn) return
             activeTurn = startedId
             generations.startTurn()
-          } else if (!options.mailbox) activeTurn = startedId
+          } else if (!currentMailbox()) activeTurn = startedId
           else if (pendingControlTurn && !activeTurn) {
             activeTurn = startedId
             pendingControlTurn = false
@@ -745,7 +767,7 @@ export class CodexAdapter implements AgentAdapter {
         case "turn/completed":
           if ((params as TurnNotification).threadId !== sessionId) return
           if ((goal || (options.nativeInput && activeTurn)) && (params as TurnNotification).turn.id !== activeTurn) return
-          if (options.mailbox && pendingTurnStart) {
+          if (currentMailbox() && pendingTurnStart !== undefined) {
             const completed = (params as TurnNotification).turn
             void pendingTurnStart.then(() => {
               if (!ending && (completed.id === activeTurn || pendingControlTurn)) {
@@ -756,7 +778,7 @@ export class CodexAdapter implements AgentAdapter {
             }).catch(() => undefined)
             return
           }
-          if (options.mailbox && (params as TurnNotification).turn.id !== activeTurn && !pendingControlTurn) return
+          if (currentMailbox() && (params as TurnNotification).turn.id !== activeTurn && !pendingControlTurn) return
           activeTurn = null
           pendingControlTurn = false
           void turnCompleted((params as TurnNotification).turn)
@@ -785,7 +807,7 @@ export class CodexAdapter implements AgentAdapter {
       turnUsage = undefined
       if (ending) return
       if (cancelling) return finish({ outcome: "cancelled" })
-      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
+      const handoff = currentContext().readHandoff(currentLog())
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return finish(handoff)
       if (turn.status === "failed" || lastError) {
         const failure = turn.error ? capture(turn.error) : undefined
@@ -837,7 +859,7 @@ export class CodexAdapter implements AgentAdapter {
             settings: {
               model: runtimeModel,
               reasoning_effort: options.effort ?? null,
-              developer_instructions: planning ? null : ctx.instructions(),
+              developer_instructions: planning ? null : currentContext().instructions(),
             },
           },
         } : {}),
@@ -851,9 +873,9 @@ export class CodexAdapter implements AgentAdapter {
         if (options.subscriptionBinding) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
         throw Object.assign(error instanceof Error ? error : new Error(errorMessage(error), { cause: error }), { failureDetails })
       })
-      if (options.mailbox || options.nativeInput) {
+      if (currentMailbox() || options.nativeInput) {
         pendingTurnStart = response.then(({ turn }) => { if (!ending) activeTurn = turn.id })
-        try { await pendingTurnStart } finally { pendingTurnStart = null }
+        try { await pendingTurnStart } finally { pendingTurnStart = undefined }
       } else { const { turn } = await response; activeTurn ??= turn.id }
       runRuntimeTimings.agentAccepted(options.localTurns?.runId ?? options.runId, 'codex_turn_start_ack')
     }
@@ -877,21 +899,21 @@ export class CodexAdapter implements AgentAdapter {
           pendingControlTurn = true
         }
       })
-      if (options.mailbox) {
+      if (currentMailbox()) {
         pendingControlTurn = true
         pendingTurnStart = tracked
       }
       try {
         await tracked
       } catch (error) {
-        if (options.mailbox) pendingControlTurn = false
+        if (currentMailbox()) pendingControlTurn = false
         if (compact) queue.chunk({
           type: "data-system-event",
           data: { kind: "status", status: "idle", compactResult: "failed", compactError: errorMessage(error) },
         })
         throw error
       } finally {
-        if (pendingTurnStart === tracked) pendingTurnStart = null
+        if (pendingTurnStart === tracked) pendingTurnStart = undefined
       }
     }
 
@@ -900,7 +922,7 @@ export class CodexAdapter implements AgentAdapter {
       ending = true
       rpc.dispose()
       if (cancelling) return queue.exit({ outcome: "cancelled" })
-      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
+      const handoff = currentContext().readHandoff(currentLog())
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)
       queue.exit({
         outcome: "failed",
@@ -1093,13 +1115,13 @@ export class CodexAdapter implements AgentAdapter {
       }
     } catch (error) {
       if (goal && priorUsage && goalRestoredPaused && !goalStarted && !ending && sessionId === threadId && await approval.checkLive()) {
-        log.warn({ phase: startupPhase }, 'Codex Goal resume settled before activation')
+        currentLog().warn({ phase: startupPhase }, 'Codex Goal resume settled before activation')
         queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: 'paused', ...priorUsage } })
         await finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
       } else {
         if (options.subscriptionBinding) {
           const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-          try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
+          try { currentLog().warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
             reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
             ...(typeof code === 'number' && Number.isInteger(code) && code >= -32768 && code <= -32000 ? { rpcCode: code } : {}) }, 'Subscription startup failed') } catch { /* Keep the original refusal. */ }
         }

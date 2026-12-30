@@ -12,11 +12,11 @@ import { sensitiveRunInput } from './agents/run-input'
 //      something changed, runs device commands, reads repositories, flushes
 //      the outbox, claims queued runs and prunes worktrees. A dropped socket
 //      is redialed with backoff.
-//   -> an explicitly enabled local Eve session checks the same registered
-//      server for work, only while that device's gateway is connected.
+//   -> an explicitly enabled local Eve session receives turns from the
+//      registered server's commands read while that device's gateway is open.
 //   -> local timer: lease deadline + watchdog, installed harness rescan,
-//      held device commands and changed checkpoints. It sends nothing unless
-//      something changed and the session is open.
+//      held device commands and changed checkpoints. Armed only while active
+//      runs, held commands, or pending updates need supervision (disarmed at idle).
 import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { arch, hostname, platform } from "node:os"
@@ -52,7 +52,6 @@ import {
   DeviceGatewayRequiredError,
   DeviceSessionRequiredError,
   InvalidIdError,
-  RunNotFoundError,
   ServerUnreachableError,
 } from "./errors"
 import { writeFileAtomic, writeJsonAtomic } from "./fs-util"
@@ -65,6 +64,7 @@ import { sweepRunCredentials } from "./agents/harness-home"
 import { createLocalAdapters } from "./local-adapters"
 import { isSafeId } from "./ids"
 import { acquireCloudWorkspaceControl } from './runs/workspace-control'
+import { applyRunCommands } from "./daemon-commands"
 import { lockDaemonProfile, readDaemonProfile, type DaemonOptions, type DaemonSessionState } from "./daemon-startup"
 import { closeLogger, createLogger, type Logger } from "./log"
 import { Outbox } from "./outbox"
@@ -134,6 +134,7 @@ export class Daemon {
   private worktrees!: WorktreeManager
   private repositories!: RepositoryCache
   supervisor!: RunSupervisor
+  private hosted?: Awaited<ReturnType<typeof createHostedBotRunner>>
   private device: DeviceFile = {}
   private inventory!: HarnessInventory
   private inventoryReady!: Promise<void>
@@ -160,6 +161,8 @@ export class Daemon {
   /** Runs a commands read reported queued: being claimed, or failed until the next pass retries them. */
   private queuedClaims = new Map<string, "claiming" | "failed">()
   private deferredQueueClaims = new Set<string>()
+  /** Preparing runs that received a command before their native session opened. */
+  private pendingCommandsForRun = new Set<string>()
   private quota: QuotaPoller | null = null
   /** Aborts the daemon's own requests (claims, reads) when it stops. */
   private lifetime = new AbortController()
@@ -214,7 +217,7 @@ export class Daemon {
     this.initialRunHint = options.initialRunId
     // Hosted subscriptions start their CLIs through the hosted runner.
     this.localAgents = !options.hostedSubscriptions && options.agentSandbox !== null
-    if (this.ownServer) this.options = { ...options, autoUpdate: undefined, modelProbe: false, quotaSource: null }
+    if (this.ownServer) this.options = { ...options, autoUpdate: undefined, quotaSource: null }
   }
 
   private get ownServer() {
@@ -335,6 +338,7 @@ export class Daemon {
           computerBroker: this.cloudComputerBroker ?? this.options.computerBroker,
         })
       : undefined
+    this.hosted = hosted
     await this.cloudComputerBroker?.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
     const store = { root: paths.harness }
@@ -376,6 +380,12 @@ export class Daemon {
     })
     this.supervisor = new RunSupervisor({
       runActivityChanged: active => this.rpc?.publishRunActivity(active),
+      onSessionReady: runId => {
+        if (this.pendingCommandsForRun.delete(runId) && this.sessionOpen && !this.stopped) {
+          void this.syncWithServer()
+        }
+      },
+      closeHostedIdleSessions: hosted ? () => hosted.closeIdleSessions() : undefined,
       acquireWorkspaceControl: this.options.e2bContainerRuntime || this.options.taskRegistered
         ? (assignment, signal, onLost) => acquireCloudWorkspaceControl({ runId: assignment.runId, deviceId: assignment.deviceId, signal, onLost })
         : undefined,
@@ -388,7 +398,7 @@ export class Daemon {
       worktrees: this.worktrees,
       adapters, computerProvider,
       startSubscription: hosted ? (assignment, options) => hosted.start(assignment, options) : local?.startSubscription,
-      startCredential: hosted?.start,
+      startCredential: hosted ? (assignment, options) => hosted.start(assignment, options) : undefined,
       prepareSubscription: hosted?.prepare,
       prepareRunMailbox: this.options.link.prepareRunMailbox?.bind(this.options.link),
       prepareRunDrive: this.options.link.prepareRunDrive?.bind(this.options.link),
@@ -608,7 +618,7 @@ export class Daemon {
           if (error instanceof SessionRejectedError) this.rejectDeviceSession(credential)
           this.session?.redial()
         },
-      })
+      }).start()
     }
     this.log.info({ device_id: this.device.deviceId }, "device session open")
   }
@@ -997,117 +1007,21 @@ export class Daemon {
     }
   }
 
-  private async applyCommands(commands: RunCommand[]): Promise<void> {
-    for (const command of commands) {
-      const entry = this.journal.get(command.runId)
-      // Not a run of this daemon (yet), or one that already ended.
-      if (!entry) continue
-      if (command.kind === "steer") {
-        const id = command.messageId
-        const prior = entry.steerReceipts?.[id]
-        if (prior === "accepted") { this.unacked.add(id); continue }
-        if (prior || isTerminalRunState(entry.state)) { this.refusedSteers.add(id); continue }
-        // Commit the attempt before the external call. The previous turn may
-        // have ended while the daemon was disconnected. Never send it again.
-        const record = (outcome: "starting" | "accepted" | "refused") => this.journal.update(command.runId,
-          { steerReceipts: { ...this.journal.get(command.runId)?.steerReceipts, [id]: outcome } })
-        record("starting")
-        try {
-          await this.supervisor.send(command.runId, command.text, { mode: "steer", inputContext: command.inputContext })
-          record("accepted")
-          this.unacked.add(id)
-        } catch {
-          record("refused")
-          this.refusedSteers.add(id)
-        }
-        continue
-      }
-      if (isTerminalRunState(entry.state)) {
-        // The server cancelled a run this daemon had parked on a question:
-        // nothing runs there, so its leftovers can go.
-        if (command.kind === "stop")
-          void this.supervisor.discardIfEmpty(command.runId, command.runId)
-        this.ended.add(command.runId)
-        // Only the latest matter: the server soon has their end too.
-        for (const old of this.ended) {
-          if (this.ended.size <= COMMANDS_MAX_SKIP / 2) break
-          this.ended.delete(old)
-        }
-        continue
-      }
-      if (command.kind === "stop") {
-        if (this.stopping.has(command.runId)) continue
-        this.stopping.add(command.runId)
-        this.log.info({ run_id: command.runId }, "stop requested; cancelling")
-        void this.supervisor
-          .cancel(command.runId)
-          .catch((err: unknown) =>
-            this.log.warn({ run_id: command.runId, err }, "cancel failed")
-          )
-          .finally(() => this.stopping.delete(command.runId))
-        continue
-      }
-      if (command.kind === "answer") {
-        if (!this.stopping.has(command.runId)) this.supervisor.answer(command.runId, command.answer)
-        continue
-      }
-      if (command.kind === 'pause_goal') {
-        if (this.stopping.has(command.runId) || this.pausingGoals.has(command.runId)) continue
-        this.pausingGoals.add(command.runId)
-        void this.supervisor.pauseGoal(command.runId, command.goalId)
-          .catch((error: unknown) => this.log.warn({ run_id: command.runId, error: error instanceof Error ? error.name : 'unknown' }, 'Could not pause the Goal'))
-          .finally(() => this.pausingGoals.delete(command.runId))
-        continue
-      }
-      if (command.kind === 'mailbox_notice') {
-        if (this.stopping.has(command.runId)) continue
-        const ids = command.messageIds.filter(id => !this.unacked.has(id))
-        if (!ids.length) continue
-        try {
-          await this.supervisor.notifyMailbox(command.runId, ids)
-          for (const id of ids) this.unacked.add(id)
-          this.log.info({ run_id: command.runId, count: ids.length }, 'mailbox notice handed to the agent')
-        } catch (error) {
-          if (!(error instanceof RunNotFoundError)) this.log.warn({ run_id: command.runId, err: error }, 'could not notify the agent mailbox')
-        }
-        continue
-      }
-      if (command.kind === "compact") {
-        if (this.stopping.has(command.runId) || this.unacked.has(command.messageId)) continue
-        try {
-          await this.supervisor.compact(command.runId, command.instructions)
-          this.unacked.add(command.messageId)
-          this.log.info(
-            { run_id: command.runId, message_id: command.messageId },
-            "compact handed to the agent"
-          )
-        } catch (error) {
-          if (!(error instanceof RunNotFoundError))
-            this.log.warn(
-              { run_id: command.runId, err: error },
-              "could not compact the agent session"
-            )
-        }
-        continue
-      }
-      if (this.unacked.has(command.messageId)) continue
-      try {
-        const { inputContext, clientComposed, slashCommand } = command
-        await this.supervisor.send(command.runId, command.text, { inputContext, clientComposed, slashCommand })
-        this.unacked.add(command.messageId)
-        this.log.info(
-          { run_id: command.runId, message_id: command.messageId },
-          "message handed to the agent"
-        )
-      } catch (error) {
-        // No session yet (still preparing): it comes back on the next poll.
-        if (!(error instanceof RunNotFoundError))
-          this.log.warn(
-            { run_id: command.runId, err: error },
-            "could not hand the message to the agent"
-          )
-      }
-    }
+  private applyCommands(commands: RunCommand[]): Promise<void> {
+    return applyRunCommands(
+      {
+        journal: this.journal,
+        supervisor: this.supervisor,
+        log: this.log,
+        unacked: this.unacked,
+        refusedSteers: this.refusedSteers,
+        stopping: this.stopping,
+        pausingGoals: this.pausingGoals,
+        ended: this.ended,
+        pendingCommandsForRun: this.pendingCommandsForRun,
+      },
+      commands,
+    )
   }
 
   private refreshHarnesses() {
@@ -1653,7 +1567,11 @@ export class Daemon {
         this.updateVersion = undefined
         this.server = "unregistered"
         this.session?.redial(true)
-        await Promise.all([this.closingForeman, ...this.supervisor.activeRunIds().map(id => this.supervisor.cancel(id))])
+        await Promise.all([
+          this.closingForeman,
+          this.supervisor.closeIdleSessions(),
+          ...this.supervisor.activeRunIds().map(id => this.supervisor.cancel(id)),
+        ])
         return { ok: true as const }
       },
       "runs.start": ({ runId }) => this.claimAndStart(runId),
@@ -1744,6 +1662,7 @@ export class Daemon {
 
   private async stopInternal() {
     this.stopped = true
+    this.pendingCommandsForRun.clear()
     if (this.foreman) this.clearRegistration(false)
     await this.closingForeman
     this.localComputerBroker?.suspend()
@@ -1765,6 +1684,7 @@ export class Daemon {
     try {
       await this.supervisor?.stop()
     } finally {
+      await this.hosted?.dispose()
       await this.localComputerBroker?.close()
       await this.cloudComputerBroker?.close()
     }

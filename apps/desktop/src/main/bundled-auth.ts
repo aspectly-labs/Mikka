@@ -61,9 +61,9 @@ export class BundledAuth {
   serverOf(account: StoredSession): string { return account.server ?? this.home }
   /** The server the window talks to: the current account's, or the sign-in target. */
   serverUrl(): string { return this.target }
-  canConnect(): boolean { return !this.blocked && !this.retiring }
+  canConnect(): boolean { return !this.blocked && this.retiring === undefined }
   private async retire(): Promise<void> {
-    if (this.retiring) return this.retiring
+    if (this.retiring !== undefined) return this.retiring
     const scope = this.account()
     this.network.abort()
     this.network = new AbortController()
@@ -184,7 +184,7 @@ export class BundledAuth {
     return [...values].filter(value => value.length >= 16)
   }
 
-  account() { return !this.retiring && this.current ? { serverUrl: this.target, ownerId: this.current.identity.user.id } : null }
+  account() { return this.retiring === undefined && this.current ? { serverUrl: this.target, ownerId: this.current.identity.user.id } : null }
   session(): BundledSession | null { return this.current ? structuredClone(this.current.identity) : null }
   /** Main-only authorization scope; neither token nor workspace selector crosses IPC. */
   scope(): string | null { return this.current ? JSON.stringify([this.serverOf(this.current), this.current.identity.user.id, this.current.identity.session.id, this.current.workspace ?? null]) : null }
@@ -472,9 +472,14 @@ export class BundledAuth {
     await this.restore()
     const server = url === undefined ? this.target : canonicalServerUrl(url)
     const leaving = [...this.saved.values()].filter(account => this.serverOf(account) === server)
+    if (server !== this.target) {
+      for (const account of leaving) this.saved.delete(this.accountKey(account))
+      if (leaving.length) await this.persist()
+      return
+    }
     this.generation++; this.cancel()
-    if (server === this.target) await this.retire()
-    const revocation = server === this.target && Promise.all(leaving.map(account => this.fetchAs('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) }, account).catch(() => null)))
+    await this.retire()
+    const revocation = Promise.all(leaving.map(account => this.fetchAs('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) }, account).catch(() => null)))
     for (const account of leaving) this.saved.delete(this.accountKey(account))
     if (this.target === server) this.activeUserId = null
     await this.persist()

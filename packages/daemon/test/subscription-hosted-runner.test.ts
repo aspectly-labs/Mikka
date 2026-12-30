@@ -4,6 +4,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathS
 import { join, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterEach, expect, it, vi } from 'vitest'
 import { defaultRunPolicy, type RunAssignment } from '@mikka/protocol'
 import { createHostedBotRunner } from '../src/subscription-hosted-runner'
@@ -12,10 +14,19 @@ import { createLogger } from '../src/log'
 import { ComputerBroker } from '../src/computer/broker.mjs'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { Daemon } from '../src/main'
+import { RunJournal } from '../src/runs/journal'
 import { runRuntimeTimings } from '../src/run-runtime-timing'
 import { cleanupTempDirs, subscriptionClaim, makeRepo, tempDir, waitFor } from './helpers'
 
-afterEach(cleanupTempDirs)
+const runners: Array<{ dispose(): Promise<void> }> = []
+afterEach(async () => {
+  await Promise.all(runners.splice(0).map(r => r.dispose()))
+  cleanupTempDirs()
+})
+const loopbackGatewayPattern = (harness: 'codex' | 'claude_code') =>
+  harness === 'codex'
+    ? /^http:\/\/127\.0\.0\.1:\d+\/api\/model-gateway\/openai\/v1$/
+    : /^http:\/\/127\.0\.0\.1:\d+\/api\/model-gateway\/anthropic$/
 async function fixture(harness: 'codex' | 'claude_code' = 'claude_code', collectCliTiming?: boolean) {
   const root = tempDir('machine-direct-'), stateDir = join(root, 'adapters'), home = join(root, 'home')
   mkdirSync(stateDir); mkdirSync(home)
@@ -40,8 +51,10 @@ async function fixture(harness: 'codex' | 'claude_code' = 'claude_code', collect
   const options = { runId, toolApproval: gate, cwd, prompt: 'hello', model: 'fixture-model',
     env: { PATH: process.env.PATH!, HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(home, '.config'), GH_CONFIG_DIR: join(home, '.config', 'gh') }, log: createLogger({ level: 'silent' }) }
   const config = join(home, harness === 'codex' ? '.codex' : '.claude')
-  const runner = await createHostedBotRunner({ stateDir, link, binaries: { [harness]: binary }, collectCliTiming })
-  return { root, stateDir, gateway, home, cwd, config, link, never, binary, assignment, options, gate, runner }
+  const journal = new RunJournal(join(root, 'runs.json'))
+  const runner = await createHostedBotRunner({ stateDir, link, journal, binaries: { [harness]: binary }, collectCliTiming })
+  runners.push(runner)
+  return { root, stateDir, gateway, home, cwd, config, link, journal, never, binary, assignment, options, gate, runner }
 }
 const collect = async (session: Awaited<ReturnType<Awaited<ReturnType<typeof createHostedBotRunner>>['start']>>) => {
   const events = []; for await (const event of session.events()) events.push(event); return events
@@ -78,9 +91,11 @@ await import('./delegate.mjs')
       ? { names: ['MIKKA_MODEL_API_KEY'], managed: false }
       : { names: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST'], managed: true })
     if (f.gateway.kind !== 'provider') throw Error('missing gateway credentials')
-    expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8'))).toEqual({
-      tokenSha: createHash('sha256').update(f.gateway.key).digest('hex'), baseUrl: f.gateway.baseUrl,
-    })
+    const auth = JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')) as { tokenSha: string; baseUrl: string }
+    expect(auth.baseUrl).toMatch(loopbackGatewayPattern(harness))
+    expect(auth.tokenSha).toMatch(/^[a-f0-9]{64}$/)
+    // Upstream gateway key stays inside SessionGateway and never enters the CLI environment.
+    expect(auth.tokenSha).not.toBe(createHash('sha256').update(f.gateway.key).digest('hex'))
     expect(f.never).not.toHaveBeenCalled()
   })
 
@@ -130,10 +145,11 @@ it.each(['codex', 'claude_code'] as const)('%s consumes claim credentials and us
   }
   const session = await f.runner.start(f.assignment, { ...f.options, prompt: 'PROBE_MACHINE' })
   const events = await collect(session)
-  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
+  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', sessionIdle: true })
   expect(f.never).not.toHaveBeenCalled()
-  expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')))
-    .toEqual({ tokenSha: createHash('sha256').update(f.gateway.key).digest('hex'), baseUrl: (f.assignment.modelCredential as {baseUrl: string}).baseUrl })
+  const auth = JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')) as { tokenSha: string; baseUrl: string }
+  expect(auth.baseUrl).toMatch(loopbackGatewayPattern(harness))
+  expect(auth.tokenSha).not.toBe(createHash('sha256').update(f.gateway.key).digest('hex'))
   expect(JSON.parse(readFileSync(join(f.config, 'fixture-machine.json'), 'utf8')))
     .toEqual({ home: f.home, cwd: realpathSync(f.cwd), value: 'ordinary-machine-environment', git: realpathSync(join(f.cwd, '.git')),
       ...(harness === 'codex' ? { companion: 'code-mode-host-ready' } : {}) })
@@ -165,15 +181,55 @@ it.each(['codex', 'claude_code'] as const)('%s uses a delivered GitHub credentia
   expect(existsSync(join(f.stateDir, 'runs', f.assignment.runId, 'github', 'bin', 'gh'))).toBe(false)
 })
 
-it.each(['codex', 'claude_code'] as const)('%s passes the actual model key and provider address directly to its CLI', async harness => {
-  const f = await fixture(harness), key = 'fixture-direct-provider-key'
-  delete f.assignment.subscriptionBinding; delete f.assignment.subscriptionContext
-  f.assignment.modelCredential = { kind: 'provider', protocol: harness === 'codex' ? 'openai' : 'anthropic', baseUrl: 'https://provider.example/v1', key }
-  expect((await collect(await f.runner.start(f.assignment, f.options))).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
-  expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')))
-    .toEqual({ tokenSha: createHash('sha256').update(key).digest('hex'), baseUrl: 'https://provider.example/v1' })
-  expect(existsSync(join(f.stateDir, 'native-brokers'))).toBe(false)
-  expect(f.never).not.toHaveBeenCalled()
+it.each(['codex', 'claude_code'] as const)('%s forwards the active turn credential through SessionGateway across warm key rotation without exposing raw keys', async harness => {
+  const f = await fixture(harness)
+  const observedAuth: string[] = []
+  const upstream = createServer((req, res) => {
+    observedAuth.push(String(harness === 'codex' ? req.headers.authorization : req.headers['x-api-key']))
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const port = (upstream.address() as AddressInfo).port
+  const upstreamBaseUrl = `http://127.0.0.1:${port}/api/model-gateway/${harness === 'codex' ? 'openai/v1' : 'anthropic'}`
+  const key1 = 'mkg_' + '1'.repeat(43)
+  const key2 = 'mkg_' + '2'.repeat(43)
+  try {
+    f.assignment.modelCredential = { kind: 'provider', protocol: harness === 'codex' ? 'openai' : 'anthropic', baseUrl: upstreamBaseUrl, key: key1 }
+    const s1 = await f.runner.start(f.assignment, { ...f.options, prompt: 'PROBE_GATEWAY' })
+    expect((await collect(s1)).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', sessionIdle: true })
+    const p1 = JSON.parse(readFileSync(join(f.config, 'fixture-process.json'), 'utf8')) as { pid: number; prompts: number }
+    const auth = JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')) as { tokenSha: string; baseUrl: string }
+    expect(auth.baseUrl).toMatch(loopbackGatewayPattern(harness))
+    expect(auth.tokenSha).not.toBe(createHash('sha256').update(key1).digest('hex'))
+    expect(observedAuth).toEqual([harness === 'codex' ? `Bearer ${key1}` : key1])
+
+    // Record Turn 1 in journal so Turn 2 passes hosted continuation scope checks.
+    f.journal.put({ assignment: f.assignment, state: 'succeeded', sessionId: s1.sessionId, worktree: f.cwd, lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+    const run2Id = randomUUID()
+    const assignment2: RunAssignment = {
+      ...f.assignment, runId: run2Id, continuesRunId: f.assignment.runId, resumeSessionId: s1.sessionId,
+      requireSessionResume: true, followUp: 'PROBE_GATEWAY', prompt: 'FULL BRIEF MUST NOT REPLAY',
+      modelCredential: { ...f.assignment.modelCredential, key: key2 },
+    }
+    const s2 = await f.runner.start(assignment2, {
+      ...f.options, runId: run2Id, toolApproval: new ToolApprovalGate(run2Id, { isLive: () => true }),
+      requireSessionResume: true,
+      continueSession: { runId: f.assignment.runId, sessionId: s1.sessionId, message: 'PROBE_GATEWAY' },
+    })
+    expect(s2.sessionId).toBe(s1.sessionId)
+    expect((await collect(s2)).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', sessionIdle: true })
+    const p2 = JSON.parse(readFileSync(join(f.config, 'fixture-process.json'), 'utf8')) as { pid: number; prompts: number }
+    expect(p2).toEqual({ pid: p1.pid, prompts: 2 })
+    expect(observedAuth).toEqual([
+      harness === 'codex' ? `Bearer ${key1}` : key1,
+      harness === 'codex' ? `Bearer ${key2}` : key2,
+    ])
+    expect(existsSync(join(f.stateDir, 'native-brokers'))).toBe(false)
+    expect(f.never).not.toHaveBeenCalled()
+  } finally {
+    await new Promise<void>(resolve => upstream.close(() => resolve()))
+  }
 })
 
 it.each([
@@ -198,6 +254,7 @@ it.each([
   })
   const spec = vi.spyOn(broker, 'spec'), revoke = vi.spyOn(broker, 'revoke')
   const runner = await createHostedBotRunner({ stateDir: f.stateDir, link: f.link, binaries: { [harness]: f.binary }, computerBroker: broker })
+  runners.push(runner)
   try {
     const session = await runner.start(f.assignment, { ...f.options, policy: f.assignment.policy })
     expect((await collect(session)).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
@@ -212,9 +269,9 @@ it.each([
         accountId: 'fixture-account', modelId: 'fixture-model', revision: 2,
       } })
     } else expect(existsSync(ledger)).toBe(false)
-    expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8'))).toMatchObject({
-      tokenSha: createHash('sha256').update(source === 'subscription' ? f.gateway.key : 'fixture-direct-provider-key').digest('hex'),
-    })
+    const auth = JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')) as { tokenSha: string; baseUrl: string }
+    expect(auth.baseUrl).toMatch(loopbackGatewayPattern(harness))
+    expect(auth.tokenSha).not.toBe(createHash('sha256').update(source === 'subscription' ? f.gateway.key : 'fixture-direct-provider-key').digest('hex'))
     expect(f.assignment).toEqual(before)
     expect(f.never).not.toHaveBeenCalled()
   } finally { await broker.close() }
@@ -302,6 +359,7 @@ it.each([
     f.assignment.policy = { ...defaultRunPolicy(), permissions: { ...defaultRunPolicy().permissions, computer_use: permission } }
     f.assignment.computer = { botId: randomUUID(), ownerId: 'fixture-owner', display: ':2' }
     const runner = await createHostedBotRunner({ stateDir: f.stateDir, link: f.link, binaries: { [harness]: f.binary }, computerBroker: broker })
+    runners.push(runner)
     const started = runner.start(f.assignment, { ...f.options, policy: f.assignment.policy, prompt: 'COMPUTER' })
     if (permission === 'deny') {
       await expect(started).rejects.toThrow(); expect(executions).toBe(0); return

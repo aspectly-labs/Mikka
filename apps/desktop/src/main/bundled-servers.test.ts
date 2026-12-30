@@ -267,3 +267,34 @@ test('a custom deployment is a distinct server even as the compiled default', as
   assert.equal((await servers.select(self)).current.url, self)
   assert.equal(new ServerDirectory(join(root, 'servers.json'), cloud).restored, self)
 })
+
+test('disconnecting an inactive saved server removes only its credentials without disturbing active session, requests or tray', async t => {
+  const root = await folder(t)
+  const retired: string[] = []
+  let releaseRequest!: (response: Response) => void
+  const inFlight = new Promise<Response>(resolve => { releaseRequest = resolve })
+  const { vault, auth, servers, calls, changes } = setup(
+    root,
+    call => call.url.endsWith('/api/inbox') ? inFlight : Response.json({ ok: true }),
+    async scope => { retired.push(scope.serverUrl) },
+  )
+  await vault.saveAccounts({ activeUserId: 'away', accounts: [person('home'), person('away', self)] })
+  await auth.restore()
+  assert.equal(auth.serverUrl(), self)
+  const activeRead = auth.request('/api/inbox')
+  const state = await servers.disconnect(cloud)
+  assert.equal(changes(), 0, 'disconnecting an inactive server must not fire changed() or reset active windows/tray')
+  assert.deepEqual(retired, [], 'disconnecting an inactive server must not retire the active scope')
+  assert.equal(auth.session()?.user.id, 'away')
+  assert.equal(auth.account()?.serverUrl, self)
+  assert.deepEqual((await vault.loadAccounts())?.accounts.map(a => a.identity.user.id), ['away'])
+  assert.deepEqual(state.servers.map(s => [s.url, s.accounts]), [[cloud, 0], [self, 1]])
+  releaseRequest(Response.json({ ok: true }))
+  assert.equal((await activeRead).status, 200, 'in-flight request on the active server must finish undisturbed')
+  assert.equal(calls.every(call => call.url.startsWith(`${self}/`)), true)
+  // Disconnecting the active server still retires and notifies.
+  await servers.disconnect(self)
+  assert.deepEqual(retired, [self])
+  assert.equal(changes(), 1)
+  assert.equal(auth.session(), null)
+})

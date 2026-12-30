@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #5171 Backfills additive bots."factoryName" from existing user-named bots while leaving default Coordinator seeds NULL to inherit workspace display identity.
 
 -- A Factory's label is independent of its agent's name and handle.
 -- NULL follows the authorized workspace name, which lives in the workspace DB.

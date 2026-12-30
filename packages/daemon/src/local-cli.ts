@@ -27,10 +27,15 @@ const errors: Record<string, string> = {
 
 export type LocalCliProfile = DeviceForemanBinding & { dataDir: string }
 
+const DEFAULT_CLI_IO: CliIO = {
+  out: line => console.log(line),
+  err: line => console.error(line),
+}
+
 /** The CLI is only a client of the already authenticated daemon. Desktop
  * supplies the signed-in identity, never a credential or executable path. */
 export async function runLocalCli(
-  argv: string[], io: CliIO = { out: line => console.log(line), err: line => console.error(line) },
+  argv: string[], io: CliIO = DEFAULT_CLI_IO,
   profile?: LocalCliProfile,
 ): Promise<number> {
   let options

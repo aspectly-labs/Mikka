@@ -1,8 +1,11 @@
 import 'server-only'
 import { DatabaseError } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
+import { bots, factoryAttempts, factoryTasks, threads } from '@/lib/db/schema'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from './device-name'
 import { deviceIsOnline } from '@/lib/device-presence'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -35,18 +38,18 @@ export async function setOwnedDeviceEnabled(userId: string, id: string, enabled:
     if (!locked.rowCount) throw new ActionFailureError('deviceNotFound')
     await client.query(`UPDATE devices SET enabled=$2,"updatedAt"=now() WHERE id=$1`, [id, enabled])
     if (!enabled) {
-      const pending = await client.query<{ workspaceId: string; threadId: string; attemptId: string }>(
-        `SELECT f.workspace_id AS "workspaceId", f.thread_id AS "threadId", f.attempt_id AS "attemptId"
-         FROM factory_thread_turns f
-         JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
-           AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
-         JOIN bots b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
-           AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
-         JOIN factory_attempts a ON a.id=f.attempt_id AND a."runId" IS NULL AND a.stage='clarify'
-         JOIN factory_tasks ft ON ft.id=a."taskId" AND ft."attemptId"=a.id AND ft."threadId"=t.id
-           AND ft."userId"=t.owner_id AND ft."workspaceId"=t.workspace_id AND ft."botId"=t.bot_id AND ft."issueId" IS NULL
-         WHERE f.owner_id=$1 AND f.execution_device_id=$2 AND f.outcome IS NULL
-         ORDER BY f.attempt_id FOR UPDATE OF f`, [userId, id])
+      const pending = await drizzle(client).execute<{ workspaceId: string; threadId: string; attemptId: string }>(sql`
+        SELECT f.workspace_id AS "workspaceId", f.thread_id AS "threadId", f.attempt_id AS "attemptId"
+        FROM factory_thread_turns f
+        JOIN ${threads} t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
+          AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
+        JOIN ${bots} b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
+          AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
+        JOIN ${factoryAttempts} a ON a.id=f.attempt_id AND a."runId" IS NULL AND a.stage='clarify'
+        JOIN ${factoryTasks} ft ON ft.id=a."taskId" AND ft."attemptId"=a.id AND ft."threadId"=t.id
+          AND ft."userId"=t.owner_id AND ft."workspaceId"=t.workspace_id AND ft."botId"=t.bot_id AND ft."issueId" IS NULL
+        WHERE f.owner_id=${userId} AND f.execution_device_id=${id} AND f.outcome IS NULL
+        ORDER BY f.attempt_id FOR UPDATE OF f`)
       for (const turn of pending.rows)
         await cancelPendingTurn(client, userId, turn.workspaceId, turn.threadId, turn.attemptId)
     }

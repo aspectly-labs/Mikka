@@ -63,7 +63,11 @@ export function installWebServerTransport(target: Window) {
       if (url) stopCloudAnalytics(target)
       return directory.switchServer(url, userId)
     },
-    disconnectServer: directory.disconnectServer.bind(directory),
+    disconnectServer(url: string) {
+      const current = directory.getSnapshot().account
+      if (current && current.server === url) logout?.postMessage(null)
+      return directory.disconnectServer(url)
+    },
     signInToServer: signInToServer.bind(null, target, directory),
     signOut() {
       logout?.postMessage(null)

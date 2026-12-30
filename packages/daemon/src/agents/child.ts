@@ -29,7 +29,7 @@ export class EventQueue {
   idle(event: Omit<ExitEvent, "type">) {
     if (this.ended || this.idleNow) return
     this.cancelInputs()
-    this.push({ type: "exit", ...event, sessionExited: false })
+    this.push({ type: "exit", ...event, sessionExited: false, sessionIdle: true })
     this.idleNow = true
   }
 

@@ -668,7 +668,8 @@ export async function dispatchComputerTask(userId: string, input: { command?: Ta
     const { RunModelMissingError } = await import('@/lib/computer/run-model')
     // Nothing was queued: the run named no model, or the thread's own model and account no longer serve it.
     if (error instanceof RunModelMissingError) return { error: 'runModelMissing' as const, runId: error.runId, threadRunId: error.threadId }
-    if (error instanceof AgentProfileError || error instanceof AgentProfileAdmissionError) return asToolResult(() => Promise.reject(error))
+    if (error instanceof AgentProfileError) return { error: error.code, detail: 'No run was dispatched. The selected Factory profile is unavailable or no eligible profile fits this request.' }
+    if (error instanceof AgentProfileAdmissionError) return { error: 'agentProfileUnavailable', detail: 'The profile or its authorized execution source changed before admission. Select an available profile again.' }
     const { FactoryError } = await import('@/lib/factory/contract')
     if (error instanceof FactoryError) return { error: error.code }
     const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')

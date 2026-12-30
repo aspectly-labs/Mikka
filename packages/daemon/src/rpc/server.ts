@@ -27,6 +27,7 @@ import type { z } from "zod"
 
 import { DaemonError } from "../errors"
 import type { Logger } from "../log"
+import { assertSafeIpcPath } from "../safe-path"
 
 type ParsedParams<M extends DaemonRpcMethod> = z.output<(typeof daemonRpc)[M]["params"]>
 const methods: {
@@ -77,11 +78,12 @@ export class RpcServer {
   private server: Server | null = null
   private sockets = new Set<Socket>()
   private activityWatchers = new Set<MessageConnection>()
+  private boundSocketPath: string | null = null
 
   constructor(private readonly options: RpcServerOptions) {}
 
   async listen() {
-    const { socketPath } = this.options
+    const socketPath = assertSafeIpcPath(this.options.socketPath, "RPC socket path")
     // We hold the data-dir lock, so a socket file here is stale.
     if (process.platform !== 'win32') rmSync(socketPath, { force: true })
     const server = createServer((socket) => this.accept(socket))
@@ -90,6 +92,7 @@ export class RpcServer {
       server.listen(socketPath, () => resolve())
     })
     if (process.platform !== 'win32') chmodSync(socketPath, 0o600)
+    this.boundSocketPath = socketPath
     this.server = server
   }
 
@@ -185,6 +188,8 @@ export class RpcServer {
       this.server.close(() => resolve())
     })
     this.server = null
-    if (process.platform !== 'win32') rmSync(this.options.socketPath, { force: true })
+    const socketPath = this.boundSocketPath
+    this.boundSocketPath = null
+    if (process.platform !== 'win32' && socketPath) rmSync(socketPath, { force: true })
   }
 }

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { appExternalUrl, desktopAuthFinishUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision } from './security'
+import { appExternalUrl, externalUrl, isTrustedFrame, navigationDecision, trimTrailingChar } from './security'
+import { allowBundledRequest, allowsOfficialUpdateGate, isOfficialServer, OFFICIAL_SERVER } from './server-policy'
 
 const APP = 'https://app.aspectlylabs.com/mikka'
 
@@ -48,6 +49,7 @@ test('external opens accept only HTTP(S) and mailto without credentials', () => 
 test('external app-origin opens stay on the app origin', () => {
   assert.equal(appExternalUrl('https://app.aspectlylabs.com/mikka/sign-in?desktop=1', APP), 'https://app.aspectlylabs.com/mikka/sign-in?desktop=1')
   assert.equal(appExternalUrl('http://localhost:3000/mikka/sign-in', 'http://localhost:3000/mikka'), 'http://localhost:3000/mikka/sign-in')
+  assert.equal(appExternalUrl('https://self.example/tools/mikka/sign-in', 'https://self.example/tools/mikka///'), 'https://self.example/tools/mikka/sign-in')
   assert.equal(appExternalUrl('https://app.aspectlylabs.com.evil.example/mikka/sign-in', APP), null)
   assert.equal(appExternalUrl('https://self.example/another/sign-in', 'https://self.example/mikka'), null)
   assert.equal(appExternalUrl('https://self.example/mikka-other/sign-in', 'https://self.example/mikka'), null)
@@ -56,38 +58,45 @@ test('external app-origin opens stay on the app origin', () => {
   assert.equal(appExternalUrl('https://user:pass@app.aspectlylabs.com/mikka/sign-in', APP), null)
 })
 
-test('loopback auth callback becomes the in-app token exchange page', () => {
-  const token = 'a'.repeat(32)
-  const state = 'b'.repeat(32)
-  const finish = desktopAuthFinishUrl(token, state, '/settings?section=integrations', APP)
-  assert.ok(finish)
-  const url = new URL(finish)
-  assert.equal(url.origin, 'https://app.aspectlylabs.com')
-  assert.equal(url.pathname, '/mikka/api/desktop/finish')
-  const hash = new URLSearchParams(url.hash.slice(1))
-  assert.equal(hash.get('code'), token)
-  assert.equal(hash.get('token'), null)
-  assert.equal(hash.get('state'), state)
-  assert.equal(hash.get('next'), '/settings?section=integrations')
+test('trimTrailingChar removes repeated trailing delimiters linearly', () => {
+  assert.equal(trimTrailingChar('/mikka///', '/'), '/mikka')
+  assert.equal(trimTrailingChar('///', '/'), '')
+  assert.equal(trimTrailingChar('/mikka', '/'), '/mikka')
+  assert.equal(trimTrailingChar('', '/'), '')
+  assert.equal(trimTrailingChar('app.aspectlylabs.com...', '.'), 'app.aspectlylabs.com')
 })
 
-test('loopback auth callbacks reject invalid tokens and paths', () => {
-  const token = 'a'.repeat(32)
-  const state = 'b'.repeat(32)
-  assert.equal(desktopAuthFinishUrl('short', state, '/', APP), null)
-  assert.equal(desktopAuthFinishUrl(token, 'short', '/', APP), null)
-  assert.equal(desktopAuthFinishUrl(token, state, '//evil.example', APP), null)
-  assert.equal(desktopAuthFinishUrl(token, state, 'https://evil.example', APP), null)
-  assert.equal(desktopAuthFinishUrl(token, state, '/ok#fragment', APP), null)
-  assert.equal(desktopAuthFinishUrl(token, state, '/ok', 'invalid'), null)
-  assert.equal(desktopAuthFinishUrl(token, state, '/\t/evil.example', APP), null)
+test('<all_urls> bundled request gate allows only local schemes and active-server network destinations', () => {
+  const cloud = { serverUrl: OFFICIAL_SERVER, ownerId: 'owner' }
+  const selfHosted = { serverUrl: 'https://self.example/tools/mikka', ownerId: 'owner' }
+  for (const local of ['mikka://app/mikka', 'devtools://devtools/bundled/inspector.html', 'data:image/png;base64,AA==', 'blob:mikka://app/id']) {
+    assert.equal(allowBundledRequest(null, local), true, local)
+    assert.equal(allowBundledRequest(selfHosted, local), true, local)
+    assert.equal(allowBundledRequest(cloud, local), true, local)
+  }
+  for (const denied of ['file:///etc/passwd', 'ftp://files.example/a', 'javascript:alert(1)', 'not-a-url', 'https://user:pass@app.aspectlylabs.com/mikka']) {
+    assert.equal(allowBundledRequest(null, denied), false, denied)
+    assert.equal(allowBundledRequest(selfHosted, denied), false, denied)
+    assert.equal(allowBundledRequest(cloud, denied), false, denied)
+  }
+  assert.equal(allowBundledRequest(null, 'https://app.aspectlylabs.com/mikka/api/version'), false)
+  assert.equal(allowBundledRequest(cloud, 'https://cdn.example/avatar.png'), true)
+  assert.equal(allowBundledRequest(selfHosted, 'https://cdn.example/avatar.png'), false)
+  assert.equal(allowBundledRequest(selfHosted, 'https://self.example/tools/mikka/api/media'), true)
+  assert.equal(allowBundledRequest(selfHosted, 'https://self.example/mikka/api/media'), false)
+  assert.equal(allowBundledRequest(selfHosted, 'wss://self.example/tools/mikka/v1/live/socket'), true)
 })
 
-test('the loopback nonce is bounded', () => {
-  assert.equal(desktopAuthState('abcdefghijklmnop'), 'abcdefghijklmnop')
-  assert.equal(desktopAuthState('short'), null)
-  assert.equal(desktopAuthState('a'.repeat(129)), null)
-  assert.equal(desktopAuthState(null), null)
+test('update gate allows official Cloud when signed out or signed in, never self-hosted or unselected targets', () => {
+  const cloud = { serverUrl: OFFICIAL_SERVER, ownerId: 'owner' }
+  const selfHosted = { serverUrl: 'https://self.example/mikka', ownerId: 'owner' }
+  assert.equal(isOfficialServer(OFFICIAL_SERVER), true)
+  assert.equal(isOfficialServer('https://self.example/mikka'), false)
+  assert.equal(allowsOfficialUpdateGate(null, OFFICIAL_SERVER, true), true)
+  assert.equal(allowsOfficialUpdateGate(null, OFFICIAL_SERVER, false), false)
+  assert.equal(allowsOfficialUpdateGate(null, 'https://self.example/mikka', true), false)
+  assert.equal(allowsOfficialUpdateGate(cloud, OFFICIAL_SERVER, true), true)
+  assert.equal(allowsOfficialUpdateGate(selfHosted, 'https://self.example/mikka', true), false)
 })
 
 test('plain-HTTP links open in the system browser like HTTPS; other schemes stay denied', () => {

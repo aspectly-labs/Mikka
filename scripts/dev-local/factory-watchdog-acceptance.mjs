@@ -187,7 +187,7 @@ export async function verifyFactoryWatchdog(context) {
       if (attempt.id !== original.id) assert.ok(time(attempt.createdAt) >= time(acknowledged.finishedAt))
     }
     assert.ok((await observations()).pullRequests.every(pr => priorPrs.has(pr.number)))
-    assert.equal(execFileSync('git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' }), priorRefs)
+    assert.equal(execFileSync('/usr/bin/git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' }), priorRefs)
     await record('passed', { status: 'passed', attemptsOnOriginalDevice: attempts.length, finishedAt: new Date().toISOString() })
   } catch (error) {
     await record('failed', { status: 'failed', error: { name: error.name, code: error.code ?? null }, finishedAt: new Date().toISOString() })

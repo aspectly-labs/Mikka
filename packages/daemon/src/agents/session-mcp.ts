@@ -38,16 +38,24 @@ export class SessionMcp {
     await once(this.server, "listening")
   }
 
+  private removeGithubLink() {
+    if (!this.github) return
+    const link = this.github
+    this.github = undefined
+    try {
+      unlinkSync(link)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
+  }
+
   // Only the path passed to the CLI stays stable. The run owns the gh
   // directory and revokes its contents when its lease ends.
   gitEnvironment(env?: Record<string, string>) {
     const dir = env?.GH_CONFIG_DIR
     if (!dir) return env
     const link = join(this.dir, "github")
-    if (this.github) {
-      try { unlinkSync(this.github) } catch { /* boundary-fallback: prior turn symlink may already be removed */ }
-      this.github = undefined
-    }
+    this.removeGithubLink()
     symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir")
     this.github = link
     return Object.fromEntries(Object.entries(env!).map(([key, value]) => [key, value.replaceAll(dir, link)]))
@@ -84,13 +92,10 @@ export class SessionMcp {
   }
 
   unbind() {
-    if (this.github) {
-      unlinkSync(this.github)
-      this.github = undefined
-    }
+    this.removeGithubLink()
     this.turn = undefined
     this.stopChild()
-    this.socket?.resume()
+    this.socket?.pause()
   }
 
   close() {

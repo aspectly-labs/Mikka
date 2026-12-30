@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { BundledLiveEvent, LivePrepareResult } from '@mikka/protocol/bridge'
 import type { BundledAuth } from './bundled-auth'
-import { sameAccount, serverDestination, type DesktopScope } from './server-policy'
+import { trimTrailingChar } from './security'
+import { officialAccount, sameAccount, serverDestination, type DesktopScope } from './server-policy'
 
 type Ticket = { url: string; protocol: string; expiresAt: number }
 type Channel = { scope: DesktopScope; owner: number; ticket: Ticket; socket?: WebSocket; expiry: ReturnType<typeof setTimeout> }
+const LIVE_SOCKET_SUFFIX = /^\/v1\/live\/[a-f0-9]{64}\/socket$/
+
+function validLiveSocketPath(scope: DesktopScope, pathname: string): boolean {
+  const basePath = trimTrailingChar(new URL(scope.serverUrl).pathname, '/')
+  if (pathname.startsWith(basePath) && LIVE_SOCKET_SUFFIX.test(pathname.slice(basePath.length))) return true
+  // Official Cloud connects to the standalone live Worker gateway mounted at `/v1/live/...`.
+  return officialAccount(scope) && LIVE_SOCKET_SUFFIX.test(pathname)
+}
 
 /** The shared workspace observer controls retries and ping.
  * Main stores the remotely usable ticket; renderer sees a random local handle. */
@@ -28,8 +37,8 @@ export class BundledLive {
     const ticket = await response.json() as Partial<Ticket>
     if (stale()) return null
     if (typeof ticket.url !== 'string' || typeof ticket.protocol !== 'string' || typeof ticket.expiresAt !== 'number') return null
-    const target = new URL(ticket.url)
-    if (!serverDestination(scope, target) || target.hash || target.search || !/^(?:\/mikka)?\/v1\/live\/[a-f0-9]{64}\/socket$/.test(target.pathname) || (target.protocol !== 'wss:' && !(target.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))) || ticket.protocol.length > 4096 || ticket.expiresAt <= Date.now() || ticket.expiresAt > Date.now() + 15 * 60_000) throw new Error('Invalid live ticket')
+    const target = URL.parse(ticket.url)
+    if (!target || !serverDestination(scope, target) || target.hash || target.search || !validLiveSocketPath(scope, target.pathname) || (target.protocol !== 'wss:' && !(target.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))) || ticket.protocol.length > 4096 || ticket.expiresAt <= Date.now() || ticket.expiresAt > Date.now() + 15 * 60_000) throw new Error('Invalid live ticket')
     const id = randomUUID()
     const expiry = setTimeout(() => this.close(owner, id), Math.max(0, ticket.expiresAt - Date.now()))
     expiry.unref()

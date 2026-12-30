@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { connectDaemonInDataDir, type DaemonClient } from '@mikka/daemon/client'
 import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
+import { daemonPaths } from '@mikka/daemon/paths'
 import { LOCAL_TARGET, type LocalInstallState } from '@mikka/protocol/bridge'
-import { sameAccount, type DesktopScope } from './server-policy'
+import { officialAccount, sameAccount, type DesktopScope } from './server-policy'
 import type { LocalSetup } from '../../../../lib/local-device-setup'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 
@@ -60,8 +63,56 @@ export function runProcess(command: string, args: string[], input?: string, time
 }
 
 class LocalAccountUnconfirmed extends Error {}
+class PublicInstallBlockedError extends Error {}
 
-export type InstallationProfile = DesktopScope & { dataDir: string; resources?: string }
+export type InstallationProfile = DesktopScope & {
+  dataDir: string
+  resources?: string
+  /** Explicitly opt in to installing `@aspectlylabs/mikka` from public npm on a self-hosted server. */
+  allowPublicInstall?: boolean
+}
+
+export type DaemonOnlineStatus = {
+  server?: string
+  deviceId?: string | null
+  signedIn?: boolean
+  serverUrl?: string
+  ownerId?: string
+}
+
+export type ReadDaemonStatus = (profile: InstallationProfile, signal: AbortSignal) => Promise<DaemonOnlineStatus | null>
+
+const DAEMON_CLIENT = { name: 'mikka-desktop', version: daemonPackage.version }
+const WAIT_ONLINE_TIMEOUT_MS = 30_000
+const WAIT_ONLINE_MAX_TICKS = 30
+const WAIT_ONLINE_MAX_FS_WAKES = 10
+
+/** Direct Unix socket RPC status check, avoiding spawning login shells and Node processes. */
+export async function readLocalDaemonStatus(profile: InstallationProfile, signal: AbortSignal): Promise<DaemonOnlineStatus | null> {
+  signal.throwIfAborted()
+  let client: DaemonClient | undefined
+  const onAbort = () => { client?.close() }
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    client = await connectDaemonInDataDir(profile.dataDir, DAEMON_CLIENT, { timeoutMs: 2_000 })
+    if (signal.aborted) return null
+    const status = await client.request('daemon.status')
+    if (signal.aborted) return null
+    return {
+      server: status.server,
+      deviceId: status.deviceId,
+      signedIn: status.signedIn,
+      serverUrl: status.serverUrl,
+      ownerId: status.ownerId,
+    }
+  } catch (error) {
+    if (signal.aborted) throw error
+    return null
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    client?.close()
+  }
+}
 
 export class LocalInstaller {
   private controller = new AbortController()
@@ -77,6 +128,7 @@ export class LocalInstaller {
     private execute = runProcess,
     private home = homedir(),
     private shell = loginShell(),
+    private readStatus: ReadDaemonStatus = readLocalDaemonStatus,
   ) {}
   private report(patch: Partial<LocalInstallState>) {
     this.current = { ...this.current!, ...patch }
@@ -85,6 +137,11 @@ export class LocalInstaller {
     if (sameAccount(this.profile, this.currentProfile(this.profile.ownerId))) return
     this.controller.abort()
     throw new Error('Signed-in account changed')
+  }
+  private allowPublicInstall(): boolean {
+    return officialAccount(this.profile)
+      || this.profile.allowPublicInstall === true
+      || process.env.MIKKA_ALLOW_PUBLIC_DAEMON_INSTALL === '1'
   }
   state() { return this.current && sameAccount(this.profile, this.currentProfile(this.profile.ownerId)) ? { ...this.current } : null }
   async scopeChanged() {
@@ -141,7 +198,8 @@ export class LocalInstaller {
     } catch { /* A read-only home still gets the structured failure, without an invented log path. */ }
     const summary = INSTALL_FAILURE_REASON[failure.cause]
     const reason = summary + (diagnostic.trim() === summary ? '' : `\n\n${redactInstallLog(diagnostic)}`)
-    if (!this.controller.signal.aborted) this.report({ status: 'failed', retryable: true, reason, error: failure })
+    const retryable = !(error instanceof PublicInstallBlockedError)
+    if (!this.controller.signal.aborted) this.report({ status: 'failed', retryable, reason, error: failure })
   }
   private flags() {
     const { ownerId, dataDir, resources } = this.profile
@@ -152,6 +210,12 @@ export class LocalInstaller {
   }
   private async install() {
     try {
+      if (!this.allowPublicInstall()) {
+        this.report({ step: 'install' })
+        throw new PublicInstallBlockedError(
+          `Automatic public npm install is disabled for self-hosted server ${this.profile.serverUrl}. Install @aspectlylabs/mikka manually from your approved registry and retry.`,
+        )
+      }
       const engine = daemonPackage.engines.node
       const minimum = /^>=(\d+)$/.exec(engine)?.[1]
       if (!minimum) throw new Error('Unsupported daemon Node engine range')
@@ -194,27 +258,98 @@ export class LocalInstaller {
     // service and needlessly bootstrap it a second time.
     try { await this.connect() } catch (error) { await this.fail(error) }
   }
+  private watchSocketDirectory(onEvent: () => void): FSWatcher | undefined {
+    if (!existsSync(this.profile.dataDir)) return undefined
+    const paths = daemonPaths(this.profile.dataDir)
+    const relevant = new Set([basename(paths.socket), basename(paths.secret)])
+    try {
+      const watcher = watch(this.profile.dataDir, { persistent: false }, (_event, name) => {
+        if (!name || relevant.has(String(name))) onEvent()
+      })
+      watcher.on('error', () => { watcher.close() })
+      return watcher
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+      throw error
+    }
+  }
+  private waitRetryDelay(ms: number, wake: { notify?: () => void }): Promise<'timeout' | 'woke'> {
+    const signal = this.controller.signal
+    if (signal.aborted) return Promise.reject(signal.reason)
+    return new Promise<'timeout' | 'woke'>((resolve, reject) => {
+      let settled = false
+      const finish = (reason: 'timeout' | 'woke') => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        wake.notify = undefined
+        resolve(reason)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        wake.notify = undefined
+        reject(signal.reason)
+      }
+      const timer = setTimeout(() => finish('timeout'), ms)
+      wake.notify = () => finish('woke')
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
   private async waitOnline(allowUnregistered = false): Promise<'online' | 'unregistered'> {
-    for (let attempt = 0; attempt < 30; attempt++) {
-      this.controller.signal.throwIfAborted()
-      const status = await this.run(`mikka daemon status --server ${quote(this.profile.serverUrl)}${this.flags()}`).catch(() => '')
-      let daemon: { server?: string; deviceId?: string; signedIn?: boolean }
-      try { const parsed = JSON.parse(status); daemon = parsed && typeof parsed === 'object' ? parsed : {} } catch { daemon = {} }
-      if (allowUnregistered && daemon.server === 'unregistered' && daemon.signedIn === false) return 'unregistered'
-      if (daemon.server === 'online') {
-        if (typeof daemon.deviceId !== 'string' || !daemon.deviceId) throw new Error('Device does not belong to the signed-in account')
-        let owned: boolean
-        this.assertCurrent()
-        try { owned = await this.verifyLocalDevice(daemon.deviceId, this.profile.ownerId) }
-        catch (error) { throw new LocalAccountUnconfirmed('Device account could not be confirmed', { cause: error }) }
-        if (!owned) throw new Error('Device does not belong to the signed-in account')
+    const wake: { notify?: () => void } = {}
+    let waitingForSocket = false
+    let fsWakes = 0
+    const onFsEvent = () => {
+      if (waitingForSocket && fsWakes < WAIT_ONLINE_MAX_FS_WAKES) {
+        fsWakes++
+        wake.notify?.()
+      }
+    }
+    let watcher = this.watchSocketDirectory(onFsEvent)
+    const deadline = Date.now() + WAIT_ONLINE_TIMEOUT_MS
+    try {
+      for (let ticks = 0; ticks < WAIT_ONLINE_MAX_TICKS && Date.now() < deadline;) {
         this.controller.signal.throwIfAborted()
         this.assertCurrent()
-        this.report({ status: 'online', deviceId: daemon.deviceId })
-        return 'online'
+        watcher ??= this.watchSocketDirectory(onFsEvent)
+        const daemon = await this.readStatus(this.profile, this.controller.signal).catch(error => {
+          if (this.controller.signal.aborted) throw error
+          return null
+        })
+        this.controller.signal.throwIfAborted()
+        if (allowUnregistered && daemon?.server === 'unregistered' && daemon.signedIn === false) return 'unregistered'
+        if (daemon?.server === 'online') {
+          if (
+            (daemon.serverUrl && daemon.serverUrl !== this.profile.serverUrl)
+            || (daemon.ownerId && daemon.ownerId !== this.profile.ownerId)
+            || typeof daemon.deviceId !== 'string'
+            || !daemon.deviceId
+          ) throw new Error('Device does not belong to the signed-in account')
+          let owned: boolean
+          this.assertCurrent()
+          try { owned = await this.verifyLocalDevice(daemon.deviceId, this.profile.ownerId) }
+          catch (error) { throw new LocalAccountUnconfirmed('Device account could not be confirmed', { cause: error }) }
+          if (!owned) throw new Error('Device does not belong to the signed-in account')
+          this.controller.signal.throwIfAborted()
+          this.assertCurrent()
+          this.report({ status: 'online', deviceId: daemon.deviceId })
+          return 'online'
+        }
+        waitingForSocket = daemon === null
+        try {
+          const reason = await this.waitRetryDelay(Math.min(1000, Math.max(1, deadline - Date.now())), wake)
+          if (reason === 'timeout') ticks++
+        } finally {
+          waitingForSocket = false
+        }
       }
-      await new Promise(resolve => setTimeout(resolve, 1000))
+      throw new Error('Device did not come online within 30 seconds')
+    } finally {
+      watcher?.close()
     }
-    throw new Error('Device did not come online within 30 seconds')
   }
 }

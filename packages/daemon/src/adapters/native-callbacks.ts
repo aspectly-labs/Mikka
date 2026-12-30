@@ -34,7 +34,7 @@ type CodexHost = InputHost & {
   current(): {
     sessionId: string
     activeTurn: string | null
-    pendingTurnStart: Promise<void> | null
+    pendingTurnStart: Promise<void> | undefined
     ending: boolean
     cancelling: boolean
   }
@@ -64,7 +64,7 @@ export function codexNativeCallbacks({ queue, approval, sensitiveText, requestId
     }
     try {
       const { pendingTurnStart } = current()
-      if (pendingTurnStart) await pendingTurnStart
+      if (pendingTurnStart !== undefined) await pendingTurnStart
       if (!await live()) return declined
       const answer = await queue.requestInput(request, controller.signal)
       if (answer?.method !== method || !await live()) return declined
@@ -93,7 +93,7 @@ export function codexNativeCallbacks({ queue, approval, sensitiveText, requestId
   // A transport confirmation can only refer to one observed, advertised MCP tool.
   async function elicit(params: unknown) {
     const { pendingTurnStart } = current()
-    if (pendingTurnStart) await pendingTurnStart
+    if (pendingTurnStart !== undefined) await pendingTurnStart
     const { sessionId, activeTurn, ending } = current()
     const call = params as {
       threadId?: unknown; turnId?: unknown; serverName?: unknown; mode?: unknown

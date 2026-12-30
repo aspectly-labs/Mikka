@@ -59,7 +59,8 @@ async function resolveSponsoredRestoreCheckpoint(
   machine: { deviceId: string | null; repoId: string | null; lifecycle: any },
   wakingQuestion: boolean,
 ) {
-  let requiredCheckpoint = machine.lifecycle.sponsoredRestore
+  let requiredCheckpoint = machine.lifecycle.sponsoredRestore ?? (!run.questionContinuation?.requireSessionResume && (run.continuesRunId || machine.lifecycle.sponsoredPreviousRun)
+    ? machine.lifecycle.sponsoredPreparedCheckpoint : undefined)
   if (run.questionContinuation?.requireSessionResume) {
     const expected = run.questionContinuation.requiredSandboxId
     if (!wakingQuestion || !/^[0-9a-f]{64}$/.test(expected) || expected !== machine.lifecycle.sponsoredInstanceId ||

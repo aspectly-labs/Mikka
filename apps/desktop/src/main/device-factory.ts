@@ -6,9 +6,36 @@ type Run = (args: string[], io: { out(line: string): void; err(line: string): vo
 type Ask = (options: MessageBoxOptions) => Promise<{ response: number }>
 type DeviceModel = { id: string; url: string }
 
-export async function deviceModels(request = fetch): Promise<DeviceModel[]> {
-  const models = await Promise.allSettled([11434, 1234].map(async port => {
-    const url = `http://127.0.0.1:${port}/v1`
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const DEFAULT_MODEL_URLS = [11434, 1234].map(port => `http://127.0.0.1:${port}/v1`)
+
+/** Accept any loopback HTTP `/v1` model server on an unprivileged port (> 1023),
+ * matching `packages/daemon/src/local-cli.ts` without ever leaving loopback. */
+export function localModelBaseUrl(candidate: string): string | null {
+  const url = URL.parse(candidate.trim())
+  if (!url || url.protocol !== 'http:' || !LOOPBACK_HOSTS.has(url.hostname)
+    || url.username || url.password || url.search || url.hash || !/^\/v1\/?$/.test(url.pathname)
+    || !/^\d+$/.test(url.port)) return null
+  const port = Number(url.port)
+  if (!Number.isSafeInteger(port) || port <= 1023 || port > 65535) return null
+  return `http://${url.hostname}:${port}/v1`
+}
+
+function resolveModelEndpoints(endpoints?: readonly string[]): string[] {
+  const configured = endpoints ?? [
+    ...(process.env.MIKKA_LOCAL_MODEL_URL ? process.env.MIKKA_LOCAL_MODEL_URL.split(',') : []),
+    ...DEFAULT_MODEL_URLS,
+  ]
+  const valid = new Set<string>()
+  for (const entry of configured) {
+    const normalized = localModelBaseUrl(entry)
+    if (normalized) valid.add(normalized)
+  }
+  return [...valid]
+}
+
+export async function deviceModels(request = fetch, endpoints?: readonly string[]): Promise<DeviceModel[]> {
+  const models = await Promise.allSettled(resolveModelEndpoints(endpoints).map(async url => {
     const response = await request(url + '/models', { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(3000) })
     if (!response.ok) return []
     const { data } = await response.json() as { data?: { id: unknown }[] }
@@ -16,7 +43,7 @@ export async function deviceModels(request = fetch): Promise<DeviceModel[]> {
     return [...new Set(data.map(item => item?.id))].flatMap(id =>
       typeof id === 'string' && /^[\w][\w.:/-]{0,127}$/.test(id) ? [{ id, url }] : [])
   }))
-  // Either local model server can be offline while the other one is usable.
+  // Either local model server can be offline while another loopback server is usable.
   return models.flatMap(result => result.status === 'fulfilled' ? result.value : [])
 }
 
@@ -47,8 +74,8 @@ function modelError(code?: string) {
 
 function guidance(code: string | undefined, zh: boolean) {
   if (modelError(code))
-    return zh ? '请启动 Ollama 或 LM Studio，并加载支持工具调用的模型。其他端口可通过 mikka local start --model 和 --model-url 配置。'
-      : 'Start Ollama or LM Studio with a tool-capable model. For other ports use mikka local start with --model and --model-url.'
+    return zh ? '请启动本地 OpenAI 兼容模型服务（如 Ollama、LM Studio 或自定义回环端口），并加载支持工具调用的模型。其他端口可通过 MIKKA_LOCAL_MODEL_URL 或 mikka local start --model 和 --model-url 配置。'
+      : 'Start a local OpenAI-compatible model server (such as Ollama, LM Studio, or another loopback port > 1023) with a tool-capable model. Custom loopback URLs can be configured with MIKKA_LOCAL_MODEL_URL or mikka local start --model and --model-url.'
   if (code === 'localResourcesMissing')
     return zh ? '请安装包含本机运行组件的 Mikka。' : 'Install Mikka with the device service package.'
   return zh ? '请先登录当前服务器，并在设备设置中连接这台电脑。'
@@ -110,6 +137,8 @@ export async function configureDeviceFactory(options: {
   const model = await selectModel(ask, zh, discover)
   if (model === false || !matches(profile, await verify())) return false
   if (!model) return problem('localModelRequired')
-  const started = await command(['start', '--model', model.id, '--model-url', model.url])
+  const modelUrl = localModelBaseUrl(model.url)
+  if (!modelUrl) return problem('localModelSettingsInvalid')
+  const started = await command(['start', '--model', model.id, '--model-url', modelUrl])
   return (started.state === 'running' && started.model === model.id) || problem(started.error)
 }

@@ -150,7 +150,7 @@ export async function verifyOfflineDevice(context) {
     const bStatus = await online(b.dataDir)
     assert.notEqual(bStatus.deviceId, device.id, 'A and B need distinct approved device IDs')
     const priorPrs = new Set((await observations()).pullRequests.map(pr => pr.number))
-    const refs = () => execFileSync('git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' })
+    const refs = () => execFileSync('/usr/bin/git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' })
     const priorRefs = refs()
     const original = await startLocalWork({ ...context, name: 'item9', marker })
     const [linked] = await query(`SELECT t.id FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [original.id, ownerId])

@@ -15,7 +15,12 @@ import { Daemon } from '../src/main'
 import { runPaths } from '../src/agents/run-context'
 import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
-afterEach(() => { vi.unstubAllEnvs(); cleanupTempDirs() })
+const runners: Array<{ dispose(): Promise<void> }> = []
+afterEach(async () => {
+  await Promise.all(runners.splice(0).map(r => r.dispose()))
+  vi.unstubAllEnvs()
+  cleanupTempDirs()
+})
 const gatewayCredential = (harness: 'codex' | 'claude_code') => ({
   kind: 'provider' as const, protocol: harness === 'codex' ? 'openai' as const : 'anthropic' as const,
   key: 'mkg_' + 'g'.repeat(43),
@@ -36,6 +41,7 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
   const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
   chmodSync(binary, 0o700)
   const runner = await createHostedBotRunner({ stateDir, link, binaries: { [harness]: binary }, journal })
+  runners.push(runner)
   const assignment = { runId, deviceId, ...(threadId ? { issueId: null, threadId } : { issueId: randomUUID(), baseBranch: 'main' }),
     repoId: randomUUID(), harness,
     prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', subscriptionContext: context, modelCredential: gatewayCredential(harness), ...(effort ? { effort } : {}), subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner',
@@ -44,6 +50,8 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
     model: assignment.model, ...(effort ? { effort } : {}), prompt: 'ORIGINAL_QUESTION', env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), FIXTURE_MACHINE_AUTH: '1', CODEX_HOME: join(home, '.codex') }, log: createLogger({ level: 'silent' }) })
   const original = await runner.start(assignment, options(runId))
   for await (const _event of original.events()) { /* actual adapter process */ }
+  // Cold native resume tests verify on-disk session history, effort, and tamper fences after detach.
+  await runner.closeIdleSessions()
   journal.put({ assignment, state: 'stopped', sessionId: original.sessionId, worktree: cwd, lastSeq: 0, error: null,
     stopReason: 'blocked', updatedAt: new Date().toISOString() })
   const nextId = randomUUID()

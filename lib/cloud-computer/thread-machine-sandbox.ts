@@ -163,11 +163,14 @@ export async function acquireAndRecordSandbox(
     st.refreshBudget = budgetUntil(st.refreshDeadline)
     const restoreTemplate = freshTemplate()
     const restoreKind = cloudTemplateOrigin(restoreTemplate)?.kind ?? (run.remoteUrl ? (run.runHarness === 'claude_code' ? 'claude' : 'codex') : 'desktop')
-    restored = await restoreThreadMachineFromSnapshot(pool, actor, runId, leaseId, { sandboxId: machine.sandboxId ?? null, kind: restoreKind }, restoreTemplate, provider)
+    restored = await restoreThreadMachineFromSnapshot(pool, actor, runId, leaseId, { sandboxId: machine.sandboxId ?? null, kind: restoreKind }, restoreTemplate)
   }
   if (st.retainedSandboxId && portableWorkspace) st.retainedSandboxId = undefined
   if (st.retainedSandboxId && (!connected || connected.sandboxId !== st.retainedSandboxId) && !restored) throw new ComputerError(409, 'Retained task machine unavailable')
   if (machine.sandboxId && !connected && !restored) {
+    const sameTaskRow = (machine.issueId ?? null) === (run.issueId ?? null)
+    const hadPriorWork = sameTaskRow && Boolean(run.startedAt || run.sessionId || run.worktreePath || run.continuesRunId || run.retryOf || machine.deviceId)
+    if (hadPriorWork && !portableWorkspace) throw new ComputerError(409, 'Retained task machine unavailable')
     machine = await replaceGoneSandbox(pool, runId, freshTemplate(), leaseId)
     if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
   }

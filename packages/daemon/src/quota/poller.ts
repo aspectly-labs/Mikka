@@ -59,7 +59,7 @@ export class QuotaPoller {
 
   refresh(): Promise<void> {
     if (this.abort.signal.aborted) return Promise.resolve()
-    if (this.inflight) return this.inflight
+    if (this.inflight !== null) return this.inflight
     this.inflight = this.read().finally(() => {
       this.inflight = null
     })

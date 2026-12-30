@@ -41,9 +41,10 @@ lines.on("line", async (line) => {
     const direct = process.env.FIXTURE_MACHINE_AUTH && key === 'fixture-direct-provider-key'
     const prefix = 'model_providers.mikka.base_url='
     const baseUrl = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
+    const sessionGateway = /^http:\/\/127\.0\.0\.1:\d+\/api\/model-gateway\/openai\/v1$/.test(baseUrl)
     if (!process.argv.includes('model_provider="mikka"') || !process.argv.includes('model_providers.mikka.env_key="MIKKA_MODEL_API_KEY"') ||
       (direct ? baseUrl !== 'https://provider.example/v1' :
-        !/^mkg_[A-Za-z0-9_-]{43}$/.test(key ?? '') || baseUrl !== 'https://mikka.test/api/model-gateway/openai/v1') ||
+        !/^mkg_[A-Za-z0-9_-]{43}$/.test(key ?? '') || (baseUrl !== 'https://mikka.test/api/model-gateway/openai/v1' && !sessionGateway)) ||
       (!process.env.FIXTURE_MACHINE_AUTH && (existsSync(join(process.env.CODEX_HOME, 'auth.json')) || process.env.OPENAI_API_KEY))) process.exit(2)
     writeFileSync(join(process.env.CODEX_HOME, 'fixture-auth.json'), JSON.stringify({
       tokenSha: createHash('sha256').update(key).digest('hex'), baseUrl,
@@ -72,6 +73,16 @@ lines.on("line", async (line) => {
         companion: execFileSync(join(import.meta.dirname, 'codex-code-mode-host'), [], { encoding: 'utf8' }),
         value: process.env.FIXTURE_MACHINE_VALUE, git: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim() }))
       execFileSync('git', ['config', 'mikka.machineProbe', 'actual-directory'])
+    }
+    if (prompt === 'PROBE_GATEWAY') {
+      const prefix = 'model_providers.mikka.base_url='
+      const url = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
+      const res = await fetch(`${url}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.MIKKA_MODEL_API_KEY}` },
+        body: JSON.stringify({ probe: true }),
+      })
+      if (!res.ok) process.exit(2)
     }
     if (diagnostic) {
       if(diagnostic.rateLimits) send({method:'account/rateLimits/updated',params:{rateLimits:diagnostic.rateLimits}})

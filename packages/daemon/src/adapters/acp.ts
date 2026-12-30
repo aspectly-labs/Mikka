@@ -217,9 +217,11 @@ export async function startCursorSession(
   let idle = false
   let activePrompt: Promise<acp.PromptResponse>
   let closing: Promise<void> | undefined
+  const currentLog = () => options.localTurns?.log ?? log
+  const currentTraceContext = () => options.localTurns?.traceContext ?? options.traceContext
   type End = Omit<ExitEvent, "type"> | null
   const finish = (event: End, cancelId?: string) => {
-    if (event && !closing && options.localTurns?.idle(queue, event)) {
+    if (event && closing === undefined && options.localTurns?.idle(queue, event)) {
       idle = true
       pending.length = 0
       return Promise.resolve()
@@ -229,14 +231,14 @@ export async function startCursorSession(
   async function close(event: End, cancelId?: string) {
     const queue = live
     live = undefined
-    if (pending.length) log.warn({ dropped: pending.length }, "session ended with unsent messages")
+    if (pending.length) currentLog().warn({ dropped: pending.length }, "session ended with unsent messages")
     if (cancelId) {
       try {
         // ACP acknowledges cancellation by settling the current prompt. Bound both the write and the reply.
         const sent = agent.notify<acp.CancelNotification>("session/cancel", { sessionId: cancelId })
         await untilReady(child, Promise.all([sent, activePrompt]), "cursor session/cancel", 3000)
       } catch (error) {
-        log.warn({ err: error }, "Cursor cancellation did not complete before shutdown")
+        currentLog().warn({ err: error }, "Cursor cancellation did not complete before shutdown")
       }
     }
     connection.close()
@@ -280,11 +282,11 @@ export async function startCursorSession(
           queue.endTurn(result.usage)
           return result
         },
-        { traceContext: options.traceContext }
+        { traceContext: currentTraceContext() }
       )
       const response = await activePrompt
-      if (closing) return
-      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
+      if (closing !== undefined) return
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(currentLog())
       if (handoff) return finish(handoff)
       if (response.stopReason === "cancelled") return finish({ outcome: "cancelled" })
       if (response.stopReason === "refusal") return finish({ outcome: "failed", error: "Cursor refused the task" })
@@ -293,8 +295,8 @@ export async function startCursorSession(
   }
 
   const prompt = () => void run().catch(error => {
-    if (closing) return
-    return finish((options.localTurns?.context ?? ctx).readHandoff(log) ?? {
+    if (closing !== undefined) return
+    return finish((options.localTurns?.context ?? ctx).readHandoff(currentLog()) ?? {
       outcome: "failed",
       error: `Cursor: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
     })
@@ -305,7 +307,7 @@ export async function startCursorSession(
     sessionId,
     events: () => queue.drain(),
     async send(text, { inputContext }: SendOptions = {}) {
-      if (closing) throw new Error("The Cursor session already ended")
+      if (closing !== undefined) throw new Error("The Cursor session already ended")
       pending.push(userTexts(text, inputContext))
       if (idle) { idle = false; prompt() }
     },

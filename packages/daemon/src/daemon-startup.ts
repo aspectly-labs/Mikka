@@ -12,6 +12,7 @@ import { acquireLock } from './lock'
 import type { Logger } from './log'
 import type { DaemonPaths } from './paths'
 import type { QuotaSource } from './quota/poller'
+import { assertSafeAbsolutePath } from './safe-path'
 import type { ServerLink } from './server-link'
 
 /** What `daemon status` says about the device session (decision 2026-11-17-2215). */
@@ -40,7 +41,7 @@ export interface DaemonOptions extends HarnessOptions {
   /** Keep acceptance worktrees, refs and failed clones for later inspection. */
   retainResources?: boolean
   /**
-   * Subscription-quota reader. Omitted or `null`: no polling.
+   * On-demand subscription-quota reader (never polled while idle). Omitted or `null`: disabled.
    */
   quotaSource?: QuotaSource | null
   /** `null` disables local harnesses and computer detection for mock runs. */
@@ -72,10 +73,11 @@ export interface DaemonOptions extends HarnessOptions {
 }
 
 export function lockDaemonProfile(paths: DaemonPaths, onCompromised?: (error: Error) => void) {
-  mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 })
+  const dataDir = assertSafeAbsolutePath(paths.dataDir, 'daemon dataDir')
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   // A directory that already exists keeps its previous mode.
-  if (process.platform !== "win32") chmodSync(paths.dataDir, 0o700)
-  return acquireLock(paths.dataDir, paths.lock, onCompromised, { socketPath: paths.socket })
+  if (process.platform !== "win32") chmodSync(dataDir, 0o700)
+  return acquireLock(dataDir, paths.lock, onCompromised, { socketPath: paths.socket })
 }
 
 export function readDaemonProfile(paths: DaemonPaths, options: DaemonOptions, log: Logger) {

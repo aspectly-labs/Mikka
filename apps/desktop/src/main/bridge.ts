@@ -24,7 +24,6 @@ export interface BridgeOptions {
   flavor?: 'prod' | 'dev'
   mintEnrollment(signal: AbortSignal): Promise<string>
   openExternal(url: string): Promise<void>
-  prepareAuth(state: string): Promise<string>
   localDevice(): Promise<LocalDevice>
   pickRepo?(): Promise<import('@mikka/protocol/bridge').PickRepoResult>
   localAccount(): Promise<LocalDeviceAccount>
@@ -73,7 +72,6 @@ export function registerBridge(options: BridgeOptions): () => Promise<void> {
     return installer.cancel(id)
   })
   handle(IPC.appOpenExternal, url => options.openExternal(typeof url === 'string' ? url : ''))
-  handle(IPC.appPrepareAuth, state => options.prepareAuth(typeof state === 'string' ? state : ''))
   handle(IPC.appUpdateReady, () => options.updates.ready)
   handle(IPC.appInstallUpdate, () => options.updates.install())
   handle(IPC.appRequireUpdate, () => options.requireUpdate())

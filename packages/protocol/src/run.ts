@@ -233,19 +233,24 @@ export type RunCriterion = z.infer<typeof runCriterion>
 export const criterionVerificationStatus = (criterion: RunCriterion): CriterionStatus =>
   criterion.status ?? (criterion.passed ? "passed" : "failed")
 
-/** Host-observed session exit and the final authenticated workspace upload. */
-const exitedSafePoint = z.object({
+/** Host-observed session exit or clean idle turn end and the final authenticated workspace upload. */
+const settledSafePointBase = {
   observedAt: z.iso.datetime({ offset: true }),
-  session: z.literal('exited'),
   checkpoint: z.enum(['ready', 'unavailable']),
   checkpointTakenAt: z.iso.datetime({ offset: true }).optional(),
-}).strict().refine(value => value.checkpoint === 'ready'
-  ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
-  : value.checkpointTakenAt === undefined, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+}
+const hasValidSafePointCheckpoint = (value: { observedAt: string; checkpoint: 'ready' | 'unavailable'; checkpointTakenAt?: string }) =>
+  value.checkpoint === 'ready'
+    ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
+    : value.checkpointTakenAt === undefined
+const exitedSafePoint = z.object({ ...settledSafePointBase, session: z.literal('exited') }).strict()
+  .refine(hasValidSafePointCheckpoint, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+const idleSafePoint = z.object({ ...settledSafePointBase, session: z.literal('idle') }).strict()
+  .refine(hasValidSafePointCheckpoint, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
 
 /** #4072, ADR 2026-12-06-1325. A drained preparation can release the
  * original machine. It proves neither a process exit nor a portable upload. */
-export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, z.strictObject({
+export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, idleSafePoint, z.strictObject({
   observedAt: z.iso.datetime({ offset: true }),
   session: z.literal('not_started'),
   workspace: z.enum(['absent', 'ready']),

@@ -96,14 +96,24 @@ export function createLocalAdapters(host: LocalDevice) {
         ...(options.continueSession ? { requireSessionResume: true } : {}),
       })
       const finish = () => { offRevoke(); close() }
+      let idleSettled = false
       return {
         sessionId: session.sessionId,
         get runtimeModel() { return session.runtimeModel },
         async *events() {
-          try { yield* session.events() } finally { finish() }
+          try {
+            for await (const event of session.events()) {
+              if (event.type === 'exit' && event.sessionIdle) idleSettled = true
+              yield event
+            }
+          } finally {
+            offRevoke()
+            if (!idleSettled) close()
+          }
         },
         send: (text, sendOptions) => session.send(text, sendOptions),
         ...(session.compact ? { compact: (instructions?: string) => session.compact!(instructions) } : {}),
+        ...(session.pauseGoal ? { pauseGoal: (goalId: string) => session.pauseGoal!(goalId) } : {}),
         ...(session.detach ? { detach: async () => { try { await session.detach!() } finally { finish() } } } : {}),
         cancel: async () => { try { await session.cancel() } finally { finish() } },
       }

@@ -6,6 +6,9 @@ import { armDueTimerSoon } from '@/lib/due-timer'
 import { isCloudEdition } from '@/lib/edition'
 import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS } from '../cloud-computer/e2b-compute-billing'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, devices, issues } from '@/lib/db/schema'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { cloudflareReview, reviewReply } from './cloudflare-review'
@@ -49,17 +52,17 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
   })
   const values = [scope.runId, scope.ownerId, scope.workspaceId, scope.deviceId, scope.sandboxId,
     scope.machineEpoch, scope.machineOperationId, lease.id, scope.bindingId]
-  const eligible = `m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."deviceId"=$4
-    AND m."sandboxId"=$5 AND m.epoch=$6 AND m."operationId"=$7
-    AND r.id=m."runId" AND r."userId"=$2 AND r."stopRequestedAt" IS NULL
+  const eligible = sql`m."runId"=${scope.runId} AND m."ownerId"=${scope.ownerId} AND m."workspaceId"=${scope.workspaceId} AND m."deviceId"=${scope.deviceId}
+    AND m."sandboxId"=${scope.sandboxId} AND m.epoch=${scope.machineEpoch} AND m."operationId"=${scope.machineOperationId}
+    AND r.id=m."runId" AND r."userId"=${scope.ownerId} AND r."stopRequestedAt" IS NULL
     AND r.status IN ('succeeded','failed')
-    AND r.report->'safePoint'->>'session'='exited'
+    AND r.report->'safePoint'->>'session' IN ('exited','idle')
     AND i.id=m."issueId" AND i.status NOT IN ('done','canceled','duplicate')
     AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
-    AND d.id=m."deviceId" AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
-    AND EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s.id=$8 AND s."runId"=$1
-      AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."deviceId"=$4 AND s."sandboxId"=$5
-      AND s."machineEpoch"=$6 AND s."machineOperationId"=$7 AND s."bindingId"=$9
+    AND d.id=m."deviceId" AND d."ownerId"=${scope.ownerId} AND d.enabled=true AND d."removedAt" IS NULL
+    AND EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s.id=${lease.id} AND s."runId"=${scope.runId}
+      AND s."ownerId"=${scope.ownerId} AND s."workspaceId"=${scope.workspaceId} AND s."deviceId"=${scope.deviceId} AND s."sandboxId"=${scope.sandboxId}
+      AND s."machineEpoch"=${scope.machineEpoch} AND s."machineOperationId"=${scope.machineOperationId} AND s."bindingId"=${scope.bindingId}
       AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp())`
   await withPoolTransaction(database, async client => {
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='15s'")
@@ -68,10 +71,10 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     await client.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [scope.taskId])
     await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR SHARE', [scope.runId, scope.ownerId])
     await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [scope.runId])
-    const claimed = await client.query(`UPDATE thread_machines m SET lifecycle=m.lifecycle||jsonb_build_object(
-        'phase','review_resume_requested','reviewSessionId',$8::text),"lifecycleAt"=clock_timestamp()
-      FROM agent_runs r,issues i,devices d WHERE ${eligible} AND m.state='paused'
-      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=clock_timestamp()) RETURNING m."runId"`, values)
+    const claimed = await drizzle(client).execute(sql`UPDATE thread_machines m SET lifecycle=m.lifecycle||jsonb_build_object(
+        'phase','review_resume_requested','reviewSessionId',${lease.id}::text),"lifecycleAt"=clock_timestamp()
+      FROM ${agentRuns} r,${issues} i,${devices} d WHERE ${eligible} AND m.state='paused'
+      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=clock_timestamp()) RETURNING m."runId"`)
     if (!claimed.rowCount) throw new TerminalError('terminal_binding_changed')
   })
 
@@ -83,13 +86,13 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     const reviewDue = typeof deadline === 'number' && deadline < Date.parse(lease.expiresAt)
       ? Math.max(Date.now(), deadline - E2B_RENEW_LEAD_MS + 3_000) : null
     signal?.throwIfAborted()
-    const applied = await database.query(`UPDATE thread_machines m SET state='running',"runningSince"=clock_timestamp(),
+    const applied = await drizzle(database as Pool).execute(sql`UPDATE thread_machines m SET state='running',"runningSince"=clock_timestamp(),
       "lastActiveAt"=clock_timestamp(),"lifecycleAt"=LEAST(
-        (SELECT "expiresAt" FROM coding_review_sessions WHERE id=$8),to_timestamp($10::double precision/1000)),
-      lifecycle=(m.lifecycle-'pausedAt')||jsonb_build_object('phase','review_resumed','reviewSessionId',$8::text)
-      FROM agent_runs r,issues i,devices d WHERE ${eligible} AND m.state='paused'
-        AND m.lifecycle->>'phase'='review_resume_requested' AND m.lifecycle->>'reviewSessionId'=$8::text
-      RETURNING m."runId"`, [...values, reviewDue])
+        (SELECT "expiresAt" FROM coding_review_sessions WHERE id=${lease.id}),to_timestamp(${reviewDue}::double precision/1000)),
+      lifecycle=(m.lifecycle-'pausedAt')||jsonb_build_object('phase','review_resumed','reviewSessionId',${lease.id}::text)
+      FROM ${agentRuns} r,${issues} i,${devices} d WHERE ${eligible} AND m.state='paused'
+        AND m.lifecycle->>'phase'='review_resume_requested' AND m.lifecycle->>'reviewSessionId'=${lease.id}::text
+      RETURNING m."runId"`)
     if (!applied.rowCount) throw new TerminalError('terminal_binding_changed')
     if (reviewDue !== null) armDueTimerSoon('run-recovery')
   } catch (cause) {

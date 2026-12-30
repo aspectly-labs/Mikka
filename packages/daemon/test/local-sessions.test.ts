@@ -128,12 +128,13 @@ it('resumes the same Codex conversation only when the original process is gone',
   } finally { await sessions.stop() }
 }, 15_000)
 
-it('reuses one Codex process across credentialed/subscription turns and respawns when credentials change', async () => {
+it('reuses one Codex process across credentialed/subscription turns and key rotation, and respawns when the upstream gateway changes', async () => {
   const { adapter, options, stateDir, pids } = await fixture('codex')
   const sessions = new LocalSessions()
   const binding = { bindingId: 'bind-1', ownerId: 'owner-1', workspaceId: 'ws-1', consumerId: 'c-1', route: 'codex_cli' as const }
   const credA = { kind: 'provider' as const, protocol: 'openai' as const, baseUrl: 'https://api.openai.com/v1', key: 'sk-a' }
   const credB = { ...credA, key: 'sk-b' }
+  const credOtherHost = { ...credA, baseUrl: 'https://other.openai.example/v1', key: 'sk-c' }
   try {
     const first = { ...options('cred-1'), modelCredential: credA, subscriptionBinding: binding }
     const s1 = await sessions.start(adapter, first, stateDir)
@@ -157,7 +158,17 @@ it('reuses one Codex process across credentialed/subscription turns and respawns
       continueSession: { runId: second.runId, sessionId: s2.sessionId, message: 'SUBMIT rotated cred' },
     }
     const s3 = await sessions.start(adapter, third, stateDir)
+    expect(s3.sessionId).toBe(s1.sessionId)
     await finish(s3)
+    expect(pids()).toHaveLength(1)
+    const fourth = {
+      ...options('cred-4'),
+      modelCredential: credOtherHost,
+      subscriptionBinding: binding,
+      continueSession: { runId: third.runId, sessionId: s3.sessionId, message: 'SUBMIT changed upstream' },
+    }
+    const s4 = await sessions.start(adapter, fourth, stateDir)
+    await finish(s4)
     expect(pids()).toHaveLength(2)
   } finally { await sessions.stop() }
 }, 20_000)

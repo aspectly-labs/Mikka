@@ -239,7 +239,7 @@ function transferredStandaloneMachineProof() {
         AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
         AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
         AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
-        AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'
+        AND (p.report->'safePoint'->>'session' IN ('exited','idle') OR old.lifecycle->>'stoppedBeforeClaim'='true'
           OR (${cancelledBeforeLaunch('p')})))`
 }
 
@@ -333,7 +333,7 @@ export async function prepareEndThreadMachine(
     const checkpoint = (await client.query(THREAD_MACHINE_SQL.endCheckpoint, [runId, actor.userId])).rows[0]
     const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
     const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
-    if (!isTerminalRunStatus(lockedRun?.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
+    if (!isTerminalRunStatus(lockedRun?.status) || (proof?.session !== 'exited' && proof?.session !== 'idle') || proof.checkpoint !== 'ready' ||
       !checkpoint || checkpoint.unavailableReason || !Number.isFinite(checkpointAt) || !Number.isFinite(observedAt) ||
       checkpointAt !== new Date(checkpoint.takenAt).getTime() || observedAt < checkpointAt || observedAt > Date.now()) {
       return { early: { runId, state: locked.state } }

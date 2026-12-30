@@ -410,9 +410,10 @@ export function isSubscriptionGatewayCredential(credential: RunModelCredential |
 }
 
 export function hasRequiredModelCredential({ harness, modelCredential, localCli }: { harness: Harness; modelCredential?: RunModelCredential; localCli?: true }) {
-  if (localCli) return !modelCredential && (harness === 'codex' || harness === 'claude_code')
+  if (localCli) return !modelCredential && (harness === 'codex' || harness === 'claude_code' || harness === 'cursor')
   if (harness === 'codex') return isSubscriptionGatewayCredential(modelCredential, 'openai')
   if (harness === 'claude_code') return isSubscriptionGatewayCredential(modelCredential, 'anthropic')
+  if (harness === 'cursor') return !modelCredential
   return true
 }
 
@@ -723,7 +724,7 @@ export const runAssignmentSchema = z.object({
   .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
     { message: 'A standalone CLI requires a frozen model', path: ['model'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' ||
-    ((value.harness === 'codex' || value.harness === 'claude_code') && hasRequiredModelCredential(value)),
+    (((value.harness === 'codex' || value.harness === 'claude_code') || (value.harness === 'cursor' && value.localCli === true)) && hasRequiredModelCredential(value)),
   { message: 'A standalone CLI needs its selected login source', path: ['modelCredential'] })
   .refine(value => value.issueId !== null || (
     (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
@@ -748,7 +749,7 @@ const workerStage = { plan: 'spec', acceptance: 'review', implement: 'execute', 
 /** The supervisor also checks restored assignments, which do not go through
  * the wire decoder and omit their original credentials. */
 export function hasBlueprintWorker(assignment: Pick<RunAssignment, 'harness' | 'kind' | 'blueprint'>) {
-  if (assignment.harness !== 'codex' && assignment.harness !== 'claude_code') return true
+  if (assignment.harness !== 'codex' && assignment.harness !== 'claude_code' && assignment.harness !== 'cursor') return true
   const grant = blueprintWorkerGrantSchema.safeParse(assignment.blueprint)
   const kind = assignment.kind === undefined ? 'implement' : assignment.kind
   return grant.success && grant.data.stage === workerStage[kind]

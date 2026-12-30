@@ -12,11 +12,10 @@ import { disconnectDeviceProfile } from '@mikka/daemon/local-cli'
 import { nativeFactoryItem } from './native-factory-menu'
 import { desktopProfiles } from './desktop-profiles'
 import { registerBridge } from './bridge'
-import { officialAccount, serverDestination } from './server-policy'
+import { allowBundledRequest, allowsOfficialUpdateGate, officialAccount } from './server-policy'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
-import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
 import { NotificationCenter } from './notification-center'
-import { appExternalUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision } from './security'
+import { appExternalUrl, externalUrl, isTrustedFrame, navigationDecision } from './security'
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
 import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
@@ -26,7 +25,7 @@ import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
 import { bundledProtocol, registerBundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
-import { notifyBundledSessionChange } from './bundled-session-change'
+import { closeBundledWindows, isArtifactPreviewUrl, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { registerBundledBridge } from './bundled-bridge'
 import { SessionVault } from './session-vault'
@@ -77,8 +76,6 @@ app.on('web-contents-created', (_event, contents) => {
 let mainWindow: BrowserWindow | null = null
 let pendingClick: string | null = null
 let retrying: NodeJS.Timeout | null = null
-let authServer: LoopbackAuthServer | null = null
-let authTimer: NodeJS.Timeout | null = null
 let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
@@ -108,38 +105,6 @@ app.on('open-url', (event, url) => {
   event.preventDefault()
   if (appLinks.accepts(url)) bringToFront()
 })
-
-function closeAuthServer(): void {
-  if (authTimer) { clearTimeout(authTimer); authTimer = null }
-  if (authServer) { authServer.close(); authServer = null }
-}
-
-/**
- * Starts a one-shot HTTP listener bound to 127.0.0.1 and returns its callback.
- * The renderer registers that callback with the web app before opening the
- * browser, so the token can only be delivered to this process. The app link
- * on its last page only brings the window forward; it carries no credential.
- */
-async function prepareAuth(rawState: unknown): Promise<string> {
-  const state = desktopAuthState(rawState)
-  if (!state) throw new Error('prepareAuth needs a desktop nonce')
-  closeAuthServer()
-  const listener = await startLoopbackAuth({
-    state,
-    appUrl: APP_URL,
-    link: appLinks.issue(),
-    onFinish: finish => {
-      authServer = null
-      if (authTimer) { clearTimeout(authTimer); authTimer = null }
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      bringToFront()
-      void mainWindow.loadURL(finish)
-    },
-  })
-  authServer = listener
-  authTimer = setTimeout(closeAuthServer, 10 * 60_000)
-  return listener.callback
-}
 
 function deliverClick(href: string): void {
   if (gate) { bringToFront(); return }
@@ -201,8 +166,8 @@ function registerSession(): void {
   })
   appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
   if (BUNDLED) {
-    appSession.webRequest.onBeforeRequest({ urls: ['https://*/*', 'http://*/*', 'ws://*/*', 'wss://*/*'] }, ({ url }, done) => {
-      done({ cancel: !serverDestination(currentAccount(), new URL(url)) })
+    appSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, ({ url }, done) => {
+      done({ cancel: !allowBundledRequest(currentAccount(), url) })
     })
     return
   }
@@ -223,16 +188,31 @@ function currentServer(): string {
 
 function currentAccount() { return bundledAuth?.account() ?? null }
 
+// Track artifact previews separately from workspace windows so logout/switch
+// destroys previews while remaining workspace windows cleanly return to sign-in.
+const artifactPreviews = new Set<BrowserWindow>()
+const workspaceChildren = new Set<BrowserWindow>()
+
+function workspaceWindows(): BrowserWindow[] {
+  const windows: BrowserWindow[] = []
+  if (mainWindow && !mainWindow.isDestroyed()) windows.push(mainWindow)
+  for (const child of workspaceChildren) {
+    if (!child.isDestroyed()) windows.push(child)
+  }
+  return windows
+}
+
 /** A page keeps the server it loaded with. When the window's server changes,
- * the page loads again so nothing from the previous server stays on screen. */
+ * every workspace window loads again so nothing from the previous server stays on screen. */
 function reloadForServer(): boolean {
   const server = currentServer()
   if (shownServer === null || server === shownServer) return false
   shownServer = server
-  if (!mainWindow || mainWindow.isDestroyed()) return true
-  let english = false
-  try { english = /^\/mikka\/en(?:\/|$)/.test(new URL(mainWindow.webContents.getURL()).pathname) } catch { /* not a page yet */ }
-  void mainWindow.loadURL(english ? `${RENDERER_URL}/en` : RENDERER_URL)
+  for (const win of workspaceWindows()) {
+    let english = false
+    try { english = /^\/mikka\/en(?:\/|$)/.test(new URL(win.webContents.getURL()).pathname) } catch { /* not a page yet */ }
+    void win.loadURL(english ? `${RENDERER_URL}/en` : RENDERER_URL)
+  }
   return true
 }
 
@@ -249,20 +229,24 @@ function openOutside(url: string): void {
   if (target) void shell.openExternal(target)
 }
 
-// Track before loadURL so switching identity also closes in-flight child windows.
-const bundledChildren = new Set<BrowserWindow>()
-
-function closeBundledScope(): void {
+function closeBundledScope(options: { notify?: boolean; change?: BundledSessionChange } = {}): void {
   pendingClick = null
   resetTray()
   bundledLive?.closeAll()
-  for (const preview of bundledChildren) preview.destroy()
+  closeBundledWindows({
+    artifactPreviews,
+    workspaceWindows: workspaceWindows(),
+    main: mainWindow,
+    pageURL: PAGE_URL,
+    notify: options.notify ?? true,
+    change: options.change,
+  })
 }
 
 function openChild(url: string): void {
   if (gate) { bringToFront(); return }
   const trusted = isTrustedFrame(url, PAGE_URL)
-  const artifact = BUNDLED && trusted && url.startsWith(`${RENDERER_URL}/preview/artifacts/`)
+  const artifact = BUNDLED && trusted && isArtifactPreviewUrl(url, RENDERER_URL)
   const child = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -282,8 +266,9 @@ function openChild(url: string): void {
     },
   })
   if (BUNDLED && trusted) {
-    bundledChildren.add(child)
-    child.once('closed', () => bundledChildren.delete(child))
+    const bucket = artifact ? artifactPreviews : workspaceChildren
+    bucket.add(child)
+    child.once('closed', () => bucket.delete(child))
   }
   child.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
@@ -609,11 +594,13 @@ function runUpdateGate(minimum: string): void {
  * itself, so a page cannot force an update the server does not require.
  */
 async function enforceMinimumVersion(): Promise<void> {
-  if (!app.isPackaged || FLAVOR === 'dev' || gate || !officialAccount(currentAccount())) return
+  const allowed = () => allowsOfficialUpdateGate(currentAccount(), currentServer(), bundledAuth?.canConnect() ?? true)
+  if (!app.isPackaged || FLAVOR === 'dev' || gate || !allowed()) return
   let minimum: string
   try {
     const server = currentServer()
-    const response = await session.fromPartition(PARTITION).fetch(`${server.replace(/\/$/, '')}/api/version`, { headers: { origin: new URL(server).origin }, redirect: 'error', cache: 'no-store' })
+    const requestSession = session.fromPartition(BUNDLED ? `${PARTITION}-backend` : PARTITION)
+    const response = await requestSession.fetch(`${server.replace(/\/$/, '')}/api/version`, { headers: { origin: new URL(server).origin }, redirect: 'error', cache: 'no-store' })
     if (!response.ok) return
     const { minDesktopVersion } = await response.json() as { minDesktopVersion?: unknown }
     if (typeof minDesktopVersion !== 'string' || meetsMinimumVersion(APP_VERSION, minDesktopVersion)) return
@@ -621,7 +608,7 @@ async function enforceMinimumVersion(): Promise<void> {
   } catch {
     return
   }
-  if (gate || !officialAccount(currentAccount())) return
+  if (gate || !allowed()) return
   const children = BrowserWindow.getAllWindows().filter(win => win !== mainWindow && win.isVisible())
   for (const win of children) win.hide()
   mainWindow?.hide()
@@ -695,15 +682,15 @@ async function start(): Promise<void> {
       target: directory.restored,
       targetChanged: url => directory.follow(url),
       changed: change => {
-        closeBundledScope()
+        const serverChanged = shownServer !== null && currentServer() !== shownServer
+        closeBundledScope({ notify: !serverChanged, change })
         profiles.apply()
         installMenu()
         renderTray()
-        if (reloadForServer()) return
-        notifyBundledSessionChange(webContents.getAllWebContents(), mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null, PAGE_URL, change)
+        if (serverChanged) reloadForServer()
       },
-      scopeChanged: closeBundledScope,
-      retire: scope => { closeBundledScope(); return profiles.retire(scope, stopInstaller) },
+      scopeChanged: () => closeBundledScope(),
+      retire: scope => { closeBundledScope({ notify: false }); return profiles.retire(scope, stopInstaller) },
       returned: async next => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         bringToFront()
@@ -757,7 +744,6 @@ async function start(): Promise<void> {
       if (bundledAuth && await openBundledWebPage(target, { serverUrl: server, auth: bundledAuth, openExternal: page => shell.openExternal(page) })) return
       await shell.openExternal(target)
     },
-    prepareAuth: BUNDLED ? async () => { throw new Error('Use main-owned bundled sign-in / 请使用桌面登录') } : prepareAuth,
     pickRepo,
     notifications,
     openNotificationSettings,
@@ -794,10 +780,9 @@ if (!app.requestSingleInstanceLock()) {
     if (!mainWindow && !(gateWindow && !gateWindow.isDestroyed())) return
     bringToFront()
   })
-  app.on('before-quit', closeAuthServer)
   app.on('before-quit', () => { tray?.destroy(); tray = null })
   app.on('before-quit', () => profiles?.close())
-  app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
+  app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope({ notify: false }); void telemetry?.flush() })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

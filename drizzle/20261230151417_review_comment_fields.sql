@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #72 Mikka-frontend#72 Store selected comments, note and checks without a second prompt. No receipts or GitHub fields are changed.
+-- migrate: reviewed-data #5171 Mikka-frontend#72 Store selected comments, note and checks without a second prompt. No receipts or GitHub fields are changed.
 ALTER TABLE coding_workspace_review_batches DROP CONSTRAINT coding_workspace_review_batch_source_kind;
 ALTER TABLE coding_workspace_review_batches ADD CONSTRAINT coding_workspace_review_batch_source_kind CHECK (
   COALESCE("snapshotId" IS NOT NULL OR (

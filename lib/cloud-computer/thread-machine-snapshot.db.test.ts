@@ -134,14 +134,14 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
         const leaseId = randomUUID()
         await pool.query('UPDATE thread_machines SET "workerLeaseId"=$2 WHERE "runId"=$1', [row.runId, leaseId])
         await pool.query(`INSERT INTO e2b_resource_accounts (kind,id,"ownerId",scope) VALUES ('snapshot',$1,$2,'team:fixture')`, [snapshotId, owner])
-        const { provider, calls } = fakeProvider()
-        await assert.rejects(restoreThreadMachineFromSnapshot(pool, actor, row.runId, leaseId, { sandboxId: null }, 'codex', provider),
+        const createSpy = t.mock.method(threadMachineProvider, 'create', async () => { throw new Error('snapshot restore must not fall back to template') })
+        await assert.rejects(restoreThreadMachineFromSnapshot(pool, actor, row.runId, leaseId, { sandboxId: null }, 'codex'),
           { code: 'e2b_template_unavailable', detail: 'E2B snapshot has no verified compute record' })
         const retained = await machine(row.runId)
         assert.equal(retained.filesystemSnapshotId, snapshotId)
         assert.equal(retained.snapshotState, 'ready')
         assert.equal(retained.sandboxId, null)
-        assert.deepEqual(calls, [])
+        assert.equal(createSpy.mock.callCount(), 0)
       } finally {
         for (const [name, value] of Object.entries(prior)) {
           if (value === undefined) delete process.env[name]
@@ -321,6 +321,21 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
       const issueId = await task(), mismatch = await seeded(issueId, { sandboxId: 'gone-vm', snapshotId: 'snap-template', snapshotState: 'ready', templateKind: 'claude', status: 'queued' });
       await assert.rejects(ensureThreadMachine(pool, actor, mismatch.runId, provider), /Retained task machine unavailable/);
       assert.deepEqual(restored, [], 'a different harness template must not restore');
+    });
+
+    await t.test('an unusable snapshot fails closed and never silently creates a blank sandbox', async () => {
+      const issueId = await task(), seededRun = await seeded(issueId, { sandboxId: 'gone-vm-unusable', snapshotId: 'snap-missing', snapshotState: 'ready', status: 'queued' });
+      const created: string[] = [];
+      t.mock.method(threadLifecycleProvider, 'createFromSnapshot', async () => { throw { status: 404 }; });
+      t.mock.method(threadLifecycleProvider, 'deleteSnapshot', async () => undefined);
+      const { provider } = fakeProvider({
+        connect: async () => { throw { status: 404 }; },
+        create: async (template: string) => { created.push(template); return markTokenUsed('blank-vm') as never; },
+      });
+      await assert.rejects(ensureThreadMachine(pool, actor, seededRun.runId, provider), /Retained task machine unavailable/);
+      assert.deepEqual(created, [], 'unusable snapshot must never silently boot a blank template');
+      const row = await machine(seededRun.runId);
+      assert.equal(row.snapshotState, 'unavailable');
     });
 
     await t.test('a paused sandbox the provider still has resumes without restoring', async () => {

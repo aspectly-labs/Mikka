@@ -201,7 +201,7 @@ async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt
   } catch {
     if (started && signal.aborted) {
       const stop = command(attempt.input, origin, secret, 'stop', AbortSignal.timeout(2500))
-      await Promise.race([Promise.all([stop, finished]), delay(3000, undefined, { ref: false })])
+      await Promise.race([Promise.allSettled([stop, finished]), delay(3000, undefined, { ref: false })])
     }
     return options.signal.aborted ? cancelled : attempt.state.result ?? failed
   } finally {

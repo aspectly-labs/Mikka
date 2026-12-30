@@ -136,3 +136,12 @@ test('switching out of Cloud cancels downloads and blocks automatic and manual u
   assert.equal(updater.autoDownload, true)
   assert.equal(updater.autoInstallOnAppQuit, true)
 })
+
+test('required update gate triggered while signed out re-enables download without install-on-quit', () => {
+  const { updater, updates } = setup()
+  updates.setEnabled(false)
+  assert.equal(updater.autoDownload, false)
+  assert.equal(updates.beginRequiredUpdate(), null)
+  assert.equal(updater.autoDownload, true)
+  assert.equal(updater.autoInstallOnAppQuit, false)
+})

@@ -416,12 +416,22 @@ export async function runLifecycleCase({ client, botId, profile, scope, harness,
       content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: promptFor(record, source) }] }] } }])
     assert(UUID.test(created.issue?.id ?? ''), 'issue_create_failed')
     record.issueId = created.issue.id
+    await client.rpc('bots.updateBot', [{ botId, defaultProfileId: profile.id }, scope.workspaceId])
     await fence()
     record.dispatchAttempted = true
-    const dispatch = await client.json(`/api/bots/${botId}/computer/runs`, post({ issueId: record.issueId, harness, profileId: profile.id,
-      needsSpec: false, note: 'Complete the exact #1593 review/decision task in this issue. Keep both native decision boundaries; do not submit or start any additional stage.' }), 120000)
-    assert(dispatch.thread === 'new' && UUID.test(dispatch.runId ?? ''), 'dispatch_not_new')
-    record.runId = dispatch.runId
+    const started = await client.rpc('agents.startThread', [{
+      expectedOwnerId: scope.ownerId,
+      expectedWorkspaceId: scope.workspaceId,
+      requestId: randomUUID(),
+      botId,
+      message: `${promptFor(record, source)}\n\nComplete the exact #1593 review/decision task. Keep both native decision boundaries; do not submit or start any additional stage.`,
+    }])
+    assert(UUID.test(started?.threadId ?? ''), 'dispatch_not_new')
+    record.threadId = started.threadId
+    const discovered = await client.rpc('agents.getIssueThread', [record.issueId, started.threadId])
+    const admittedRunId = discovered?.latestRunId ?? discovered?.thread?.id ?? (await client.rpc('agents.pollIssueThreads', [record.issueId]))?.threads?.[0]?.id
+    assert(UUID.test(admittedRunId ?? ''), 'dispatch_not_new')
+    record.runId = admittedRunId
     record.correlation.runHash = lifecycleHash('run', record.runId)
     noAbort(signal)
     record.phase = 'waiting_for_native_question'

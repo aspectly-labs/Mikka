@@ -40,6 +40,8 @@ export interface ExitEvent {
   outcome: "succeeded" | "failed" | "cancelled"
   /** An adapter error may end its stream without proving the native process exited. */
   sessionExited?: false
+  /** True only when a turn settled cleanly on a kept-warm persistent native session. */
+  sessionIdle?: true
   /** Defaults: `turn_ended` for succeeded, `error` for failed. */
   stopReason?: StopReason
   error?: string

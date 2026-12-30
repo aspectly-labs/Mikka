@@ -12,7 +12,7 @@ import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protoc
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth } from './bundled-auth'
 import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-kind'
-import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
+import { closeBundledWindows, isArtifactPreviewUrl, notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
 
@@ -488,6 +488,62 @@ test('pending PKCE skips only the navigating main window and ordinary changes st
   notified.length = 0
   notifyBundledSessionChange(contents, null, RENDERER_URL, { pendingReturn: true })
   assert.deepEqual(notified, ['main', 'settings'], 'without a navigating main no trusted window is suppressed')
+})
+
+test('multi-window logout destroys only artifact previews and notifies every remaining workspace window', () => {
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/preview/artifacts/a/versions/1/frame`, RENDERER_URL), true)
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/en/preview/artifacts/a/versions/1/frame`, RENDERER_URL), true)
+  assert.equal(isArtifactPreviewUrl(RENDERER_URL, RENDERER_URL), false)
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/threads/123`, RENDERER_URL), false)
+  assert.equal(isArtifactPreviewUrl('https://evil.example/mikka/preview/artifacts/a/versions/1/frame', RENDERER_URL), false)
+
+  const makeWindow = (id: string, url: string) => {
+    let destroyed = false
+    const notified: string[] = []
+    return {
+      id,
+      destroyed: () => destroyed,
+      notified,
+      isDestroyed: () => destroyed,
+      destroy: () => { destroyed = true },
+      webContents: {
+        isDestroyed: () => destroyed,
+        getURL: () => url,
+        send: (channel: string) => { notified.push(`${id}:${channel}`) },
+      },
+    }
+  }
+  const main = makeWindow('main', RENDERER_URL)
+  const child = makeWindow('child', `${RENDERER_URL}/threads/t1`)
+  const preview = makeWindow('preview', `${RENDERER_URL}/preview/artifacts/a/versions/1/frame`)
+  const previews = new Set([preview])
+
+  closeBundledWindows({
+    artifactPreviews: previews,
+    workspaceWindows: [main, child],
+    main,
+    pageURL: RENDERER_URL,
+    notify: true,
+  })
+  assert.equal(preview.destroyed(), true, 'artifact preview must be destroyed')
+  assert.equal(main.destroyed(), false, 'main window must remain open')
+  assert.equal(child.destroyed(), false, 'child workspace window must remain open')
+  assert.deepEqual(main.notified, ['main:bundled:session-changed'])
+  assert.deepEqual(child.notified, ['child:bundled:session-changed'])
+  assert.deepEqual(preview.notified, [])
+
+  main.notified.length = 0
+  child.notified.length = 0
+  closeBundledWindows({
+    artifactPreviews: previews,
+    workspaceWindows: [main, child],
+    main,
+    pageURL: RENDERER_URL,
+    notify: true,
+    change: { pendingReturn: true },
+  })
+  assert.deepEqual(main.notified, [], 'navigating main window is skipped during PKCE return')
+  assert.deepEqual(child.notified, ['child:bundled:session-changed'], 'child workspace window still refreshes during PKCE return')
 })
 
 test('PKCE navigation failure restores notification only for its current authentication generation', { timeout: 5000 }, async t => {

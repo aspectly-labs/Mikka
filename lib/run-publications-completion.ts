@@ -193,7 +193,7 @@ async function applyFirstRunCompletion(
     failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(args.run.stopRequestedAt), sensitiveText: [args.run.prompt, args.run.agentDefinition?.instructions ?? '', args.run.agentDefinition?.agentProfile?.instructions ?? ''] }),
     ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
     ...(paused || completion.report?.safePoint?.session === 'not_started' ||
-      (!args.run.issueId && args.run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
+      (!args.run.issueId && args.run.threadId && (report?.safePoint?.session === 'exited' || report?.safePoint?.session === 'idle')) ? { leaseExpiresAt: null } : {}),
     finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date(),
   }).where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
   if (!run) return null

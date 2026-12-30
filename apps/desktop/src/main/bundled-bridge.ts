@@ -48,7 +48,11 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
   handle(BUNDLED_IPC.serverState, () => servers.state())
   handle(BUNDLED_IPC.serverProbe, (_owner, address) => servers.probe(address))
   handle(BUNDLED_IPC.serverSelect, (_owner, url) => { live.closeAll(); return servers.select(url) })
-  handle(BUNDLED_IPC.serverDisconnect, (_owner, url) => { live.closeAll(); return servers.disconnect(url) })
+  handle(BUNDLED_IPC.serverDisconnect, (_owner, url) => {
+    const parsed = typeof url === 'string' ? URL.parse(url) : null
+    if (parsed && `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}` === auth.serverUrl()) live.closeAll()
+    return servers.disconnect(url)
+  })
   // Only the isolated preload emits this event. Never forward the URL via
   // the authenticated app bridge or attach cookies, headers or a referrer.
   ipcMain.on(ACTIVATE_LINK, (event, url: unknown, server: unknown, owner: unknown, session: unknown) => {

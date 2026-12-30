@@ -33,6 +33,7 @@ type PreviousTaskSource = {
   runId: string
   state: string
   snapshotId: string
+  templateKind: string | null
   capture: string | null
   size: string | null
   hardwareVerified: boolean
@@ -59,7 +60,7 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
   repositoryKey: string
 }): Promise<PreviousTaskSource | null> {
   const { rows: [source] } = await drizzle(query).execute<PreviousTaskSource>(sql`
-    SELECT m."runId",m.state,m."snapshotId",m.lifecycle->>'portableWorkspaceCapture' AS capture,
+    SELECT m."runId",m.state,m."snapshotId",m."templateKind",m.lifecycle->>'portableWorkspaceCapture' AS capture,
       ${recordedMachineSize} AS size,
       (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
     FROM thread_machines m

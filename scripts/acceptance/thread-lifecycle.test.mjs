@@ -383,12 +383,13 @@ test('a lost dispatch response and empty discovery leave cleanup unconfirmed and
   const f = mainClient(), originalJson = f.client.json, originalRpc = f.client.rpc
   let dispatches = 0
   f.client.json = async (path, init) => {
-    if (path.endsWith('/computer/runs')) { dispatches++; throw new Error('PRIVATE_DISPATCH_CONNECTION_LOST') }
     if (path.startsWith('/api/factory/tasks?')) return { issueId: id(13), tasks: [] }
     return originalJson(path, init)
   }
   f.client.rpc = async (action, args) => {
     if (action === 'issues.saveIssue') return { issue: { id: id(13) } }
+    if (action === 'bots.updateBot') return { ok: true }
+    if (action === 'agents.startThread') { dispatches++; throw new Error('PRIVATE_DISPATCH_CONNECTION_LOST') }
     if (action === 'agents.pollIssueThreads') return { threads: [] }
     return originalRpc(action, args)
   }
@@ -561,8 +562,19 @@ function lifecycleClient({ providerBlocked = false, changedSession = false, drif
     rpc: async (action, args) => {
       actions.push({ action, args })
       if (action === 'issues.saveIssue') return { issue: { id: fixed.issueId } }
+      if (action === 'bots.updateBot') {
+        assert.equal(args[0]?.botId, botId)
+        assert.equal(args[0]?.defaultProfileId, profile.id)
+        return { ok: true }
+      }
+      if (action === 'agents.startThread') {
+        assert.equal(args[0]?.botId, botId)
+        assert.equal(args[0]?.expectedOwnerId, OWNER)
+        assert.equal(args[0]?.expectedWorkspaceId, workspaceId)
+        return { threadId: id(19), attemptId: id(20), duplicate: false }
+      }
       if (action === 'agents.getThreadMachine') return { kind: 'cloud', state: machineState, cloud: { sandboxId: fixed.sandboxId } }
-      if (action === 'agents.getIssueThread') return detail(args[1])
+      if (action === 'agents.getIssueThread') return detail(args[1] === id(19) ? fixed.runId : args[1])
       if (action === 'agents.pollIssueThreads') return { threads: [{ id: fixed.runId, ownedByCurrentUser: true }] }
       if (action === 'agents.getThreadChanges') return { state: 'ready', changes: { additions: 10, deletions: 0,
         files: [`issue-1593-${fixed.caseId}.marker`, `issue-1593-${fixed.caseId}.md`].map(path => ({ path, binary: false, previousPath: null, additions: 5 })) } }
@@ -571,11 +583,6 @@ function lifecycleClient({ providerBlocked = false, changedSession = false, drif
     },
     json: async (path, init) => {
       actions.push({ path, body: init?.body })
-      if (path === `/api/bots/${botId}/computer/runs`) {
-        const body = JSON.parse(init.body)
-        assert.equal(body.profileId, profile.id); assert.equal(body.harness, 'claude_code'); assert.equal(body.needsSpec, false)
-        return { thread: 'new', runId: fixed.runId }
-      }
       if (path.match(/^\/api\/runs\/.*\/evidence$/)) return frozenEvidence(path.split('/')[3])
       if (path.startsWith('/api/factory/tasks?')) return { issueId: fixed.issueId, liveWorkspaceId: workspaceId, tasks: [{ id: fixed.taskId, issueId: fixed.issueId }] }
       if (path === `/api/factory/tasks/${fixed.taskId}`) {
@@ -728,7 +735,7 @@ test('abort during an awaited pin prevents a new dispatch or answer while cleanu
     const report = await runFixture(f)
     assert.equal(report.error, 'lifecycle_interrupted')
     assert.equal(report.cleanup.status, 'passed')
-    assert.equal(f.actions.filter(item => item.path?.endsWith('/computer/runs')).length, atPin === 2 ? 0 : 1)
+    assert.equal(f.actions.filter(item => item.action === 'agents.startThread').length, atPin === 2 ? 0 : 1)
     assert.ok(!f.actions.some(item => item.path === `/api/factory/questions/${id(21)}` && item.body))
     assert.ok(f.actions.some(item => item.action === 'coordinator.stopCoordinatorTurn'))
   }

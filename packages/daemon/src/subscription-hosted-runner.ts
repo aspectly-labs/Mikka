@@ -13,7 +13,8 @@ import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import type { UserErrorDetail } from '@mikka/protocol/user-error-codes'
 import { ClaudeAdapter, ClaudeInitializationError } from './adapters/claude'
 import { CodexAdapter } from './adapters/codex'
-import type { AgentSession, StartOptions } from './adapters/types'
+import type { AgentAdapter, AgentSession, StartOptions } from './adapters/types'
+import { LocalSessions } from './agents/local-sessions'
 import { runPaths } from './agents/run-context'
 import { claudeCredentialEnv, codexCredential } from './agents/run-credential'
 import { hostedWorkerEnvironment } from './env'
@@ -139,6 +140,116 @@ function assertSubscriptionResume(assignment: RunAssignment, options: StartOptio
     throw unavailable('resume_mismatch')
 }
 
+function assertHostedAssignment(
+  assignment: RunAssignment,
+  options: StartOptions,
+  binaries: Partial<Record<'codex' | 'claude_code', string>>,
+  journal?: Pick<RunJournal, 'get'>,
+) {
+  const selected = assignment.subscriptionBinding
+  const apiKey = assignment.modelCredential
+  const subscription = assignment.subscriptionContext
+  const kind = assignment.harness
+  const protocol = kind === 'codex' ? 'openai' : 'anthropic'
+  const threadResume = Boolean(options.continueSession && matchesThreadSession(assignment, options, journal))
+  if (!apiKey || Boolean(selected) !== Boolean(subscription) || assignment.subscriptionLease || options.runId !== assignment.runId ||
+    (kind !== 'codex' && kind !== 'claude_code') || !binaries[kind] ||
+    (selected && (selected.consumerId.length !== 36 || selected.route !== (kind === 'codex' ? 'codex_cli' : 'claude_code_cli'))) ||
+    apiKey.kind !== 'provider' || apiKey.protocol !== protocol ||
+    (subscription && (!isSubscriptionGatewayCredential(apiKey, protocol) || subscription.route !== selected?.route ||
+      subscription.modelId !== assignment.model || subscription.modelId !== options.model)) ||
+    (assignment.requireSessionResume && !selected) ||
+    (!assignment.requireSessionResume && (assignment.resumeSessionId || options.continueSession) && !threadResume))
+    throw unavailable('assignment_invalid')
+  assertSubscriptionResume(assignment, options, journal)
+  return { kind, apiKey, selected, subscription, threadResume }
+}
+
+async function prepareHostedGitHub(
+  link: ServerLink,
+  assignment: RunAssignment,
+  options: StartOptions,
+  env: Record<string, string>,
+  trace: Record<string, string>,
+  signal: AbortSignal,
+  assertOpen: () => void,
+) {
+  const selectedGithub = options.github ?? (assignment.github ? { ...assignment.github, issueId: assignment.issueId, runToken: assignment.mcp?.token } : undefined)
+  if (!selectedGithub) return undefined
+  const credential = selectedGithub.token ? selectedGithub : { ...selectedGithub,
+    ...await link.githubLease?.(assignment.deviceId, assignment.runId, signal) }
+  assertOpen()
+  const github = prepareMachineGitHub(credential, { env, signal, onCredential: options.onCredential,
+    refresh: async () => {
+      if (!link.githubLease) throw Error('github_refresh_unavailable')
+      return runRuntimeTimings.backgroundCredentialRefresh(assignment.runId,
+        () => daemonTracer.span('daemon.adapter.auth.github_refresh', trace,
+          () => link.githubLease!(assignment.deviceId, assignment.runId, signal)))
+    },
+    onRefreshError: () => { options.log.warn({ event: 'github_refresh_deferred' }, 'GitHub renewal will retry in the background') },
+  })
+  Object.assign(env, github.env)
+  return github
+}
+
+function resolveHostedLedger(
+  stateDir: string,
+  assignment: RunAssignment,
+  selected: RunAssignment['subscriptionBinding'],
+  subscription: RunAssignment['subscriptionContext'],
+  continuation: StartOptions['continueSession'],
+  preparation: ClaudePreparation | undefined,
+  threadResume: boolean,
+) {
+  const ledger = join(stateDir, 'native-ledgers', assignment.runId + '.json')
+  const scope = selected && subscription ? {
+    runId: assignment.runId, bindingId: selected.bindingId, ownerId: selected.ownerId,
+    workspaceId: selected.workspaceId, consumerId: selected.consumerId, route: selected.route,
+    revision: subscription.revision, accountId: subscription.accountId, modelId: subscription.modelId,
+  } : undefined
+  if (continuation && existsSync(ledger)) throw unavailable('ledger_mismatch')
+  const previousLedger = continuation ? join(stateDir, 'native-ledgers', continuation.runId + '.json') : ledger
+  const previous = scope ? readJson(previousLedger) as { scope: typeof scope; sessionId: string } | undefined : undefined
+  if (preparation && previous) throw unavailable('ledger_mismatch')
+  const expectedScope = scope && continuation ? { ...scope, runId: continuation.runId } : scope
+  if (scope && ((existsSync(previousLedger) && (!previous || JSON.stringify(previous.scope) !== JSON.stringify(expectedScope) || typeof previous.sessionId !== 'string')) ||
+    ((assignment.requireSessionResume || threadResume) && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
+  if (scope) mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 })
+  return { ledger, scope, previous }
+}
+
+function wrapHostedSession(
+  session: AgentSession,
+  lifecycle: { assertOpen: () => void; turnCleanup: () => void; close: () => Promise<void> },
+): AgentSession {
+  const { assertOpen, turnCleanup, close } = lifecycle
+  let idleSettled = false
+  return {
+    sessionId: session.sessionId,
+    get runtimeModel() { return session.runtimeModel },
+    async *events() {
+      try {
+        for await (const event of session.events()) {
+          // Existing finish metadata reads its receipt after this exit.
+          if (event.type === 'exit') {
+            if (event.sessionIdle) { idleSettled = true; turnCleanup() }
+            else await close()
+          }
+          yield event
+        }
+      } finally {
+        if (idleSettled) turnCleanup()
+        else await close()
+      }
+    },
+    send: async (text, sendOptions) => { assertOpen(); await session.send(text, sendOptions) },
+    ...(session.compact ? { compact: async (instructions?: string) => { assertOpen(); await session.compact!(instructions) } } : {}),
+    ...(session.pauseGoal ? { pauseGoal: async (goalId: string) => { assertOpen(); await session.pauseGoal!(goalId) } } : {}),
+    cancel: async () => { try { await session.cancel() } finally { await close() } },
+    detach: async () => { try { await session.detach?.() } finally { await close() } },
+  }
+}
+
 export async function createHostedBotRunner(host: {
   stateDir: string
   link: ServerLink
@@ -147,51 +258,47 @@ export async function createHostedBotRunner(host: {
   /** Trusted host diagnostic opt-in; never changes the assignment or its authority. */
   collectCliTiming?: boolean
   computerBroker?: ComputerBroker
+  /** Idle TTL for kept-warm native sessions (defaults to 5 minutes). */
+  idleMs?: number
 }) {
   if (process.platform !== 'linux' || process.getuid?.() === 0) throw unavailable('host_unsupported')
   const binaries = hostedBinaries(host.binaries)
   if (!binaries.codex && !binaries.claude_code) throw unavailable('cli_missing')
+  const sessions = new LocalSessions(host.idleMs)
   const start = async (assignment: RunAssignment, options: StartOptions, preparation?: ClaudePreparation): Promise<AgentSession> => {
       const gate = requireRunToolApproval(options.runId, options.toolApproval)
-      const selected = assignment.subscriptionBinding
-      const apiKey = assignment.modelCredential
-      const subscription = assignment.subscriptionContext
-      const kind = assignment.harness
-      const protocol = kind === 'codex' ? 'openai' : 'anthropic'
-      const threadResume = options.continueSession && matchesThreadSession(assignment, options, host.journal)
-      if (!apiKey || Boolean(selected) !== Boolean(subscription) || assignment.subscriptionLease || options.runId !== assignment.runId ||
-        (kind !== 'codex' && kind !== 'claude_code') || !binaries[kind] ||
-        (selected && (selected.consumerId.length !== 36 || selected.route !== (kind === 'codex' ? 'codex_cli' : 'claude_code_cli'))) ||
-        apiKey.kind !== 'provider' || apiKey.protocol !== protocol ||
-        (subscription && (!isSubscriptionGatewayCredential(apiKey, protocol) || subscription.route !== selected?.route ||
-          subscription.modelId !== assignment.model || subscription.modelId !== options.model)) ||
-        (assignment.requireSessionResume && !selected) ||
-        (!assignment.requireSessionResume && (assignment.resumeSessionId || options.continueSession) && !threadResume)) throw unavailable('assignment_invalid')
+      const { kind, apiKey, selected, subscription, threadResume } = assertHostedAssignment(assignment, options, binaries, host.journal)
       const continuation = options.continueSession
-      assertSubscriptionResume(assignment, options, host.journal)
       const trace = { 'mikka.harness': kind, 'mikka.run.id_hash': runIdHash(assignment.runId) }
       const lifetime = new AbortController()
       const childStops = new Set<() => Promise<void>>()
       // Draining a refused spare must leave the run open for its replacement.
       const stopChildren = async () => { await Promise.all(Array.from(childStops, stop => stop())) }
-      let cliStarted = 0
-      let cliExited = 0
+      let cliStarted = 0, cliExited = 0
       let cliTiming: Awaited<ReturnType<typeof startCliTimingCollector>> | undefined
       let sessionHome: ReturnType<typeof standaloneSessionHome>
       let github: ReturnType<typeof prepareMachineGitHub> | undefined
       let computerGrant: ReturnType<ComputerBroker['spec']>
+      let turnClosed = false
       let closing: Promise<void> | undefined
       let offRevoke = () => {}
-      const assertOpen = () => { if (closing !== undefined || gate.revoked || preparation?.signal.aborted) throw unavailable('run_closed') }
+      const assertOpen = () => { if (closing !== undefined || turnClosed || gate.revoked || preparation?.signal.aborted) throw unavailable('run_closed') }
+      const turnCleanup = () => {
+        if (turnClosed) return
+        turnClosed = true
+        offRevoke()
+        if (computerGrant) host.computerBroker?.revoke(computerGrant.token)
+        // The VM belongs to this task. Keep its last native login for
+        // final verification/publication and warm follow-ups; the VM reclaims it afterwards.
+        github?.close({ retainCredential: true })
+        lifetime.abort()
+      }
       const close = () => {
         if (closing !== undefined) return closing
         // Publish before revoking grants and aborting in-flight credential work.
         closing = stopChildren().finally(async () => {
           await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
-          offRevoke()
-          // The VM belongs to this task. Keep its last native login for
-          // final verification/publication; the VM reclaims it afterwards.
-          github?.close({ retainCredential: true })
+          turnCleanup()
           removeRunCredentials(host.stateDir, assignment.runId)
           if (sessionHome && sessionHome.runId !== assignment.runId) removeRunCredentials(host.stateDir, sessionHome.runId)
         })
@@ -210,36 +317,8 @@ export async function createHostedBotRunner(host: {
         sessionHome = standaloneSessionHome(host.stateDir, assignment, host.journal)
         const env = hostedWorkerEnvironment(undefined, options.env, assignment.taskEnv, sessionHome?.env)
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) env.CLOUD_STARTUP_TIMING = '1'
-        const selectedGithub = options.github ?? (assignment.github ? { ...assignment.github, issueId: assignment.issueId, runToken: assignment.mcp?.token } : undefined)
-        if (selectedGithub) {
-          const credential = selectedGithub.token ? selectedGithub : { ...selectedGithub,
-            ...await host.link.githubLease?.(assignment.deviceId, assignment.runId, lifetime.signal) }
-          assertOpen()
-          github = prepareMachineGitHub(credential, { env, signal: lifetime.signal, onCredential: options.onCredential,
-            refresh: async () => {
-              if (!host.link.githubLease) throw Error('github_refresh_unavailable')
-              return runRuntimeTimings.backgroundCredentialRefresh(assignment.runId,
-                () => daemonTracer.span('daemon.adapter.auth.github_refresh', trace,
-                  () => host.link.githubLease!(assignment.deviceId, assignment.runId, lifetime.signal)))
-            },
-            onRefreshError: () => { options.log.warn({ event: 'github_refresh_deferred' }, 'GitHub renewal will retry in the background') },
-          })
-          Object.assign(env, github.env)
-        }
-        const ledger = join(host.stateDir, 'native-ledgers', assignment.runId + '.json')
-        const scope = selected && subscription ? {
-          runId: assignment.runId, bindingId: selected.bindingId, ownerId: selected.ownerId,
-          workspaceId: selected.workspaceId, consumerId: selected.consumerId, route: selected.route,
-          revision: subscription.revision, accountId: subscription.accountId, modelId: subscription.modelId,
-        } : undefined
-        if (continuation && existsSync(ledger)) throw unavailable('ledger_mismatch')
-        const previousLedger = continuation ? join(host.stateDir, 'native-ledgers', continuation.runId + '.json') : ledger
-        const previous = scope ? readJson(previousLedger) as { scope: typeof scope; sessionId: string } | undefined : undefined
-        if (preparation && previous) throw unavailable('ledger_mismatch')
-        const expectedScope = scope && continuation ? { ...scope, runId: continuation.runId } : scope
-        if (scope && ((existsSync(previousLedger) && (!previous || JSON.stringify(previous.scope) !== JSON.stringify(expectedScope) || typeof previous.sessionId !== 'string')) ||
-          ((assignment.requireSessionResume || threadResume) && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
-        if (scope) mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 })
+        github = await prepareHostedGitHub(host.link, assignment, options, env, trace, lifetime.signal, assertOpen)
+        const { ledger, scope, previous } = resolveHostedLedger(host.stateDir, assignment, selected, subscription, continuation, preparation, threadResume)
         const computer = assignment.computer
         if (computer && !host.computerBroker) throw unavailable('computer_unavailable')
         computerGrant = computer ? host.computerBroker!.spec(assignment.runId, decide('computer_use', { policy: assignment.policy }), { display: computer.display }) : undefined
@@ -254,12 +333,13 @@ export async function createHostedBotRunner(host: {
           } catch { /* Missing observation is unavailable evidence, not a business or authorization failure. */ }
           assertOpen()
         }
+        let effectiveCredential: RunAssignment['modelCredential'] = apiKey
         const spawnHosted = (config: Pick<SpawnOptions, 'args' | 'cwd' | 'env'> & { signal?: AbortSignal }) => {
           assertOpen()
           config.signal?.throwIfAborted()
           // Codex applies trusted timing config in its adapter.
           const hostedTiming = kind === 'claude_code' ? cliTiming : undefined
-          const childEnv = credentialEnvironment(kind, apiKey, env, config.env, hostedTiming?.env)
+          const childEnv = credentialEnvironment(kind, effectiveCredential, env, config.env, hostedTiming?.env)
           Object.assign(childEnv, sessionHome?.env)
           for (const key of cliTiming?.unsetEnv ?? []) delete childEnv[key]
           const child = spawn(binaries[kind]!, [...config.args, ...(hostedTiming?.args ?? [])], {
@@ -294,7 +374,12 @@ export async function createHostedBotRunner(host: {
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,
             computerMcp, spawnHosted: config => spawnHosted(config).child,
           })
-        const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
+        const wrappedAdapter: AgentAdapter = {
+          harness: adapter.harness, capabilities: adapter.capabilities, envAllow: adapter.envAllow,
+          start: opts => { effectiveCredential = opts.modelCredential ?? apiKey; return adapter.start(opts) },
+          resume: (id, opts) => { effectiveCredential = opts.modelCredential ?? apiKey; return adapter.resume(id, opts) },
+        }
+        const runtimeOptions: StartOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
           modelCredential: apiKey, subscriptionBinding: selected, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
         let session: AgentSession
@@ -312,30 +397,20 @@ export async function createHostedBotRunner(host: {
             sessionId: randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
             policyHash: options.policyHash ?? null,
           }, { ...preparation, finalOptions }, stopChildren)
-        } else session = previous && !continuation
-          ? await adapter.resume(previous.sessionId, runtimeOptions) : await adapter.start(runtimeOptions)
+        } else if (previous && !continuation) {
+          session = await wrappedAdapter.resume(previous.sessionId, runtimeOptions)
+        } else {
+          const computerFor = computerMcp ? () => computerMcp : undefined
+          session = await sessions.start(wrappedAdapter, runtimeOptions, host.stateDir, computerFor, {
+            onSessionClose: () => close(),
+          })
+        }
         if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
           await session.cancel(); throw unavailable('session_mismatch')
         }
         assertOpen()
         if (scope) writeJsonAtomic(ledger, { scope, sessionId: session.sessionId })
-        return {
-          sessionId: session.sessionId,
-          get runtimeModel() { return session.runtimeModel },
-          async *events() {
-            try {
-              for await (const event of session.events()) {
-                // Existing finish metadata reads its receipt after this exit.
-                if (event.type === 'exit') await close()
-                yield event
-              }
-            } finally { await close() }
-          },
-          send: async (text, sendOptions) => { assertOpen(); await session.send(text, sendOptions) },
-          ...(session.compact ? { compact: async (instructions?: string) => { assertOpen(); await session.compact!(instructions) } } : {}),
-          cancel: async () => { try { await session.cancel() } finally { await close() } },
-          detach: async () => { try { await session.detach?.() } finally { await close() } },
-        }
+        return wrapHostedSession(session, { assertOpen, turnCleanup, close })
       } catch (error) {
         await close().catch(() => undefined)
         const refusal = error instanceof CodedError ? error : unavailable('adapter_start_failed', error)
@@ -346,6 +421,8 @@ export async function createHostedBotRunner(host: {
   return {
     harnesses: Object.keys(binaries).filter(kind => binaries[kind as keyof typeof binaries]) as ('codex' | 'claude_code')[],
     binaries: { ...binaries }, command: runHostedCommand, start,
+    closeIdleSessions: () => sessions.closeIdle(),
+    dispose: () => sessions.stop(),
     prepare(assignment: RunAssignment, options: StartOptions, signal: AbortSignal) {
       if (assignment.harness !== 'claude_code' || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
         !assignment.modelCredential || assignment.requireSessionResume || assignment.continuesRunId || assignment.resumeFrom ||

@@ -11,24 +11,44 @@ function fixture(url: string, serverUrl = 'https://self.example/mikka') {
   return new BundledLive(auth as unknown as ConstructorParameters<typeof BundledLive>[0], () => {})
 }
 
-test('accepts the actual community ticket base path and the existing Worker ticket path', async () => {
-  for (const url of [`ws://localhost:3000/mikka/v1/live/${channel}/socket`,
-    `wss://self.example/mikka/v1/live/${channel}/socket`, `wss://gateway.example/v1/live/${channel}/socket`]) {
-    const live = fixture(url, url.includes('gateway') ? 'https://app.aspectlylabs.com/mikka' : url.startsWith('ws:') ? 'http://localhost:3000/mikka' : 'https://self.example/mikka')
+test('accepts custom self-hosted base paths, root mounts, and the official Cloud Worker ticket path', async () => {
+  const cases: Array<[serverUrl: string, ticketUrl: string]> = [
+    ['http://localhost:3000/mikka', `ws://localhost:3000/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/tools/mikka', `wss://self.example/tools/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/tools/mikka/', `wss://self.example/tools/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/v1.2/mikka', `wss://self.example/v1.2/mikka/v1/live/${channel}/socket`],
+    ['https://self.example', `wss://self.example/v1/live/${channel}/socket`],
+    ['https://self.example/', `wss://self.example/v1/live/${channel}/socket`],
+    ['https://app.aspectlylabs.com/mikka', `wss://gateway.example/v1/live/${channel}/socket`],
+  ]
+  for (const [serverUrl, url] of cases) {
+    const live = fixture(url, serverUrl)
     const ticket = await live.prepare(1, 'workspace')
-    assert.ok(ticket && 'id' in ticket)
+    assert.ok(ticket && 'id' in ticket, `${serverUrl} -> ${url}`)
     live.close(1, ticket.id)
   }
 })
 
-test('retains exact channel paths, TLS and ticket URL boundaries', async () => {
-  for (const url of [`wss://gateway.example/v1/live/${channel}/socket`, `wss://self.example/v1/live/${channel}/socket`, `wss://self.example:8443/mikka/v1/live/${channel}/socket`,
-    `ws://self.example/mikka/v1/live/${channel}/socket`,
-    `wss://self.example/other/v1/live/${channel}/socket`, `wss://self.example/mikka/v1/live/other/socket`,
-    `wss://self.example/mikka/v1/live/${channel}/socket?token=private`,
-    `wss://user:private@self.example/mikka/v1/live/${channel}/socket`,
-    `wss://self.example/mikka/v1/live/${channel}/socket#fragment`]) {
-    await assert.rejects(fixture(url).prepare(1, 'workspace'), /Invalid live ticket/)
+test('retains exact channel paths, base-path bindings, TLS and ticket URL boundaries', async () => {
+  const rejected: Array<[serverUrl: string, ticketUrl: string]> = [
+    ['https://self.example/mikka', `wss://gateway.example/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example:8443/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `ws://self.example/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example/other/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example/mikka/v1/live/other/socket`],
+    ['https://self.example/mikka', `wss://self.example/mikka/v1/live/${channel}/socket?token=private`],
+    ['https://self.example/mikka', `wss://user:private@self.example/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', `wss://self.example/mikka/v1/live/${channel}/socket#fragment`],
+    ['https://self.example/tools/mikka', `wss://self.example/mikka/v1/live/${channel}/socket`],
+    ['https://self.example/tools/mikka', `wss://self.example/v1/live/${channel}/socket`],
+    ['https://self.example/', `wss://self.example/mikka/v1/live/${channel}/socket`],
+    ['https://app.aspectlylabs.com/mikka', `wss://gateway.example/other/v1/live/${channel}/socket`],
+    ['https://self.example/mikka', 'not-a-valid-url'],
+  ]
+  for (const [serverUrl, url] of rejected) {
+    await assert.rejects(fixture(url, serverUrl).prepare(1, 'workspace'), /Invalid live ticket/, `${serverUrl} -> ${url}`)
   }
 })
 

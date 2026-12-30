@@ -8,7 +8,7 @@ import { createLogger } from '@mikka/daemon/log'
 import { daemonPaths } from '@mikka/daemon/paths'
 import { RpcServer, type RpcHandlers } from '@mikka/daemon/rpc-server'
 import { DAEMON_PROTOCOL_VERSION, type DaemonRpcParams } from '@mikka/protocol'
-import { deviceModels, configureDeviceFactory } from './device-factory'
+import { deviceModels, configureDeviceFactory, localModelBaseUrl } from './device-factory'
 
 const selected = { id: 'qwen:7b', url: 'http://127.0.0.1:11434/v1' }
 const binding = { deviceId: 'device', ownerId: 'owner', serverUrl: 'https://team.test/mikka' }
@@ -25,6 +25,44 @@ test('native discovery only reads direct loopback model lists, with no redirects
     return Response.json({ data: [{ id: selected.id }, { id: '--server' }, { id: selected.id }, { id: 'foo\nbar' }] })
   }), [selected])
   assert.deepEqual(calls, ['http://127.0.0.1:11434/v1/models', 'http://127.0.0.1:1234/v1/models'])
+})
+
+test('loopback model URLs accept any 127.0.0.1/localhost/[::1] port > 1023 at /v1 and reject everything else', async () => {
+  assert.equal(localModelBaseUrl('http://127.0.0.1:8080/v1'), 'http://127.0.0.1:8080/v1')
+  assert.equal(localModelBaseUrl('http://localhost:8000/v1/'), 'http://localhost:8000/v1')
+  assert.equal(localModelBaseUrl('http://[::1]:65535/v1'), 'http://[::1]:65535/v1')
+  assert.equal(localModelBaseUrl('http://127.0.0.1:1024/v1'), 'http://127.0.0.1:1024/v1')
+  for (const invalid of [
+    'http://127.0.0.1:1023/v1',
+    'http://127.0.0.1:80/v1',
+    'http://127.0.0.1/v1',
+    'http://127.0.0.1:70000/v1',
+    'https://127.0.0.1:8080/v1',
+    'http://192.168.1.2:8080/v1',
+    'http://example.com:8080/v1',
+    'http://127.0.0.1:8080/v2',
+    'http://127.0.0.1:8080/',
+    'http://user:pass@127.0.0.1:8080/v1',
+    'http://127.0.0.1:8080/v1?key=1',
+    'http://127.0.0.1:8080/v1#frag',
+    'not-a-url',
+  ]) assert.equal(localModelBaseUrl(invalid), null, invalid)
+
+  const calls: string[] = []
+  const models = await deviceModels(async url => {
+    calls.push(String(url))
+    return Response.json({ data: [{ id: 'custom-model' }] })
+  }, [
+    'http://localhost:8080/v1/',
+    'http://[::1]:9000/v1',
+    'http://192.168.1.9:8080/v1',
+    'http://127.0.0.1:80/v1',
+  ])
+  assert.deepEqual(calls, ['http://localhost:8080/v1/models', 'http://[::1]:9000/v1/models'])
+  assert.deepEqual(models, [
+    { id: 'custom-model', url: 'http://localhost:8080/v1' },
+    { id: 'custom-model', url: 'http://[::1]:9000/v1' },
+  ])
 })
 
 type Config = Parameters<typeof configureDeviceFactory>[0]
@@ -149,4 +187,29 @@ test('enable, change and stop are bound to the live signed-in device', async () 
   options.discover=async()=>assert.fail('stop does not probe any models')
   assert.equal(await configureDeviceFactory(options),true)
   assert.deepEqual(commands,[['status','--json'],['stop','--json']])
+})
+
+test('configureDeviceFactory accepts arbitrary loopback ports > 1023 and refuses invalid model URLs', async () => {
+  const custom = { id: 'llama3.2:latest', url: 'http://localhost:8080/v1/' }
+  const { options, commands } = fixture('stopped')
+  options.discover = async () => [custom]
+  options.run = async (args, io) => {
+    commands.push(args)
+    const state = args[0] === 'start' ? 'running' : 'stopped'
+    io.out(JSON.stringify({ ...binding, state, model: state === 'running' ? custom.id : null }))
+    return 0
+  }
+  assert.equal(await configureDeviceFactory(options), true)
+  assert.deepEqual(commands, [['status', '--json'], ['start', '--model', custom.id, '--model-url', 'http://localhost:8080/v1', '--json']])
+
+  const rejected = fixture('stopped')
+  rejected.options.discover = async () => [{ id: 'bad', url: 'http://192.168.1.10:8080/v1' }]
+  const warnings: string[] = []
+  rejected.options.ask = async box => {
+    if (box.type === 'warning') warnings.push(box.message)
+    return { response: 0 }
+  }
+  assert.equal(await configureDeviceFactory(rejected.options), false)
+  assert.deepEqual(rejected.commands, [['status', '--json']])
+  assert.deepEqual(warnings, ['无法在本机运行'])
 })

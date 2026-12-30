@@ -30,7 +30,7 @@ export function withStandaloneAdmission<T>(client: PoolClient, input: Standalone
 }
 
 export async function admitStandaloneExecution(input: StandaloneAdmission, options: {
-  runtime: 'cloud' | 'local'; harness: 'codex' | 'claude_code'; repositoryKey: string | null
+  runtime: 'cloud' | 'local'; harness: 'codex' | 'claude_code' | 'cursor'; repositoryKey: string | null
   targetRepositoryKey?: string | null; baseBranch: string | null; frozen?: ProjectExecutionSnapshot
 }): Promise<ProjectExecutionSnapshot> {
   const { userId, workspaceId, botId, environmentId } = input

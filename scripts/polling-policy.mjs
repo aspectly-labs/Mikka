@@ -277,10 +277,6 @@ export const pollingAllowlist = {
     1,
   ),
   // Same machine only.
-  "apps/desktop/src/main/ssh-install.ts": local(
-    "checks the local daemon status for up to 30 attempts during setup or repair",
-    1,
-  ),
   "packages/daemon/src/lock.ts": local("waits for the daemon file lock", 1),
   "packages/daemon/src/repositories.ts": local(
     "waits for the repository cache file lock",

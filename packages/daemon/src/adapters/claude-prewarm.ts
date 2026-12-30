@@ -32,7 +32,7 @@ export function prepareAgentStart(signal: AbortSignal, open: (control: ClaudePre
   })
   void starting.catch(error => { failed(error); abort() })
   const cancel = () => {
-    if (closing) return closing
+    if (closing !== undefined) return closing
     closing = Promise.resolve().then(async () => {
       try {
         const session = await starting.catch(() => undefined)
@@ -141,7 +141,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
     return value
   })
   const cancel = (): Promise<void> => {
-    if (closing) return closing
+    if (closing !== undefined) return closing
     state = 'closed'
     prompts.discard()
     // Publish before abort: SDK/lease callbacks may re-enter cancellation.

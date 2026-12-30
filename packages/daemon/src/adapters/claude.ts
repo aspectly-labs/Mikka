@@ -597,8 +597,10 @@ export class ClaudeAdapter implements AgentAdapter {
       return failure
     }
     const traceContext = options.traceContext ?? daemonTracer.capture()
+    const currentTraceContext = () => options.localTurns?.traceContext ?? traceContext
+    const currentLog = () => options.localTurns?.log ?? log
     const contentStream = new ClaudeContentStream()
-    const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, traceContext))
+    const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, currentTraceContext()))
     const observeNative = (child: SpawnedProcess & { stderr?: Readable }) => {
       nativeExit = new Promise<boolean>(resolve => {
         child.once('exit', () => resolve(true))
@@ -778,7 +780,7 @@ export class ClaudeAdapter implements AgentAdapter {
       }
     }
     const turnEnded = () => {
-      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(currentLog())
       if (handoff) return void end(handoff)
       void end(
         lastError
@@ -788,7 +790,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     const subscriptionFailure = (category: string) => {
       try {
-        log.warn({
+        currentLog().warn({
           event: "claude_subscription_turn_failed", category,
           ...(failureDetails?.status && { api_error_status: failureDetails.status }),
         }, "claude subscription turn failed")
@@ -798,7 +800,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const diedEarly = (error = "no output", failure?: ProviderFailure) => {
       ending = true
       providerFailure = failure ?? providerFailure ?? classifyProviderFailure({ code: assistantError })
-      const handoff = (options.localTurns?.context ?? ctx).readHandoff(log)
+      const handoff = (options.localTurns?.context ?? ctx).readHandoff(currentLog())
       void end(
         handoff ?? {
           outcome: "failed",
@@ -1005,7 +1007,9 @@ export class ClaudeAdapter implements AgentAdapter {
         if (!sent && !written) await end({ outcome: 'succeeded' })
       },
       async compact(instructions) {
-        write("", { kind: "compact", instructions })
+        const sent = write("", { kind: "compact", instructions })
+        firstPromptId ??= sent
+        if (!sent && !written) await end({ outcome: 'succeeded' })
       },
       async cancel() {
         await end({ outcome: "cancelled" })

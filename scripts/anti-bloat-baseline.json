@@ -6,12 +6,12 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2217,
-    "totalProductionLines": 193674
+    "filesScanned": 2214,
+    "totalProductionLines": 193303
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 452,
-    "lib/db/schema.ts": 1745,
+    "lib/db/schema.ts": 1733,
     "lib/factory/approval.ts": 491,
     "lib/factory/checks.ts": 555,
     "lib/factory/store.ts": 1238,
@@ -36,9 +36,9 @@
     "lib/factory/merge.ts::createFactoryMerges": 198,
     "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 201,
     "lib/factory/store.ts::createFactoryStore": 572,
-    "lib/factory/watchdog.ts::sweepFactoryWatchdog": 165,
+    "lib/factory/watchdog.ts::sweepFactoryWatchdog": 163,
     "lib/mcp/reply-wait.ts::waitForReply": 166,
-    "lib/model-dispatch.ts::resolveModelDispatch": 143,
+    "lib/model-dispatch.ts::resolveModelDispatch": 126,
     "lib/operations/approved-writes.ts::createApprovedWrites": 211,
     "lib/operations/write-transaction.ts::writeTransaction": 130,
     "lib/run-admission-store.ts::acceptLocalRun": 208,

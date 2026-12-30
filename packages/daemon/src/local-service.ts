@@ -24,6 +24,8 @@ type Options = {
   redial: (error: SessionRejectedError | ServerUnreachableError) => void
 }
 
+const MAX_STARTED_ATTEMPTS = 256
+
 export function foremanDirectory(root: string, binding: DeviceForemanBinding) {
   const { serverUrl, deviceId, ownerId } = binding
   const key = createHash('sha256').update(JSON.stringify([serverUrl, deviceId, ownerId])).digest('hex')
@@ -46,6 +48,8 @@ export class DeviceForeman {
   private commands: Promise<unknown> = Promise.resolve()
   private settings?: LocalSettings
   private pending?: DeviceForemanCommand
+  private restoring = false
+  private startedRestore = false
   private readonly started = new Set<string>()
   private worker?: { controller: AbortController; done: Promise<void> }
 
@@ -53,9 +57,25 @@ export class DeviceForeman {
     this.directory = foremanDirectory(options.dataDir, options.binding)
     this.file = join(this.directory, 'settings.json')
     this.model = options.model
-    if (this.model) this.commands = this.enable(this.model, undefined, true).catch(error => {
-      if (!this.lifetime.signal.aborted) this.error = controlFailure(error)
-    })
+  }
+
+  /** Restores a previously configured model selection outside the constructor. */
+  start(): this {
+    if (!this.model || this.startedRestore || this.lifetime.signal.aborted) return this
+    this.startedRestore = true
+    this.restoring = true
+    this.commands = this.enable(this.model, undefined, true)
+      .catch(error => {
+        if (!this.lifetime.signal.aborted) {
+          this.error = controlFailure(error)
+          this.restoring = false
+          this.startPending()
+        }
+      })
+      .finally(() => {
+        this.restoring = false
+      })
+    return this
   }
 
   private call<A extends DeviceForemanRequest['action']>(request: DeviceForemanRequest & { action: A }, signal: AbortSignal) {
@@ -81,6 +101,7 @@ export class DeviceForeman {
         if (input.action === 'status' && this.settings) {
           const { model, port } = this.settings
           await verifyLocalModel(model, port, signal)
+          this.error = undefined
         }
         if (input.action === 'stop') {
           this.pending = undefined
@@ -90,8 +111,9 @@ export class DeviceForeman {
           this.error = undefined
         }
       } catch (error) {
-        if (input.action === 'stop') this.error = controlFailure(error)
-        if (!signal.aborted) return { ...binding, state: 'unavailable' as const, model: this.model, error: controlFailure(error) }
+        const failure = controlFailure(error)
+        if (input.action === 'stop' || input.action === 'status') this.error = failure
+        if (!signal.aborted) return { ...binding, state: 'unavailable' as const, model: this.model, error: failure }
       }
       signal.throwIfAborted()
       return { ...binding, model: this.model, state: this.error ? 'unavailable' as const : this.model ? 'running' as const : 'stopped' as const,
@@ -133,12 +155,37 @@ export class DeviceForeman {
     this.startPending()
   }
 
+  private recordStarted(attemptId: string) {
+    this.started.add(attemptId)
+    while (this.started.size > MAX_STARTED_ATTEMPTS) {
+      const oldest = this.started.values().next().value
+      if (oldest === undefined) break
+      this.started.delete(oldest)
+    }
+  }
+
   /** Keep only the latest assignment while the previous Eve process exits. */
   private startPending() {
     const { settings, pending } = this
-    if (!settings || !pending || this.worker) return
+    if (!pending || this.worker) return
+    if (!settings) {
+      // Honest failure when restore already failed; keep queued while restoring or stopped.
+      if (!this.model || this.restoring || this.error === undefined) return
+      this.pending = undefined
+      this.recordStarted(pending.attemptId)
+      const controller = new AbortController()
+      const done = this.finishAttempt(pending.attemptId, { kind: 'failed', text: '' }, controller.signal).catch(error => {
+        if (controller.signal.aborted) return
+        if (error instanceof ServerUnreachableError) this.options.redial(error)
+      }).finally(() => {
+        this.worker = undefined
+        this.startPending()
+      })
+      this.worker = { controller, done }
+      return
+    }
     this.pending = undefined
-    this.started.add(pending.attemptId)
+    this.recordStarted(pending.attemptId)
     this.error = undefined
     const controller = new AbortController()
     const done = this.execute(pending, settings, controller.signal).catch(error => {
@@ -150,6 +197,19 @@ export class DeviceForeman {
       this.startPending()
     })
     this.worker = { controller, done }
+  }
+
+  private async finishAttempt(attemptId: string, result: ThreadForemanResult, signal: AbortSignal) {
+    // Retry only this result for this attempt on the registered server.
+    for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
+      try {
+        await this.call({ action: 'finish', attemptId, result }, signal)
+        return
+      } catch (error) {
+        if (!(error instanceof ServerUnreachableError) || attempt === 2) throw error
+        await delay(1_000, undefined, { signal, ref: false })
+      }
+    }
   }
 
   private async execute(job: DeviceForemanCommand, settings: LocalSettings, signal: AbortSignal) {
@@ -168,16 +228,7 @@ export class DeviceForeman {
       this.error = controlFailure(error)
       result = { kind: 'failed', text: '' }
     }
-    // Retry only this result for this attempt on the registered server.
-    for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
-      try {
-        await this.call({ action: 'finish', attemptId: input.attemptId, result }, signal)
-        return
-      } catch (error) {
-        if (!(error instanceof ServerUnreachableError) || attempt === 2) throw error
-        await delay(1_000, undefined, { signal, ref: false })
-      }
-    }
+    await this.finishAttempt(input.attemptId, result, signal)
   }
 
   private async stopWorker() {

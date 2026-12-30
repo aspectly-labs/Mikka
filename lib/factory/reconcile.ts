@@ -145,7 +145,6 @@ async function handleProviderFailure(tx: PoolClient, store: FactoryStore, userId
     action: "finish", status: "blocked", reason, evidence: [],
     output: { runId: run.id, reasonCode: "model_unavailable", providerFailure: kind },
   }, tx);
-  return true;
 }
 
 async function handleRepositorySelection(pool: Pool, tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask, run: Record<string, any>) {
@@ -287,8 +286,10 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
     }, tx);
     return { recovered: true };
   }
-  if (run.status === "failed" && run.stopReason === "provider_failure")
-    return { recovered: await handleProviderFailure(tx, store, userId, task, run) };
+  if (run.status === "failed" && run.stopReason === "provider_failure") {
+    await handleProviderFailure(tx, store, userId, task, run);
+    return { recovered: true };
+  }
   if (run.report?.repositorySelection && !run.stopRequestedAt && run.stopReason === 'blocked')
     return { recovered: true, pendingStart: await handleRepositorySelection(pool, tx, store, userId, task, run) };
   if (questions) await questions.settle(userId, run.id, tx);

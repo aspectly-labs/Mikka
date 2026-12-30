@@ -68,7 +68,7 @@ test('a destroyed or newly untrusted sender cannot run queued IPC after restorat
   })
 })
 
-test('live channels follow the owning document and close before account or server changes', async () => {
+test('live channels follow the owning document and close only for active server or account changes', async () => {
   const { handlers, calls, sessionHandler, event, restore } = await fixture()
   restore()
   await sessionHandler(event)
@@ -76,10 +76,14 @@ test('live channels follow the owning document and close before account or serve
   for (const [isMainFrame, isSameDocument] of [[false, false], [true, true], [true, false]])
     event.sender.emit('did-start-navigation', { isMainFrame, isSameDocument })
   assert.deepEqual(calls, [1])
-  for (const action of ['server-select', 'server-disconnect', 'sign-out'])
-    await handlers.get('bundled:' + action)(event)
+  await handlers.get('bundled:server-select')(event, 'https://other.example/mikka')
+  // Disconnecting an inactive server must not close active live channels.
+  await handlers.get('bundled:server-disconnect')(event, 'https://other.example/mikka')
+  // Disconnecting the active server (even with trailing slash / uppercase host) closes active live channels first.
+  await handlers.get('bundled:server-disconnect')(event, 'https://TEAM.EXAMPLE/mikka/')
+  await handlers.get('bundled:sign-out')(event)
   event.sender.emit('destroyed')
-  assert.deepEqual(calls, [1, 'all', 'select', 'all', 'disconnect', 'all', 'sign-out', 1])
+  assert.deepEqual(calls, [1, 'all', 'select', 'disconnect', 'all', 'disconnect', 'all', 'sign-out', 1])
 })
 
 test('a trusted click opens a PR or mail outside the app, without a page-callable link opener', async () => {

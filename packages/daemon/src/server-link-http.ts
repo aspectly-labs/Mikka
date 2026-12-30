@@ -71,7 +71,7 @@ import {
   ServerUnreachableError,
 } from "./errors"
 import { DAEMON_VERSION } from "./paths"
-import { canonicalDeviceServer, CLOUD_SERVER } from './device-server'
+import { canonicalDeviceServer, CLOUD_SERVER, trimTrailingSlashes } from './device-server'
 import { createRunMailbox } from './run-mailbox'
 import { createRunDrive } from './run-drive'
 import { homedir } from 'node:os'
@@ -237,7 +237,7 @@ export class HttpServerLink implements ServerLink {
   private registeredDevice?: string
   private session = new AbortController()
 
-  get serverUrl() { return new URL(this.baseUrl).href.replace(/\/+$/, '') }
+  get serverUrl() { return trimTrailingSlashes(new URL(this.baseUrl).href) }
 
   clearCredential() {
     this.credential = null

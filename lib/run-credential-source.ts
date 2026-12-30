@@ -34,6 +34,13 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
 }): Promise<{ subscription: S | null; apiKey?: RunApiKey; credits?: { model: string } }> {
   const { ownerId, workspaceId, harness, model, keyId, subscription } = input
   const kept = { subscription }
+  if (harness === 'cursor') {
+    const entry = input.selection?.modelDispatch?.entry
+    if (entry?.source.kind !== 'local_cli' || keyId || input.selection?.subscriptionBindingId || subscription ||
+        input.selection?.modelDispatch?.location !== 'local' || input.selection?.modelDispatch?.mode !== 'picked')
+      throw new ActionFailureError('executionAccountUnavailable')
+    return { subscription: null }
+  }
   if (harness !== 'codex' && harness !== 'claude_code') return kept
   const entry = input.selection?.modelDispatch?.entry
   const bindingId = input.selection?.subscriptionBindingId
