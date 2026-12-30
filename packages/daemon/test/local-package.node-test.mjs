@@ -55,6 +55,7 @@ test('installed CLI runs a leased Eve job using only the selected server and loc
     const enroll = path === '/mikka/v1/devices/enroll'
     if (request.headers.authorization !== 'Bearer ' + (enroll ? grant : credential)) return response.writeHead(401).end()
     if (enroll) return send({ credential })
+    if (path === '/mikka/v1/devices/session' && request.method === 'GET') return send({ ownerId })
     if (path === '/mikka/v1/devices/register') return send({ ownerId, deviceId, workspaceId: job.workspaceId, foremanModel: null })
     const base = '/mikka/v1/devices/' + deviceId
     assert.ok(path.startsWith(base + '/'))

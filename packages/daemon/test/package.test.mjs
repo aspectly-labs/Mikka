@@ -157,10 +157,11 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
       env: { SERVICE_TOKEN: 'synthetic-packaged-mcp-credential', MCP_TEST_RECORD: mcpCalls } } }
   const api = await serveDaemonRun(server.link(), server.deviceId, runId, token, [mcpCommand])
   t.after(api.close)
-  execFileSync(installedCommand, ['daemon', 'login', '--server', api.origin, '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
+  await promisify(execFile)(installedCommand, ['daemon', 'login', '--server', api.origin, '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
   const profile = JSON.parse(await readFile(join(data, 'device.json'), 'utf8'))
   assert.equal(profile.credential, token)
   assert.equal(profile.serverUrl, api.origin)
+  assert.ok(profile.ownerId)
   const { stdout: output } = await promisify(execFile)(process.execPath,
     [join(root, 'test/package-runtime.mjs'), installed, temporary, api.origin, runId],
     { cwd: installation, env: runtimeEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL' })

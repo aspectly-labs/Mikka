@@ -1,13 +1,12 @@
-import { chmodSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 
-import { DAEMON_RPC_ERRORS, type Flavor } from '@mikka/protocol'
+import type { Flavor } from '@mikka/protocol'
 
 import type { AutoUpdateRuntime } from './auto-update'
 import type { ComputerBroker } from './computer/broker.mjs'
 import type { CredentialExecutorAuthority } from './computer/credential-executor'
-import { loadDeviceFile, writeDeviceStatusSnapshot } from './device-file'
-import { DaemonError } from './errors'
-import { readJson } from './fs-util'
+import { loadDeviceFile, readBoundDevice, writeDeviceStatusSnapshot } from './device-file'
+import { readJson, writeJsonAtomic } from './fs-util'
 import type { HarnessOptions } from './harnesses'
 import { acquireLock } from './lock'
 import type { Logger } from './log'
@@ -72,7 +71,7 @@ export interface DaemonOptions extends HarnessOptions {
   onLockLost?: (error: Error) => void
 }
 
-export function lockDaemonProfile(paths: DaemonPaths, onCompromised: (error: Error) => void) {
+export function lockDaemonProfile(paths: DaemonPaths, onCompromised?: (error: Error) => void) {
   mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 })
   // A directory that already exists keeps its previous mode.
   if (process.platform !== "win32") chmodSync(paths.dataDir, 0o700)
@@ -80,14 +79,12 @@ export function lockDaemonProfile(paths: DaemonPaths, onCompromised: (error: Err
 }
 
 export function readDaemonProfile(paths: DaemonPaths, options: DaemonOptions, log: Logger) {
-  const device = loadDeviceFile(readJson(paths.device))
-  const { serverUrl } = options.link
-  if (serverUrl && !options.hostedSubscriptions) {
-    if ((device.serverUrl && device.serverUrl !== serverUrl) ||
-      (device.ownerId && options.expectedOwnerId && device.ownerId !== options.expectedOwnerId))
-      throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
-    // A legacy bearer with no proven issuer cannot travel to a new server.
-    if (device.credential && !device.serverUrl) device.credential = undefined
+  const serverUrl = !options.hostedSubscriptions && options.link.serverUrl
+  const device = serverUrl
+    ? readBoundDevice(paths, serverUrl, options.expectedOwnerId)
+    : loadDeviceFile(readJson(paths.device))
+  if (serverUrl) {
+    if (!existsSync(paths.device)) writeJsonAtomic(paths.device, device)
     if (!device.credential && !options.credential) options.link.clearCredential?.()
   }
   const startupSnapshotError = writeDeviceStatusSnapshot(paths.deviceStatus, device)

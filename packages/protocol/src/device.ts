@@ -185,13 +185,14 @@ export const deviceRegistration = z.object({
    * person's id registers a new device.
    */
   deviceId: id.optional(),
-  /** Needed only when the user belongs to more than one workspace. */
+  /** Hosted bootstrap only. A local device registers with an account. */
   workspaceId: z.uuid().optional(),
 })
 export type DeviceRegistration = z.infer<typeof deviceRegistration>
 
 export const deviceRegistered = z.object({
   deviceId: id,
+  /** Required by the transport. It cannot select, grant or narrow a local job’s workspace. */
   workspaceId: z.uuid(),
   /** Absent on older servers, which cannot admit device-local Eve work. */
   ownerId: deviceForemanOwner.optional(),

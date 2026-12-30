@@ -39,10 +39,13 @@ test('thread lifecycle receipts reject extra data, wrong outcomes and invalid sh
 
 test('startThread binds a workspace and replay key and returns only a durable Thread receipt', () => {
   const args = desktopActionSchemas['agents.startThread']
-  const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, message: 'Investigate', requestId: capture }
+  const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, botId: bot, message: 'Investigate', requestId: capture }
   assert.ok(args.safeParse([input]).success)
-  assert.ok(args.safeParse([{ ...input, botId: null, environmentId: null, machine: { kind: 'device', deviceId: run } }]).success)
-  for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined }])
+  assert.ok(args.safeParse([{ ...input, environmentId: null, machine: { kind: 'device', deviceId: run } }]).success)
+  assert.ok(args.safeParse([{ ...input, foremanModel: { id: 'hosted' }, expectedUnavailableDeviceId: run }]).success)
+  for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined },
+    { botId: null }, { botId: undefined }, { model: { id: 'hosted' } }, { expectedUnavailableDeviceId: run },
+    { surface: 'bot', foremanModel: { id: 'device:local:model' }, expectedUnavailableDeviceId: run }])
     assert.equal(args.safeParse([{ ...input, ...invalid }]).success, false)
   const result = schema('agents.startThread')
   for (const duplicate of [false, true]) assert.ok(result.safeParse({ threadId: artifact, duplicate }).success)

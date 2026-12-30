@@ -1,5 +1,12 @@
 # Local thread runtime
 
+Both the Bot and a new thread enter the [Factory Blueprint](design/decisions/2026-12-30-0524-blueprint-worker-authority.md).
+The user signs in on the selected Mikka server. Eve can run on the enrolled
+device, including for clarification and direct answers. Only an authorized
+worker assignment starts a coding harness. The [device setup and upgrade
+guide](../packages/daemon/README.md#device-local-mikka) covers account
+directories, separate servers and reconnecting an existing computer.
+
 A device is a runner like E2B ([`design/orchestration.md`](design/orchestration.md)
 § 3). Local threads run on a connected computer with the daemon's own pinned
 Claude Code or Codex, without replacing the person's own installed binaries.
@@ -16,8 +23,7 @@ The device reports OS, architecture, free disk, Docker and the install
 state of those Agents, not detected Agents. Registering the daemon or
 reporting a changed harness set creates hidden execution records. Their
 names include the device UUID to
-respect the per-person unique name constraint; conversations show the owning
-Bot or Coordinator. Removing a harness detaches its record, preserving run
+respect the per-person unique name constraint; conversations identify the owning Factory and the active worker. Removing a harness detaches its record, preserving run
 history. Reinstalling it reuses that record. An unchanged heartbeat only reads
 the identities; reconciliation takes the device advisory lock in a transaction.
 

@@ -14,8 +14,8 @@ import { freeDeviceSlots } from '@/lib/device-capacity'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
 /**
- * The single workspace this MVP serves. The protocol's register answer
- * carries a workspace id; the app itself has no workspaces yet.
+ * Sentinel for the account-wide device registration response and the
+ * personal mailbox. A task's workspace comes from its authorized assignment.
  */
 export const WORKSPACE_ID = '00000000-0000-4000-8000-000000000001'
 

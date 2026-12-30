@@ -49,9 +49,11 @@ function legacyProductName(flavor: Flavor): string {
   return flavor === "dev" ? "Orvilo Dev" : "Orvilo"
 }
 
-/** Never select the last signed-in profile for a different server or account. */
-export function accountDataDir(flavor: Flavor, serverUrl: string, ownerId: string): string {
-  if (!ownerId.trim() || ownerId.length > 256) throw new Error('Invalid account')
+/** CLI enrollment can begin before the server confirms the account ID. It
+ * gets a separate directory per issuer, never the old shared daemon root.
+ * An account selected explicitly always has its own profile on that server. */
+export function accountDataDir(flavor: Flavor, serverUrl: string, ownerId: string | null): string {
+  if (ownerId !== null && (!ownerId.trim() || ownerId.length > 256)) throw new Error('Invalid account')
   const key = createHash('sha256').update(JSON.stringify([canonicalDeviceServer(serverUrl), ownerId])).digest('hex')
   return join(defaultDataDir(flavor), 'accounts', key)
 }

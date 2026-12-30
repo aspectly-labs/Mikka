@@ -185,6 +185,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual(await complete(done,'answer','Preview ready.'),{accepted:true})
     assert.deepEqual(await currentWork(),[])
     assert.deepEqual(await activity(),[[second,'answered',[],false],[first,'answered',[],false],[first,'dismissed',[],false]])
+    assert.deepEqual((await item('done')).map(row=>row.title),['Which platform?','Preview or stable?','Preview or stable?'])
     assert.deepEqual((await item('done')).map(row=>row.attentionKind),['answered_question','answered_question',null])
     await pool.query('UPDATE threads SET hidden_at=now() WHERE id=$1',[threadId])
     assert.deepEqual(await item('done'),[])

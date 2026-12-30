@@ -25,6 +25,7 @@ function fixture() {
     authenticate: async headers => { assert.equal(headers.has('cookie'), false); return sessions.get(headers.get('authorization')!.slice(7)) ?? null },
     scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: {
+      'agents.startThread': { args: desktopActionSchemas['agents.startThread'], invoke: async () => { calls++; return {} } },
       'fixture.read': { args: z.tuple([]), invoke: async () => { calls++; return { session: currentDesktopSession(), at: new Date(0), optional: undefined } } },
       'model-order.getModelOrder': { args: z.tuple([]), invoke: async () => { calls++; return [] } },
       'fixture.owned': { args: z.tuple([z.uuid()]), invoke: async ([id]) => {
@@ -57,6 +58,20 @@ test('authenticated bearer wins over foreign cookies and the original action see
   const value = decode((await response.json()).result) as { session: unknown; at: Date }
   assert.deepEqual(value.session, sessions.get(tokenA)); assert.deepEqual(value.at, new Date(0))
   assert.equal(currentDesktopSession(), undefined)
+})
+
+test('retired standalone starts require a client update and cannot create an unbound thread', async () => {
+  const f = fixture()
+  const draft = { requestId: owner, expectedOwnerId: owner, expectedWorkspaceId: peer, message: 'Start here' }
+  for (const legacy of [draft, { ...draft, botId: null }, { ...draft, model: { id: 'old' } }]) {
+    const response = await f.handle(request('agents.startThread', [legacy]))
+    assert.equal(response.status, 426)
+    assert.equal((await response.json()).error.code, UPDATE_REQUIRED)
+  }
+  assert.equal((await f.handle(request('agents.startThread', [{ ...draft, botId: 'invalid' }]))).status, 400)
+  assert.equal(f.calls(), 0)
+  assert.equal((await f.handle(request('agents.startThread', [{ ...draft, botId: peer }]))).status, 200)
+  assert.equal(f.calls(), 1)
 })
 
 test('parallel users retain separate request scopes and original tenant checks', async () => {

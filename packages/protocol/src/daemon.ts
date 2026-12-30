@@ -16,7 +16,7 @@
 import { z } from "zod"
 import { TERMINAL_RUN_STATES } from "./run-state"
 import { sanitizeTraceContext } from './trace-context'
-import { deviceForemanModel } from './device'
+import { deviceForemanModel, deviceForemanOwner } from './device'
 
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotReportSchema, quotaSnapshotSchema } from "./quota"
@@ -138,7 +138,9 @@ export const daemonStatusSchema = z.object({
   dataDir: z.string(),
   /** The issuer and live registration returned by this daemon. */
   serverUrl: z.url().max(2048).optional(),
-  ownerId: z.string().min(1).max(256).optional(),
+  ownerId: deviceForemanOwner.optional(),
+  /** Signed-out profile binding for repair only. Grants no access to the account. */
+  profileOwnerId: deviceForemanOwner.optional(),
   /** Null until the device is registered with the server. */
   deviceId: z.string().nullable(),
   /** The workspace the device credential was handed over for, if named. */
@@ -202,7 +204,7 @@ export const daemonRpc = {
       credential: z.string().min(1),
       serverUrl: deviceBinding.shape.serverUrl.optional(),
       ownerId: deviceBinding.shape.ownerId.optional(),
-      /** Needed only for users in more than one workspace. */
+      /** Only hosted bootstrap can hand off a workspace binding. */
       workspaceId: z.uuid().optional(),
       /** Correlation for a cloud worker handoff; never authentication. */
       traceContext: z.unknown().transform(sanitizeTraceContext).optional(),
@@ -218,7 +220,7 @@ export const daemonRpc = {
   "device.foreman": {
     params: z.strictObject({
       action: z.enum(['status', 'start', 'stop']),
-      expected: deviceBinding.optional(), model: deviceForemanModel.optional(), modelUrl: z.string().max(256).optional(),
+      expected: deviceBinding, model: deviceForemanModel.optional(), modelUrl: z.string().max(256).optional(),
     }).refine(value => value.action === 'start' || (value.model === undefined && value.modelUrl === undefined)),
     result: deviceBinding.extend({
       state: z.enum(['running', 'stopped', 'unavailable']), model: deviceForemanModel.nullable(),

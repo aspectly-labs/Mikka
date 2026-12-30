@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopTelemetry, RENDERER_EVENT_BYTES, rendererEventWithinLimit, type TelemetryConfig } from './telemetry'
@@ -224,6 +224,26 @@ test('the Settings choice is remembered, and turning it off sends nothing more',
   await restarted.flush()
   assert.equal(sent.length, 0)
   await assert.rejects(restarted.setEnabled('yes'))
+})
+
+test('an installation opt-out survives the upgrade until an official account explicitly opts in', async t => {
+  const identity = { cloud: true, userId: 'alice' }
+  const { make, directory, sent } = await harness(t, identity)
+  const file = join(directory, 'telemetry.json')
+  await writeFile(file, '{"enabled":false}')
+  const upgraded = make()
+  upgraded.capture('$pageview')
+  await settle()
+  await upgraded.flush()
+  assert.equal(sent.length, 0)
+  assert.deepEqual(await upgraded.state(), { available: true, enabled: false })
+  assert.deepEqual(await upgraded.setEnabled(true), { available: true, enabled: true })
+  assert.equal((await make().state()).enabled, true)
+  identity.userId = 'bob'
+  assert.equal((await upgraded.state()).enabled, false)
+  identity.cloud = false
+  assert.deepEqual(await upgraded.setEnabled(true), { available: false, enabled: false })
+  assert.equal(await readFile(file, 'utf8'), '{"enabled":false}')
 })
 
 test('a build without a PostHog key, or an account on a self-hosted server, sends nothing', async t => {

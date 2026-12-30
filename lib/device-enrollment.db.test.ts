@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { measured } from '../tests/helpers/read-metrics'
 import { Pool } from 'pg'
+import { CLIENT_VERSION_HEADER, DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION } from '@mikka/protocol'
 import { createRequestDatabaseScope } from './db/request-scope'
 import { mintDeviceEnrollment, consumeDeviceEnrollment } from './device-enrollment'
 import { authenticateDevice, hashDeviceToken, linkDeviceToken } from './device-link'
@@ -229,6 +230,29 @@ test('a failed credential insertion does not consume the enrollment grant', () =
   assert.equal(await consumeDeviceEnrollment(grant), null, 'the successful retry still consumes the grant once')
   const { rows } = await pool.query('SELECT "userId" FROM device_tokens WHERE "tokenHash"=$1', [hashDeviceToken(credential)])
   assert.deepEqual(rows, [{ userId: 'rollback-owner' }])
+}))
+
+test('device login confirms only the active owner without registering or linking a device', () => run(async () => {
+  const { GET } = await import('../app/v1/devices/session/route')
+  const { pool } = await import('./db')
+  const user = randomUUID()
+  const credential = await consumeDeviceEnrollment(await mintDeviceEnrollment(user))
+  assert.ok(credential)
+  const session = (token: string) => GET(new Request('http://localhost/mikka/v1/devices/session', {
+    headers: { authorization: 'Bearer ' + token, [CLIENT_VERSION_HEADER]: '99.0.0', [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION) },
+  }))
+  const count = () => pool.query('SELECT (SELECT count(*) FROM devices) AS devices, (SELECT count(*) FROM device_token_devices) AS links')
+  const before = await count()
+  const response = await session(credential)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), { ownerId: user })
+  assert.deepEqual((await count()).rows, before.rows)
+  await pool.query("UPDATE device_tokens SET \"expiresAt\"=now()-interval '1 minute' WHERE \"userId\"=$1", [user])
+  assert.equal((await session(credential)).status, 401)
+  await pool.query('UPDATE device_tokens SET "expiresAt"=NULL, "revokedAt"=now() WHERE "userId"=$1', [user])
+  assert.equal((await session(credential)).status, 401)
+  assert.equal((await session('unknown')).status, 401)
 }))
 
 test('local enrollment links only the registering SSH token and keeps devices private to the owner', () => run(async () => {

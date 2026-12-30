@@ -28,6 +28,15 @@ type Sender = (url: string, init: RequestInit) => Promise<Response>
 type QueuedEvent = { event: string; properties: Record<string, unknown>; timestamp: string }
 type Preferences = { enabled: boolean }
 
+async function readPreferences(file: string): Promise<Preferences | undefined> {
+  try {
+    const value: unknown = JSON.parse(await readFile(file, 'utf8'))
+    return { enabled: !!value && typeof value === 'object' && 'enabled' in value && value.enabled === true }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : { enabled: false }
+  }
+}
+
 const FLUSH_AT = 20
 const FLUSH_AFTER_MS = 10_000
 const QUEUE_LIMIT = 200
@@ -106,8 +115,10 @@ export class DesktopTelemetry {
   }
 
   private load(file: string): Promise<Preferences> {
-    return this.loading ??= readFile(file, 'utf8').then(raw => ({ enabled: JSON.parse(raw).enabled !== false }))
-      .catch((error: NodeJS.ErrnoException) => ({ enabled: error.code === 'ENOENT' }))
+    // Respect a pre-upgrade installation opt-out. Only an explicit choice
+    // for this official account can override it. Never migrate the shared file.
+    return this.loading ??= readPreferences(file).then(async choice =>
+      choice ?? await readPreferences(this.options.file) ?? { enabled: true })
   }
 
   async state(): Promise<BundledTelemetryState> {

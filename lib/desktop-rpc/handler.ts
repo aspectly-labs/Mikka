@@ -78,7 +78,16 @@ export async function dispatchRpc<Session>(options: RpcDispatchOptions<Session>,
     let args: unknown
     try { args = decode(input.args) } catch { return failure(400, 'desktop_rpc_request_invalid', input.version) }
     const validated = action.args.safeParse(args)
-    if (!validated.success || !Array.isArray(validated.data)) return failure(400, 'desktop_rpc_request_invalid', input.version)
+    if (!validated.success || !Array.isArray(validated.data)) {
+      // Installed clients that predate Factory threads sent no Bot. Never
+      // invent a Factory or reinterpret their old model field as a choice.
+      const start = input.action === 'agents.startThread' && Array.isArray(args) && args.length === 1 && args[0]
+      if (start && typeof start === 'object' && start.botId == null &&
+        typeof start.requestId === 'string' && typeof start.expectedWorkspaceId === 'string' &&
+        typeof start.expectedOwnerId === 'string' && typeof start.message === 'string')
+        return failure(426, UPDATE_REQUIRED, input.version)
+      return failure(400, 'desktop_rpc_request_invalid', input.version)
+    }
     return options.scope(session, async () => {
       try {
         const result = await invokeDesktopAction(action, validated.data as never[])

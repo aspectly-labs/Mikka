@@ -70,7 +70,7 @@ export class DeviceForeman {
   /** Queue configuration changes only. A job never blocks a stop request. */
   control(input: Control): Promise<Status> {
     const { expected } = input, { binding } = this.options
-    if (expected && (expected.serverUrl !== binding.serverUrl || expected.ownerId !== binding.ownerId || expected.deviceId !== binding.deviceId))
+    if (expected.serverUrl !== binding.serverUrl || expected.ownerId !== binding.ownerId || expected.deviceId !== binding.deviceId)
       throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
     const response = this.commands.then(async () => {
       const signal = this.lifetime.signal

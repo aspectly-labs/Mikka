@@ -3719,6 +3719,15 @@
       "sourceHash": "b12cf529ddb1a0c9f4edbf7b8ac1a17a846b695a92c33b8cef0d7df9df4bda19"
     },
     {
+      "path": "/mikka/v1/devices/session",
+      "template": "/v1/devices/session",
+      "source": "app/v1/devices/session/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "193d1310b004d60c752d678efdd3f334382f516ebe64de2cbbc739d0716eb039"
+    },
+    {
       "path": "/mikka/v1/devices/[deviceId]/commands",
       "template": "/v1/devices/[deviceId]/commands",
       "source": "app/v1/devices/[deviceId]/commands/route.ts",
@@ -3833,7 +3842,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "8152867616230c77f9af1af6d8ee45ee2cc3c43defe77b779b70337ace29b13e"
+      "sourceHash": "0a15ff08d022455718aa6ae3e51339ea0245f97f329b964987e0c4f4c2c1ee6a"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

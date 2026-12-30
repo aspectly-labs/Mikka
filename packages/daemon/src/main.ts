@@ -1160,10 +1160,12 @@ export class Daemon {
   }
 
   private async register(credential: string) {
+    const { workspaceId, deviceId: knownDeviceId, ownerId: loginOwner } = this.device
+    const changed = () => this.stopped || this.device.credential !== credential || this.device.workspaceId !== workspaceId ||
+      this.device.deviceId !== knownDeviceId || this.device.ownerId !== loginOwner
     await this.closingForeman
-    const { workspaceId, deviceId: knownDeviceId } = this.device
     this.deviceType ??= process.env.MIKKA_DEVICE_TYPE === "server" ? "server" : process.env.MIKKA_DEVICE_TYPE === "laptop" ? "laptop" : await detectDeviceType()
-    if (this.stopped || this.device.credential !== credential) throw new Error('Device session changed before registration')
+    if (changed()) throw new Error('Device session changed before registration')
     const { deviceId, tracing, ownerId, foremanModel } = await daemonTracer.span("daemon.registration", {}, async () => this.options.link.registerDevice(
       credential,
       {
@@ -1184,7 +1186,7 @@ export class Daemon {
       knownDeviceId
     ), { traceContext: this.registrationTraceContext })
     // A late registration must not restore the session replaced over RPC.
-    if (this.stopped || this.device.credential !== credential || this.device.workspaceId !== workspaceId) throw new Error('Device session changed during registration')
+    if (changed()) throw new Error('Device session changed during registration')
     const serverUrl = this.options.link.serverUrl
     const expected = this.options.expectedOwnerId ?? this.device.ownerId
     if (serverUrl && !this.options.hostedSubscriptions && expected && ownerId !== expected) throw new SessionRejectedError()
@@ -1568,19 +1570,20 @@ export class Daemon {
     return this.sessionOpen ? "open" : "connecting"
   }
 
-  /**
-   * `session` is outside `daemonStatusSchema`, whose `server` has no state for
-   * "update required" yet; a client that parses with the schema drops it.
-   */
   status(): DaemonStatus & { session: DaemonSessionState; requiredVersion: string | null } {
+    const { serverUrl } = this.options.link
+    const session = this.sessionState()
+    const savedOwnerId = this.device.serverUrl === serverUrl ? this.device.ownerId : undefined
+    const repairable = serverUrl && !this.options.hostedSubscriptions && session === 'signed_out' && this.server === 'unregistered'
     return {
-      session: this.sessionState(),
+      session,
       requiredVersion: this.requiredVersion ?? null,
       daemonVersion: DAEMON_VERSION,
       protocolVersion: DAEMON_PROTOCOL_VERSION,
       pid: process.pid,
       dataDir: this.paths.dataDir,
-      serverUrl: this.options.link.serverUrl,
+      serverUrl,
+      profileOwnerId: repairable ? this.options.expectedOwnerId ?? savedOwnerId : undefined,
       ownerId: this.registration?.ownerId,
       deviceId: this.device.deviceId ?? null,
       workspaceId: this.device.workspaceId ?? null,
@@ -1623,11 +1626,10 @@ export class Daemon {
       "device.setCredential": ({ credential, workspaceId, traceContext, serverUrl, ownerId }) => {
         const expected = this.options.expectedOwnerId ?? this.device.ownerId
         if (!this.options.hostedSubscriptions && this.options.link.serverUrl &&
-          (serverUrl !== this.options.link.serverUrl || (ownerId && expected && ownerId !== expected)))
+          (serverUrl !== this.options.link.serverUrl || workspaceId !== undefined || !ownerId || (expected && ownerId !== expected)))
           throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
-        // The device id is kept, in every workspace (ADR ORV-284):
-        // registering with it in another workspace joins this same device
-        // there. A session of someone else gets a new device from the server.
+        // An account can register its device in another workspace (ADR ORV-284).
+        // A different account must sign in to a separate profile.
         this.saveDevice({
           credential,
           serverUrl: this.options.link.serverUrl ?? serverUrl, ownerId: ownerId ?? expected,

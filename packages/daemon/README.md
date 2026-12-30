@@ -53,6 +53,27 @@ endpoint and its workflow history in the account's data directory. Only that
 server, owner and registered device can resume this profile. Signing out or
 losing the gateway connection stops the local runner.
 
+For all three local commands, select the profile explicitly. You can pass
+`--server` or set `MIKKA_PUBLIC_URL` instead of specifying a directory if the
+daemon uses the default directory for that server. Repeat `--owner-id` if
+enrollment used that option. The CLI checks the server, account and device
+again on the live connection before it starts or stops Eve.
+
+### Upgrading a computer that previously ran Mikka
+
+Finish or stop work on the old installation first. Quit a foreground daemon
+with Ctrl+C. If you installed a background service, stop it before changing
+servers. On Linux use `systemctl --user disable --now mikka-daemon.service`.
+On macOS, `launchctl bootout "gui/$(id -u)/com.aspectlylabs.mikka.daemon"`
+stops the agent for the current login. Reinstall the service with the
+selected server and profile before the next login.
+
+Sign in and enroll again in a fresh directory using the example above.
+An old directory with unknown ownership cannot supply settings, pending work
+or a login. Leave it separate. A desktop sign-out does not stop an independent
+CLI service. In the desktop app select your server, sign in and connect the
+computer in device settings.
+
 ## Connect a daemon to an existing server
 
 Install the public package and start the daemon.
@@ -74,13 +95,21 @@ mikka daemon --server https://mikka.example.com/mikka
 ```
 
 `mikka daemon status` reports an already running daemon. `Ctrl+C` shuts it down.
-Manual test setup can use `mikka daemon login --token <device-token>`; keep the
-token out of screenshots, logs and shell history.
+Manual test setup can use `mikka daemon login --server "$server" --token <device-token>`.
+Select the issuing server for all externally supplied tokens. Keep them out of
+screenshots, logs and shell history. The CLI confirms the account on that server
+before replacing a login. A different account needs its own device directory.
 
-For background operation, install a service after signing in:
+A local device belongs to the signed-in account. Choose the workspace in Mikka
+when you start work. The server checks access to that workspace for each job.
+
+For background operation, install a service after signing in. Use the same
+server URL and any `--data-dir` and `--owner-id` options you used for login.
 
 ```sh
-mikka daemon service install --server https://app.aspectlylabs.com/mikka --device-type laptop
+server=https://mikka.example.com/mikka
+mikka daemon service install --server "$server" --device-type laptop
+mikka daemon status --server "$server"
 ```
 
 ## The device session

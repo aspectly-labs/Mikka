@@ -12,6 +12,7 @@ import {
   AUTH_BASE_PATH,
   CLIENT_VERSION_HEADER,
   DAEMON_CLIENT_ID,
+  deviceForemanOwner,
   hostedApiUpgrade,
 } from "@mikka/protocol"
 import { arch, hostname, platform } from "node:os"
@@ -38,7 +39,9 @@ const deviceCodeResponse = z.object({
 })
 export type DeviceCode = z.infer<typeof deviceCodeResponse>
 
-const tokenResponse = z.object({ access_token: z.string().regex(/^orv_[A-Za-z0-9_-]{43}$/) })
+const deviceToken = z.string().regex(/^orv_[A-Za-z0-9_-]{43}$/)
+const tokenResponse = z.object({ access_token: deviceToken })
+const enrollmentResponse = z.object({ credential: deviceToken })
 const errorResponse = z.object({ error: z.string() })
 
 export class LoginError extends DaemonError {
@@ -150,15 +153,38 @@ export async function deviceLogin(
   throw new LoginError("expired_token", "The code expired; try again.")
 }
 
-/** Desktop enrollment exchanges a one-use grant, never a browser session. */
-export async function registrationLogin(options: { serverUrl: string; token: string; fetchImpl?: typeof fetch }): Promise<string> {
-  if (!/^orv_[A-Za-z0-9_-]{43}$/.test(options.token)) throw new LoginError('failed', 'Invalid registration token.')
-  const response = await (options.fetchImpl ?? fetch)(serverUrl(options.serverUrl, '/v1/devices/enroll'), {
-    method: 'POST', headers: { authorization: `Bearer ${options.token}`, [CLIENT_VERSION_HEADER]: DAEMON_VERSION, ...deviceSessionHeaders }, redirect: 'error', signal: AbortSignal.timeout(30_000),
-  })
+type TokenOptions = { serverUrl: string; token: string; fetchImpl?: typeof fetch }
+
+async function tokenRequest(options: TokenOptions, method: 'GET' | 'POST', path: string) {
+  let response: Response
+  try {
+    response = await (options.fetchImpl ?? fetch)(serverUrl(options.serverUrl, path), {
+      method, headers: { authorization: `Bearer ${options.token}`, [CLIENT_VERSION_HEADER]: DAEMON_VERSION, ...deviceSessionHeaders },
+      redirect: 'error', signal: AbortSignal.timeout(30_000),
+    })
+  } catch (error) {
+    throw new ServerUnreachableError(error)
+  }
   if (response.status === 426) throw await updateRequired(response)
-  const body = await response.json().catch(() => null) as { credential?: unknown } | null
-  const parsed = tokenResponse.safeParse({ access_token: body?.credential })
+  return { response, body: await response.json().catch(() => null) }
+}
+
+const sessionResponse = z.object({ ownerId: deviceForemanOwner.regex(/\S/) })
+
+/** Resolve a device token without registering or replacing the machine's session. */
+export async function deviceSessionOwner(options: TokenOptions): Promise<string> {
+  const { response, body } = await tokenRequest(options, 'GET', '/v1/devices/session')
+  if (response.status === 401) throw new LoginError('access_denied', 'The server rejected this device credential. Sign in again.')
+  const parsed = sessionResponse.safeParse(body)
+  if (response.status !== 200 || !parsed.success) throw new LoginError('failed', 'The server could not verify the device account.')
+  return parsed.data.ownerId
+}
+
+/** Desktop enrollment exchanges a one-use grant, never a browser session. */
+export async function registrationLogin(options: TokenOptions): Promise<string> {
+  if (!deviceToken.safeParse(options.token).success) throw new LoginError('failed', 'Invalid registration token.')
+  const { response, body } = await tokenRequest(options, 'POST', '/v1/devices/enroll')
+  const parsed = enrollmentResponse.safeParse(body)
   if (!response.ok || !parsed.success) throw new LoginError('failed', 'Device registration token expired or already used.')
-  return parsed.data.access_token
+  return parsed.data.credential
 }
