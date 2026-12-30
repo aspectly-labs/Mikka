@@ -7,7 +7,7 @@ interface IssueSource {
   kind: 'issue'
   id: string
   number: number | null
-  /** `MIK-12` or `ALEX-12`, from `taskIdentifier`. */
+  /** The server-issued Task identifier, such as `MIK-12` or `ALEX-12`. */
   identifier: string | null
   title: string
   status: string
