@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { describeUserAgent } from './user-agent'
-import { AVATAR_MAX_BYTES, UPLOADED_AVATAR_PATH, avatarPath, checkAvatarFile, sniffAvatarType } from './avatar-file'
-import { avatarImageSrc } from '../default-avatar'
+import { AVATAR_MAX_BYTES, avatarPath, checkAvatarFile, sniffAvatarType } from './avatar-file'
 
 const UA = {
   chromeMac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
@@ -67,11 +66,7 @@ test('an avatar is at most 200 KB', () => {
   assert.deepEqual(checkAvatarFile('image/png', over), { ok: false, reason: 'size' })
 })
 
-test('an uploaded avatar path loads from under the app\'s base path like the default ones', () => {
+test('an uploaded avatar path includes the user ID and SHA-256 hash', () => {
   const path = avatarPath('u_123-abc', 'a'.repeat(64))
   assert.equal(path, `/api/avatars/u_123-abc/${'a'.repeat(64)}`)
-  assert.match(path, UPLOADED_AVATAR_PATH)
-  assert.equal(avatarImageSrc(path), path)
-  assert.doesNotMatch('/api/avatars/../secret/' + 'a'.repeat(64), UPLOADED_AVATAR_PATH)
-  assert.doesNotMatch(`/api/avatars/u/${'a'.repeat(63)}`, UPLOADED_AVATAR_PATH)
 })

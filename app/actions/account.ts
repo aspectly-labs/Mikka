@@ -65,7 +65,7 @@ export async function updateDisplayName(name: string): Promise<ActionResult<{ na
 /**
  * 「更换」头像: a FormData with the picture under `avatar` (PNG, JPEG or WebP,
  * at most 200 KB; the client shrinks it to 256 px first). Returns the new
- * `user.image` path; show it through avatarImageSrc (lib/default-avatar.ts).
+ * `user.image` path.
  */
 export async function uploadAvatar(form: FormData): Promise<ActionResult<{ image: string }>> {
   return runAction(async () => {
