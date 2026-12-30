@@ -9,25 +9,6 @@ export type TaskScope = 'workspace' | 'personal'
 const PERSONAL_PREFIX_LENGTH = 4
 const PREFIX_PATTERN = /^[A-Z]{4}$/
 
-type TaskIdentifierInput = {
-  scope: TaskScope
-  /** The issued identifier is immutable. Team names and owner prefixes are aliases. */
-  issuedIdentifier?: string | null
-  number?: number | null
-  /** The task's team key and its number in that team, e.g. `AL` and 12. */
-  team?: { key: string; number: number } | null
-  /** The owner's personal prefix, already resolved by `resolvePersonalPrefix`. */
-  personalPrefix?: string | null
-}
-
-/** `AL-12` or `ALEX-12`; a missing team never removes the task's owner number. */
-export function taskIdentifier(task: TaskIdentifierInput): string | null {
-  if (task.issuedIdentifier) return task.issuedIdentifier
-  if (task.scope === 'workspace' && task.team) return `${task.team.key}-${task.team.number}`
-  if (!task.number || !task.personalPrefix) return null
-  return `${task.personalPrefix}-${task.number}`
-}
-
 /** The first four letters of the email's local part, skipping digits and symbols; null when there are fewer than four. */
 export function defaultPersonalPrefix(email: string) {
   const letters = (email.split('@')[0] ?? '').replace(/[^a-z]/gi, '').toUpperCase()
