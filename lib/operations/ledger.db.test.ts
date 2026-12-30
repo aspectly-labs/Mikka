@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
-import { createOperationLedger, type OperationIntent, type OperationReceipt } from './ledger'
-import { withOperationSession } from './session-authorization'
+import { createOperationLedger, type OperationAuthorize, type OperationIntent, type OperationReceipt } from './ledger'
+import { requireOperationSession } from './session-authorization'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), E2E_DB_RULE)
@@ -52,7 +52,10 @@ test('session-owned operation claims and once-only effects on PostgreSQL 17', { 
       ...(executionRunId ? { executionRunId } : {}),
     }
     const key = { operationId: id, ownerId, workspaceId: binding.workspaceId }
-    const authorize = withOperationSession(actor, async (_tx, current) => { assert.deepEqual(current, binding) })
+    const authorize: OperationAuthorize = (tx, current) => {
+      assert.deepEqual(current, binding)
+      return requireOperationSession(tx, actor, current.ownerId)
+    }
     const ledger = createOperationLedger(pool, authorize)
     const stored = async () => (await pool.query<{
       status: string; runId: string | null; attemptToken: string | null; invokedAt: Date | null;
