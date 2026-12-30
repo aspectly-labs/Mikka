@@ -16,11 +16,11 @@ export async function effectiveRequestWorkspace(user: RequestWorkspaceUser): Pro
   if (selection.present && !selection.workspaceId) return null
   const pinned = user[tokenWorkspace]
   if (pinned && selection.present && selection.workspaceId !== pinned) return null
-  if (pinned) return (await activeTaskWorkspaces(user, pinned))[0]?.id ?? null
-  if (user[enterprisePrincipal]?.kind !== 'session') return null
-  const choices = await activeTaskWorkspaces(user)
+  if (!pinned && user[enterprisePrincipal]?.kind !== 'session') return null
+  const requestedId = selection.workspaceId ?? pinned
+  const choices = await activeTaskWorkspaces(user, requestedId)
   if (!choices.length) return null
-  if (selection.present) return choices.find(workspace => workspace.id === selection.workspaceId)?.id ?? null
+  if (requestedId) return choices[0].id
   const selected = (await cookies()).get('mikka-workspace')?.value
   // Match the ordinary workspace context for a fresh, cookie-less session,
   // including people who joined a team before creating their personal space.
