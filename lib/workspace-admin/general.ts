@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg'
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns, artifacts, bots, conversations, issues, teamIssueCreateRequests, teamIssuePromotions, workspaceBilling, workspaceCreditGrants, workspaceSettings } from '@/lib/db/schema'
+import { agentRuns, artifacts, bots, conversations, issues, teamIssueCreateRequests, teamIssuePromotions, workspaceBilling, workspaceCreditGrants } from '@/lib/db/schema'
 import { projectEvents, projects } from '@/lib/db/project-schema'
 import { teamIssueCreateReceipts, teamIssuePromotionReceipts, teamIssues, teamMembers, teamProjects, teams } from '@/lib/db/team-schema'
 import { workspaceInvitations, workspaceMembers, workspaceSlugRedirects, workspaces } from '@/lib/db/workspace-schema'
@@ -236,16 +236,6 @@ async function deleteAppData(tx: MainTransaction, workspaceId: string, teamIds: 
   // Deleting bots cascades to their chats, desktops, cloud runtimes, agent kit and background tasks.
   const deletedBots = botIds.length ? (await tx.delete(bots).where(eq(bots.workspaceId, workspaceId)).returning({ id: bots.id })).length : 0
   await tx.delete(conversations).where(eq(conversations.workspaceId, workspaceId))
-  for (const statement of [
-    sql`delete from subagent_events where "workspaceId" = ${workspaceId}`,
-    sql`delete from cloud_machines where "workspaceId" = ${workspaceId}`,
-    sql`delete from workspace_snapshots where "workspaceId" = ${workspaceId}`,
-    sql`delete from workspace_computer_policies where "workspaceId" = ${workspaceId}`,
-    sql`delete from credential_fill_leases where workspace_id = ${workspaceId}`,
-    sql`delete from credential_challenges where workspace_id = ${workspaceId}`,
-    sql`delete from operation_ledger where "workspaceId" = ${workspaceId}`,
-  ]) await tx.execute(statement)
-  await tx.delete(workspaceSettings).where(eq(workspaceSettings.workspaceId, workspaceId))
   await tx.delete(workspaceCreditGrants).where(eq(workspaceCreditGrants.workspaceId, workspaceId))
   await tx.delete(workspaceBilling).where(eq(workspaceBilling.workspaceId, workspaceId))
   await deleteWorkspaceRows(rawQuery(tx), workspaceId)
