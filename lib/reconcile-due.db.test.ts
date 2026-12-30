@@ -43,7 +43,9 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const due = (factoryLifecycle = true) => reconcileDue(pool, { factoryLifecycle, workspace: pool })
   const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
   const clear = async () => { for (const table of TABLES) await pool.query(`DELETE FROM ${table}`) }
-  const event = (values: string) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), randomUUID(), randomUUID()])
+  const event = (values: string, botId: string | null = randomUUID()) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), botId, randomUUID()])
+  const scopes = async () => (await pool.query<{ userId: string; botId: string }>(COORDINATOR_WAKE_SCOPES_SQL)).rows
+  const leaseChat = (botId: string) => pool.query(`INSERT INTO coordinator_sessions ("userId","botId","leaseHolder","leaseUntil") VALUES ('owner',$1,'wrun_fixture',now()+interval '5 minutes')`, [botId])
 
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
@@ -108,7 +110,6 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   await t.test('the wake sweep visits only chats with a due wake, never an inbox whose wakes ran out', async () => {
     // An exhausted runtime event stays undelivered and untriaged for good. Before, the sweep re-checked
     // every such chat on each run once any other wake was due (32 chats, 500+ statements in production).
-    const scopes = async () => (await pool.query<{ botId: string }>(COORDINATOR_WAKE_SCOPES_SQL)).rows.map(row => row.botId).sort()
     const [exhausted, dueBot] = [randomUUID(), randomUUID()]
     const runtimeEvent = (botId: string, attempts: number) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeAttempts")
       VALUES ($1,'owner',$2,'run_question',$3,'{}',now()-interval '1 day',$4)`, [randomUUID(), botId, randomUUID(), attempts])
@@ -117,14 +118,27 @@ test('the safety-net check names exactly the jobs with work already due', { skip
     assert.deepEqual(await scopes(), [])
     await runtimeEvent(dueBot, 0)
     assert.deepEqual(await due(), { ...none, wakes: true })
-    assert.deepEqual(await scopes(), [dueBot])
+    assert.deepEqual(await scopes(), [{ userId: 'owner', botId: dueBot }])
     await clear()
   })
 
-  await t.test('a turn holding a chat lease is checked for an interrupted run', async () => {
-    await pool.query(`INSERT INTO coordinator_sessions ("userId","botId","leaseHolder","leaseUntil") VALUES ('owner',$1,'wrun_fixture',now()+interval '5 minutes')`, [randomUUID()])
+  await t.test('a live chat lease alone does not trigger a wake sweep', async t => {
+    t.after(clear)
+    await leaseChat(randomUUID())
+    assert.deepEqual(await scopes(), [])
+    assert.deepEqual(await due(), none)
+  })
+
+  await t.test('a pending event becomes due on bot assignment even with a live chat lease', async t => {
+    t.after(clear)
+    const botId = randomUUID()
+    await event('now(),NULL,NULL,NULL', null)
+    assert.deepEqual(await scopes(), [])
+    assert.deepEqual(await due(), none)
+    await leaseChat(botId)
+    await pool.query(`UPDATE coordinator_events SET "botId"=$1 WHERE "userId"='owner' AND "botId" IS NULL`, [botId])
     assert.deepEqual(await due(), { ...none, wakes: true })
-    await clear()
+    assert.deepEqual(await scopes(), [{ userId: 'owner', botId }])
   })
 
   await t.test('schedule work is due at or after its time, not before', async () => {
