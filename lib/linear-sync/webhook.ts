@@ -1,8 +1,6 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
-
-// Re-exported for webhook.test.ts; the cron route imports cron-auth directly.
-export { verifyBearer } from '../cron-auth'
+import { readEnv } from '@/lib/env/server'
 
 const MAX_BODY_BYTES = 1_000_000
 const payloadSchema = z.object({
@@ -22,49 +20,42 @@ async function verifyLinearSignature(rawBody: string, signature: string, secret:
   return crypto.subtle.verify('HMAC', key, signatureBytes, encoder.encode(rawBody))
 }
 
-type LinearWebhookPayload = z.infer<typeof payloadSchema>
+/** Null means the signature was valid but this event type is not consumed. */
+export type LinearDelivery = { deliveryId: string; event: z.infer<typeof payloadSchema> } | null
 
 export function isLinearOAuthRevocation(event: { type?: unknown; action?: unknown }) {
   return (event.type === 'OAuthAuthorization' || event.type === 'OAuthApp') &&
     typeof event.action === 'string' && ['remove', 'revoke', 'revoked'].includes(event.action)
 }
-type ParseResult =
-  | { ok: true; ignored: true }
-  | { ok: true; deliveryId: string; eventType: string; organizationId: string; payload: LinearWebhookPayload }
-  | { ok: false; status: number; error: string }
 
-export async function parseLinearWebhookRequest(request: Request, secret: string | undefined): Promise<ParseResult> {
-  if (!secret) return { ok: false, status: 503, error: 'Webhook is not configured' }
+const reject = (status: number, error: string) => Response.json({ error }, { status })
+
+export async function verifyLinearWebhook(request: Request, secret = readEnv('LINEAR_WEBHOOK_SECRET')): Promise<{ ok: true; payload: LinearDelivery } | Response> {
+  if (!secret) return reject(503, 'Webhook is not configured')
   const deliveryId = request.headers.get('linear-delivery')
   const eventHeader = request.headers.get('linear-event')
   const signature = request.headers.get('linear-signature')
   if (!deliveryId || deliveryId.length > 200 || !eventHeader || eventHeader.length > 100 || !signature) {
-    return { ok: false, status: 400, error: 'Invalid Linear webhook headers' }
+    return reject(400, 'Invalid Linear webhook headers')
   }
   const declaredSize = Number(request.headers.get('content-length'))
   if (Number.isFinite(declaredSize) && declaredSize > MAX_BODY_BYTES) {
-    return { ok: false, status: 413, error: 'Webhook payload is too large' }
+    return reject(413, 'Webhook payload is too large')
   }
-  if (!request.body) return { ok: false, status: 400, error: 'Invalid webhook JSON' }
+  if (!request.body) return reject(400, 'Invalid webhook JSON')
   const bytes = await boundedBytes(request.body, MAX_BODY_BYTES)
-  if (!bytes) return { ok: false, status: 413, error: 'Webhook payload is too large' }
+  if (!bytes) return reject(413, 'Webhook payload is too large')
   const rawBody = new TextDecoder().decode(bytes)
   if (!await verifyLinearSignature(rawBody, signature, secret)) {
-    return { ok: false, status: 401, error: 'Invalid Linear webhook signature' }
+    return reject(401, 'Invalid Linear webhook signature')
   }
   let body: unknown
   try { body = JSON.parse(rawBody) }
-  catch { return { ok: false, status: 400, error: 'Invalid webhook JSON' } }
+  catch { return reject(400, 'Invalid webhook JSON') }
   const parsed = payloadSchema.safeParse(body)
   if (!parsed.success || parsed.data.type !== eventHeader || Math.abs(Date.now() - parsed.data.webhookTimestamp) > 60_000) {
-    return { ok: false, status: 401, error: 'Invalid or expired Linear webhook' }
+    return reject(401, 'Invalid or expired Linear webhook')
   }
-  if (!['Issue', 'Comment', 'OAuthAuthorization', 'OAuthApp'].includes(parsed.data.type)) return { ok: true, ignored: true }
-  return {
-    ok: true,
-    deliveryId,
-    eventType: parsed.data.type,
-    organizationId: parsed.data.organizationId,
-    payload: parsed.data,
-  }
+  const supported = ['Issue', 'Comment', 'OAuthAuthorization', 'OAuthApp'].includes(parsed.data.type)
+  return { ok: true, payload: supported ? { deliveryId, event: parsed.data } : null }
 }
