@@ -151,6 +151,26 @@ export async function setLocalLimits(client, limits) {
   await client.query(Object.entries(limits).map(([name, value]) => `SET LOCAL ${name} = '${value}'`).join('; '))
 }
 
+// Match planWorkspaceMemberships' lock order. READ COMMITTED sees guards
+// committed during a wait. In a REPEATABLE READ snapshot skip contended rows.
+// The result maps each unguarded workspace ID to whether it is missing.
+export async function lockUnguardedWorkspaces(client, workspaceIds, skipLocked = false) {
+  const ids = [...new Set(workspaceIds)]
+  const { rows: locked } = await client.query(`
+    SELECT id FROM mikka_workspaces WHERE id = ANY($1::uuid[])
+    ORDER BY id FOR SHARE${skipLocked ? ' SKIP LOCKED' : ''}
+  `, [ids])
+  // Check existence separately so a skipped lock can never count as a missing workspace.
+  const { rows } = await client.query(`
+    SELECT candidate.id, w.id IS NULL AS missing
+    FROM unnest($1::uuid[]) candidate(id)
+    LEFT JOIN mikka_workspaces w ON w.id = candidate.id
+    WHERE (w.id IS NULL OR w.id = ANY($2::uuid[]))
+      AND NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards g WHERE g."workspaceId" = candidate.id)
+  `, [ids, locked.map(row => row.id)])
+  return new Map(rows.map(row => [row.id, row.missing]))
+}
+
 // Backfills first-class `threads` rows and `agent_runs.thread_id` from historical
 // Run Chains (`retryOf`, `continuesRunId`, `questionContinuation->>'originRunId'`).
 //
@@ -163,23 +183,7 @@ const RUN_CHAIN_MAX_DEPTH = 64
 const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
 
 async function standaloneVersions(client, bots, samePool) {
-  const ids = [...new Set(Array.from(bots.values(), bot => bot.workspaceId))]
-  // Match planWorkspaceMemberships' lock order. A separate READ COMMITTED
-  // connection sees guards committed during a wait. In the APP snapshot,
-  // skip contended workspaces instead of waiting with an old snapshot.
-  const { rows: locked } = await client.query(`
-    SELECT id FROM mikka_workspaces WHERE id = ANY($1::uuid[])
-    ORDER BY id FOR SHARE${samePool ? ' SKIP LOCKED' : ''}
-  `, [ids])
-  // Check existence separately so a skipped lock can never count as a missing workspace.
-  const { rows } = await client.query(`
-    SELECT candidate.id, w.id IS NULL AS missing
-    FROM unnest($1::uuid[]) candidate(id)
-    LEFT JOIN mikka_workspaces w ON w.id = candidate.id
-    WHERE (w.id IS NULL OR w.id = ANY($2::uuid[]))
-      AND NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards g WHERE g."workspaceId" = candidate.id)
-  `, [ids, locked.map(row => row.id)])
-  const unguarded = new Map(rows.map(row => [row.id, row.missing]))
+  const unguarded = await lockUnguardedWorkspaces(client, Array.from(bots.values(), bot => bot.workspaceId), samePool)
   const versions = {}
   for (const [id, bot] of bots) {
     if (unguarded.get(bot.workspaceId) === bot.workspaceMissing) versions[id] = bot.rowVersion
