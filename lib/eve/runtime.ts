@@ -47,12 +47,20 @@ export async function modelForSession(ctx: DynamicModelContext) {
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
   }
   const tier = ctx.session.parent || turnRequest.get().scheduledRead ? 'standard' : runtime.serviceTier
+  const foremanStream = foreman
+    ? {
+        onStream: async (chunks: import('./foreman/contract').ForemanStreamChunk[]) => {
+          const { foremanHost } = await import('./foreman/host')
+          await foremanHost.pushForemanStream?.(foreman, ctx.session.id, chunks)
+        },
+      }
+    : undefined
   if (!runtime.modelSelection) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
     const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, tier === 'fast' || tier === 'ultrafast' ? tier : undefined, runtime.effort, runtime.pro)
-    if (foreman) return replyOnlyModel(hostedModel)
+    if (foreman) return replyOnlyModel(hostedModel, foremanStream)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
@@ -62,7 +70,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
   ])
   const requestPolicy = modelRequestPolicy(runtime.modelSelection, tier, runtime.cyberAccessProgram, runtime.pro)
   const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.effort })
-  if (foreman) return replyOnlyModel(model)
+  if (foreman) return replyOnlyModel(model, foremanStream)
   return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
     : model

@@ -29,6 +29,7 @@ import { scheduledReadTools } from '@/lib/coordinator/scheduled-read-tools'
 import { scheduleTools } from '@/lib/schedules/tools'
 import { recordDecisionSchema } from '@/lib/project-map/contracts'
 import { withToolDisplayNames } from '@/lib/coordinator/tool-metadata'
+import { createRenderUiTool } from '@/lib/genui/tool'
 import type { RunOrigin, RunOriginRef } from '@/lib/run-origin'
 
 /** Deployment switches the tools depend on (lib/deployment-switches.ts), read in a step: a workflow body never reads one itself. */
@@ -254,6 +255,7 @@ function createCoordinatorRegistry(userId: string, botId: string, scope?: Native
       inputSchema: recordDecisionSchema,
       execute: input => steps.recordProjectDecisionStep(userId, botId, execution?.id, input, scope),
     }),
+    render_ui: createRenderUiTool(),
     remember: tool({
       description: 'Save one short note to the person\'s memory, which you see in every conversation. Use it when the person asks you to remember something, or for a lasting preference or decision. Not for run status or anything that will soon change.',
       inputSchema: z.object({ note: z.string().min(1).max(500) }),

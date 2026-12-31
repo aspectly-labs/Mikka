@@ -1,6 +1,7 @@
 import definition from '../../factory/core-blueprint.json'
 import type { AuthResult } from 'eve/channels/auth'
 import type { DeliveryObservation } from 'eve/events'
+import { parseStructuredCard } from '../../genui/schema'
 import { foremanInput, foremanReply, type ThreadForemanInput, type ThreadForemanResult } from './contract'
 
 const authenticator = 'mikka-thread-foreman'
@@ -32,7 +33,15 @@ export function matchesForemanDelivery(input: ThreadForemanInput, observed: Pick
 export function foremanResult(outcome: 'completed' | 'failed' | 'cancelled', results: unknown[]): ThreadForemanResult {
   if (outcome === 'completed' && results.length === 1) {
     const result = foremanReply.safeParse(results[0])
-    if (result.success) return result.data
+    if (result.success) {
+      const { kind, text, cards } = result.data
+      if (kind !== 'answer' && kind !== 'question') return { kind, text }
+      const validCards = cards?.flatMap(raw => {
+        const card = parseStructuredCard(raw)
+        return card ? [card as unknown as Record<string, unknown>] : []
+      })
+      return validCards?.length ? { kind, text, cards: validCards } : { kind, text }
+    }
   }
   return { kind: outcome === 'cancelled' ? 'cancelled' : 'failed', text: '' }
 }

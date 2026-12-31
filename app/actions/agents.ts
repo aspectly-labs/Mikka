@@ -147,9 +147,10 @@ export async function getIssueThread(issueId: string | null, runId: string, afte
   return withDatabaseOperation('/actions/threads/detail', async () => {
     const native = () => readIssueThreadImpl(requireRunChain, issueId, runId, after)
     if (issueId !== null || !after || !('kind' in after) || after.kind !== 'history') return native()
+    const fullNative = after.after ? () => readIssueThreadImpl(requireRunChain, null, runId, { kind: 'history' }) : native
     const reader = await getWorkspaceReader()
     const { readFactoryHistory } = await import('./_internal/agents-foreman-history')
-    return readFactoryHistory(reader, reader[tokenWorkspace], runId, native)
+    return readFactoryHistory(reader, reader[tokenWorkspace], runId, native, fullNative)
   })
 }
 export async function getThreadInstructions(issueId: string | null, runId: string): Promise<string> {
