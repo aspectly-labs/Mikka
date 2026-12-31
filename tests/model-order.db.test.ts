@@ -213,7 +213,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       assert.equal(candidate.accountLabel, candidate.source.kind === 'subscription'
         ? label + ' …' + candidate.source.connectionId.slice(-9) : 'Private account ····' + key.last4)
     }
-    const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, accountLabel: _label, ...candidate }) => candidate)
+    const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, accountLabel: _label, workerCloudAvailable: _workerCloud, ...candidate }) => candidate)
     assert.ok(context.candidates.every(candidate => !Object.hasOwn(candidate, 'accountLabel')))
     assert.doesNotMatch(JSON.stringify(context), /private-subscription|Private account|····/)
     assert.deepEqual(context, { location, preferredHarness, entries, candidates: promptCandidates, cloudReady, cloudModels })
@@ -757,7 +757,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     // Its Mikka too old to take a subscription run (no subscriptionBroker): it says so.
     const old = await device(scope.ownerId, [{ harness: 'codex', installed: true, subscriptionBroker: false }])
     const stale = await resolveModelDispatch(pool, ctx, { harness: 'codex', model: 'acct-codex-n' }, undefined, old.id)
-    assert.equal(stale.kind === 'none' && stale.card.description, '这台电脑的 Mikka 需要更新')
+    assert.equal(stale.kind === 'none' && stale.card.description, 'Laptop 的 Mikka 需要更新')
     // A model of the thread's own that no subscription or key offers on that Agent (a DeepSeek key runs on Claude Code): refused, not swapped.
     const notOffered = await resolveModelDispatch(pool, ctx, { harness: 'codex', model: 'deepseek-flash' }, undefined, both.id)
     assert.deepEqual([notOffered.kind, notOffered.kind === 'none' && notOffered.card.description], ['none', '没有订阅或 Key 能用 Codex 跑 deepseek-flash'])
@@ -853,6 +853,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const { id: keyId } = await keys.addApiKey(pool, scope.ownerId, { provider: 'openai', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
       fetch: (async () => Response.json({ data: [{ id: 'gpt-5' }] })) as unknown as typeof fetch,
     })
+    await order.changeOrder(pool, scope, { kind: 'preferred', harness: 'codex' })
     await order.changeOrder(pool, scope, { kind: 'add', at: 0, entries: [{ model: 'gpt-5', harness: 'codex', source: { kind: 'api_key', keyId } }] })
     const local = await device(scope.ownerId, [{ harness: 'codex', installed: true }])
     t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_MASTER_KEY: '' })

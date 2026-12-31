@@ -552,8 +552,9 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     assert.equal((await same.json()).profile.id, profile.id)
   })
 
+  await controls.query(`UPDATE coordinator_events SET payload=payload || jsonb_build_object('profileId',$2::text) WHERE id=$1`, [a.sourceEventId, profile.id])
   const dispatch = factoryRuntimeForBot(a.botId).dispatch
-  const input = { binding: a.binding, agentId, deviceRepoId: repoId, profileId: profile.id }
+  const input = { binding: a.binding, agentId, deviceRepoId: repoId }
 
   await t.test('the HTTP task collection cannot route a source or dispatch a pending attempt', async () => {
     const { createApiHandler } = await import('../apps/api/src/application')

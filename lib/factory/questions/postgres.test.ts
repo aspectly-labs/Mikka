@@ -323,11 +323,15 @@ test(
         const { seedBoundBot, seedIssue } = await import('../../../tests/support/workspace-admin-db');
         const templates = templateModelsFixture([ALLOWED_MODEL]);
         const previousRoutes = process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
+        const previousE2bKey = process.env.E2B_API_KEY;
         process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'codex_cpa';
+        process.env.E2B_API_KEY = 'synthetic-question-e2b-key';
         t.after(() => {
           templates.restore();
           if (previousRoutes === undefined) delete process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
           else process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = previousRoutes;
+          if (previousE2bKey === undefined) delete process.env.E2B_API_KEY;
+          else process.env.E2B_API_KEY = previousE2bKey;
         });
         // Keep the provider outside this DB suite. Admission and claim still read
         // the persisted subscription, account catalogue, quota and Worker routes.

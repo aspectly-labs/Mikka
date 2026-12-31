@@ -140,7 +140,7 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
       assert.equal(selection.target.kind, 'cloud')
       const bindingId = await bindAgentToConnection(pool, scope, agentId, harness, connection, model)
       phase('queue')
-      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, readOnly: true })
+      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, allowGitHubWrite: false })
       phase('handoff')
       const threadDevice = randomUUID()
       await pool.query('INSERT INTO devices (id,"ownerId",name,kind,enabled) VALUES ($1,$2,\'Fixture thread\',\'cloud\',true)', [threadDevice, ownerId])

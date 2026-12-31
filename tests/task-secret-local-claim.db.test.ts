@@ -336,7 +336,7 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
     assert.equal(upstreamRequests, before)
   })
   let retry: RunAssignment
-  await t.test('a closed device session refuses the capability at its next use; recovery moves the run to B with a new grant', async () => {
+  await t.test('a closed device session refuses the capability at its next use without moving the local attempt; a new run on B gets a fresh grant', async () => {
     const receipt = await a.link.checkpointRun(runId, { baseCommit: 'a'.repeat(40), patch: gzipSync('').toString('base64'), files: 0, takenAt: new Date().toISOString() })
     assert.equal(receipt?.runId, runId)
     // The gateway reports A's socket, then its close: the real session writer ends A's leases.
@@ -346,13 +346,14 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
     assert.deepEqual(await egress(runId, firstAccess.grants[0].capability), { status: 410, detail: 'expired_capability' }, 'refused at use, long before the capability expires')
     assert.equal(upstreamRequests, before, 'nothing reaches the provider')
     await reclaimLostRuns(owner)
-    const rows = (await pool.query<{ id: string; deviceId: string; attempt: number }>('SELECT id,"deviceId",attempt FROM agent_runs WHERE "retryOf"=$1 AND "userId"=$2', [runId, owner])).rows
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].deviceId, b.id)
-    assert.equal(rows[0].attempt, 2)
-    retry = await b.link.claimRun(b.id, rows[0].id)
+    const lost = (await pool.query<{ status: string; stopReason: string }>('SELECT status,"stopReason" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, owner])).rows[0]
+    assert.deepEqual(lost, { status: 'failed', stopReason: 'device_lost' })
+    const moved = (await pool.query('SELECT id FROM agent_runs WHERE "retryOf"=$1 AND "userId"=$2', [runId, owner])).rows
+    assert.equal(moved.length, 0, 'losing a local device never moves the attempt to another computer')
+    const replacement = await queueRun(owner, { issueId, agentId: b.agentId, repo: remote, model: 'fixture-model', apiKeyId: modelKey.id,
+      modelDispatch: { mode: 'preference', routing: { version: 1, difficulty: 'hard', model: 'fixture-model', harness: 'claude_code', tier: 'standard', effort: 'high', reason: 'difficulty_fit' } } }, botId)
+    retry = await b.link.claimRun(b.id, replacement.runId)
     assert.ok(retry.taskSecrets?.grants.length === 1)
-    assert.equal(retry.resumeFrom?.baseCommit, 'a'.repeat(40))
     assert.equal(retry.taskSecrets.grants[0].capability === firstAccess.grants[0].capability, false)
     assert.deepEqual(await egress(runId, firstAccess.grants[0].capability), { status: 410, detail: 'expired_capability' }, 'the old attempt stays refused')
     state.current = undefined

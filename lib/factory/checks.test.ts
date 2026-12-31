@@ -17,6 +17,7 @@ import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { FactoryError, factoryBinding as binding } from "./contract";
 import { createFactoryStore, type FactoryTask } from "./store";
 import { createFactoryDispatch as rawDispatch } from "./dispatch";
+import { readFactoryInput } from "./worker-input";
 import { observeFactoryCheckDispatch } from "./check-dispatch";
 import { createFactoryCheckRecovery } from "./check-recovery";
 import { createFactoryReconciler } from "./reconcile";
@@ -26,6 +27,7 @@ import {
   factoryCheckGates,
 } from "./checks";
 import { seedFactoryDevice, resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary';
+import { refreshAllowedModelQuota } from '../../tests/support/allowed-model';
 import { overrideDeploymentSwitch } from '../deployment-switches';
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
@@ -75,7 +77,7 @@ test(
       await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt")
         VALUES ('owner','Fixture owner','checks@example.invalid',true,now(),now())`);
       const workspaceId = await seedFixtureWorkspace(pool, 'owner');
-      const { agentId, deviceId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId);
+      const { agentId, deviceId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId, { configureWorkers: true });
       const issueId = randomUUID();
       await pool.query(
         `INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Independent check fixture','{}','todo','normal',$2,'bound')`,
@@ -136,12 +138,14 @@ test(
           rationale: "Explicit fixture request",
         });
       };
-      const dispatch = (task: FactoryTask) =>
-        dispatcher("owner", {
+      const dispatch = async (task: FactoryTask) => {
+        await refreshAllowedModelQuota(pool, "owner");
+        return dispatcher("owner", {
           binding: binding(task),
           agentId,
           deviceRepoId: repoId,
         });
+      };
       const complete = async (
         runId: string,
         sha: string,
@@ -341,14 +345,17 @@ test(
       assert.equal(failure.status, "failed");
       assert.deepEqual((failure.output.completion as any).verify, { status: "not_run" });
       assert.deepEqual(failure.evidence.map(e => e.artifact), [`run-report:${failedReview.runId}`]);
+      const workerText = async (runId: string) => {
+        const { rows: [row] } = await pool.query(`SELECT a."taskId", r."agentDefinition"->>'inputDigest' AS hash
+          FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE r.id=$1`, [runId]);
+        const input = await readFactoryInput(pool, row.taskId, row.hash);
+        assert.ok(input);
+        return [...input.inputContext.map(block => block.text), input.prompt].join('\n');
+      };
       const repair = await dispatch(state.task);
-      const repairRun = (
-        await pool.query(`SELECT prompt FROM agent_runs WHERE id=$1`, [
-          repair.runId,
-        ])
-      ).rows[0];
-      assert.match(repairRun.prompt, /AssertionError: expected 2/);
-      assert.match(repairRun.prompt, new RegExp(failedReview.runId));
+      const repairText = await workerText(repair.runId);
+      assert.match(repairText, /AssertionError: expected 2/);
+      assert.match(repairText, new RegExp(failedReview.runId));
       await complete(repair.runId, sha2);
       await reconcile("owner");
       state = await store.read("owner", state.task.id);
@@ -442,14 +449,7 @@ test(
       found = await recover(found);
       assert.equal(found.task.stage, "execute");
       const findingRepair = await dispatch(found.task);
-      assert.match(
-        (
-          await pool.query(`SELECT prompt FROM agent_runs WHERE id=$1`, [
-            findingRepair.runId,
-          ])
-        ).rows[0].prompt,
-        /ORIGINAL_REVIEW_EVIDENCE/,
-      );
+      assert.match(await workerText(findingRepair.runId), /ORIGINAL_REVIEW_EVIDENCE/);
       await pool.query(`UPDATE agent_runs SET status='cancelled' WHERE id=$1`, [
         findingRepair.runId,
       ]);
@@ -510,7 +510,7 @@ test(
       const noHarnessState = await store.read("owner", noHarness.task.id);
       const removeHarness = "UPDATE devices SET harnesses='[]' WHERE id=$1";
       await pool.query(removeHarness, [deviceId]);
-      await assert.rejects(() => dispatch(noHarnessState.task), { name: "ActionFailureError", code: "runModelMissing" });
+      await assert.rejects(() => dispatch(noHarnessState.task), { name: "AgentProfileError", code: "agentHarnessMissing" });
       await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify(codexWithModel)]);
 
       // Lose the harness after admission so the independent check must reject and roll back the queue write.

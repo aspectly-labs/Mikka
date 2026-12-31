@@ -232,7 +232,9 @@ test('continuing a completed side thread preserves its side chain and leaves the
   } catch (error) { await seedClient.query('ROLLBACK'); throw error } finally { seedClient.release() }
 
   const { queueRun } = await import('../lib/agent-runs')
+  const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
   const { runId } = await queueRun(owner.id, { issueId, agentId, repo: remote, apiKeyId, model: 'gpt-5.4',
+    agentProfile: builtinAgentProfileSelection({ ownerId: owner.id, workspaceId: workspace.id }, { id: apiKeyId, harness: 'codex', model: 'gpt-5.4', source: { kind: 'api_key', keyId: apiKeyId } }),
     note: 'Trace helper X in the repository', readOnly: true, requestKey: randomUUID() })
   // Exercise continuation of an existing side relation independently of new-question intake.
   const { rows: [side] } = await pool.query(`UPDATE agent_runs SET "parentRunId"=$2,"threadRelation"='side'

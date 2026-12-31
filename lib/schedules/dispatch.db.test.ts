@@ -184,7 +184,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
     await runtime.schedules().fail(claim!,new Error('transient dispatch response unavailable'))
     assert.equal((await occurrence(run.id)).status,'pending')
     await assert.rejects(cancel(),/scheduleRunNotQueued/)
-    await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() WHERE id=$1`,[run.id])
+    await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() - interval '1 second' WHERE id=$1`,[run.id])
     await tick()
     assert.equal((await occurrence(run.id)).status,'succeeded')
     assert.equal((await admitted(run.id)).length, 1)
@@ -363,7 +363,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
       assert.deepEqual([unanswered.status, unanswered.error], ['pending', 'scheduleRunWhenUnavailable'], 'no answer is retried, never a silent pass')
 
       runtime.automationSeams.runWhen = async () => true
-      await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() WHERE schedule_id=$1 AND status='pending'`, [gated.id])
+      await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() - interval '1 second' WHERE schedule_id=$1 AND status='pending'`, [gated.id])
       await tick()
       await runtime.fireGitHubAutomations('github:g3', 'pull_request', pr(3))
       await tick()
@@ -669,7 +669,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
       assert.equal(stale?.id, third.id)
       await store.fail(stale!, new Error('transient dispatch failure'))
       assert.equal((await occurrence(third.id)).status, 'pending')
-      await fixture.query('UPDATE schedule_occurrences SET next_retry_at=now() WHERE id=$1', [third.id])
+      await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() - interval '1 second' WHERE id=$1`, [third.id])
       const current = await store.claim()
       assert.equal(current?.id, third.id)
       const failure = new ScheduleError('scheduleBotUnavailable', 403)

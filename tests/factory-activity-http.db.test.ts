@@ -342,7 +342,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,title,content,status,priority)
       VALUES($1,$2,$3,'bound','workspace','Other tenant task','{"type":"doc"}','todo','normal')`,[outsideIssue,owner,outsideWorkspace.id])
     const mixedRuns:string[]=[],mixedCaptures:string[]=[],mixedAttempts:string[]=[]
-    const frozenRoute={version:1,routeId:'device.codex',place:'device',executor:'local_daemon',harness:'codex',provider:null,declared:true}
+    const frozenRoute={version:1,routeId:'device.codex',place:'device',executor:'local_daemon',harness:'codex',provider:null}
     const frozenArtifact=randomUUID()
     // Historical receipts can name a run outside the task. The run itself has
     // a valid immutable tenant; never disable the new tenant integrity guards.

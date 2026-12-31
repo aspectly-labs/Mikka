@@ -19,11 +19,10 @@ export function isolateQuestionWakes(t: TestContext, store?: () => ReturnType<ty
   })
   t.mock.module('workflow/api', { namedExports: {
     getRun: (id: string) => ({ status: statuses.get(id) ?? 'completed' }),
-    start: async (workflow: unknown, args: [Actor, null, string, false, QuestionWake]) => {
+    start: async (workflow: unknown, args: [Actor, null, string, QuestionWake]) => {
       assert.equal(workflow, factoryCloudStageHandoff)
-      const [actor, previous, id, provider, wake] = args
+      const [actor, previous, id, wake] = args
       assert.equal(previous, null)
-      assert.equal(provider, false)
       return { runId: await submit(actor, id, wake) }
     },
   } })

@@ -248,7 +248,7 @@ export async function modelAccountLabels(query: Query, scope: OrderScope) {
 export async function workerCloudAvailable(query: Query, scope: OrderScope, entry: Pick<OrderEntry,'harness'|'model'|'source'>) {
   const { cloudReady } = await import('./rule-dispatch')
   const target = {...scope,botId:null,harness:entry.harness}
-  if (await cloudReady(query,target,'task') && cloudModelSupport(entry,'task')==='ready') return true
+  if (cloudModelSupport(entry,'task')==='ready' && await cloudReady(query,target,'task')) return true
   const { taskProviderSelectionConfigured } = await import('./cloud-computer/task-provider-admission')
   return taskProviderSelectionConfigured(scope.workspaceId) && cloudModelSupport(entry,'cloudflare_task')==='ready' &&
     await cloudReady(query,target,'cloudflare_task')

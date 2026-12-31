@@ -875,13 +875,18 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       const { runFinishedEvent } = await import('../lib/coordinator-events')
       const { db } = await import('../lib/db')
       await recordCoordinatorEvent(db, runFinishedEvent({ id: queued.runId, userId: p.id, botId: null, issueId, kind: 'implement', status: 'succeeded', stopReason: 'completed' }))
-      // Plain queueRun has no Factory/source-event link. Its own frozen key
-      // alone must be sufficient to retain the null-Bot execution domain.
+      // Plain queueRun now creates a Blueprint Factory attempt while retaining its
+      // frozen null-Bot identity; also verify a historical run with no Factory link
+      // retains null-Bot through its frozen executionIdentity alone.
       const directIssue = await seedIssue(pool, p.id)
       const direct = await queueRun(p.id, { issueId: directIssue, agentId, repo, model: ALLOWED_MODEL, requestKey: `direct:${randomUUID()}` }, null)
       const directIdentity = await executionIdentityForRun(pool, direct.runId, p.id)
       assert.equal(directIdentity?.botId, null)
-      assert.equal((await pool.query('SELECT 1 FROM factory_attempts WHERE "runId"=$1', [direct.runId])).rowCount, 0)
+      assert.equal((await pool.query('SELECT 1 FROM factory_attempts WHERE "runId"=$1', [direct.runId])).rowCount, 1)
+      const directDef = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [direct.runId])).rows[0].agentDefinition
+      const frozenLegacy = await seedRun(pool, { userId: p.id, agentId, deviceId, issueId: directIssue })
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [frozenLegacy, JSON.stringify({ ...directDef, executionIdentity: directIdentity })])
+      assert.equal((await pool.query('SELECT 1 FROM factory_attempts WHERE "runId"=$1', [frozenLegacy])).rowCount, 0)
       const malformed = await seedRun(pool, { userId: p.id, agentId })
       const malformedSource = await sourceEvent(p.id)
       await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [malformed, JSON.stringify({ executionIdentity: null, repositoryAdmission: { requestEventId: malformedSource } })])
@@ -896,9 +901,10 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
       assert.deepEqual(await executionIdentityForRun(pool, queued.runId, p.id), identity)
       assert.deepEqual(await executionIdentityForRun(pool, direct.runId, p.id), directIdentity)
+      assert.deepEqual(await executionIdentityForRun(pool, frozenLegacy, p.id), directIdentity)
       assert.deepEqual((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [queued.runId])).rows[0].agentDefinition, original.agentDefinition, 'the complete frozen snapshot is untouched')
       assert.equal(await acceptedEventStillMatches(original.agentDefinition.repositoryAdmission, null), true)
-      assert.deepEqual((await pool.query('SELECT DISTINCT "botId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[queued.runId, direct.runId, sibling, sharedRun, malformed]])).rows, [{ botId: null }])
+      assert.deepEqual((await pool.query('SELECT DISTINCT "botId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[queued.runId, direct.runId, frozenLegacy, sibling, sharedRun, malformed]])).rows, [{ botId: null }])
       assert.deepEqual((await pool.query('SELECT DISTINCT "botId" FROM coordinator_events WHERE id=ANY($1::uuid[]) OR "runId"=$2', [[eventId, previousEpoch, malformedSource], queued.runId])).rows, [{ botId: null }])
       assert.deepEqual((await pool.query('SELECT id,"botId","sourceEventId" FROM factory_tasks WHERE id=$1', [task.id])).rows, [{ id: task.id, botId: null, sourceEventId: eventId }])
       const reader = await pool.connect()
