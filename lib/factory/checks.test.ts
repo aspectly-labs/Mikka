@@ -139,7 +139,7 @@ test(
         });
       };
       const dispatch = async (task: FactoryTask) => {
-        await refreshAllowedModelQuota(pool, "owner");
+        await refreshAllowedModelQuota(pool, "owner", workspaceId);
         return dispatcher("owner", {
           binding: binding(task),
           agentId,
