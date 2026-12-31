@@ -110,6 +110,12 @@ export function afterCommit(client: PoolClient, key: string, effect: Effect) {
   else run(committed) // An autocommitted write has already succeeded.
 }
 
+/** Returns whether an executor carries an observed client or Pool for post-commit hooks. */
+export function canObserveDatabaseCommit(executor: object): boolean {
+  const client = commitExecutor(executor)
+  return Boolean((client as ObservedClient)[STATE] || client instanceof Pool)
+}
+
 /** The pinned node-postgres Drizzle transaction holds the same observed client
  * for every nested savepoint. Register below Drizzle, not after a nested
  * transaction callback, which can return before the outer COMMIT. */

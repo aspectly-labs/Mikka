@@ -182,6 +182,9 @@ export const ownerSettingsChanged = (executor: object, ownerId: string) => chang
 /** Device-side connection checks finish after the initiating settings response. */
 export const ownerIntegrationSettingsChanged = (executor: object, ownerId: string) => changed(executor, `integration-settings:${ownerId}`, (database, workspace) => ownerIntegrationSettingsTargets(database, workspace, ownerId))
   .catch(() => console.warn('[live] integration settings invalidation unavailable'))
+/** Linear OAuth completion uses its attempt ID in the commit-effect key so unrelated updates cannot coalesce it away. */
+export const ownerLinearAuthChanged = (executor: object, ownerId: string, attemptId: string) => changed(executor, `integration-settings:${ownerId}:linear:${attemptId}`, (database, workspace) => ownerIntegrationSettingsTargets(database, workspace, ownerId))
+  .catch(() => console.warn('[live] linear auth invalidation unavailable'))
 
 /** Account-level keyboard settings refresh only their owner in every active
  * workspace. The existing key contains a workspace ID, never bindings. */

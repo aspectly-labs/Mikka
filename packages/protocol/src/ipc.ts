@@ -33,5 +33,8 @@ export const IPC = {
   sshAutoLocal: "mikka:ssh:auto-local",
   deviceStatus: "mikka:device:status",
   devicePickRepo: "mikka:device:pick-repo",
+  shellOpenInEditor: "mikka:shell:open-in-editor",
+  shellOpenInTerminal: "mikka:shell:open-in-terminal",
+  shellRevealPath: "mikka:shell:reveal-path",
 } as const
 export { BUNDLED_IPC } from './bundled'

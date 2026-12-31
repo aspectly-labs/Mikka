@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { PoolClient } from 'pg'
-import { afterCommit, hasCommitEffect, observeCommitEffects } from './commit-effects'
+import { afterCommit, canObserveDatabaseCommit, hasCommitEffect, observeCommitEffects } from './commit-effects'
 
 function client() {
   let nextError: Error | null = null
@@ -80,4 +80,11 @@ test('callback query semantics and query-config objects remain supported', async
   afterCommit(value, 'task', () => { sent.push('committed') })
   await new Promise<void>((resolve, reject) => value.query('COMMIT', error => error ? reject(error) : resolve()))
   assert.deepEqual(sent, ['committed'])
+})
+
+test('canObserveDatabaseCommit distinguishes observed clients from unobserved test stubs', () => {
+  const { value } = client()
+  assert.equal(canObserveDatabaseCommit(value), true)
+  assert.equal(canObserveDatabaseCommit({ session: { client: value } }), true)
+  assert.equal(canObserveDatabaseCommit({ query: () => Promise.resolve({ rows: [] }) }), false)
 })

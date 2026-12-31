@@ -34,6 +34,11 @@ export interface BridgeOptions {
   /** The page's waiting count and recent threads for the tray menu (validated in main). */
   appSettings?: Pick<import('./app-settings').AppSettings, 'read' | 'write'>
   updateTray?(state: unknown): void
+  shell?: {
+    openInEditor(input: unknown): Promise<import('@mikka/protocol/bridge').DesktopShellResult>
+    openInTerminal(input: unknown): Promise<import('@mikka/protocol/bridge').DesktopShellResult>
+    revealPath(input: unknown): Promise<import('@mikka/protocol/bridge').DesktopShellResult>
+  }
   consumePendingClick(): string | null
   updates: Pick<Updates, 'ready' | 'install'>
   /** The page saw a minimum desktop version above this build; main checks the server itself. */
@@ -85,5 +90,8 @@ export function registerBridge(options: BridgeOptions): () => Promise<void> {
   handle(IPC.appSettingsRead, () => options.appSettings?.read())
   handle(IPC.appSettingsWrite, patch => options.appSettings?.write(patch))
   handle(IPC.trayUpdate, state => options.updateTray?.(state))
+  handle(IPC.shellOpenInEditor, input => options.shell?.openInEditor(input) ?? { ok: false, code: 'path_not_allowed' })
+  handle(IPC.shellOpenInTerminal, input => options.shell?.openInTerminal(input) ?? { ok: false, code: 'path_not_allowed' })
+  handle(IPC.shellRevealPath, input => options.shell?.revealPath(input) ?? { ok: false, code: 'path_not_allowed' })
   return () => installer.scopeChanged()
 }
