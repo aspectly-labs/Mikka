@@ -16,7 +16,7 @@ export const foremanModel = z.strictObject({
 export const foremanAutomation = z.strictObject({
   scheduleId: z.uuid(),
   occurrenceId: z.uuid(),
-  source: z.enum(['github', 'linear', 'slack', 'webhook']),
+  source: z.enum(['github', 'linear', 'slack', 'composio', 'webhook']),
   event: z.string().min(1).max(300_000).optional(),
   codeReview: z.literal(true).optional(),
   readOnly: z.boolean().optional(),
