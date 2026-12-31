@@ -82,8 +82,6 @@ export function deliverNotificationClick(
   deepLink: string | undefined,
   env: {
     gated: boolean
-    bundled: boolean
-    platform: NodeJS.Platform
     hasWindow: boolean
     windowReady: boolean
     trustedFrame: boolean
@@ -107,6 +105,6 @@ export function deliverNotificationClick(
   if (env.trustedFrame) env.sendClick(target.href)
   else {
     env.setPending(target.href)
-    if (env.bundled) env.loadDeepLink(target.deepLink)
+    env.loadDeepLink(target.deepLink)
   }
 }

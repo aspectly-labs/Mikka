@@ -99,8 +99,8 @@ app.on('open-url', (event, url) => {
 function deliverClick(href: string, deepLink?: string): void {
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   deliverNotificationClick(href, deepLink, {
-    gated: gate !== null, bundled: BUNDLED, platform: process.platform, hasWindow: win !== null, windowReady: app.isReady(),
-    trustedFrame: win !== null && isTrustedFrame(win.webContents.getURL(), PAGE_URL), bringToFront, setPending: next => { pendingClick = next }, createWindow: createMainWindow,
+    gated: gate !== null, hasWindow: win !== null, windowReady: app.isReady(),
+    trustedFrame: win !== null && isTrustedFrame(win.webContents.getURL(), RENDERER_URL), bringToFront, setPending: next => { pendingClick = next }, createWindow: createMainWindow,
     focusWindow: () => { if (win!.isMinimized()) win!.restore(); win!.show(); if (process.platform === 'darwin') app.focus({ steal: true }); win!.focus() },
     sendClick: next => { win!.webContents.send(IPC.notificationsClicked, next) }, loadDeepLink: url => { void win!.loadURL(url) },
   })
